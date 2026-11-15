@@ -31,14 +31,15 @@ check(/<Route\s+path="\/"\s+component=\{Home\}\s*\/>/.test(src),
   'authenticated `/` routes to Home');
 
 // 2. LicensePage must be confined to the /license route.
-check(/<Route\s+path="\/license"\s+component=\{LicensePage\}\s*\/>/.test(src),
-  'LicensePage is mounted at /license');
+check(/<Route\s+path="\/license"\s+component=\{SystemHub\}\s*\/>/.test(src)
+  && /path: "\/license"[\s\S]{0,160}import\("@\/pages\/license"\)/.test(readFileSync(resolve(here, "..", "client", "src", "pages", "system-hub.tsx"), "utf8")),
+  'the licence page is mounted at /license (the Support access tab of the System screen)');
 
 // 3. LicensePage must appear ONLY as the import and the /license route — never
 //    as a conditional wall (e.g. `if (!valid) return <LicensePage/>`).
 const licenseRefs = (src.match(/LicensePage/g) ?? []).length;
-check(licenseRefs === 2,
-  'LicensePage referenced exactly twice (import + /license route), no gate',
+check(licenseRefs === 0,
+  'LicensePage is not referenced in App.tsx at all — it cannot be a gate',
   `found ${licenseRefs}`);
 
 // 4. No early-return / redirect that gates the app on license validity.

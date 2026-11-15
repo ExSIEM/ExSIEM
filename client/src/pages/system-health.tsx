@@ -75,7 +75,8 @@ interface CheckConfig {
 
 const fmt = (ts?: string | null): string => formatDateTime(ts);
 
-export default function SystemHealthPage() {
+/** `embedded` — rendered as a tab of a combined screen (components/layout/TabbedScreen.tsx): no page header of its own. */
+export default function SystemHealthPage({ embedded = false }: { embedded?: boolean } = {}) {
   const { toast } = useToast();
   const queryClient = useQueryClient();
 
@@ -196,7 +197,7 @@ export default function SystemHealthPage() {
   return (
     <RoleGuard minimum="admin" fallback="page">
       <div>
-        <SIEMNavigation title="System Health" icon={Activity} />
+        {!embedded && <SIEMNavigation title="System Health" icon={Activity} />}
         <div className="container mx-auto px-4 py-8 space-y-6">
           {/* Header */}
           <div className="flex items-center justify-between flex-wrap gap-3">

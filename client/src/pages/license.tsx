@@ -33,7 +33,9 @@ function remaining(iso: string | null | undefined): string | null {
   return `${m}m`;
 }
 
-export default function LicensePage() {
+/** `embedded` — rendered as a tab of a combined screen (components/layout/TabbedScreen.tsx): no page header of its own. */
+export default function LicensePage({ embedded = false }: { embedded?: boolean } = {}) {
+  void embedded; // this screen draws no shared page header, so there is nothing to leave out
   const { toast } = useToast();
   const queryClient = useQueryClient();
   const [key, setKey] = useState("");

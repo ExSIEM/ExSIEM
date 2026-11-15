@@ -69,7 +69,9 @@ interface IOCEntry {
   falsePositiveCount: number;
 }
 
-export default function IOCManagement() {
+/** `embedded` — rendered as a tab of a combined screen (components/layout/TabbedScreen.tsx): no page header of its own. */
+export default function IOCManagement({ embedded = false }: { embedded?: boolean } = {}) {
+  void embedded; // this screen draws no shared page header, so there is nothing to leave out
   const { user } = useAuth();
   const { toast } = useToast();
   const queryClient = useQueryClient();

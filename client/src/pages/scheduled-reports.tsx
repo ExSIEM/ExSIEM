@@ -249,7 +249,9 @@ function TypeBadge({ type }: { type: string }) {
 
 // ── Main page ─────────────────────────────────────────────────────────────────
 
-export default function ScheduledReportsPage() {
+/** `embedded` — rendered as a tab of a combined screen (components/layout/TabbedScreen.tsx): no page header of its own. */
+export default function ScheduledReportsPage({ embedded = false }: { embedded?: boolean } = {}) {
+  void embedded; // this screen draws no shared page header, so there is nothing to leave out
   const { toast } = useToast();
   const queryClient = useQueryClient();
   const { canAccess } = useRole();

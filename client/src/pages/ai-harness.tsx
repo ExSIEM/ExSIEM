@@ -47,7 +47,8 @@ function MetricCard({ label, value, sub }: { label: string; value: string | numb
 
 // ── Main page ─────────────────────────────────────────────────────────────────
 
-export default function AiHarnessPage() {
+/** `embedded` — rendered as a tab of a combined screen (components/layout/TabbedScreen.tsx): no page header of its own. */
+export default function AiHarnessPage({ embedded = false }: { embedded?: boolean } = {}) {
   const { toast } = useToast();
   const queryClient = useQueryClient();
 
@@ -152,7 +153,7 @@ export default function AiHarnessPage() {
   return (
     <RoleGuard minimum="content_developer" fallback="page">
     <div>
-      <SIEMNavigation title="AI Harness" icon={Cpu} />
+      {!embedded && <SIEMNavigation title="AI Harness" icon={Cpu} />}
     <div className="container mx-auto p-6 space-y-6 max-w-7xl">
       <div className="flex items-center justify-between">
         <div>

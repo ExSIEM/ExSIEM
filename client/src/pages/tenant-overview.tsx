@@ -291,7 +291,8 @@ function DetailsPanel({ node, data, byId, onSelect, onPatch, onSetParent, onClea
   );
 }
 
-export default function TenantOverview() {
+/** `embedded` — rendered as a tab of a combined screen (components/layout/TabbedScreen.tsx): no page header of its own. */
+export default function TenantOverview({ embedded = false }: { embedded?: boolean } = {}) {
   const { toast } = useToast();
   const queryClient = useQueryClient();
   const { data, isLoading, error } = useQuery<TenantHierarchyData>({ queryKey: QUERY_KEY, retry: false });
@@ -364,7 +365,7 @@ export default function TenantOverview() {
   return (
     <RoleGuard minimum="admin" fallback="page">
       <div>
-        <SIEMNavigation title="Tenant Overview" icon={Network} backTo="/tenants" />
+        {!embedded && <SIEMNavigation title="Tenant Overview" icon={Network} backTo="/tenants" />}
         <PageContainer wide>
           <div className="flex flex-col gap-1">
             <h1 className="text-xl font-semibold text-foreground">Tenant Overview</h1>

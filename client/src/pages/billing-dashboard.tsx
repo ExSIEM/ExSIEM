@@ -107,7 +107,8 @@ import { formatDate } from "@/lib/clock";
 // Usage data is loaded from real system metrics — no mock data
 // Chart data is derived from cost-metrics API or shows "no data" state
 
-export default function BillingDashboard() {
+/** `embedded` — rendered as a tab of a combined screen (components/layout/TabbedScreen.tsx): no page header of its own. */
+export default function BillingDashboard({ embedded = false }: { embedded?: boolean } = {}) {
   const [selectedPeriod, setSelectedPeriod] = useState("current");
   const [selectedTenant, setSelectedTenant] = useState("all");
   const { toast } = useToast();
@@ -290,7 +291,7 @@ export default function BillingDashboard() {
   return (
     <RoleGuard minimum="admin" fallback="page">
     <div>
-      <SIEMNavigation title="Billing & Usage" icon={DollarSign} />
+      {!embedded && <SIEMNavigation title="Billing & Usage" icon={DollarSign} />}
 
       <PageContainer>
         <div className="flex items-center justify-between mb-6">

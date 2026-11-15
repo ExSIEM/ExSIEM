@@ -31,7 +31,8 @@ interface ThreatFeed {
   lastError?: string;
 }
 
-export default function ThreatIntelHub() {
+/** `embedded` — rendered as a tab of a combined screen (components/layout/TabbedScreen.tsx): no page header of its own. */
+export default function ThreatIntelHub({ embedded = false }: { embedded?: boolean } = {}) {
   const [showAddFeed, setShowAddFeed] = useState(false);
   const [newFeed, setNewFeed] = useState({ name: "", type: "taxii", url: "", apiKey: "", isEnabled: true, pollIntervalMinutes: 60 });
   const { toast } = useToast();
@@ -124,7 +125,7 @@ export default function ThreatIntelHub() {
   return (
     <RoleGuard minimum="analyst" fallback="page">
     <div className="min-h-screen bg-background">
-      <SIEMNavigation title="Threat Intelligence Hub" />
+      {!embedded && <SIEMNavigation title="Threat Intelligence Hub" />}
 
       <div className="container mx-auto py-6 px-4 space-y-6">
         {/* Stats */}

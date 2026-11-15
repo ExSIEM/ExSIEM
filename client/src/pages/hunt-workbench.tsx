@@ -749,7 +749,8 @@ function NewHuntDialog({ open, onClose, onCreate }: NewHuntDialogProps) {
 
 // ── Main Page ─────────────────────────────────────────────────────────────────
 
-export default function HuntWorkbenchPage() {
+/** `embedded` — rendered as a tab of a combined screen (components/layout/TabbedScreen.tsx): no page header of its own. */
+export default function HuntWorkbenchPage({ embedded = false }: { embedded?: boolean } = {}) {
   const { toast } = useToast();
   const queryClient = useQueryClient();
   const [selectedHunt, setSelectedHunt] = useState<SavedHunt | null>(null);
@@ -919,7 +920,7 @@ export default function HuntWorkbenchPage() {
   return (
     <RoleGuard minimum="analyst">
       <div>
-        <SIEMNavigation title="Hunt Workbench" icon={Crosshair} />
+        {!embedded && <SIEMNavigation title="Hunt Workbench" icon={Crosshair} />}
         <PageContainer className="max-w-screen-2xl py-4">
           {/* Page header */}
           <div className="flex items-center gap-3 mb-4">

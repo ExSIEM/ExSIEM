@@ -119,7 +119,7 @@ const sec = readFileSync(join(root, "server", "security.ts"), "utf8");
 
 console.log("\n=== the page is reachable, and documented ===");
 {
-  ok(/<Route path="\/license" component=\{LicensePage\} \/>/.test(app),
+  ok(/<Route path="\/license" component=\{SystemHub\} \/>/.test(app) && /path: "\/license"[\s\S]{0,160}import\("@\/pages\/license"\)/.test(readFileSync(join(root, "client", "src", "pages", "system-hub.tsx"), "utf8")),
     "the /license page is routed");
   ok(/icon: ShieldCheck,\s+label: "Support Access",\s+href: "\/license",\s+minRole: "admin"/.test(shell),
     "…and is reachable from the PLATFORM nav — a security-status page has to be findable");

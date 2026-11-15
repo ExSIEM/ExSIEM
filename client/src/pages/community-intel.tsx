@@ -386,7 +386,8 @@ function EnrichmentDialog({
 
 // ── Main Page ──────────────────────────────────────────────────────────────────
 
-export default function CommunityIntel() {
+/** `embedded` — rendered as a tab of a combined screen (components/layout/TabbedScreen.tsx): no page header of its own. */
+export default function CommunityIntel({ embedded = false }: { embedded?: boolean } = {}) {
   const { toast } = useToast();
   const queryClient = useQueryClient();
 
@@ -515,7 +516,7 @@ export default function CommunityIntel() {
   return (
     <RoleGuard minimum="analyst" fallback="page">
       <div className="bg-background">
-        <SIEMNavigation title="Community Threat Intelligence" icon={Globe} backTo="/" />
+        {!embedded && <SIEMNavigation title="Community Threat Intelligence" icon={Globe} backTo="/" />}
 
         <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 py-6 space-y-6">
 

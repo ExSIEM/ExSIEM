@@ -87,7 +87,8 @@ function formatTime(minutes: number) {
   return mins > 0 ? `${hours}h ${mins}m` : `${hours}h`;
 }
 
-export default function SLAConfiguration() {
+/** `embedded` — rendered as a tab of a combined screen (components/layout/TabbedScreen.tsx): no page header of its own. */
+export default function SLAConfiguration({ embedded = false }: { embedded?: boolean } = {}) {
   const [isCreateOpen, setIsCreateOpen] = useState(false);
   const [selectedConfig, setSelectedConfig] = useState<SLAConfig | null>(null);
   const [formData, setFormData] = useState(defaultForm);
@@ -175,7 +176,7 @@ export default function SLAConfiguration() {
   return (
     <RoleGuard minimum="admin" fallback="page">
     <div>
-      <SIEMNavigation title="SLA Configuration" />
+      {!embedded && <SIEMNavigation title="SLA Configuration" />}
 
       <PageContainer wide>
         <div className="flex items-center justify-between mb-6">

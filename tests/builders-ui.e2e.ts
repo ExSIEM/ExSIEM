@@ -451,6 +451,26 @@ async function main() {
         "the sidebar lists Log Search and Detections once each, and none of the nine screens that are now their tabs");
       const headers = await page.$$eval("header, [data-testid='siem-navigation']", (els) => els.length);
       ok(headers >= 1, "the screen still has its page header");
+
+      // The remaining combined screens: each old address opens its tab.
+      const opens: Array<[string, string, string]> = [
+        ["/siem-alerts", "Offenses & Alerts", "Alerts"], ["/hunt-workbench", "Threat Hunting", "Workbench"], ["/ioc-enrichment", "Threat Intel", "Enrichment"],
+        ["/fleet-health", "Agent Hub", "Health"], ["/ip-access-rules", "Sign-in & Access", "IP access rules"], ["/tenants/overview", "Tenants", "Overview"],
+        ["/ai-task-assignments", "AI", "Tasks"], ["/storage-settings", "Storage & Retention", "Storage"], ["/scheduled-reports", "Notifications & Integrations", "Scheduled reports"],
+        ["/update-center", "System", "Updates"], ["/access", "Sign-in & Access", "SSO / LDAP"], ["/ai-settings", "AI", "Models"],
+      ];
+      for (const [addr, screen, tab] of opens) {
+        await page.goto(`${BASE}${addr}`, { waitUntil: "domcontentloaded", timeout: 40_000 });
+        await page.waitForSelector('[data-testid="screen-tabs"] [role="tab"][aria-selected="true"]', { timeout: 40_000 });
+        await page.waitForFunction(() => !/^\s*Loading…\s*$/.test(document.querySelector('[role="tabpanel"]')?.textContent ?? "Loading…"), { timeout: 40_000 });
+        const got = await activeTab();
+        const panel = (await page.$eval('[role="tabpanel"]', (e) => (e.textContent ?? "").trim().length));
+        ok(got === tab && panel > 40, `${addr} opens ${screen} on ${tab}, with the screen drawn  [tab "${got}", ${panel} chars]`);
+      }
+      const sidebar3 = await page.$$eval("nav a, aside a", (els) => els.map((e) => (e.textContent ?? "").trim()).filter(Boolean));
+      ok(["Offenses & Alerts", "Threat Intel", "Agent Hub", "Sign-in & Access", "Tenants", "AI", "Storage & Retention", "Notifications & Integrations", "System"].every((l) => sidebar3.includes(l))
+        && !["SIEM Alerts", "Hunt Workbench", "IOC Management", "Fleet Health", "API Keys", "Billing", "AI Models", "Retention", "Scheduled Reports", "Update Center"].some((l) => sidebar3.includes(l)),
+        "the sidebar lists each combined screen once and none of its tabs");
     }
 
     ok(pageErrors.length === 0, `no uncaught page error along the way  [${pageErrors.join(" ; ").slice(0, 300)}]`);

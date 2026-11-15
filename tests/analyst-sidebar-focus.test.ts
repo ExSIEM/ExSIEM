@@ -66,7 +66,7 @@ console.log("\n=== 1. the queue is the first thing on screen ===");
 {
   ok(labels[0] === "ANALYST · TRIAGE", `ANALYST · TRIAGE leads the sidebar  [first: ${labels[0]}]`);
   const first = sidebarFor("analyst")[0]?.items[0]?.href;
-  ok(first === "/offenses", `…and the first visible item for an analyst is the offense queue  [${first}]`);
+  ok(first === "/queue", `…and the first visible item for an analyst is the offense queue  [${first}]`);
   const lastAnalyst = labels.reduce((acc, l, i) => (l.startsWith("ANALYST") ? i : acc), -1);
   ok(labels.indexOf("DASHBOARD HUB") === lastAnalyst + 1,
     `DASHBOARD HUB comes straight after the analyst's sections, not before them  [position ${labels.indexOf("DASHBOARD HUB")}]`);
@@ -82,7 +82,9 @@ console.log("\n=== 2. a first visit is folded to the role's own work — folded,
   const folded = defaultCollapsedSections("analyst");
   const openSections = analyst.filter((s) => !folded[s.label]);
   const open = openSections.reduce((n, s) => n + s.items.length, 0);
-  ok(visible >= 40, `an analyst's full menu is still large  [${visible} destinations]`);
+  // Was >= 40 while each tab of a combined screen was its own entry; combining
+  // them is what brought it down. Still far more than the open sections show.
+  ok(visible >= 25, `an analyst's full menu is still much larger than what is open  [${visible} destinations]`);
   ok(open <= 20 && open < visible / 2,
     `…but a first visit opens fewer than half of them  [${open} of ${visible} open]`);
   ok(openSections.every((s) => s.label === "ANALYST · TRIAGE" || s.label === "ANALYST · HUNT & SEARCH"),

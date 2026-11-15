@@ -560,7 +560,7 @@ const RESERVED_HONEYPOT_ROOTS = new Set([
 // (tests/deception-spa-reserved-roots.test.ts): a new SPA route not listed here
 // fails the build. The built-in decoy paths are verified disjoint from this set.
 const SPA_CLIENT_ROOTS = new Set([
-  "agent-detection-rules", "agent-groups", "agent-hub", "agent-identity", "agents", "ai-analyst", "ai-harness", "ai-models",
+  "access", "agent-detection-rules", "agent-groups", "agent-hub", "agent-identity", "agents", "ai-analyst", "ai-harness", "ai-models", "ai-settings",
   "ai-task-assignments", "api-documentation", "api-keys", "artifacts", "assets", "attack-chains",
   "attack-path", "backup-dashboard", "billing", "branding", "breach-calculator", "cases",
   "cluster-management", "community-intel", "compliance", "correlation-rules", "custom-dashboards", "dark-web-monitoring",
@@ -571,7 +571,7 @@ const SPA_CLIENT_ROOTS = new Set([
   "license", "live-logs", "log-management", "log-pipeline-rules", "log-search", "log-sources",
   "mfa-setup", "mitre-coverage", "mobile", "mobile-app", "mobile-install", "network-baseline",
   "network-flow", "network-hierarchy", "notifications", "observability", "offenses", "onboarding",
-  "operations", "purple-team", "reference-sets", "retention-settings", "roi-dashboard", "roles", "saved-searches",
+  "operations", "purple-team", "queue", "reference-sets", "retention-settings", "roi-dashboard", "roles", "saved-searches",
   "scheduled-reports", "security-audit-logs", "security-dashboard", "siem-alerts", "sigma-rules", "sla-config",
   "response", "soar-playbooks", "soc-command-center", "soc-metrics", "sso-config", "storage-settings", "supply-chain",
   "support", "suppression-rules", "system-health", "tenants", "threat-hunting", "threat-intel",

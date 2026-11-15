@@ -220,7 +220,8 @@ const getConnectionStatusBadge = (status: string | null) => {
   return <Badge className="bg-gray-500/20 text-muted-foreground border-gray-500/30"><Info className="h-3 w-3 mr-1" /> Untested</Badge>;
 };
 
-export default function StorageSettingsPage() {
+/** `embedded` — rendered as a tab of a combined screen (components/layout/TabbedScreen.tsx): no page header of its own. */
+export default function StorageSettingsPage({ embedded = false }: { embedded?: boolean } = {}) {
   const { toast } = useToast();
   const queryClient = useQueryClient();
   const [testing, setTesting] = useState<string | null>(null);
@@ -461,7 +462,7 @@ export default function StorageSettingsPage() {
   if (isLoading) {
     return (
       <div className="bg-background">
-        <SIEMNavigation title="Storage Settings" icon={Database} />
+        {!embedded && <SIEMNavigation title="Storage Settings" icon={Database} />}
         <main><PageContainer>
           <div className="flex items-center justify-center h-64">
             <RefreshCw className="h-8 w-8 text-cyan-400 animate-spin" />
@@ -474,7 +475,7 @@ export default function StorageSettingsPage() {
   return (
     <RoleGuard minimum="admin" fallback="page">
     <div className="bg-background">
-      <SIEMNavigation title="Storage Settings" icon={Database} />
+      {!embedded && <SIEMNavigation title="Storage Settings" icon={Database} />}
       <main><PageContainer>
         <div className="max-w-6xl mx-auto space-y-6">
           <div className="flex items-center justify-between">

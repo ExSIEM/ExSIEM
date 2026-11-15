@@ -91,8 +91,11 @@ console.log("\n=== the first-run path never mentions a licence ===");
   // App.tsx must not block rendering on licence state.
   const app = read("client/src/App.tsx");
   ok(!/return\s*<LicensePage/.test(app), "App.tsx never early-returns a licence page");
-  ok((app.match(/LicensePage/g) ?? []).length === 2,
-    "LicensePage appears exactly twice in App.tsx (import + its own route) — never as a gate");
+  // The page is the Support access tab of the System screen now
+  // (pages/system-hub.tsx), so App.tsx does not name it at all — which is the
+  // strongest form of "never as a gate".
+  ok((app.match(/LicensePage/g) ?? []).length === 0 && /<Route path="\/license" component=\{SystemHub\} \/>/.test(app),
+    "LicensePage does not appear in App.tsx at all — /license opens the System screen's Support access tab, never a gate");
   ok(!/(setLocation|navigate|Redirect)[^\n]*["'`]\/license["'`]/.test(app),
     "…and nothing redirects to /license");
 }

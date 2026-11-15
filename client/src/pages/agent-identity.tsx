@@ -21,7 +21,7 @@ import { RoleGuard } from "@/components/RoleGuard";
 import { useQuery, useMutation } from "@tanstack/react-query";
 import { apiJson, queryClient, apiRequest } from "@/lib/queryClient";
 import { useToast } from "@/hooks/use-toast";
-import SIEMNavigation from "@/components/SIEMNavigation";
+import { EmbeddableHeader } from "@/components/layout/Embeddable";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Button } from "@/components/ui/button";
 import { Badge } from "@/components/ui/badge";
@@ -59,7 +59,8 @@ interface PubkeyInfo {
 const shortId = (v: string) => (v.length > 12 ? `${v.slice(0, 8)}…${v.slice(-4)}` : v);
 const fmt = (v: string | null) => (formatDateTime(v));
 
-export default function AgentIdentityPage() {
+/** `embedded` — rendered as a tab of a combined screen (components/layout/TabbedScreen.tsx): no page header of its own. */
+export default function AgentIdentityPage({ embedded = false }: { embedded?: boolean } = {}) {
   const { toast } = useToast();
   const [statusFilter, setStatusFilter] = useState<string>("all");
   const [revoking, setRevoking] = useState<AgentIdentityRow | null>(null);
@@ -137,7 +138,7 @@ export default function AgentIdentityPage() {
   return (
     <RoleGuard minimum="analyst" fallback="page">
       <div className="min-h-screen bg-background text-foreground">
-        <SIEMNavigation title="Agent Identity" icon={Fingerprint} showRefresh={true}>
+        <EmbeddableHeader embedded={embedded} title="Agent Identity" icon={Fingerprint} showRefresh={true}>
           <Select value={statusFilter} onValueChange={setStatusFilter}>
             <SelectTrigger className="w-40"><SelectValue /></SelectTrigger>
             <SelectContent>
@@ -146,7 +147,7 @@ export default function AgentIdentityPage() {
               <SelectItem value="revoked">Revoked</SelectItem>
             </SelectContent>
           </Select>
-        </SIEMNavigation>
+        </EmbeddableHeader>
 
         <div className="px-6 py-6 space-y-6">
           <div className="grid grid-cols-1 md:grid-cols-4 gap-4">

@@ -70,7 +70,8 @@ function StatCard({
   );
 }
 
-export default function IocEnrichmentPage() {
+/** `embedded` — rendered as a tab of a combined screen (components/layout/TabbedScreen.tsx): no page header of its own. */
+export default function IocEnrichmentPage({ embedded = false }: { embedded?: boolean } = {}) {
   const { data: stats, isLoading, isError: statsError } = useQuery<EnrichmentStats>({
     queryKey: ["/api/ioc/enrichment-stats"],
     queryFn: () =>
@@ -84,7 +85,7 @@ export default function IocEnrichmentPage() {
   return (
     <RoleGuard minimum="analyst">
       <div className="flex flex-col h-screen">
-        <SIEMNavigation title="IOC Enrichment" icon={Shield} />
+        {!embedded && <SIEMNavigation title="IOC Enrichment" icon={Shield} />}
         <div className="flex-1 flex flex-col min-h-0 overflow-y-auto">
           <div className="p-6 space-y-6">
             {/* Header */}

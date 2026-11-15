@@ -65,8 +65,8 @@ console.log("\n2. The page: routed, in the sidebar beside Correlation Rules, wri
   ok(existsSync(join(root, "client/src/pages/reference-sets.tsx")), "client/src/pages/reference-sets.tsx exists");
   const page = read("client/src/pages/reference-sets.tsx");
   const app = read("client/src/App.tsx");
-  ok(/<Route path="\/reference-sets" component=\{IOCManagement\} \/>/.test(app) && /<ReferenceSetsPage embedded \/>/.test(read("client/src/pages/ioc-management.tsx")),
-    "/reference-sets opens IOC Management, whose Reference Sets tab is this page");
+  ok(/<Route path="\/reference-sets" component=\{IntelHub\} \/>/.test(app) && /<ReferenceSetsPage embedded \/>/.test(read("client/src/pages/ioc-management.tsx")),
+    "/reference-sets opens IOC Management (the Indicators tab of Threat Intel), whose Reference Sets tab is this page");
 
   const section = NAV_SECTIONS.find((s) => s.items.some((i) => i.href === "/reference-sets"));
   ok(section?.label === "CONTENT DEVELOPMENT", `the sidebar lists /reference-sets under CONTENT DEVELOPMENT (found: ${section?.label ?? "nowhere"})`);

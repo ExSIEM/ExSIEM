@@ -65,7 +65,8 @@ const categoryIcons: Record<string, any> = {
   'Analysis': Activity,
 };
 
-export default function AiTaskAssignmentsPage() {
+/** `embedded` — rendered as a tab of a combined screen (components/layout/TabbedScreen.tsx): no page header of its own. */
+export default function AiTaskAssignmentsPage({ embedded = false }: { embedded?: boolean } = {}) {
   const [createDialogOpen, setCreateDialogOpen] = useState(false);
   const [editingAssignment, setEditingAssignment] = useState<TaskAssignment | null>(null);
   const [selectedTaskType, setSelectedTaskType] = useState<string>("");
@@ -278,7 +279,7 @@ export default function AiTaskAssignmentsPage() {
   return (
     <RoleGuard minimum="admin" fallback="page">
     <div>
-      <SIEMNavigation title="AI Task Assignments" icon={Brain} backTo="/ai-models" />
+      {!embedded && <SIEMNavigation title="AI Task Assignments" icon={Brain} backTo="/ai-models" />}
       
       <PageContainer wide>
         <div className="flex items-center justify-between mb-8">

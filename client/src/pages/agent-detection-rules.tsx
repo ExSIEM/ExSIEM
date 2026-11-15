@@ -64,7 +64,8 @@ function severityVariant(sev: string): "destructive" | "default" | "secondary" {
   return "secondary";
 }
 
-export default function AgentDetectionRules() {
+/** `embedded` — rendered as a tab of a combined screen (components/layout/TabbedScreen.tsx): no page header of its own. */
+export default function AgentDetectionRules({ embedded = false }: { embedded?: boolean } = {}) {
   const { toast } = useToast();
 
   const { data: rules = [], isLoading, isError } = useQuery<AgentDetectionRule[]>({
@@ -135,7 +136,7 @@ export default function AgentDetectionRules() {
   return (
     <RoleGuard minimum="content_developer" fallback="page">
       <div>
-        <SIEMNavigation title="Agent Detection Rules" icon={Radar} />
+        {!embedded && <SIEMNavigation title="Agent Detection Rules" icon={Radar} />}
         <div className="max-w-6xl mx-auto p-6 space-y-6">
           <Card>
             <CardHeader>

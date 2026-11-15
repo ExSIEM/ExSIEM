@@ -74,14 +74,14 @@ console.log("\n── 3. addresses and the sidebar ──");
 ok(/<Route path="\/users" component=\{Roles\} \/>/.test(app) && /<Route path="\/roles" component=\{Roles\} \/>/.test(app) && /<Route path="\/security-audit-logs" component=\{Roles\} \/>/.test(app),
   "/users, /roles and /security-audit-logs all open User Management");
 ok(/pathname\.startsWith\("\/roles"\)\) return "roles"/.test(roles) && /pathname\.startsWith\("\/security-audit-logs"\)\) return "audit"/.test(roles), "…each on its own tab");
-ok(/<Route path="\/reference-sets" component=\{IOCManagement\} \/>/.test(app) && /const onRefSets = location\.startsWith\("\/reference-sets"\);/.test(ioc) && /const activeTab = onRefSets \? "refsets" : innerTab;/.test(ioc), "/reference-sets opens IOC Management on its Reference Sets tab");
+ok(/<Route path="\/reference-sets" component=\{IntelHub\} \/>/.test(app) && /alsoAt: \["\/reference-sets"\]/.test(read("client/src/pages/intel-hub.tsx")) && /const onRefSets = location\.startsWith\("\/reference-sets"\);/.test(ioc) && /const activeTab = onRefSets \? "refsets" : innerTab;/.test(ioc), "/reference-sets opens Threat Intel on Indicators, whose own Reference Sets tab it selects");
 const entry = (href: string) => nav.match(new RegExp(`label: "([^"]+)", href: "${href}"[^\\n]*`))?.[0] ?? "";
 ok(/label: "User Management"/.test(entry("/users")) && !/hidden: true/.test(entry("/users")), "the sidebar shows User Management");
 for (const href of ["/roles", "/security-audit-logs", "/reference-sets"]) {
   ok(/hidden: true/.test(entry(href)), `${href} is search-only, not a second sidebar entry  [${entry(href).slice(0, 60)}]`);
 }
-ok(!/hidden: true/.test(entry("/ioc-management")), "the sidebar shows IOC Management");
-ok(/"security-audit-logs": "User Management"/.test(nav) && /"reference-sets": "IOC Management"/.test(nav), "the header names the screen a tab belongs to, not the tab's old page");
+ok(/hidden: true/.test(entry("/ioc-management")) && /label: "Threat Intel"/.test(entry("/threat-intel")) && !/hidden: true/.test(entry("/threat-intel")),
+  "IOC Management is the Indicators tab of Threat Intel, which the sidebar shows");
 
 ok(/const activeTab = tabForLocation\(location, useSearch\(\)\);/.test(roles) && !/useState<string>\(\(\) => tabForLocation/.test(roles),
   "the open tab is read from the address, so a link to another tab of the open screen switches it");
@@ -91,35 +91,62 @@ console.log("\n── 5. Log Search and Detections: several sidebar entries each
   const tabbed = read("client/src/components/layout/TabbedScreen.tsx");
   ok(/\{Screen \? <Screen embedded \/>/.test(tabbed) && /navigate\(t\.path, \{ replace: true \}\)/.test(tabbed) && /tabForPath\(tabs, location\)/.test(tabbed),
     "a tabbed screen renders the real screen embedded, and its tab is the address");
-  const hubs: Array<[string, string, string, Array<[string, string]>]> = [
-    ["client/src/pages/search-hub.tsx", "SearchHub", "Log Search", [["/log-search", "log-search"], ["/saved-searches", "saved-searches"], ["/live-logs", "live-logs"], ["/federated-search", "federated-search"]]],
-    ["client/src/pages/detections-hub.tsx", "DetectionsHub", "Detections", [["/correlation-rules", "correlation-rules"], ["/suppression-rules", "suppression-rules"], ["/detection-rules", "detection-rules"], ["/sigma-rules", "sigma-rules"], ["/threat-rules", "threat-rules"], ["/detection-content", "detection-content"]]],
-  ];
-  for (const [file, comp, title, tabs] of hubs) {
-    const hub = read(file);
-    ok(new RegExp(`<TabbedScreen title="${title}"`).test(hub), `${title} is a tabbed screen`);
+  // Every combined screen is discovered from its file — a new one is held to
+  // the same rules without being listed here.
+  const hubFiles = fs.readdirSync(path.join(ROOT, "client/src/pages")).filter((f) => /-hub\.tsx$/.test(f) && f !== "agent-hub.tsx");
+  ok(hubFiles.length >= 12, `${hubFiles.length} combined screens found`);
+  const tabAddresses: string[] = [];
+  for (const file of hubFiles) {
+    const hub = read(`client/src/pages/${file}`);
+    const comp = hub.match(/export default function (\w+)\(/)?.[1] ?? "";
+    const title = hub.match(/<TabbedScreen title="([^"]+)"/)?.[1] ?? "";
+    ok(!!comp && !!title, `${file} is a tabbed screen ("${title}")`);
+    const tabs = [...hub.matchAll(/path: "([^"]+)"[\s\S]*?import\("@\/pages\/([\w-]+)"\)/g)].map((m) => [m[1], m[2]] as const);
+    ok(tabs.length >= 2, `${title} has ${tabs.length} tabs`);
     for (const [addr, page] of tabs) {
-      ok(new RegExp(`path: "${addr}"[^\\n]*`).test(hub) && hub.includes(`import("@/pages/${page}")`) && new RegExp(`<Route path="${addr}" component=\\{${comp}\\} />`).test(app),
-        `${addr} is a tab of ${title}: the real ${page} screen, at its old address`);
+      tabAddresses.push(addr);
+      ok(app.includes(`<Route path="${addr}" component={${comp}} />`), `${addr} is a tab of ${title}, at its old address`);
       const src = read(`client/src/pages/${page}.tsx`);
-      ok(/\{ embedded = false \}: \{ embedded\?: boolean \}/.test(src) && (!/<SIEMNavigation/.test(src) || /\{!embedded && <SIEMNavigation/.test(src)),
+      ok(/\{ embedded = false \}: \{ embedded\?: boolean \}/.test(src) && [...src.matchAll(/<SIEMNavigation/g)].length === [...src.matchAll(/\{!embedded && <SIEMNavigation/g)].length,
         `${page}.tsx draws no page header when embedded`);
     }
     // No tab's page may be re-implemented inside the hub: the hub file holds no data access at all.
     ok(!/useQuery|useMutation|apiJson|apiRequest|fetch\(/.test(hub), `${file} has no data access of its own — it only arranges screens`);
+  }
+  // One sidebar entry per combined screen: of a screen's tab addresses, at most one is a visible entry.
+  for (const file of hubFiles) {
+    const hub = read(`client/src/pages/${file}`);
+    const addrs = [...hub.matchAll(/path: "([^"]+)"/g)].map((m) => m[1]);
+    const visible = addrs.filter((a) => entry(a) && !/hidden: true/.test(entry(a)));
+    ok(visible.length <= 1, `${file}: at most one of its tabs is a sidebar entry  [${visible.join(", ") || "none — the screen has its own address"}]`);
   }
   for (const href of ["/saved-searches", "/live-logs", "/federated-search", "/correlation-rules", "/detection-rules", "/sigma-rules", "/suppression-rules", "/threat-rules", "/detection-content"]) {
     ok(/hidden: true/.test(entry(href)), `${href} is search-only, not its own sidebar entry`);
   }
   ok(!/hidden: true/.test(entry("/log-search")) && /label: "Detections"/.test(entry("/detections")) && !/hidden: true/.test(entry("/detections")) && /requires: "analyst"/.test(entry("/detections")),
     "the sidebar shows Log Search and Detections — Detections to analysts too, whose tab is Suppression");
+  ok(/label: "Offenses & Alerts", href: "\/queue", requires: "analyst"/.test(nav) && /label: "Security Offenses", href: "\/offenses"[^\n]*hidden: true/.test(nav) && /<Route path="\/queue" component=\{TriageHub\} \/>/.test(app),
+    "the queue has its own address, so /offenses keeps the name people search for");
+  {
+    // A hub entry must not out-rank its own tabs in the search palette: its
+    // keywords are general, and the specific words stay on the tab's entry.
+    const kw = (href: string) => nav.slice(nav.indexOf(`href: "${href}"`)).match(/keywords: \[([^\]]*)\]/)?.[1] ?? "";
+    ok(!/saml|api key/.test(kw("/access")) && /saml/i.test(kw("/sso-config")) && !/ollama|harness/.test(kw("/ai-settings")),
+      "a combined screen's entry leaves the specific search words to its tabs (\"saml\" finds SSO, not the screen)");
+  }
+  ok(/label: "Sign-in & Access", href: "\/access", requires: "analyst"/.test(nav) && /label: "AI", href: "\/ai-settings", requires: "content_developer"/.test(nav)
+    && /<Route path="\/access" component=\{AccessHub\} \/>/.test(app) && /<Route path="\/ai-settings" component=\{AiSettingsHub\} \/>/.test(app),
+    "a screen whose first tab its lowest role cannot use has an address of its own, open to that role");
+  {
+    const visibleEntries = [...nav.matchAll(/label: "[^"]+", href: "[^"]+"[^\n]*/g)].filter((m) => !/hidden: true/.test(m[0])).length;
+    ok(visibleEntries <= 60, `the sidebar lists ${visibleEntries} entries (it was 97 before screens were combined)`);
+  }
   ok(/<Route path="\/detections" component=\{DetectionsHub\} \/>/.test(app) && /"detections"/.test(read("server/deceptionEngine.ts")), "/detections is routed, and reserved on the server");
   const det = read("client/src/pages/detections-hub.tsx");
   ok(/id: "suppression"[^\n]*minRole: "analyst"/.test(det) && /id: "live"[^\n]*minRole: "content_developer"/.test(det) && /id: "feeds"[^\n]*minRole: "admin"/.test(det),
     "each Detections tab is shown only to the role its screen is for");
   ok(/"sigma-rules": "\/detections"/.test(nav) && /roles: "\/users"/.test(nav) && /navHomeFor\(location\) === item\.href/.test(read("client/src/components/AppShell.tsx")),
     "the sidebar highlights the screen a tab address belongs to");
-  ok(/"saved-searches": "Log Search"/.test(nav) && /"sigma-rules": "Detections"/.test(nav), "the header names the screen each of those addresses belongs to");
 }
 
 console.log("\n── 4. an embedded screen has no header of its own ──");

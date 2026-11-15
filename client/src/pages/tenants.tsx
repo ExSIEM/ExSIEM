@@ -17,7 +17,7 @@ import { insertTenantSchema, type Tenant, type InsertTenant } from "@shared/sche
 import { apiJson } from "@/lib/queryClient";
 import { Building2, Mail, Shield, AlertTriangle, Users, Settings, ArrowLeft, Target, Calendar, Clock, Database, FileText, Brain, Bell, Archive, Plus, ChevronDown, ChevronUp } from "lucide-react";
 import { Link } from "wouter";
-import SIEMNavigation from "@/components/SIEMNavigation";
+import { EmbeddableHeader } from "@/components/layout/Embeddable";
 import { PageContainer } from "@/components/layout/PageContainer";
 import type { RetentionPolicy } from "@shared/schema";
 import { RoleGuard } from "@/components/RoleGuard";
@@ -212,7 +212,8 @@ function TenantRetentionSection({ tenant, tenantPolicy }: { tenant: Tenant; tena
   );
 }
 
-export default function TenantsPage() {
+/** `embedded` — rendered as a tab of a combined screen (components/layout/TabbedScreen.tsx): no page header of its own. */
+export default function TenantsPage({ embedded = false }: { embedded?: boolean } = {}) {
   const [open, setOpen] = useState(false);
   const [localThresholds, setLocalThresholds] = useState<Record<string, number>>({});
   const { toast } = useToast();
@@ -414,7 +415,7 @@ export default function TenantsPage() {
   return (
     <RoleGuard minimum="admin" fallback="page">
     <div>
-      <SIEMNavigation 
+      <EmbeddableHeader embedded={embedded} 
         title="Tenant Management" 
         icon={Building2}
         backTo="/"
@@ -599,7 +600,7 @@ export default function TenantsPage() {
           </DialogContent>
         </Dialog>
         </RoleGuard>
-      </SIEMNavigation>
+      </EmbeddableHeader>
 
       <PageContainer wide>
         {/* MSSP Health Overview Banner */}

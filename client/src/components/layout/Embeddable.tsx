@@ -13,11 +13,11 @@ import type { ElementType, ReactNode } from "react";
 import SIEMNavigation from "@/components/SIEMNavigation";
 import { PageContainer } from "@/components/layout/PageContainer";
 
-export function EmbeddableHeader({ embedded, title, icon, backTo, children }: {
-  embedded: boolean; title: string; icon: ElementType; backTo?: string; children?: ReactNode;
+export function EmbeddableHeader({ embedded, title, icon, backTo, showBack, showRefresh, children }: {
+  embedded: boolean; title: string; icon?: ElementType; backTo?: string; showBack?: boolean; showRefresh?: boolean; children?: ReactNode;
 }) {
-  if (!embedded) return <SIEMNavigation title={title} icon={icon as any} backTo={backTo}>{children}</SIEMNavigation>;
-  return children ? <div className="mb-4 flex flex-wrap items-center justify-end gap-2" data-testid="embedded-actions">{children}</div> : null;
+  if (!embedded) return <SIEMNavigation title={title} icon={icon as any} backTo={backTo} showBack={showBack} showRefresh={showRefresh}>{children}</SIEMNavigation>;
+  return children ? <div className="flex flex-wrap items-center justify-end gap-2 px-4 pt-4 md:px-6" data-testid="embedded-actions">{children}</div> : null;
 }
 
 export function EmbeddableBody({ embedded, children }: { embedded: boolean; children: ReactNode }) {

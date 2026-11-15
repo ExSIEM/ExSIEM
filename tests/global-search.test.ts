@@ -74,7 +74,7 @@ console.log("\n2. Queries land on the page they mean");
 {
   const EXPECT: Array<[string, string]> = [
     // exact-ish titles
-    ["offenses", "/offenses"],
+    ["offenses", "/queue"], // the queue screen, which opens on its Offenses tab
     ["log search", "/log-search"],
     ["suppression", "/suppression-rules"],
     ["exql", "/exql"],
@@ -212,7 +212,7 @@ console.log("\n5. The sidebar advertises only pages the role can open");
   for (const href of ["/observability", "/agents", "/data-fields", "/notifications", "/correlation-rules", "/detection-rules"]) {
     ok(!analystNow.includes(href), `analyst no longer sees ${href} (its page requires a higher role)`);
   }
-  ok(analystNow.includes("/offenses") && analystNow.includes("/cases"),
+  ok(analystNow.includes("/queue") && analystNow.includes("/cases"),
     "…while the analyst's actual working pages stay put");
 
   // Viewer keeps the full map: nearly every page requires analyst, so gating

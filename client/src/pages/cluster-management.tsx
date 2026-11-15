@@ -605,7 +605,8 @@ function AddNodeCard({ isSuperAdmin }: { isSuperAdmin: boolean }) {
 
 // ─── Main Page ────────────────────────────────────────────────────────────────
 
-export default function ClusterManagement() {
+/** `embedded` — rendered as a tab of a combined screen (components/layout/TabbedScreen.tsx): no page header of its own. */
+export default function ClusterManagement({ embedded = false }: { embedded?: boolean } = {}) {
   // /api/cluster/status and /api/cluster/nodes are superadmin-only: the
   // deployment mode, node totals, fleet EPS and the manager's address are facts
   // about the PLATFORM, not about a tenant, and a customer's admin in an MSSP
@@ -652,7 +653,7 @@ export default function ClusterManagement() {
   return (
     <RoleGuard minimum="admin" fallback="page">
     <div className="flex flex-col h-screen">
-      <SIEMNavigation title="Cluster Management" />
+      {!embedded && <SIEMNavigation title="Cluster Management" />}
       <div className="flex-1 overflow-auto">
       <PageContainer wide>
 

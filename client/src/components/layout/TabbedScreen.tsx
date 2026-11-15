@@ -38,8 +38,21 @@ export interface ScreenTab {
 
 const head = (p: string) => p.replace(/^\/+/, "").split(/[/?#]/)[0];
 
-/** The tab an address opens, or the first tab the role may use. */
+/**
+ * The tab an address opens. The longest matching path wins, so /tenants/overview
+ * is the Overview tab and not the tab at /tenants; an address under no tab's
+ * path falls back to its first segment (a detail route), and otherwise to none.
+ */
 export function tabForPath<T extends { id: string; path: string; alsoAt?: string[] }>(tabs: readonly T[], pathname: string): T | undefined {
+  const at = pathname.split(/[?#]/)[0].replace(/\/+$/, "") || "/";
+  let best: T | undefined, bestLen = -1;
+  for (const t of tabs) {
+    for (const p of [t.path, ...(t.alsoAt ?? [])]) {
+      const base = p.split(/[?#]/)[0];
+      if ((at === base || at.startsWith(base + "/")) && base.length > bestLen) { best = t; bestLen = base.length; }
+    }
+  }
+  if (best) return best;
   const h = head(pathname);
   return tabs.find((t) => head(t.path) === h || (t.alsoAt ?? []).some((a) => head(a) === h));
 }

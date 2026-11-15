@@ -37,7 +37,7 @@ import { SoarActionsPanel } from "@/components/SoarActionsPanel";
 import { OffenseKillChain } from "@/components/OffenseKillChain";
 import { decodeQueueState, encodeQueueState, syncQueueUrl, OFFENSE_QUEUE_SPEC } from "@/lib/queueUrlState";
 import { quickActionParam } from "@/lib/quickActions";
-import SIEMNavigation from "@/components/SIEMNavigation";
+import { EmbeddableHeader } from "@/components/layout/Embeddable";
 import { PageContainer } from "@/components/layout/PageContainer";
 import { formatDateTime, formatNumber } from "@/lib/clock";
 import { TenantBadge, TenantFacet } from "@/components/TenantScopeControls";
@@ -90,7 +90,8 @@ const OFFENSE_QUEUE_SHORTCUTS: ReadonlyArray<Shortcut> = [
   ["?", "This list"],
 ];
 
-export default function OffensesPage() {
+/** `embedded` — rendered as a tab of a combined screen (components/layout/TabbedScreen.tsx): no page header of its own. */
+export default function OffensesPage({ embedded = false }: { embedded?: boolean } = {}) {
   // The view lives in the URL (see cases.tsx): read once on mount, written
   // on every change, replacing the history entry rather than pushing one.
   const searchString = useSearch();
@@ -519,7 +520,7 @@ export default function OffensesPage() {
     <RoleGuard minimum="analyst" fallback="page">
       <div className="bg-background">
         {/* Header */}
-        <SIEMNavigation
+        <EmbeddableHeader embedded={embedded}
           title="Security Offenses" 
           icon={AlertTriangle}
           backTo="/"
@@ -528,7 +529,7 @@ export default function OffensesPage() {
             <Plus className="h-4 w-4 mr-2" />
             Create Offense
           </Button>
-        </SIEMNavigation>
+        </EmbeddableHeader>
 
         <PageContainer>
           {/* Search and Filters */}

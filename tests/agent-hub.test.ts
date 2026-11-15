@@ -164,16 +164,13 @@ section("sidebar: one AGENT HUB section, hub first, every agentHub page beneath 
   const flagged = NAV_SECTIONS.flatMap((s) => s.items.filter((i) => i.agentHub).map((i) => ({ href: i.href, section: s.label })));
   const strays = flagged.filter((f) => f.section !== "AGENT HUB");
   ok(strays.length === 0, `no agentHub-flagged entry sits outside AGENT HUB${strays.length ? ` — ${strays.map((s) => `${s.href} (${s.section})`).join(", ")}` : ""}`);
-  const intruders = visible.filter((i) => !i.agentHub && i.href !== "/agent-hub");
-  ok(intruders.length === 0, `the section holds only the hub and flagged agent pages${intruders.length ? ` — ${intruders.map((i) => i.href).join(", ")}` : ""}`);
-  const inSection = new Set(visible.filter((i) => i.agentHub).map((i) => i.href));
+  // The section is ONE sidebar entry now — the hub — and the agent pages are
+  // its tabs (pages/agents-hub.tsx), still flagged and still found by search.
+  ok(visible.length === 1 && visible[0]?.href === "/agent-hub", `the section shows the hub alone  [${visible.map((i) => i.href).join(", ")}]`);
+  const hubSrc = readFileSync(join(ROOT, "client", "src", "pages", "agents-hub.tsx"), "utf8");
   const inCatalog = new Set(CATALOG.filter((e) => e.agentHub).map((e) => e.href));
-  ok(inSection.size === inCatalog.size && [...inCatalog].every((h) => inSection.has(h)), `the section and the agentHub flag agree (${inCatalog.size} pages)`);
-  // /vulnerabilities is deliberately NOT here: the findings table is a page about the
-  // estate, not about ExSIEM's agents, and now leads the VULNERABILITIES section.
-  // tests/vulnerability-section.test.ts pins it there and out of this section.
   for (const href of ["/agents", "/agent-groups", "/agent-identity", "/fleet-query", "/fleet-health", "/agent-detection-rules"]) {
-    ok(inSection.has(href), `${href} lives under AGENT HUB`);
+    ok(inCatalog.has(href) && hubSrc.includes(`path: "${href}"`), `${href} is a tab of the Agent Hub, and still in the catalog for search`);
     const elsewhere = NAV_SECTIONS.filter((s) => s.label !== "AGENT HUB" && s.items.some((i) => i.href === href)).map((s) => s.label);
     ok(elsewhere.length === 0, `…and nowhere else${elsewhere.length ? ` (also in ${elsewhere.join(", ")})` : ""}`);
   }
@@ -185,7 +182,8 @@ section("sidebar: one AGENT HUB section, hub first, every agentHub page beneath 
 section("wiring: route, page, endpoint guards and order, API-key scope, storage, docs, CI");
 {
   const app = readFileSync(join(ROOT, "client/src/App.tsx"), "utf8");
-  ok(/<Route path="\/agent-hub" component=\{AgentHub\} \/>/.test(app), "App.tsx routes /agent-hub");
+  ok(/<Route path="\/agent-hub" component=\{AgentsHub\} \/>/.test(app) && /path: "\/agent-hub"[\s\S]{0,160}import\("@\/pages\/agent-hub"\)/.test(readFileSync(join(ROOT, "client/src/pages/agents-hub.tsx"), "utf8")),
+    "App.tsx routes /agent-hub — to the Agent Hub screen, whose Overview tab is this page");
   const page = readFileSync(join(ROOT, "client/src/pages/agent-hub.tsx"), "utf8");
   ok(/<RoleGuard minimum="analyst"/.test(page), "the page is analyst-gated (matching the endpoint and the catalog entry)");
   const pageCode = page.replace(/\/\*[\s\S]*?\*\//g, "").replace(/\/\/[^\n]*/g, "");

@@ -132,7 +132,9 @@ function ScopePicker({ scopes, selected, onToggle }: { scopes: Scope[]; selected
 }
 
 // ── Main page ─────────────────────────────────────────────────────────────────
-export default function ApiKeys() {
+/** `embedded` — rendered as a tab of a combined screen (components/layout/TabbedScreen.tsx): no page header of its own. */
+export default function ApiKeys({ embedded = false }: { embedded?: boolean } = {}) {
+  void embedded; // this screen draws no shared page header, so there is nothing to leave out
   const { user } = useAuth();
   const { toast } = useToast();
 

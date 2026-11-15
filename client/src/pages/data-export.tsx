@@ -903,7 +903,9 @@ function OtlpTab() {
   );
 }
 
-export default function DataExportPage() {
+/** `embedded` — rendered as a tab of a combined screen (components/layout/TabbedScreen.tsx): no page header of its own. */
+export default function DataExportPage({ embedded = false }: { embedded?: boolean } = {}) {
+  void embedded; // this screen draws no shared page header, so there is nothing to leave out
   return (
     <RoleGuard minimum="admin" fallback="page">
     <PageContainer wide>

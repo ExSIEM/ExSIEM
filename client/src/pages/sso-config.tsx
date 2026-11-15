@@ -41,7 +41,8 @@ const PROVIDER_INFO: Record<string, { name: string; note: string }> = {
   duo: { name: "Cisco Duo", note: "Duo Single Sign-On acts as a SAML identity provider with Duo MFA layered in. Create a SAML application in the Duo Admin Panel, then set the SAML_* settings below to Duo's SSO URL, entity ID, and certificate." },
 };
 
-export default function SsoConfig() {
+/** `embedded` — rendered as a tab of a combined screen (components/layout/TabbedScreen.tsx): no page header of its own. */
+export default function SsoConfig({ embedded = false }: { embedded?: boolean } = {}) {
   // LDAP sync copies users from the deployment-wide directory: superadmin only (2.1405.0).
   const { role } = useRole();
   const canSyncLdap = role === "superadmin";
@@ -119,7 +120,7 @@ export default function SsoConfig() {
   return (
     <RoleGuard minimum="admin" fallback="page">
       <div>
-        <SIEMNavigation title="SSO / LDAP Configuration" icon={Key} />
+        {!embedded && <SIEMNavigation title="SSO / LDAP Configuration" icon={Key} />}
 
         <div className="container mx-auto py-6 px-4 space-y-6">
           <div>

@@ -88,7 +88,16 @@ function pageMinimum(file: string): Role | "unparsed" {
   }
   return "viewer";
 }
-const routeMinimum = (path: string) => pageMinimum(routeFile.get(path) ?? "");
+/** A route served by a combined screen (pages/*-hub.tsx) is guarded by the page of the tab at that address. */
+function pageFileFor(path: string): string {
+  const file = routeFile.get(path) ?? "";
+  if (!/-hub\.tsx$/.test(file) || file.endsWith("/agent-hub.tsx") || !existsSync(join(ROOT, file))) return file;
+  const hub = code(file);
+  const at = hub.indexOf(`path: "${path}"`);
+  const page = at < 0 ? null : /import\("@\/pages\/([\w-]+)"\)/.exec(hub.slice(at))?.[1];
+  return page ? `client/src/pages/${page}.tsx` : file;
+}
+const routeMinimum = (path: string) => pageMinimum(pageFileFor(path));
 
 // ── Ground truth: server routes ─────────────────────────────────────────────
 function* walk(dir: string): Generator<string> {
@@ -173,8 +182,8 @@ for (const surface of Object.keys(QUICK_ACTIONS) as QuickActionSurface[]) {
     for (const [key, value] of new URLSearchParams(query)) {
       const owner = (QUICK_ACTION_PARAMS as Record<string, string>)[key];
       ok(owner === path, `${surface} · ${a.label}: ?${key}= is a declared quick-action parameter of ${path}  [${owner ?? "undeclared"}]`);
-      const target = code(routeFile.get(path) ?? "");
-      ok(new RegExp(`quickActionParam\\([^)]*,\\s*"${key}"\\)`).test(target), `${surface} · ${a.label}: ${routeFile.get(path)} reads ?${key}=`);
+      const target = code(pageFileFor(path));
+      ok(new RegExp(`quickActionParam\\([^)]*,\\s*"${key}"\\)`).test(target), `${surface} · ${a.label}: ${pageFileFor(path)} reads ?${key}=`);
       ok(value.length > 0, `${surface} · ${a.label}: ?${key}= carries a value  [${value}]`);
     }
   }

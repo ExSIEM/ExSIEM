@@ -1085,7 +1085,8 @@ function HuntWorkspace({ hunt, onUpdate }: { hunt: ThreatHunt; onUpdate: () => v
 
 // ── Main Page ─────────────────────────────────────────────────────────────────
 
-export default function ThreatHunting() {
+/** `embedded` — rendered as a tab of a combined screen (components/layout/TabbedScreen.tsx): no page header of its own. */
+export default function ThreatHunting({ embedded = false }: { embedded?: boolean } = {}) {
   const [selectedHuntId, setSelectedHuntId] = useState<string | null>(null);
   const [statusFilter, setStatusFilter] = useState("all");
   const [createDialogOpen, setCreateDialogOpen] = useState(false);
@@ -1145,7 +1146,7 @@ export default function ThreatHunting() {
   return (
     <RoleGuard minimum="analyst" fallback="page">
       <div className="flex h-screen overflow-hidden">
-        <SIEMNavigation title="Threat Hunting" />
+        {!embedded && <SIEMNavigation title="Threat Hunting" />}
 
         <div className="flex-1 flex overflow-hidden">
           {/* Left Sidebar */}

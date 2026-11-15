@@ -249,7 +249,8 @@ const statusColors: Record<string, string> = {
   false_positive: "bg-muted text-muted-foreground"
 };
 
-export default function SIEMAlerts() {
+/** `embedded` — rendered as a tab of a combined screen (components/layout/TabbedScreen.tsx): no page header of its own. */
+export default function SIEMAlerts({ embedded = false }: { embedded?: boolean } = {}) {
   const [mode, setMode] = useState<"raw" | "clustered">("raw");
   const [searchQuery, setSearchQuery] = useState("");
   // `?status=new` is the phone dashboard's Acknowledge Alert: open on the alerts
@@ -594,7 +595,7 @@ export default function SIEMAlerts() {
   return (
     <RoleGuard minimum="analyst" fallback="page">
       <div>
-        <SIEMNavigation title="Alert Management" />
+        {!embedded && <SIEMNavigation title="Alert Management" />}
       
         <PageContainer wide>
             <div className="flex items-center justify-between mb-6">

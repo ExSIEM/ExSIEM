@@ -23,7 +23,7 @@ import { insertAiModelSchema, type AiModel, type InsertAiModel, type AiModelStat
 import { apiJson } from "@/lib/queryClient";
 import { Brain, Plus, Settings, Activity, Clock, Zap, ArrowLeft, Server, CheckCircle, XCircle, AlertTriangle, Check, Trash2 } from "lucide-react";
 import { Link } from "wouter";
-import SIEMNavigation from "@/components/SIEMNavigation";
+import { EmbeddableHeader } from "@/components/layout/Embeddable";
 import ModelRecommendation from "@/components/ModelRecommendation";
 
 const AVAILABLE_CAPABILITIES = [
@@ -105,7 +105,8 @@ const AI_PROVIDERS = [
   },
 ];
 
-export default function AiModelsPage() {
+/** `embedded` — rendered as a tab of a combined screen (components/layout/TabbedScreen.tsx): no page header of its own. */
+export default function AiModelsPage({ embedded = false }: { embedded?: boolean } = {}) {
   const [open, setOpen] = useState(false);
   const [editOpen, setEditOpen] = useState(false);
   const [editingModel, setEditingModel] = useState<AiModel | null>(null);
@@ -473,7 +474,7 @@ export default function AiModelsPage() {
   return (
     <RoleGuard minimum="admin" fallback="page">
     <div>
-      <SIEMNavigation 
+      <EmbeddableHeader embedded={embedded} 
         title="AI Model Management" 
         icon={Brain}
         backTo="/"
@@ -839,7 +840,7 @@ export default function AiModelsPage() {
                 </Form>
               </DialogContent>
         </Dialog>
-      </SIEMNavigation>
+      </EmbeddableHeader>
 
       {/* Which model should this box run — sized against detected hardware, and
           installable from here. Placed ABOVE the model grid deliberately: on a

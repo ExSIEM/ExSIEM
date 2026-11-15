@@ -79,7 +79,8 @@ const categoryIcons: Record<string, any> = {
   cloud: Cloud
 };
 
-export default function Integrations() {
+/** `embedded` — rendered as a tab of a combined screen (components/layout/TabbedScreen.tsx): no page header of its own. */
+export default function Integrations({ embedded = false }: { embedded?: boolean } = {}) {
   const [searchQuery, setSearchQuery] = useState("");
   const [isCreateOpen, setIsCreateOpen] = useState(false);
   const [isProviderSelectOpen, setIsProviderSelectOpen] = useState(false);
@@ -243,7 +244,7 @@ export default function Integrations() {
   return (
     <RoleGuard minimum="admin" fallback="page">
     <div>
-      <SIEMNavigation title="Integrations" />
+      {!embedded && <SIEMNavigation title="Integrations" />}
       
       <PageContainer wide>
           <div className="flex items-center justify-between mb-6">

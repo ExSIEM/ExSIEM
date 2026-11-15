@@ -347,7 +347,8 @@ function NodeStatusRow({
 
 // ─── Main Page ────────────────────────────────────────────────────────────────
 
-export default function UpdateCenter() {
+/** `embedded` — rendered as a tab of a combined screen (components/layout/TabbedScreen.tsx): no page header of its own. */
+export default function UpdateCenter({ embedded = false }: { embedded?: boolean } = {}) {
   const { toast } = useToast();
 
   // ── Modal state ──────────────────────────────────────────────────────────
@@ -553,7 +554,7 @@ export default function UpdateCenter() {
   return (
     <RoleGuard minimum="admin" fallback="page">
     <div className="flex flex-col h-screen">
-      <SIEMNavigation title="About ExSIEM" />
+      {!embedded && <SIEMNavigation title="About ExSIEM" />}
 
       {/* Modals */}
       {showReleaseNotes &&

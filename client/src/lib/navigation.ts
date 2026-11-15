@@ -94,7 +94,14 @@ export const NAV_SECTIONS: NavSection[] = [
     label: "ANALYST · TRIAGE",
     items: [
       {
-        icon: Shield, label: "Security Offenses", href: "/offenses", badge: "critical", requires: "analyst",
+        // The analyst's queue (pages/triage-hub.tsx): offenses and the alerts
+        // stitched into them. Both are its tabs and search-only entries below.
+        icon: Shield, label: "Offenses & Alerts", href: "/queue", requires: "analyst", badge: "critical",
+        description: "What to work next: offenses, and every alert inside or outside one",
+        keywords: ["queue", "triage", "work next", "inbox"],
+      },
+      {
+        icon: Shield, label: "Security Offenses", href: "/offenses", requires: "analyst", hidden: true,
         description: "Correlated offenses, triage queue and investigation",
         keywords: [
           "offense", "offence", "incident", "triage", "investigation", "severity", "critical",
@@ -102,7 +109,7 @@ export const NAV_SECTIONS: NavSection[] = [
         ],
       },
       {
-        icon: Bell, label: "SIEM Alerts", href: "/siem-alerts", requires: "analyst",
+        icon: Bell, label: "SIEM Alerts", href: "/siem-alerts", requires: "analyst", hidden: true,
         description: "Raw detection alerts before correlation",
         keywords: ["alert", "notification", "signal", "trigger", "fired", "detections"],
       },
@@ -151,7 +158,7 @@ export const NAV_SECTIONS: NavSection[] = [
         keywords: ["hunt", "hunting", "hypothesis", "proactive", "search", "ttp"],
       },
       {
-        icon: Crosshair, label: "Hunt Workbench", href: "/hunt-workbench", requires: "analyst",
+        icon: Crosshair, label: "Hunt Workbench", href: "/hunt-workbench", requires: "analyst", hidden: true,
         description: "Working surface for building and saving hunts",
         keywords: ["hunt", "workbench", "notebook", "pivot", "investigate", "query builder"],
       },
@@ -232,12 +239,12 @@ export const NAV_SECTIONS: NavSection[] = [
         keywords: ["intel", "cti", "feed", "taxii", "stix", "misp", "actor", "campaign", "reputation"],
       },
       {
-        icon: Target, label: "IOC Management", href: "/ioc-management", requires: "analyst",
+        icon: Target, label: "IOC Management", href: "/ioc-management", requires: "analyst", hidden: true,
         description: "Indicators of compromise, MISP, and the reference sets rules test against",
         keywords: ["ioc", "indicator", "hash", "md5", "sha256", "domain", "url", "ip", "blocklist", "watchlist", "reference set", "allowlist", "denylist"],
       },
       {
-        icon: Shield, label: "IOC Enrichment", href: "/ioc-enrichment", requires: "analyst",
+        icon: Shield, label: "IOC Enrichment", href: "/ioc-enrichment", requires: "analyst", hidden: true,
         description: "Enrich indicators with third-party context",
         keywords: ["enrichment", "virustotal", "abuseipdb", "whois", "geoip", "reputation", "lookup", "context"],
       },
@@ -257,7 +264,7 @@ export const NAV_SECTIONS: NavSection[] = [
         keywords: ["supply chain", "sbom", "vendor", "third party", "dependency", "package", "risk"],
       },
       {
-        icon: Handshake, label: "Community Intel", href: "/community-intel", requires: "analyst",
+        icon: Handshake, label: "Community Intel", href: "/community-intel", requires: "analyst", hidden: true,
         description: "Shared community detections and intelligence",
         keywords: ["community", "shared", "crowdsourced", "sharing", "isac", "contribute"],
       },
@@ -399,32 +406,32 @@ export const NAV_SECTIONS: NavSection[] = [
         keywords: ["agent hub", "hub", "agents overview", "fleet overview", "vulnerability status", "per agent", "endpoint posture", "inventory coverage", "cve per host", "which hosts are vulnerable", "wazuh"],
       },
       {
-        icon: Laptop, label: "Agents", href: "/agents", requires: "admin", agentHub: true,
+        icon: Laptop, label: "Agents", href: "/agents", requires: "admin", agentHub: true, hidden: true,
         description: "Deployed endpoint agents and their status",
         keywords: ["agent", "endpoint", "install", "deploy", "enrol", "enroll", "offline", "heartbeat", "version"],
       },
       {
-        icon: Layers, label: "Agent Groups", href: "/agent-groups", minRole: "admin", requires: "admin", agentHub: true,
+        icon: Layers, label: "Agent Groups", href: "/agent-groups", minRole: "admin", requires: "admin", agentHub: true, hidden: true,
         description: "Group agents for policy and rollout targeting",
         keywords: ["group", "policy", "targeting", "rollout", "tag", "fleet group"],
       },
       {
-        icon: Fingerprint, label: "Agent Identity", href: "/agent-identity", minRole: "analyst", requires: "analyst", agentHub: true,
+        icon: Fingerprint, label: "Agent Identity", href: "/agent-identity", minRole: "analyst", requires: "analyst", agentHub: true, hidden: true,
         description: "Agent enrolment identity, certificates and trust",
         keywords: ["agent", "identity", "certificate", "mtls", "enrolment", "enrollment", "trust", "fingerprint"],
       },
       {
-        icon: Search, label: "Fleet Query", href: "/fleet-query", minRole: "admin", requires: "admin", agentHub: true,
+        icon: Search, label: "Fleet Query", href: "/fleet-query", minRole: "admin", requires: "admin", agentHub: true, hidden: true,
         description: "Run a live query across the whole agent fleet",
         keywords: ["fleet query", "osquery", "live query", "ask agents", "remote query"],
       },
       {
-        icon: HeartPulse, label: "Fleet Health", href: "/fleet-health", minRole: "admin", requires: "admin", agentHub: true,
+        icon: HeartPulse, label: "Fleet Health", href: "/fleet-health", minRole: "admin", requires: "admin", agentHub: true, hidden: true,
         description: "Agent connectivity, lag and resource health",
         keywords: ["health", "connectivity", "offline agents", "lag", "cpu", "memory", "status"],
       },
       {
-        icon: Crosshair, label: "Agent Detection Rules", href: "/agent-detection-rules", minRole: "content_developer", requires: "content_developer", agentHub: true,
+        icon: Crosshair, label: "Agent Detection Rules", href: "/agent-detection-rules", minRole: "content_developer", requires: "content_developer", agentHub: true, hidden: true,
         description: "Detections that run on the endpoint itself",
         keywords: ["endpoint rule", "local detection", "agent rule", "edr rule", "on host"],
       },
@@ -558,24 +565,24 @@ export const NAV_SECTIONS: NavSection[] = [
     label: "ENGINEERING · PLATFORM",
     items: [
       {
-        icon: Activity, label: "System Health", href: "/system-health", minRole: "admin", requires: "admin",
+        icon: Activity, label: "System", href: "/system-health", minRole: "admin", requires: "admin",
         description: "Services, queues, database and resource health",
         keywords: ["health", "status", "cpu", "memory", "disk", "queue", "clickhouse", "postgres", "uptime", "service"],
       },
       {
-        icon: DownloadCloud, label: "Update Center", href: "/update-center", minRole: "admin", requires: "admin",
+        icon: DownloadCloud, label: "Update Center", href: "/update-center", minRole: "admin", requires: "admin", hidden: true,
         description: "Platform version, available updates and changelog",
         // "patch release", not bare "patch": someone typing "patch" is almost
         // always thinking about vulnerability remediation, not a platform build.
         keywords: ["update", "upgrade", "version", "release", "patch release", "changelog", "download"],
       },
       {
-        icon: BellRing, label: "Notifications", href: "/notifications", requires: "admin",
+        icon: BellRing, label: "Notifications & Integrations", href: "/notifications", requires: "admin",
         description: "Where alerts go: email, Slack, webhooks, push",
         keywords: ["notification", "email", "slack", "teams", "webhook", "pagerduty", "push", "smtp", "alerting channel"],
       },
       {
-        icon: CalendarClock, label: "Scheduled Reports", href: "/scheduled-reports", minRole: "admin", requires: "admin",
+        icon: CalendarClock, label: "Scheduled Reports", href: "/scheduled-reports", minRole: "admin", requires: "admin", hidden: true,
         description: "Recurring reports and their delivery schedule",
         keywords: ["report", "schedule", "cron", "email report", "pdf", "recurring", "digest", "export"],
       },
@@ -593,17 +600,24 @@ export const NAV_SECTIONS: NavSection[] = [
         keywords: ["role", "permission", "rbac", "access control", "privilege", "grant", "analyst", "admin"],
       },
       {
-        icon: Key, label: "SSO / LDAP", href: "/sso-config", minRole: "admin", requires: "admin",
+        // How people and programs get in (pages/access-hub.tsx). Its tabs — SSO,
+        // API keys, IP access rules — are search-only entries below.
+        icon: KeyRound, label: "Sign-in & Access", href: "/access", requires: "analyst",
+        description: "Single sign-on, API keys and which addresses may connect",
+        keywords: ["sign in", "access", "who can connect"],
+      },
+      {
+        icon: Key, label: "SSO / LDAP", href: "/sso-config", minRole: "admin", requires: "admin", hidden: true,
         description: "SAML, OIDC and directory integration",
         keywords: ["sso", "saml", "oidc", "oauth", "ldap", "active directory", "okta", "azure ad", "entra", "login", "identity provider"],
       },
       {
-        icon: KeyRound, label: "API Keys", href: "/api-keys", minRole: "analyst", requires: "analyst",
+        icon: KeyRound, label: "API Keys", href: "/api-keys", minRole: "analyst", requires: "analyst", hidden: true,
         description: "Issue and revoke API keys and their scopes",
         keywords: ["api key", "token", "secret", "credential", "scope", "revoke", "rotate", "service account"],
       },
       {
-        icon: Fingerprint, label: "IP Access Rules", href: "/ip-access-rules", minRole: "admin", requires: "admin",
+        icon: Fingerprint, label: "IP Access Rules", href: "/ip-access-rules", minRole: "admin", requires: "admin", hidden: true,
         description: "Allow or block console access by source IP",
         keywords: ["ip", "allowlist", "whitelist", "blocklist", "firewall", "access rule", "cidr", "restrict", "geo block"],
       },
@@ -618,62 +632,69 @@ export const NAV_SECTIONS: NavSection[] = [
         keywords: ["tenant", "organisation", "organization", "customer", "msp", "multi tenant", "workspace"],
       },
       {
-        icon: Network, label: "Tenant Overview", href: "/tenants/overview", minRole: "admin", requires: "admin",
+        icon: Network, label: "Tenant Overview", href: "/tenants/overview", minRole: "admin", requires: "admin", hidden: true,
         description: "Parent tenants and their children, as a graph and a table",
         keywords: ["tenant hierarchy", "parent tenant", "child tenant", "mssp", "estate", "propagation", "aggregation", "flight control", "cid", "tree"],
       },
       {
-        icon: Bot, label: "AI Models", href: "/ai-models", minRole: "admin", requires: "admin",
+        // Models, task assignments and the harness (pages/ai-hub.tsx); the tabs
+        // are search-only entries below.
+        icon: Brain, label: "AI", href: "/ai-settings", requires: "content_developer",
+        description: "Which models ExSIEM may use, which task uses which, and the test harness",
+        keywords: ["ai settings", "artificial intelligence"],
+      },
+      {
+        icon: Bot, label: "AI Models", href: "/ai-models", minRole: "admin", requires: "admin", hidden: true,
         description: "Model providers, endpoints and routing",
         keywords: ["ai", "model", "llm", "provider", "ollama", "openai", "anthropic", "endpoint", "gpu", "inference"],
       },
       {
-        icon: ClipboardList, label: "AI Tasks", href: "/ai-task-assignments", minRole: "admin", requires: "admin",
+        icon: ClipboardList, label: "AI Tasks", href: "/ai-task-assignments", minRole: "admin", requires: "admin", hidden: true,
         description: "Which model handles which AI task",
         keywords: ["ai task", "assignment", "routing", "model mapping", "triage model"],
       },
       {
-        icon: Cpu, label: "AI Harness", href: "/ai-harness", minRole: "content_developer", requires: "content_developer",
+        icon: Cpu, label: "AI Harness", href: "/ai-harness", minRole: "content_developer", requires: "content_developer", hidden: true,
         description: "Benchmark and profile AI performance",
         keywords: ["harness", "benchmark", "profiling", "evaluation", "latency", "tokens", "throughput"],
       },
       {
-        icon: Clock, label: "Retention", href: "/retention-settings", minRole: "admin", requires: "admin",
+        icon: Clock, label: "Storage & Retention", href: "/retention-settings", minRole: "admin", requires: "admin",
         description: "How long each class of data is kept",
         keywords: ["retention", "ttl", "expiry", "delete after", "days", "archive", "policy", "storage duration"],
       },
       {
-        icon: HardDrive, label: "Storage Settings", href: "/storage-settings", minRole: "admin", requires: "admin",
+        icon: HardDrive, label: "Storage Settings", href: "/storage-settings", minRole: "admin", requires: "admin", hidden: true,
         description: "Where data lives: disks, buckets and tiers",
         keywords: ["storage", "s3", "bucket", "disk", "volume", "capacity", "tier", "object store", "minio"],
       },
       {
-        icon: Layers, label: "Cluster Management", href: "/cluster-management", minRole: "admin", requires: "admin",
+        icon: Layers, label: "Cluster Management", href: "/cluster-management", minRole: "admin", requires: "admin", hidden: true,
         description: "Nodes, shards and cluster topology",
         keywords: ["cluster", "node", "shard", "replica", "scale", "topology", "ha", "failover"],
       },
       {
-        icon: Gauge, label: "SLA Config", href: "/sla-config", minRole: "admin", requires: "admin",
+        icon: Gauge, label: "SLA Config", href: "/sla-config", minRole: "admin", requires: "admin", hidden: true,
         description: "Response and resolution targets by severity",
         keywords: ["sla", "target", "deadline", "escalation", "response time", "breach", "priority"],
       },
       {
-        icon: CreditCard, label: "Billing", href: "/billing", minRole: "admin", requires: "admin",
+        icon: CreditCard, label: "Billing", href: "/billing", minRole: "admin", requires: "admin", hidden: true,
         description: "Usage, invoices and plan",
         keywords: ["billing", "invoice", "payment", "plan", "usage", "subscription", "cost"],
       },
       {
-        icon: Paintbrush, label: "Branding", href: "/branding", minRole: "admin", requires: "admin",
+        icon: Paintbrush, label: "Branding", href: "/branding", minRole: "admin", requires: "admin", hidden: true,
         description: "Your logo, name and colours, co-branded with ExSIEM",
         keywords: ["branding", "logo", "colour", "color", "theme", "white label", "co-branding", "custom css", "company name"],
       },
       {
-        icon: Share2, label: "Data Export", href: "/data-export", minRole: "admin", requires: "admin",
+        icon: Share2, label: "Data Export", href: "/data-export", minRole: "admin", requires: "admin", hidden: true,
         description: "Bulk export of events and findings",
         keywords: ["export", "download", "csv", "json", "bulk", "extract", "siem export"],
       },
       {
-        icon: Settings, label: "Settings", href: "/integrations", minRole: "admin", requires: "admin",
+        icon: Settings, label: "Settings", href: "/integrations", minRole: "admin", requires: "admin", hidden: true,
         description: "Platform settings and third-party integrations",
         keywords: ["settings", "configuration", "config", "preferences", "integration", "connect", "options"],
       },
@@ -681,7 +702,7 @@ export const NAV_SECTIONS: NavSection[] = [
       // to this deployment right now, and until when", and is where that access
       // is withdrawn. A security-status page has to be findable.
       {
-        icon: ShieldCheck, label: "Support Access", href: "/license", minRole: "admin",
+        icon: ShieldCheck, label: "Support Access", href: "/license", minRole: "admin", hidden: true,
         description: "Who holds support access to this deployment, and until when",
         keywords: ["license", "licence", "support access", "key", "activation", "grant", "revoke", "entitlement", "gplv2"],
       },
@@ -883,28 +904,43 @@ const NAV_ACRONYMS: ReadonlyMap<string, string> = (() => {
  * "Cases/9f3c…".
  */
 /**
- * Addresses that are a tab of another screen are titled as that screen: /roles
- * is the Roles tab of User Management, not a page called "Roles".
- */
-const ROUTE_SCREEN: Record<string, string> = {
-  users: "User Management", roles: "User Management", "security-audit-logs": "User Management",
-  "reference-sets": "IOC Management",
-  "saved-searches": "Log Search", "live-logs": "Log Search", "federated-search": "Log Search",
-  "correlation-rules": "Detections", "detection-rules": "Detections", "sigma-rules": "Detections",
-  "suppression-rules": "Detections", "threat-rules": "Detections", "detection-content": "Detections",
-};
-
-/**
  * The sidebar entry an address belongs to: its own, or — for an address that is
  * a tab of a combined screen — that screen's entry, so the sidebar still shows
  * where you are on /sigma-rules or /roles.
  */
 const TAB_HOME: Record<string, string> = {
   roles: "/users", "security-audit-logs": "/users",
-  "reference-sets": "/ioc-management",
+  "reference-sets": "/threat-intel",
   "saved-searches": "/log-search", "live-logs": "/log-search", "federated-search": "/log-search",
   "correlation-rules": "/detections", "detection-rules": "/detections", "sigma-rules": "/detections",
   "suppression-rules": "/detections", "threat-rules": "/detections", "detection-content": "/detections",
+  "agent-detection-rules": "/agent-hub",
+  "agent-groups": "/agent-hub",
+  "agent-identity": "/agent-hub",
+  "agents": "/agent-hub",
+  "ai-harness": "/ai-settings",
+  "ai-models": "/ai-settings",
+  "ai-task-assignments": "/ai-settings",
+  "api-keys": "/access",
+  "billing": "/tenants",
+  "branding": "/tenants",
+  "cluster-management": "/retention-settings",
+  "community-intel": "/threat-intel",
+  "data-export": "/retention-settings",
+  "fleet-health": "/agent-hub",
+  "fleet-query": "/agent-hub",
+  "hunt-workbench": "/threat-hunting",
+  "integrations": "/notifications",
+  "ioc-enrichment": "/threat-intel",
+  "ioc-management": "/threat-intel",
+  "ip-access-rules": "/access",
+  "license": "/system-health",
+  "scheduled-reports": "/notifications",
+  "siem-alerts": "/queue", "offenses": "/queue",
+  "sla-config": "/tenants",
+  "sso-config": "/access",
+  "storage-settings": "/retention-settings",
+  "update-center": "/system-health",
 };
 export function navHomeFor(path: string): string {
   const pathname = path.split(/[?#]/)[0];
@@ -915,7 +951,6 @@ export function navHomeFor(path: string): string {
 export function titleCaseRoute(path: string): string {
   const head = path.replace(/^\/+/, "").split("/")[0];
   if (!head) return "Operations Center";
-  if (ROUTE_SCREEN[head]) return ROUTE_SCREEN[head];
   return head
     .split("-")
     .filter(Boolean)

@@ -169,7 +169,8 @@ const RetentionCard = ({
   </Card>
 );
 
-export default function RetentionSettings() {
+/** `embedded` — rendered as a tab of a combined screen (components/layout/TabbedScreen.tsx): no page header of its own. */
+export default function RetentionSettings({ embedded = false }: { embedded?: boolean } = {}) {
   const { toast } = useToast();
   const [isFormOpen, setIsFormOpen] = useState(false);
   const [editingPolicy, setEditingPolicy] = useState<RetentionPolicy | null>(null);
@@ -281,7 +282,7 @@ export default function RetentionSettings() {
   return (
     <RoleGuard minimum="admin" fallback="page">
     <div>
-      <SIEMNavigation title="Data Retention Settings" icon={Calendar} />
+      {!embedded && <SIEMNavigation title="Data Retention Settings" icon={Calendar} />}
       <PageContainer wide>
         <div className="flex items-center justify-between mb-6">
           <div>
