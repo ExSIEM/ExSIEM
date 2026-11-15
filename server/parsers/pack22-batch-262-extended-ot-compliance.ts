@@ -2,7 +2,7 @@
 // Parser bodies are byte-verbatim; only `export` was added. Dispatch ORDER is
 // defined solely by server/logParsers.ts — adding a parser here does nothing
 // until the barrel's dispatch chain calls it.
-import { NormalizedLog, _extActor, _extRiskLevel, _extSyslogBody, _extVerdict, _isJsonDoc, _msgOrSummary, _parseJsonMemo, extractHostname, extractTimestamp, mapSeverity, safeIp, safeUser, worstLevel } from "./common";
+import { NormalizedLog, _extActor, _extRiskLevel, _extSyslogBody, _extVerdict, _isJsonDoc, _msgOrSummary, _parseJsonMemo, extractHostname, extractTimestamp, mapSeverity, safeIp, safeUser } from "./common";
 
 
 // ──────────────────────────────────────────────────────────────────────────────
@@ -298,26 +298,6 @@ export function parseBeyondTrustPRASyslog(line: string): NormalizedLog | null {
   };
 }
 
-export function parseBeyondTrustPRAJson(line: string): NormalizedLog | null {
-  try {
-    const obj = _parseJsonMemo(line);
-    if (!obj.beyondtrust_pra && obj.product !== "BeyondTrustPRA" && obj.vendor !== "BeyondTrust") return null;
-    return {
-      timestamp: obj.timestamp ?? new Date().toISOString(),
-      source: "BeyondTrust PRA",
-      level: mapSeverity(obj.severity || obj.level || "info"),
-      category: "security",
-      message: _msgOrSummary(obj),
-      sourceIp: safeIp(obj.src_ip || obj.source_ip),
-      destinationIp: safeIp(obj.dst_ip || obj.dest_ip),
-      user: safeUser(obj.user || obj.username),
-      hostname: obj.hostname || obj.host,
-      rawLine: line,
-      parserUsed: "parseBeyondTrustPRAJson",
-    };
-  } catch { return null; }
-}
-
 export function parseCentrifyTASyslog(line: string): NormalizedLog | null {
   if (_isJsonDoc(line)) return null;
   if (!line.includes("CentrifyTA") && !line.includes("Centrify-ThreatAnalytics")) return null;
@@ -339,26 +319,6 @@ export function parseCentrifyTASyslog(line: string): NormalizedLog | null {
     rawLine: line,
     parserUsed: "parseCentrifyTASyslog",
   };
-}
-
-export function parseCentrifyTAJson(line: string): NormalizedLog | null {
-  try {
-    const obj = _parseJsonMemo(line);
-    if (!obj.centrify_ta && obj.product !== "CentrifyTA" && obj.vendor !== "Centrify") return null;
-    return {
-      timestamp: obj.timestamp ?? new Date().toISOString(),
-      source: "Centrify Threat Analytics",
-      level: mapSeverity(obj.severity || obj.level || "info"),
-      category: "security",
-      message: _msgOrSummary(obj),
-      sourceIp: safeIp(obj.src_ip || obj.source_ip),
-      destinationIp: safeIp(obj.dst_ip || obj.dest_ip),
-      user: safeUser(obj.user || obj.username),
-      hostname: obj.hostname || obj.host,
-      rawLine: line,
-      parserUsed: "parseCentrifyTAJson",
-    };
-  } catch { return null; }
 }
 
 export function parseQuestTPAMSyslog(line: string): NormalizedLog | null {
@@ -384,26 +344,6 @@ export function parseQuestTPAMSyslog(line: string): NormalizedLog | null {
   };
 }
 
-export function parseQuestTPAMJson(line: string): NormalizedLog | null {
-  try {
-    const obj = _parseJsonMemo(line);
-    if (!obj.quest_tpam && obj.product !== "QuestTPAM" && obj.vendor !== "Quest") return null;
-    return {
-      timestamp: obj.timestamp ?? new Date().toISOString(),
-      source: "Quest TPAM",
-      level: mapSeverity(obj.severity || obj.level || "info"),
-      category: "security",
-      message: _msgOrSummary(obj),
-      sourceIp: safeIp(obj.src_ip || obj.source_ip),
-      destinationIp: safeIp(obj.dst_ip || obj.dest_ip),
-      user: safeUser(obj.user || obj.username),
-      hostname: obj.hostname || obj.host,
-      rawLine: line,
-      parserUsed: "parseQuestTPAMJson",
-    };
-  } catch { return null; }
-}
-
 export function parseWallixBastionSyslog(line: string): NormalizedLog | null {
   if (_isJsonDoc(line)) return null;
   if (!line.includes("WallixBastion") && !line.includes("Wallix-Bastion")) return null;
@@ -425,26 +365,6 @@ export function parseWallixBastionSyslog(line: string): NormalizedLog | null {
     rawLine: line,
     parserUsed: "parseWallixBastionSyslog",
   };
-}
-
-export function parseWallixBastionJson(line: string): NormalizedLog | null {
-  try {
-    const obj = _parseJsonMemo(line);
-    if (!obj.wallix_bastion && obj.product !== "WallixBastion" && obj.vendor !== "Wallix") return null;
-    return {
-      timestamp: obj.timestamp ?? new Date().toISOString(),
-      source: "Wallix Bastion",
-      level: mapSeverity(obj.severity || obj.level || "info"),
-      category: "security",
-      message: _msgOrSummary(obj),
-      sourceIp: safeIp(obj.src_ip || obj.source_ip),
-      destinationIp: safeIp(obj.dst_ip || obj.dest_ip),
-      user: safeUser(obj.user || obj.username),
-      hostname: obj.hostname || obj.host,
-      rawLine: line,
-      parserUsed: "parseWallixBastionJson",
-    };
-  } catch { return null; }
 }
 
 // ──────────────────────────────────────────────────────────────────────────────
@@ -473,26 +393,6 @@ export function parseTinesB264Syslog(line: string): NormalizedLog | null {
   };
 }
 
-export function parseTinesB264Json(line: string): NormalizedLog | null {
-  try {
-    const obj = _parseJsonMemo(line);
-    if (!obj.tines && obj.product !== "Tines" && obj.vendor !== "Tines") return null;
-    return {
-      timestamp: obj.timestamp ?? new Date().toISOString(),
-      source: "Tines",
-      level: mapSeverity(obj.severity || obj.level || "info"),
-      category: "security",
-      message: _msgOrSummary(obj),
-      sourceIp: safeIp(obj.src_ip || obj.source_ip),
-      destinationIp: safeIp(obj.dst_ip || obj.dest_ip),
-      user: safeUser(obj.user || obj.username),
-      hostname: obj.hostname || obj.host,
-      rawLine: line,
-      parserUsed: "parseTinesB264Json",
-    };
-  } catch { return null; }
-}
-
 export function parseTorqB264Syslog(line: string): NormalizedLog | null {
   if (_isJsonDoc(line)) return null;
   if (!line.includes("Torq") && !line.includes("HyperAutomation")) return null;
@@ -514,26 +414,6 @@ export function parseTorqB264Syslog(line: string): NormalizedLog | null {
     rawLine: line,
     parserUsed: "parseTorqB264Syslog",
   };
-}
-
-export function parseTorqB264Json(line: string): NormalizedLog | null {
-  try {
-    const obj = _parseJsonMemo(line);
-    if (!obj.torq && obj.product !== "Torq" && obj.vendor !== "Torq") return null;
-    return {
-      timestamp: obj.timestamp ?? new Date().toISOString(),
-      source: "Torq HyperAutomation",
-      level: mapSeverity(obj.severity || obj.level || "info"),
-      category: "security",
-      message: _msgOrSummary(obj),
-      sourceIp: safeIp(obj.src_ip || obj.source_ip),
-      destinationIp: safeIp(obj.dst_ip || obj.dest_ip),
-      user: safeUser(obj.user || obj.username),
-      hostname: obj.hostname || obj.host,
-      rawLine: line,
-      parserUsed: "parseTorqB264Json",
-    };
-  } catch { return null; }
 }
 
 export function parseMindflowSyslog(line: string): NormalizedLog | null {
@@ -559,26 +439,6 @@ export function parseMindflowSyslog(line: string): NormalizedLog | null {
   };
 }
 
-export function parseMindflowJson(line: string): NormalizedLog | null {
-  try {
-    const obj = _parseJsonMemo(line);
-    if (!obj.mindflow && obj.product !== "Mindflow" && obj.vendor !== "Mindflow") return null;
-    return {
-      timestamp: obj.timestamp ?? new Date().toISOString(),
-      source: "Mindflow",
-      level: mapSeverity(obj.severity || obj.level || "info"),
-      category: "security",
-      message: _msgOrSummary(obj),
-      sourceIp: safeIp(obj.src_ip || obj.source_ip),
-      destinationIp: safeIp(obj.dst_ip || obj.dest_ip),
-      user: safeUser(obj.user || obj.username),
-      hostname: obj.hostname || obj.host,
-      rawLine: line,
-      parserUsed: "parseMindflowJson",
-    };
-  } catch { return null; }
-}
-
 export function parseD3SmartSOARSyslog(line: string): NormalizedLog | null {
   if (_isJsonDoc(line)) return null;
   if (!line.includes("D3SmartSOAR") && !line.includes("D3-SmartSOAR")) return null;
@@ -602,26 +462,6 @@ export function parseD3SmartSOARSyslog(line: string): NormalizedLog | null {
   };
 }
 
-export function parseD3SmartSOARJson(line: string): NormalizedLog | null {
-  try {
-    const obj = _parseJsonMemo(line);
-    if (!obj.d3_smartsoar && obj.product !== "D3SmartSOAR" && obj.vendor !== "D3Security") return null;
-    return {
-      timestamp: obj.timestamp ?? new Date().toISOString(),
-      source: "D3 Smart SOAR",
-      level: mapSeverity(obj.severity || obj.level || "info"),
-      category: "security",
-      message: _msgOrSummary(obj),
-      sourceIp: safeIp(obj.src_ip || obj.source_ip),
-      destinationIp: safeIp(obj.dst_ip || obj.dest_ip),
-      user: safeUser(obj.user || obj.username),
-      hostname: obj.hostname || obj.host,
-      rawLine: line,
-      parserUsed: "parseD3SmartSOARJson",
-    };
-  } catch { return null; }
-}
-
 export function parseRapid7KomandSyslog(line: string): NormalizedLog | null {
   if (_isJsonDoc(line)) return null;
   if (!line.includes("Rapid7Komand") && !line.includes("Komand")) return null;
@@ -643,26 +483,6 @@ export function parseRapid7KomandSyslog(line: string): NormalizedLog | null {
     rawLine: line,
     parserUsed: "parseRapid7KomandSyslog",
   };
-}
-
-export function parseRapid7KomandJson(line: string): NormalizedLog | null {
-  try {
-    const obj = _parseJsonMemo(line);
-    if (!obj.rapid7_komand && obj.product !== "Komand" && obj.vendor !== "Rapid7") return null;
-    return {
-      timestamp: obj.timestamp ?? new Date().toISOString(),
-      source: "Rapid7 Komand",
-      level: mapSeverity(obj.severity || obj.level || "info"),
-      category: "security",
-      message: _msgOrSummary(obj),
-      sourceIp: safeIp(obj.src_ip || obj.source_ip),
-      destinationIp: safeIp(obj.dst_ip || obj.dest_ip),
-      user: safeUser(obj.user || obj.username),
-      hostname: obj.hostname || obj.host,
-      rawLine: line,
-      parserUsed: "parseRapid7KomandJson",
-    };
-  } catch { return null; }
 }
 
 // ──────────────────────────────────────────────────────────────────────────────
@@ -691,26 +511,6 @@ export function parseGreenboneOpenVASSyslog(line: string): NormalizedLog | null 
   };
 }
 
-export function parseGreenboneOpenVASJson(line: string): NormalizedLog | null {
-  try {
-    const obj = _parseJsonMemo(line);
-    if (!obj.greenbone && obj.product !== "OpenVAS" && obj.vendor !== "Greenbone") return null;
-    return {
-      timestamp: obj.timestamp ?? new Date().toISOString(),
-      source: "Greenbone OpenVAS",
-      level: mapSeverity(obj.severity || obj.level || "info"),
-      category: "security",
-      message: _msgOrSummary(obj),
-      sourceIp: safeIp(obj.src_ip || obj.source_ip),
-      destinationIp: safeIp(obj.dst_ip || obj.dest_ip),
-      user: safeUser(obj.user || obj.username),
-      hostname: obj.hostname || obj.host,
-      rawLine: line,
-      parserUsed: "parseGreenboneOpenVASJson",
-    };
-  } catch { return null; }
-}
-
 export function parseTrivyVulnSyslog(line: string): NormalizedLog | null {
   if (_isJsonDoc(line)) return null;
   if (!line.includes("TrivyVuln") && !line.includes("Trivy-Vuln")) return null;
@@ -732,26 +532,6 @@ export function parseTrivyVulnSyslog(line: string): NormalizedLog | null {
     rawLine: line,
     parserUsed: "parseTrivyVulnSyslog",
   };
-}
-
-export function parseTrivyVulnJson(line: string): NormalizedLog | null {
-  try {
-    const obj = _parseJsonMemo(line);
-    if (!obj.trivy_vuln && obj.product !== "TrivyVuln" && obj.vendor !== "AquaTrivy") return null;
-    return {
-      timestamp: obj.timestamp ?? new Date().toISOString(),
-      source: "Trivy Vulnerability",
-      level: mapSeverity(obj.severity || obj.level || "info"),
-      category: "security",
-      message: _msgOrSummary(obj),
-      sourceIp: safeIp(obj.src_ip || obj.source_ip),
-      destinationIp: safeIp(obj.dst_ip || obj.dest_ip),
-      user: safeUser(obj.user || obj.username),
-      hostname: obj.hostname || obj.host,
-      rawLine: line,
-      parserUsed: "parseTrivyVulnJson",
-    };
-  } catch { return null; }
 }
 
 export function parseGrypeAnchoreSyslog(line: string): NormalizedLog | null {
@@ -777,26 +557,6 @@ export function parseGrypeAnchoreSyslog(line: string): NormalizedLog | null {
   };
 }
 
-export function parseGrypeAnchoreJson(line: string): NormalizedLog | null {
-  try {
-    const obj = _parseJsonMemo(line);
-    if (!obj.grype && obj.product !== "Grype" && obj.vendor !== "Anchore") return null;
-    return {
-      timestamp: obj.timestamp ?? new Date().toISOString(),
-      source: "Grype Anchore",
-      level: mapSeverity(obj.severity || obj.level || "info"),
-      category: "security",
-      message: _msgOrSummary(obj),
-      sourceIp: safeIp(obj.src_ip || obj.source_ip),
-      destinationIp: safeIp(obj.dst_ip || obj.dest_ip),
-      user: safeUser(obj.user || obj.username),
-      hostname: obj.hostname || obj.host,
-      rawLine: line,
-      parserUsed: "parseGrypeAnchoreJson",
-    };
-  } catch { return null; }
-}
-
 export function parseAcunetixSyslog(line: string): NormalizedLog | null {
   if (_isJsonDoc(line)) return null;
   if (!line.includes("Acunetix")) return null;
@@ -818,38 +578,6 @@ export function parseAcunetixSyslog(line: string): NormalizedLog | null {
     rawLine: line,
     parserUsed: "parseAcunetixSyslog",
   };
-}
-
-export function parseAcunetixJson(line: string): NormalizedLog | null {
-  try {
-    const obj = _parseJsonMemo(line);
-    if (!obj.acunetix && obj.product !== "Acunetix" && obj.vendor !== "Invicti") return null;
-    // Acunetix's own severity scale tops out at "high", so a CVSS 9.8 SQL
-    // injection on a live login endpoint mapped to `warn` — under-reading the
-    // worst class of finding the scanner produces. Take the worse of the two
-    // independent signals rather than letting the coarser one mask the finer.
-    const cvss = Number(obj.cvss_score ?? obj.cvss ?? NaN);
-    const bySev = mapSeverity(obj.severity || obj.level || "info");
-    const byCvss = Number.isFinite(cvss) ? (cvss >= 9 ? "error" : cvss >= 7 ? "warn" : "info") : "info";
-    return {
-      timestamp: obj.timestamp ?? new Date().toISOString(),
-      source: "Acunetix",
-      level: worstLevel(bySev as any, byCvss as any),
-      category: "security",
-      // The vulnerability's NAME is what an analyst reads and what a rule keys
-      // on; the generic summariser dumped the record's keys instead and never
-      // included it.
-      message: obj.vt_name || obj.vuln_name || obj.name
-        ? `Acunetix: ${obj.vt_name || obj.vuln_name || obj.name}${obj.affects_url ? ` at ${obj.affects_url}` : ""}${obj.target ? ` on ${obj.target}` : ""}${Number.isFinite(cvss) ? ` cvss=${cvss}` : ""}`
-        : _msgOrSummary(obj),
-      sourceIp: safeIp(obj.src_ip || obj.source_ip),
-      destinationIp: safeIp(obj.dst_ip || obj.dest_ip),
-      user: safeUser(obj.user || obj.username),
-      hostname: obj.hostname || obj.host,
-      rawLine: line,
-      parserUsed: "parseAcunetixJson",
-    };
-  } catch { return null; }
 }
 
 export function parseBurpSuiteEnterpriseSyslog(line: string): NormalizedLog | null {
@@ -1597,26 +1325,6 @@ export function parseKapeSyslog(line: string): NormalizedLog | null {
   };
 }
 
-export function parseKapeJson(line: string): NormalizedLog | null {
-  try {
-    const obj = _parseJsonMemo(line);
-    if (obj.tool !== "KAPE" && !obj.kapeTarget && !obj.kapeModule) return null;
-    return {
-      timestamp: obj.timestamp ?? obj.eventTime ?? new Date().toISOString(),
-      source: "KAPE",
-      level: mapSeverity(obj.severity || obj.level || "info"),
-      category: "security",
-      message: _msgOrSummary(obj),
-      sourceIp: safeIp(obj.src_ip || obj.source_ip),
-      destinationIp: safeIp(obj.dst_ip || obj.dest_ip),
-      user: safeUser(obj.user || obj.username),
-      hostname: obj.hostname || obj.host,
-      rawLine: line,
-      parserUsed: "parseKapeJson",
-    };
-  } catch { return null; }
-}
-
 export function parseVelociraptorSyslog(line: string): NormalizedLog | null {
   if (_isJsonDoc(line)) return null;
   if (!line.includes("Velociraptor")) return null;
@@ -2200,26 +1908,6 @@ export function parseScadaFenceSyslog(line: string): NormalizedLog | null {
   };
 }
 
-export function parseScadaFenceJson(line: string): NormalizedLog | null {
-  try {
-    const obj = _parseJsonMemo(line);
-    if (obj.product !== "scadafence" && !obj.scadaFence && !obj.scadafenceAlert) return null;
-    return {
-      timestamp: obj.timestamp ?? obj.eventTime ?? new Date().toISOString(),
-      source: "SCADAfence",
-      level: mapSeverity(obj.severity || obj.level || "info"),
-      category: "security",
-      message: _msgOrSummary(obj),
-      sourceIp: safeIp(obj.src_ip || obj.source_ip),
-      destinationIp: safeIp(obj.dst_ip || obj.dest_ip),
-      user: safeUser(obj.user || obj.username),
-      hostname: obj.hostname || obj.host,
-      rawLine: line,
-      parserUsed: "parseScadaFenceJson",
-    };
-  } catch { return null; }
-}
-
 // ── Batch 272: Extended Memory Forensics ────────────────────────────────────
 export function parseVolatility3Syslog(line: string): NormalizedLog | null {
   if (_isJsonDoc(line)) return null;
@@ -2287,26 +1975,6 @@ export function parseMemoryzeSyslog(line: string): NormalizedLog | null {
   };
 }
 
-export function parseMemoryzeJson(line: string): NormalizedLog | null {
-  try {
-    const obj = _parseJsonMemo(line);
-    if (obj.product !== "memoryze" && !obj.memoryze && !obj.fireEyeMemoryze) return null;
-    return {
-      timestamp: obj.timestamp ?? obj.eventTime ?? new Date().toISOString(),
-      source: "Memoryze (FireEye)",
-      level: mapSeverity(obj.severity || obj.level || "info"),
-      category: "security",
-      message: _msgOrSummary(obj),
-      sourceIp: safeIp(obj.src_ip || obj.source_ip),
-      destinationIp: safeIp(obj.dst_ip || obj.dest_ip),
-      user: safeUser(obj.user || obj.username),
-      hostname: obj.hostname || obj.host,
-      rawLine: line,
-      parserUsed: "parseMemoryzeJson",
-    };
-  } catch { return null; }
-}
-
 export function parseRekallSyslog(line: string): NormalizedLog | null {
   if (_isJsonDoc(line)) return null;
   if (!line.includes("Rekall") && !line.includes("rekall-forensic") && !line.includes("rekall")) return null;
@@ -2328,26 +1996,6 @@ export function parseRekallSyslog(line: string): NormalizedLog | null {
     rawLine: line,
     parserUsed: "parseRekallSyslog",
   };
-}
-
-export function parseRekallJson(line: string): NormalizedLog | null {
-  try {
-    const obj = _parseJsonMemo(line);
-    if (obj.product !== "rekall" && !obj.rekall && !obj.rekallSession) return null;
-    return {
-      timestamp: obj.timestamp ?? obj.eventTime ?? new Date().toISOString(),
-      source: "Rekall",
-      level: mapSeverity(obj.severity || obj.level || "info"),
-      category: "security",
-      message: _msgOrSummary(obj),
-      sourceIp: safeIp(obj.src_ip || obj.source_ip),
-      destinationIp: safeIp(obj.dst_ip || obj.dest_ip),
-      user: safeUser(obj.user || obj.username),
-      hostname: obj.hostname || obj.host,
-      rawLine: line,
-      parserUsed: "parseRekallJson",
-    };
-  } catch { return null; }
 }
 
 export function parseMemProComaeSyslog(line: string): NormalizedLog | null {
@@ -2373,26 +2021,6 @@ export function parseMemProComaeSyslog(line: string): NormalizedLog | null {
   };
 }
 
-export function parseMemProComaeJson(line: string): NormalizedLog | null {
-  try {
-    const obj = _parseJsonMemo(line);
-    if (obj.product !== "comae" && !obj.comae && !obj.memProComae) return null;
-    return {
-      timestamp: obj.timestamp ?? obj.eventTime ?? new Date().toISOString(),
-      source: "MemPro Comae (Magnet Forensics)",
-      level: mapSeverity(obj.severity || obj.level || "info"),
-      category: "security",
-      message: _msgOrSummary(obj),
-      sourceIp: safeIp(obj.src_ip || obj.source_ip),
-      destinationIp: safeIp(obj.dst_ip || obj.dest_ip),
-      user: safeUser(obj.user || obj.username),
-      hostname: obj.hostname || obj.host,
-      rawLine: line,
-      parserUsed: "parseMemProComaeJson",
-    };
-  } catch { return null; }
-}
-
 export function parseVolDiffSyslog(line: string): NormalizedLog | null {
   if (_isJsonDoc(line)) return null;
   if (!line.includes("VolDiff") && !line.includes("voldiff") && !line.includes("vol-diff")) return null;
@@ -2414,26 +2042,6 @@ export function parseVolDiffSyslog(line: string): NormalizedLog | null {
     rawLine: line,
     parserUsed: "parseVolDiffSyslog",
   };
-}
-
-export function parseVolDiffJson(line: string): NormalizedLog | null {
-  try {
-    const obj = _parseJsonMemo(line);
-    if (obj.product !== "voldiff" && !obj.volDiff && !obj.voldiffReport) return null;
-    return {
-      timestamp: obj.timestamp ?? obj.eventTime ?? new Date().toISOString(),
-      source: "VolDiff",
-      level: mapSeverity(obj.severity || obj.level || "info"),
-      category: "security",
-      message: _msgOrSummary(obj),
-      sourceIp: safeIp(obj.src_ip || obj.source_ip),
-      destinationIp: safeIp(obj.dst_ip || obj.dest_ip),
-      user: safeUser(obj.user || obj.username),
-      hostname: obj.hostname || obj.host,
-      rawLine: line,
-      parserUsed: "parseVolDiffJson",
-    };
-  } catch { return null; }
 }
 
 // ── Batch 273: Distributed Tracing Security ─────────────────────────────────
@@ -2501,26 +2109,6 @@ export function parseZipkinSyslog(line: string): NormalizedLog | null {
     rawLine: line,
     parserUsed: "parseZipkinSyslog",
   };
-}
-
-export function parseZipkinJson(line: string): NormalizedLog | null {
-  try {
-    const obj = _parseJsonMemo(line);
-    if (obj.product !== "zipkin" && !obj.zipkinSpan && !obj.zipkinTrace) return null;
-    return {
-      timestamp: obj.timestamp ?? obj.eventTime ?? new Date().toISOString(),
-      source: "Zipkin",
-      level: mapSeverity(obj.severity || obj.level || "info"),
-      category: "security",
-      message: _msgOrSummary(obj),
-      sourceIp: safeIp(obj.src_ip || obj.source_ip),
-      destinationIp: safeIp(obj.dst_ip || obj.dest_ip),
-      user: safeUser(obj.user || obj.username),
-      hostname: obj.hostname || obj.host,
-      rawLine: line,
-      parserUsed: "parseZipkinJson",
-    };
-  } catch { return null; }
 }
 
 export function parseAwsXRaySyslog(line: string): NormalizedLog | null {
@@ -2630,26 +2218,6 @@ export function parseLightstepSyslog(line: string): NormalizedLog | null {
     rawLine: line,
     parserUsed: "parseLightstepSyslog",
   };
-}
-
-export function parseLightstepJson(line: string): NormalizedLog | null {
-  try {
-    const obj = _parseJsonMemo(line);
-    if (obj.product !== "lightstep" && !obj.lightstep && !obj.lightstepSpan) return null;
-    return {
-      timestamp: obj.timestamp ?? obj.eventTime ?? new Date().toISOString(),
-      source: "Lightstep (ServiceNow)",
-      level: mapSeverity(obj.severity || obj.level || "info"),
-      category: "security",
-      message: _msgOrSummary(obj),
-      sourceIp: safeIp(obj.src_ip || obj.source_ip),
-      destinationIp: safeIp(obj.dst_ip || obj.dest_ip),
-      user: safeUser(obj.user || obj.username),
-      hostname: obj.hostname || obj.host,
-      rawLine: line,
-      parserUsed: "parseLightstepJson",
-    };
-  } catch { return null; }
 }
 
 // ── Batch 274: Extended IoT Device Management ───────────────────────────────
@@ -3021,26 +2589,6 @@ export function parseVeeamForAwsSyslog(line: string): NormalizedLog | null {
   };
 }
 
-export function parseVeeamForAwsJson(line: string): NormalizedLog | null {
-  try {
-    const obj = _parseJsonMemo(line);
-    if (obj.product !== "veeam_aws" && !obj.veeamForAws && !obj.veeamAwsJob) return null;
-    return {
-      timestamp: obj.timestamp ?? obj.eventTime ?? new Date().toISOString(),
-      source: "Veeam for AWS",
-      level: mapSeverity(obj.severity || obj.level || "info"),
-      category: "security",
-      message: _msgOrSummary(obj),
-      sourceIp: safeIp(obj.src_ip || obj.source_ip),
-      destinationIp: safeIp(obj.dst_ip || obj.dest_ip),
-      user: safeUser(obj.user || obj.username),
-      hostname: obj.hostname || obj.host,
-      rawLine: line,
-      parserUsed: "parseVeeamForAwsJson",
-    };
-  } catch { return null; }
-}
-
 export function parseDruvaCloudRangerSyslog(line: string): NormalizedLog | null {
   if (_isJsonDoc(line)) return null;
   if (!line.includes("DruvaCloudRanger") && !line.includes("CloudRanger") && !line.includes("Druva")) return null;
@@ -3253,26 +2801,6 @@ export function parseNSXATPSyslog(line: string): NormalizedLog | null {
   };
 }
 
-export function parseNSXATPJson(line: string): NormalizedLog | null {
-  try {
-    const obj = _parseJsonMemo(line);
-    if (!obj.nsx_atp_event && obj.product !== "nsx-atp" && obj.vendor !== "vmware-nsx-atp") return null;
-    return {
-      timestamp: obj.timestamp ?? new Date().toISOString(),
-      source: "VMware NSX ATP",
-      level: mapSeverity(obj.severity || obj.level || "info"),
-      category: "security",
-      message: _msgOrSummary(obj),
-      sourceIp: safeIp(obj.src_ip || obj.source_ip),
-      destinationIp: safeIp(obj.dst_ip || obj.dest_ip),
-      user: safeUser(obj.user || obj.username),
-      hostname: obj.hostname || obj.host,
-      rawLine: line,
-      parserUsed: "parseNSXATPJson",
-    };
-  } catch { return null; }
-}
-
 export function parseZscalerCloudConnectorSyslog(line: string): NormalizedLog | null {
   if (_isJsonDoc(line)) return null;
   if (!/zscaler-cloud-connector|ZSCALER-CC|zcc-connector/i.test(line)) return null;
@@ -3343,26 +2871,6 @@ export function parseSCADAfenceSyslog(line: string): NormalizedLog | null {
   };
 }
 
-export function parseSCADAfenceJson(line: string): NormalizedLog | null {
-  try {
-    const obj = _parseJsonMemo(line);
-    if (!obj.scadafence_event && obj.product !== "scadafence") return null;
-    return {
-      timestamp: obj.timestamp ?? new Date().toISOString(),
-      source: "SCADAfence",
-      level: mapSeverity(obj.severity || obj.level || "info"),
-      category: "security",
-      message: _msgOrSummary(obj),
-      sourceIp: safeIp(obj.src_ip || obj.source_ip),
-      destinationIp: safeIp(obj.dst_ip || obj.dest_ip),
-      user: safeUser(obj.user || obj.username),
-      hostname: obj.hostname || obj.host,
-      rawLine: line,
-      parserUsed: "parseSCADAfenceJson",
-    };
-  } catch { return null; }
-}
-
 export function parseVerveIndustrialSyslog(line: string): NormalizedLog | null {
   if (_isJsonDoc(line)) return null;
   if (!/verve-industrial|VERVE-INDUSTRIAL|verve_protection/i.test(line)) return null;
@@ -3384,26 +2892,6 @@ export function parseVerveIndustrialSyslog(line: string): NormalizedLog | null {
     rawLine: line,
     parserUsed: "parseVerveIndustrialSyslog",
   };
-}
-
-export function parseVerveIndustrialJson(line: string): NormalizedLog | null {
-  try {
-    const obj = _parseJsonMemo(line);
-    if (!obj.verve_event && obj.product !== "verve-industrial") return null;
-    return {
-      timestamp: obj.timestamp ?? new Date().toISOString(),
-      source: "Verve Industrial Protection",
-      level: mapSeverity(obj.severity || obj.level || "info"),
-      category: "security",
-      message: _msgOrSummary(obj),
-      sourceIp: safeIp(obj.src_ip || obj.source_ip),
-      destinationIp: safeIp(obj.dst_ip || obj.dest_ip),
-      user: safeUser(obj.user || obj.username),
-      hostname: obj.hostname || obj.host,
-      rawLine: line,
-      parserUsed: "parseVerveIndustrialJson",
-    };
-  } catch { return null; }
 }
 
 export function parseMetaDefenderICSSyslog(line: string): NormalizedLog | null {
@@ -3429,26 +2917,6 @@ export function parseMetaDefenderICSSyslog(line: string): NormalizedLog | null {
   };
 }
 
-export function parseMetaDefenderICSJson(line: string): NormalizedLog | null {
-  try {
-    const obj = _parseJsonMemo(line);
-    if (!obj.metadefender_ics_event && obj.product !== "metadefender-ics") return null;
-    return {
-      timestamp: obj.timestamp ?? new Date().toISOString(),
-      source: "OPSWAT MetaDefender ICS",
-      level: mapSeverity(obj.severity || obj.level || "info"),
-      category: "security",
-      message: _msgOrSummary(obj),
-      sourceIp: safeIp(obj.src_ip || obj.source_ip),
-      destinationIp: safeIp(obj.dst_ip || obj.dest_ip),
-      user: safeUser(obj.user || obj.username),
-      hostname: obj.hostname || obj.host,
-      rawLine: line,
-      parserUsed: "parseMetaDefenderICSJson",
-    };
-  } catch { return null; }
-}
-
 export function parseIndegyB277Syslog(line: string): NormalizedLog | null {
   if (_isJsonDoc(line)) return null;
   if (!/indegy|INDEGY|tenable-ot|tenable\.ot/i.test(line)) return null;
@@ -3472,26 +2940,6 @@ export function parseIndegyB277Syslog(line: string): NormalizedLog | null {
   };
 }
 
-export function parseIndegyB277Json(line: string): NormalizedLog | null {
-  try {
-    const obj = _parseJsonMemo(line);
-    if (!obj.indegy_event && obj.product !== "tenable-ot" && obj.vendor !== "tenable.ot") return null;
-    return {
-      timestamp: obj.timestamp ?? new Date().toISOString(),
-      source: "Tenable.ot",
-      level: mapSeverity(obj.severity || obj.level || "info"),
-      category: "security",
-      message: _msgOrSummary(obj),
-      sourceIp: safeIp(obj.src_ip || obj.source_ip),
-      destinationIp: safeIp(obj.dst_ip || obj.dest_ip),
-      user: safeUser(obj.user || obj.username),
-      hostname: obj.hostname || obj.host,
-      rawLine: line,
-      parserUsed: "parseIndegyB277Json",
-    };
-  } catch { return null; }
-}
-
 export function parseBayshoreSyslog(line: string): NormalizedLog | null {
   if (_isJsonDoc(line)) return null;
   if (!/bayshore|BAYSHORE|bayshore-networks/i.test(line)) return null;
@@ -3513,26 +2961,6 @@ export function parseBayshoreSyslog(line: string): NormalizedLog | null {
     rawLine: line,
     parserUsed: "parseBayshoreSyslog",
   };
-}
-
-export function parseBayshoreJson(line: string): NormalizedLog | null {
-  try {
-    const obj = _parseJsonMemo(line);
-    if (!obj.bayshore_event && obj.product !== "bayshore-networks") return null;
-    return {
-      timestamp: obj.timestamp ?? new Date().toISOString(),
-      source: "Bayshore Networks",
-      level: mapSeverity(obj.severity || obj.level || "info"),
-      category: "security",
-      message: _msgOrSummary(obj),
-      sourceIp: safeIp(obj.src_ip || obj.source_ip),
-      destinationIp: safeIp(obj.dst_ip || obj.dest_ip),
-      user: safeUser(obj.user || obj.username),
-      hostname: obj.hostname || obj.host,
-      rawLine: line,
-      parserUsed: "parseBayshoreJson",
-    };
-  } catch { return null; }
 }
 
 // ── Batch 278 — Cloud Compliance Reporting ──────────────────────────────────────
@@ -3603,26 +3031,6 @@ export function parseVantaSyslog(line: string): NormalizedLog | null {
   };
 }
 
-export function parseVantaJson(line: string): NormalizedLog | null {
-  try {
-    const obj = _parseJsonMemo(line);
-    if (!obj.vanta_event && obj.product !== "vanta") return null;
-    return {
-      timestamp: obj.timestamp ?? new Date().toISOString(),
-      source: "Vanta",
-      level: mapSeverity(obj.severity || obj.level || "info"),
-      category: "security",
-      message: _msgOrSummary(obj),
-      sourceIp: safeIp(obj.src_ip || obj.source_ip),
-      destinationIp: safeIp(obj.dst_ip || obj.dest_ip),
-      user: safeUser(obj.user || obj.username),
-      hostname: obj.hostname || obj.host,
-      rawLine: line,
-      parserUsed: "parseVantaJson",
-    };
-  } catch { return null; }
-}
-
 export function parseSecureframeSyslog(line: string): NormalizedLog | null {
   if (_isJsonDoc(line)) return null;
   if (!/secureframe|SECUREFRAME/i.test(line)) return null;
@@ -3644,26 +3052,6 @@ export function parseSecureframeSyslog(line: string): NormalizedLog | null {
     rawLine: line,
     parserUsed: "parseSecureframeSyslog",
   };
-}
-
-export function parseSecureframeJson(line: string): NormalizedLog | null {
-  try {
-    const obj = _parseJsonMemo(line);
-    if (!obj.secureframe_event && obj.product !== "secureframe") return null;
-    return {
-      timestamp: obj.timestamp ?? new Date().toISOString(),
-      source: "Secureframe",
-      level: mapSeverity(obj.severity || obj.level || "info"),
-      category: "security",
-      message: _msgOrSummary(obj),
-      sourceIp: safeIp(obj.src_ip || obj.source_ip),
-      destinationIp: safeIp(obj.dst_ip || obj.dest_ip),
-      user: safeUser(obj.user || obj.username),
-      hostname: obj.hostname || obj.host,
-      rawLine: line,
-      parserUsed: "parseSecureframeJson",
-    };
-  } catch { return null; }
 }
 
 export function parseTugboatLogicSyslog(line: string): NormalizedLog | null {
@@ -3689,26 +3077,6 @@ export function parseTugboatLogicSyslog(line: string): NormalizedLog | null {
   };
 }
 
-export function parseTugboatLogicJson(line: string): NormalizedLog | null {
-  try {
-    const obj = _parseJsonMemo(line);
-    if (!obj.tugboat_event && obj.product !== "tugboat-logic" && obj.vendor !== "onetrust-tugboat") return null;
-    return {
-      timestamp: obj.timestamp ?? new Date().toISOString(),
-      source: "Tugboat Logic",
-      level: mapSeverity(obj.severity || obj.level || "info"),
-      category: "security",
-      message: _msgOrSummary(obj),
-      sourceIp: safeIp(obj.src_ip || obj.source_ip),
-      destinationIp: safeIp(obj.dst_ip || obj.dest_ip),
-      user: safeUser(obj.user || obj.username),
-      hostname: obj.hostname || obj.host,
-      rawLine: line,
-      parserUsed: "parseTugboatLogicJson",
-    };
-  } catch { return null; }
-}
-
 export function parseStrikeGraphSyslog(line: string): NormalizedLog | null {
   if (_isJsonDoc(line)) return null;
   if (!/strikegraph|STRIKEGRAPH|strike-graph/i.test(line)) return null;
@@ -3730,24 +3098,4 @@ export function parseStrikeGraphSyslog(line: string): NormalizedLog | null {
     rawLine: line,
     parserUsed: "parseStrikeGraphSyslog",
   };
-}
-
-export function parseStrikeGraphJson(line: string): NormalizedLog | null {
-  try {
-    const obj = _parseJsonMemo(line);
-    if (!obj.strikegraph_event && obj.product !== "strike-graph") return null;
-    return {
-      timestamp: obj.timestamp ?? new Date().toISOString(),
-      source: "Strike Graph",
-      level: mapSeverity(obj.severity || obj.level || "info"),
-      category: "security",
-      message: _msgOrSummary(obj),
-      sourceIp: safeIp(obj.src_ip || obj.source_ip),
-      destinationIp: safeIp(obj.dst_ip || obj.dest_ip),
-      user: safeUser(obj.user || obj.username),
-      hostname: obj.hostname || obj.host,
-      rawLine: line,
-      parserUsed: "parseStrikeGraphJson",
-    };
-  } catch { return null; }
 }

@@ -4,7 +4,7 @@
 // until the barrel's dispatch chain calls it.
 import { NormalizedLog, _extremeFields, _hashIocs, _msgOrSummary, _parseJsonMemo, mapSeverity, safeIp, safePort, safeProto, safeUser } from "./common";
 import { _riskLevel } from "./pack06-pam-secrets-extended";
-import { parseAquaSecurityJson, parseFluentdJson, parseLogstashJson, parseZertoJson } from "./pack12-batch-80-json-parsers";
+import { parseFluentdJson, parseLogstashJson, parseZertoJson } from "./pack12-batch-80-json-parsers";
 import { parseAnchoreJson } from "./pack15-batch-46-json-parsers-google-workspace-audit";
 import { parseCohesityJson } from "./pack16-batch-33-json-parsers-email-security-pam-ide";
 
@@ -165,32 +165,6 @@ export function parseSysdigB146Json(line: string): NormalizedLog | null {
       hostname: obj.hostname || obj.host,
       rawLine: line,
       parserUsed: "parseSysdigB146Json",
-    };
-  } catch { return null; }
-}
-
-export function parseAquaSecurityJsonB146(line: string): NormalizedLog | null {
-  try {
-    const obj = _parseJsonMemo(line);
-    if (!obj.aqua_security && obj.vendor !== 'aqua') return null;
-    // A generic batch stub, dispatched EARLIER in the chain than the parser
-    // written for this vendor — so the stub claimed the record and the parser
-    // that reads the vendor's real fields was dead code. Defer to it; fall
-    // through to the summary only when it declines.
-    { const specific = parseAquaSecurityJson(obj); if (specific) return specific; }
-    return {
-      timestamp: obj.timestamp ?? new Date().toISOString(),
-      source: "Aqua Security",
-      level: mapSeverity(obj.severity || obj.level || "info"),
-      category: "security",
-      message: _msgOrSummary(obj),
-      sourceIp: safeIp(obj.src_ip || obj.source_ip),
-      destinationIp: safeIp(obj.dst_ip || obj.dest_ip),
-      user: safeUser(obj.user || obj.username),
-      hostname: obj.hostname || obj.host,
-      iocs: _hashIocs(obj),
-      rawLine: line,
-      parserUsed: "parseAquaSecurityJsonB146",
     };
   } catch { return null; }
 }

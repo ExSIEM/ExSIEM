@@ -8,7 +8,7 @@ import { _kvq,
 } from "./common";
 import { parseDataDomeJson } from "./pack10-batch-147-json-parsers-logstash-fluentd-vect";
 import {
-  parseCrossplaneJson, parseCywareJson, parseD3SecurityJson, parseDigitalGuardianJson, parseNightfallJson, parseRiskReconJson, parseSecurityScorecardJson,
+  parseCrossplaneJson, parseCywareJson, parseD3SecurityJson, parseDigitalGuardianJson, parseNightfallJson, 
 } from "./pack11-batch-105-json-parsers";
 import { parseAppViewXJson, parseCertManagerJson, parseDigiCertJson, parseSectigoJson, parseVenafiJson } from "./pack14-more-endpoint-email-security";
 import { parseCheckovJson, parseTetragonJson, parseTfsecJson } from "./pack15-batch-46-json-parsers-google-workspace-audit";
@@ -1404,26 +1404,6 @@ export function parseCybehavenJson(line: string): NormalizedLog | null {
   } catch { return null; }
 }
 
-export function parseBigIdJson(line: string): NormalizedLog | null {
-  try {
-    const obj = _parseJsonMemo(line);
-    if (!obj.bigid && obj.vendor !== 'bigid') return null;
-    return {
-      timestamp: obj.timestamp ?? new Date().toISOString(),
-      source: "BigID",
-      level: mapSeverity(obj.severity || obj.level || "info"),
-      category: "security",
-      message: _msgOrSummary(obj),
-      sourceIp: safeIp(obj.src_ip || obj.source_ip),
-      destinationIp: safeIp(obj.dst_ip || obj.dest_ip),
-      user: safeUser(obj.user || obj.username),
-      hostname: obj.hostname || obj.host,
-      rawLine: line,
-      parserUsed: "parseBigIdJson",
-    };
-  } catch { return null; }
-}
-
 // ── Batch 143 JSON parsers — Viptela, VeloCloud, Prisma SD-WAN, Fortinet SD-WAN, Cato Networks ──
 
 export function parseViptelaJson(line: string): NormalizedLog | null {
@@ -1694,25 +1674,6 @@ export function parseCertManagerJsonB144(line: string): NormalizedLog | null {
 }
 
 // ── Batch 161 JSON parsers — Akamai, Fastly WAF, AWS CloudFront, Azure CDN, Imperva CDN ──────────────────────────
-export function parseAkamaiJson(line: string): NormalizedLog | null {
-  try {
-    const obj = _parseJsonMemo(line);
-    if (!obj.akamai && obj.vendor !== 'akamai' && obj.source !== 'akamai') return null;
-    return {
-      timestamp: obj.timestamp ?? new Date().toISOString(),
-      source: "Akamai",
-      level: mapSeverity(obj.severity || obj.level || "info"),
-      category: "security",
-      message: _msgOrSummary(obj),
-      sourceIp: safeIp(obj.src_ip || obj.source_ip),
-      destinationIp: safeIp(obj.dst_ip || obj.dest_ip),
-      user: safeUser(obj.user || obj.username),
-      hostname: obj.hostname || obj.host,
-      rawLine: line,
-      parserUsed: "parseAkamaiJson",
-    };
-  } catch { return null; }
-}
 
 export function parseFastlyWafJson(line: string): NormalizedLog | null {
   try {
@@ -3435,25 +3396,6 @@ export function parseAnsibleTowerExtJson(line: string): NormalizedLog | null {
 }
 
 // ── Batch 191 JSON parsers — Cyborg Security, EclecticIQ, Recorded Future Hunt, ThreatQuotient Hunt, MITRE Navigator ──────────────────────────
-export function parseCyborgSecurityJson(line: string): NormalizedLog | null {
-  try {
-    const obj = _parseJsonMemo(line);
-    if (!obj["cyborg-security"] && obj.source !== "cyborg-security" && !/cyborg-security|CYBORG-SECURITY/i.test(obj.source || "")) return null;
-    return {
-      timestamp: obj.timestamp ?? new Date().toISOString(),
-      source: "CyborgSecurity",
-      level: mapSeverity(obj.severity || obj.level || "info"),
-      category: "security",
-      message: _msgOrSummary(obj),
-      sourceIp: safeIp(obj.src_ip || obj.source_ip),
-      destinationIp: safeIp(obj.dst_ip || obj.dest_ip),
-      user: safeUser(obj.user || obj.username),
-      hostname: obj.hostname || obj.host,
-      rawLine: line,
-      parserUsed: "parseCyborgSecurityJson",
-    };
-  } catch { return null; }
-}
 export function parseEclecticIqJson(line: string): NormalizedLog | null {
   try {
     const obj = _parseJsonMemo(line);
@@ -3532,188 +3474,8 @@ export function parseMitreNavJson(line: string): NormalizedLog | null {
 }
 
 // ── Batch 192 JSON parsers — BitSight, SecurityScorecard, RiskRecon, Panorays, UpGuard ──────────────────────────
-export function parseBitSightJson(line: string): NormalizedLog | null {
-  try {
-    const obj = _parseJsonMemo(line);
-    if (!(/bitsight/i.test(obj.source || "") || obj.bitsight)) return null;
-    return {
-      timestamp: obj.timestamp ?? new Date().toISOString(),
-      source: "BitSight",
-      level: mapSeverity(obj.severity || obj.level || "info"),
-      category: "security",
-      message: _msgOrSummary(obj),
-      sourceIp: safeIp(obj.src_ip || obj.source_ip),
-      destinationIp: safeIp(obj.dst_ip || obj.dest_ip),
-      user: safeUser(obj.user || obj.username),
-      hostname: obj.hostname || obj.host,
-      rawLine: line,
-      parserUsed: "parseBitSightJson",
-    };
-  } catch { return null; }
-}
-export function parseSecurityScorecardB192Json(line: string): NormalizedLog | null {
-  try {
-    const obj = _parseJsonMemo(line);
-    if (!(/securityscorecard/i.test(obj.source || "") || obj.securityscorecard)) return null;
-    // A generic batch stub, dispatched EARLIER in the chain than the parser
-    // written for this vendor — so the stub claimed the record and the parser
-    // that reads the vendor's real fields was dead code. Defer to it; fall
-    // through to the summary only when it declines.
-    { const specific = parseSecurityScorecardJson(obj); if (specific) return specific; }
-    return {
-      timestamp: obj.timestamp ?? new Date().toISOString(),
-      source: "SecurityScorecard",
-      level: mapSeverity(obj.severity || obj.level || "info"),
-      category: "security",
-      message: _msgOrSummary(obj),
-      sourceIp: safeIp(obj.src_ip || obj.source_ip),
-      destinationIp: safeIp(obj.dst_ip || obj.dest_ip),
-      user: safeUser(obj.user || obj.username),
-      hostname: obj.hostname || obj.host,
-      rawLine: line,
-      parserUsed: "parseSecurityScorecardB192Json",
-    };
-  } catch { return null; }
-}
-export function parseRiskReconB192Json(line: string): NormalizedLog | null {
-  try {
-    const obj = _parseJsonMemo(line);
-    if (!(/riskrecon/i.test(obj.source || "") || obj.riskrecon)) return null;
-    // A generic batch stub, dispatched EARLIER in the chain than the parser
-    // written for this vendor — so the stub claimed the record and the parser
-    // that reads the vendor's real fields was dead code. Defer to it; fall
-    // through to the summary only when it declines.
-    { const specific = parseRiskReconJson(obj); if (specific) return specific; }
-    return {
-      timestamp: obj.timestamp ?? new Date().toISOString(),
-      source: "RiskRecon",
-      level: mapSeverity(obj.severity || obj.level || "info"),
-      category: "security",
-      message: _msgOrSummary(obj),
-      sourceIp: safeIp(obj.src_ip || obj.source_ip),
-      destinationIp: safeIp(obj.dst_ip || obj.dest_ip),
-      user: safeUser(obj.user || obj.username),
-      hostname: obj.hostname || obj.host,
-      rawLine: line,
-      parserUsed: "parseRiskReconB192Json",
-    };
-  } catch { return null; }
-}
-export function parsePanoraysJson(line: string): NormalizedLog | null {
-  try {
-    const obj = _parseJsonMemo(line);
-    if (!(/panorays/i.test(obj.source || "") || obj.panorays)) return null;
-    return {
-      timestamp: obj.timestamp ?? new Date().toISOString(),
-      source: "Panorays",
-      level: mapSeverity(obj.severity || obj.level || "info"),
-      category: "security",
-      message: _msgOrSummary(obj),
-      sourceIp: safeIp(obj.src_ip || obj.source_ip),
-      destinationIp: safeIp(obj.dst_ip || obj.dest_ip),
-      user: safeUser(obj.user || obj.username),
-      hostname: obj.hostname || obj.host,
-      rawLine: line,
-      parserUsed: "parsePanoraysJson",
-    };
-  } catch { return null; }
-}
-export function parseUpGuardJson(line: string): NormalizedLog | null {
-  try {
-    const obj = _parseJsonMemo(line);
-    if (!(/upguard/i.test(obj.source || "") || obj.upguard)) return null;
-    return {
-      timestamp: obj.timestamp ?? new Date().toISOString(),
-      source: "UpGuard",
-      level: mapSeverity(obj.severity || obj.level || "info"),
-      category: "security",
-      message: _msgOrSummary(obj),
-      sourceIp: safeIp(obj.src_ip || obj.source_ip),
-      destinationIp: safeIp(obj.dst_ip || obj.dest_ip),
-      user: safeUser(obj.user || obj.username),
-      hostname: obj.hostname || obj.host,
-      rawLine: line,
-      parserUsed: "parseUpGuardJson",
-    };
-  } catch { return null; }
-}
 
 // ── Batch 193 JSON parsers — Proofpoint TAP ext, Mimecast ext, Barracuda Email ext, Cisco Email ext, Agari ext ──────────────────────────
-export function parseProofpointTapExtJson(line: string): NormalizedLog | null {
-  try {
-    const obj = _parseJsonMemo(line);
-    if (!(/proofpoint/i.test(obj.source || "") || obj.proofpoint)) return null;
-    return {
-      timestamp: obj.timestamp ?? new Date().toISOString(),
-      source: "ProofpointTAP",
-      // A rejected or quarantined message is not informational.
-      level: /reject|quarantin|discard|block/i.test(String(obj.filter?.disposition ?? ""))
-        ? "warn" : mapSeverity(String(obj.severity ?? obj.level ?? "info")),
-      category: "security",
-      // The whole record is under `filter` and `msg.header`: the disposition
-      // (reject), who sent it, who it was for, the subject and the quarantine
-      // rule that caught it. The generic summariser printed the envelope
-      // instead — "eventType=maillog proofpoint=true guid=…" — so a REJECTED
-      // impostor mail read as an unremarkable log entry at level info.
-      message: obj.filter || obj.msg?.header
-        ? [`Proofpoint ${obj.filter?.disposition ?? obj.eventType ?? "mail"}`,
-           obj.filter?.routeDirection ? `${obj.filter.routeDirection}` : "",
-           obj.msg?.header?.from?.[0] ? `from=${obj.msg.header.from[0]}` : "",
-           obj.msg?.header?.to?.[0] ? `to=${obj.msg.header.to[0]}` : "",
-           obj.msg?.header?.subject?.[0] ? `subject="${obj.msg.header.subject[0]}"` : "",
-           obj.filter?.quarantine?.rule ? `rule=${obj.filter.quarantine.rule}` : "",
-           obj.filter?.modules?.dmarc?.authResults?.dmarc ? `dmarc=${obj.filter.modules.dmarc.authResults.dmarc}` : ""]
-          .filter(Boolean).join(" ")
-        : _msgOrSummary(obj),
-      sourceIp: safeIp(obj.src_ip || obj.source_ip || obj.connection?.ip),
-      // Proofpoint states its enforcement in filter.disposition.
-      action: typeof obj.filter?.disposition === "string" ? obj.filter.disposition : undefined,
-      destinationIp: safeIp(obj.dst_ip || obj.dest_ip),
-      user: safeUser(obj.user || obj.username || obj.msg?.header?.to?.[0]),
-      hostname: obj.hostname || obj.host,
-      rawLine: line,
-      parserUsed: "parseProofpointTapExtJson",
-    };
-  } catch { return null; }
-}
-export function parseMimecastExtJson(line: string): NormalizedLog | null {
-  try {
-    const obj = _parseJsonMemo(line);
-    if (!(/mimecast/i.test(obj.source || "") || obj.mimecast)) return null;
-    return {
-      timestamp: obj.timestamp ?? new Date().toISOString(),
-      source: "Mimecast",
-      level: mapSeverity(obj.severity || obj.level || "info"),
-      category: "security",
-      message: _msgOrSummary(obj),
-      sourceIp: safeIp(obj.src_ip || obj.source_ip),
-      destinationIp: safeIp(obj.dst_ip || obj.dest_ip),
-      user: safeUser(obj.user || obj.username),
-      hostname: obj.hostname || obj.host,
-      rawLine: line,
-      parserUsed: "parseMimecastExtJson",
-    };
-  } catch { return null; }
-}
-export function parseBarracudaEmailExtJson(line: string): NormalizedLog | null {
-  try {
-    const obj = _parseJsonMemo(line);
-    if (!(/barracuda/i.test(obj.source || "") || obj.barracuda)) return null;
-    return {
-      timestamp: obj.timestamp ?? new Date().toISOString(),
-      source: "BarracudaEmail",
-      level: mapSeverity(obj.severity || obj.level || "info"),
-      category: "security",
-      message: _msgOrSummary(obj),
-      sourceIp: safeIp(obj.src_ip || obj.source_ip),
-      destinationIp: safeIp(obj.dst_ip || obj.dest_ip),
-      user: safeUser(obj.user || obj.username),
-      hostname: obj.hostname || obj.host,
-      rawLine: line,
-      parserUsed: "parseBarracudaEmailExtJson",
-    };
-  } catch { return null; }
-}
 export function parseCiscoEmailExtJson(line: string): NormalizedLog | null {
   try {
     const obj = _parseJsonMemo(line);
@@ -3730,25 +3492,6 @@ export function parseCiscoEmailExtJson(line: string): NormalizedLog | null {
       hostname: obj.hostname || obj.host,
       rawLine: line,
       parserUsed: "parseCiscoEmailExtJson",
-    };
-  } catch { return null; }
-}
-export function parseAgariExtJson(line: string): NormalizedLog | null {
-  try {
-    const obj = _parseJsonMemo(line);
-    if (!(/agari/i.test(obj.source || "") || obj.agari)) return null;
-    return {
-      timestamp: obj.timestamp ?? new Date().toISOString(),
-      source: "Agari",
-      level: mapSeverity(obj.severity || obj.level || "info"),
-      category: "security",
-      message: _msgOrSummary(obj),
-      sourceIp: safeIp(obj.src_ip || obj.source_ip),
-      destinationIp: safeIp(obj.dst_ip || obj.dest_ip),
-      user: safeUser(obj.user || obj.username),
-      hostname: obj.hostname || obj.host,
-      rawLine: line,
-      parserUsed: "parseAgariExtJson",
     };
   } catch { return null; }
 }

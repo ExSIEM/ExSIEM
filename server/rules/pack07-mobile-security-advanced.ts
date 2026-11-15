@@ -88,21 +88,6 @@ export const RULES_PACK07: SeedRule[] = [
 
   // ── Log Source Health & Coverage ──────────────────────────────────────────
   {
-    name: "Log Source Silence - Critical Asset",
-    description: "Detects when a critical asset stops sending logs indicating tampering or system failure.",
-    ruleType: "pattern_match",
-    conditions: [
-      { field: "message", operator: "regex", value: "(?i)(log.*source.*silent.*critical|critical.*asset.*no.*heartbeat|domain.*controller.*logs.*stopped|firewall.*log.*gap.*detected|log.*collection.*gap.*critical)" },
-    ],
-    ruleLogic: { threshold: 1 },
-    timeWindowMinutes: 15,
-    outputSeverity: "high",
-    outputCategory: "Defense Evasion",
-    alertTitle: "Critical Asset Log Source Silence Detected",
-    mitreTactics: ["TA0005"],
-    mitreTechniqueIds: ["T1562.006"],
-  },
-  {
     name: "Log Forwarding Configuration Changed",
     description: "Detects changes to syslog forwarder or SIEM agent configuration redirecting logs.",
     ruleType: "pattern_match",
@@ -322,36 +307,6 @@ export const RULES_PACK07: SeedRule[] = [
   },
 
   // ── Salesforce & CRM Security ─────────────────────────────────────────────
-  {
-    name: "Salesforce Bulk API Data Export",
-    description: "Detects bulk data exports from Salesforce CRM via Bulk API.",
-    ruleType: "pattern_match",
-    conditions: [
-      { field: "message", operator: "regex", value: "(?i)(Salesforce.*Bulk.*API.*export|SFDC.*data.*loader.*export|Salesforce.*bulk.*query.*large|CRM.*data.*mass.*export.*salesforce|salesforce.*report.*bulk.*download)" },
-    ],
-    ruleLogic: { threshold: 1 },
-    timeWindowMinutes: 5,
-    outputSeverity: "high",
-    outputCategory: "Exfiltration",
-    alertTitle: "Salesforce CRM Bulk Data Export via API",
-    mitreTactics: ["TA0010"],
-    mitreTechniqueIds: ["T1530"],
-  },
-  {
-    name: "Salesforce Profile Permission Escalation",
-    description: "Detects granting of elevated Salesforce profile permissions to standard users.",
-    ruleType: "pattern_match",
-    conditions: [
-      { field: "message", operator: "regex", value: "(?i)(Salesforce.*profile.*admin.*grant|SFDC.*permission.*set.*escalate|salesforce.*system.*admin.*profile.*assign|CRM.*profile.*change.*system.*admin|salesforce.*user.*privesc)" },
-    ],
-    ruleLogic: { threshold: 1 },
-    timeWindowMinutes: 5,
-    outputSeverity: "high",
-    outputCategory: "Privilege Escalation",
-    alertTitle: "Salesforce Profile Permission Escalation",
-    mitreTactics: ["TA0004"],
-    mitreTechniqueIds: ["T1078"],
-  },
 
   // ── ERP & Business Application Security ──────────────────────────────────
   {
@@ -421,21 +376,6 @@ export const RULES_PACK07: SeedRule[] = [
   },
 
   // ── Security Baseline Drift ───────────────────────────────────────────────
-  {
-    name: "CIS Benchmark Compliance Drift",
-    description: "Detects when systems drift from CIS benchmark security baselines.",
-    ruleType: "pattern_match",
-    conditions: [
-      { field: "message", operator: "regex", value: "(?i)(CIS.*benchmark.*drift.*detected|security.*baseline.*deviation.*CIS|hardening.*check.*fail.*CIS.*L1|compliance.*scan.*CIS.*fail.*new|baseline.*config.*drift.*security)" },
-    ],
-    ruleLogic: { threshold: 5, groupBy: "host" },
-    timeWindowMinutes: 60,
-    outputSeverity: "medium",
-    outputCategory: "Policy Violation",
-    alertTitle: "CIS Security Benchmark Compliance Drift Detected",
-    mitreTactics: ["TA0005"],
-    mitreTechniqueIds: ["T1562"],
-  },
   // NOT A RULE: "Firewall Rule Change Increases Attack Surface" was WITHDRAWN
   // in 2.1300.0 as a DUPLICATE CLAIM, not because the technique is uninteresting.
   // Its five branches were the same any-any inbound allow rule that
@@ -444,36 +384,6 @@ export const RULES_PACK07: SeedRule[] = [
   // own config syntax — ASA `permit ip any any`, FortiOS
   // `srcaddr[all]dstaddr[all]action[accept]`, an iptables 0.0.0.0/0 ACCEPT — and
   // owns the technique now. See RETIRED_RULE_NAMES.
-  {
-    name: "SSL/TLS Certificate About to Expire on Critical Service",
-    description: "Detects SSL/TLS certificates expiring within 14 days on critical services.",
-    ruleType: "pattern_match",
-    conditions: [
-      { field: "message", operator: "regex", value: "(?i)(SSL[^\\n]{0,100}certificate[^\\n]{0,100}expire[^\\n]{0,100}14[^\\n]{0,100}days|TLS[^\\n]{0,100}cert[^\\n]{0,100}expiry[^\\n]{0,100}critical[^\\n]{0,100}soon|certificate[^\\n]{0,100}expiration[^\\n]{0,100}warning[^\\n]{0,100}14|PKI[^\\n]{0,100}cert[^\\n]{0,100}renewal[^\\n]{0,100}overdue|SSL[^\\n]{0,100}cert[^\\n]{0,100}expire[^\\n]{0,100}production)" },
-    ],
-    ruleLogic: { threshold: 1 },
-    timeWindowMinutes: 60,
-    outputSeverity: "medium",
-    outputCategory: "Policy Violation",
-    alertTitle: "Critical Service SSL Certificate Expiring Within 14 Days",
-    mitreTactics: ["TA0040"],
-    mitreTechniqueIds: ["T1553.004"],
-  },
-  {
-    name: "Patch Management Overdue Critical Vulnerability",
-    description: "Detects systems with critical CVEs unpatched beyond acceptable patch window.",
-    ruleType: "pattern_match",
-    conditions: [
-      { field: "message", operator: "regex", value: "(?i)(patch.*overdue.*critical.*CVE|critical.*vulnerability.*unpatched.*30.*days|vuln.*scan.*critical.*SLA.*breach|CVSS.*9.*unpatched.*host|patch.*SLA.*exceeded.*critical)" },
-    ],
-    ruleLogic: { threshold: 1 },
-    timeWindowMinutes: 60,
-    outputSeverity: "high",
-    outputCategory: "Policy Violation",
-    alertTitle: "Critical CVE Patch SLA Exceeded",
-    mitreTactics: ["TA0001"],
-    mitreTechniqueIds: ["T1190"],
-  },
 
   // ── Advanced Persistence Mechanisms ──────────────────────────────────────
   {
@@ -504,44 +414,8 @@ export const RULES_PACK07: SeedRule[] = [
     mitreTactics: ["TA0003"],
     mitreTechniqueIds: ["T1546.003"],
   },
-  {
-    name: "Port Knocking Sequence Detected",
-    description: "Detects port knocking sequences used to covertly activate backdoor services.",
-    ruleType: "sequence",
-    conditions: [
-      // Materialised: 2 definitions shipped under this one name and
-      // the seeder unioned them AT SEED TIME, so the shipped pattern was a
-      // machine-made OR that no one had read and the source described a rule
-      // that did not run. This IS that union, written out -- same pattern, same
-      // highest-of severity, same unioned technique ids -- so behaviour is
-      // unchanged and the rule is finally reviewable.
-      { field: "message", operator: "regex", value: "(?i)(?:(port.*knock.*sequence|sequential.*closed.*port.*hit|port.*scan.*sequential.*specific|knock.*daemon.*activate|covert.*channel.*port.*knock))|(?:(port.*knock.*sequence|sequential.*port.*probe.*pattern|port.*knock.*open.*rule|firewall.*opened.*knock.*sequence|knockd.*rule.*triggered|single.*packet.*auth.*port))" },
-    ],
-    ruleLogic: { threshold: 1 },
-    timeWindowMinutes: 5,
-    outputSeverity: "high",
-    outputCategory: "Command and Control",
-    alertTitle: "Port Knocking Covert Channel Sequence Detected",
-    mitreTactics: ["TA0011","TA0005"],
-    mitreTechniqueIds: ["T1205","T1205.001"],
-  },
 
   // ── Cloud Security Posture ─────────────────────────────────────────────────
-  {
-    name: "Cloud Resource Deployed in Unauthorized Region",
-    description: "Detects cloud resources deployed in regions that violate data residency policies.",
-    ruleType: "pattern_match",
-    conditions: [
-      { field: "message", operator: "regex", value: "(?i)(cloud[^\\n]{0,100}resource[^\\n]{0,100}deploy[^\\n]{0,100}unauthori[sz]ed[^\\n]{0,100}region|AWS[^\\n]{0,100}resource[^\\n]{0,100}forbidden[^\\n]{0,100}region|Azure[^\\n]{0,100}deployment[^\\n]{0,100}non-compliant[^\\n]{0,100}region|GCP[^\\n]{0,100}region[^\\n]{0,100}violation[^\\n]{0,100}policy|data[^\\n]{0,100}residency[^\\n]{0,100}violation[^\\n]{0,100}cloud)" },
-    ],
-    ruleLogic: { threshold: 1 },
-    timeWindowMinutes: 5,
-    outputSeverity: "medium",
-    outputCategory: "Policy Violation",
-    alertTitle: "Cloud Resource Deployed in Policy-Violating Region",
-    mitreTactics: ["TA0010"],
-    mitreTechniqueIds: ["T1537"],
-  },
   {
     name: "GCP Audit Log Sink Deleted",
     description: "Detects deletion of GCP audit log sinks preventing security team from receiving logs.",
@@ -701,21 +575,6 @@ export const RULES_PACK07: SeedRule[] = [
   // `Connection to Known Malware C2 Infrastructure` and the DNS and intel matchers,
   // which fire on the destination rather than on the rhythm. Declared in
   // RETIRED_RULE_NAMES.
-  {
-    name: "Large ICMP Payload Covert Channel",
-    description: "Detects large ICMP packets used as covert data exfiltration channels.",
-    ruleType: "pattern_match",
-    conditions: [
-      { field: "message", operator: "regex", value: "(?i)(ICMP.*large.*payload.*tunnel|ping.*covert.*channel|ICMP.*data.*exfil.*large|ICMP.*payload.*>1500|icmp.*tunnel.*data.*transfer)" },
-    ],
-    ruleLogic: { threshold: 5, groupBy: "src_ip" },
-    timeWindowMinutes: 10,
-    outputSeverity: "medium",
-    outputCategory: "Exfiltration",
-    alertTitle: "ICMP Covert Channel Data Exfiltration",
-    mitreTactics: ["TA0010"],
-    mitreTechniqueIds: ["T1048.003"],
-  },
 
   // ── Vulnerability Exploitation - CVE-Specific ─────────────────────────────
   {
@@ -821,68 +680,8 @@ export const RULES_PACK07: SeedRule[] = [
   },
 
   // ── Application Security Advanced ────────────────────────────────────────
-  {
-    name: "Cross-Site Request Forgery (CSRF) Attack",
-    description: "Detects CSRF token bypass or missing CSRF protection exploitation.",
-    ruleType: "pattern_match",
-    conditions: [
-      { field: "message", operator: "regex", value: "(?i)(CSRF.*token.*invalid.*request|cross.*site.*request.*forgery|CSRF.*bypass.*detect|Anti-CSRF.*token.*missing.*exploit|XSRF.*token.*manipulation)" },
-    ],
-    ruleLogic: { threshold: 5, groupBy: "src_ip" },
-    timeWindowMinutes: 10,
-    outputSeverity: "medium",
-    outputCategory: "Intrusion",
-    alertTitle: "CSRF Attack Against Web Application",
-    mitreTactics: ["TA0001"],
-    mitreTechniqueIds: ["T1185"],
-  },
-  {
-    name: "DOM-Based XSS Attack",
-    description: "Detects DOM-based cross-site scripting attacks that execute in the browser.",
-    ruleType: "pattern_match",
-    conditions: [
-      { field: "message", operator: "regex", value: "(?i)(DOM.*XSS.*payload|document\\.write.*script.*inject|innerHTML.*XSS.*DOM|location\\.hash.*script.*inject|DOM.*based.*XSS.*detect)" },
-    ],
-    ruleLogic: { threshold: 3, groupBy: "src_ip" },
-    timeWindowMinutes: 10,
-    outputSeverity: "medium",
-    outputCategory: "Intrusion",
-    alertTitle: "DOM-Based XSS Attack Detected",
-    mitreTactics: ["TA0001"],
-    mitreTechniqueIds: ["T1059.007"],
-  },
 
   // ── Endpoint Security Hygiene ─────────────────────────────────────────────
-  {
-    name: "USB Storage Device Connected to Classified System",
-    description: "Detects unauthorized USB storage device connections on classified or restricted systems.",
-    ruleType: "pattern_match",
-    conditions: [
-      { field: "message", operator: "regex", value: "(?i)(USB.*storage.*restricted.*system|removable.*media.*classified|USB.*drive.*insert.*high.*security|DLP.*USB.*block.*classified|endpoint.*USB.*policy.*violation)" },
-    ],
-    ruleLogic: { threshold: 1 },
-    timeWindowMinutes: 5,
-    outputSeverity: "high",
-    outputCategory: "Exfiltration",
-    alertTitle: "USB Storage Connected to Restricted/Classified System",
-    mitreTactics: ["TA0010"],
-    mitreTechniqueIds: ["T1052.001"],
-  },
-  {
-    name: "Bluetooth Device Pairing on Corporate Asset",
-    description: "Detects new Bluetooth device pairing on corporate endpoints, potential exfil vector.",
-    ruleType: "pattern_match",
-    conditions: [
-      { field: "message", operator: "regex", value: "(?i)(bluetooth.*pair.*corp.*device|BT.*device.*new.*pair.*endpoint|bluetooth.*file.*transfer.*corp|OBEX.*bluetooth.*data.*transfer|corp.*laptop.*bluetooth.*exfil)" },
-    ],
-    ruleLogic: { threshold: 1 },
-    timeWindowMinutes: 5,
-    outputSeverity: "medium",
-    outputCategory: "Exfiltration",
-    alertTitle: "New Bluetooth Device Paired on Corporate Endpoint",
-    mitreTactics: ["TA0010"],
-    mitreTechniqueIds: ["T1011"],
-  },
 
   // ── Threat Intelligence - APT Campaigns ──────────────────────────────────
   {
@@ -939,21 +738,6 @@ export const RULES_PACK07: SeedRule[] = [
     mitreTechniqueIds: ["T1552.001"],
   },
   {
-    name: "SAST Finding - Critical Code Vulnerability",
-    description: "Detects critical SAST findings for SQL injection, command injection, or path traversal in code.",
-    ruleType: "pattern_match",
-    conditions: [
-      { field: "message", operator: "regex", value: "(?i)(SAST.*critical.*SQLi.*finding|SAST.*command.*injection.*detect|static.*analysis.*critical.*vuln|code.*scan.*critical.*injection|SAST.*path.*traversal.*critical)" },
-    ],
-    ruleLogic: { threshold: 1 },
-    timeWindowMinutes: 60,
-    outputSeverity: "high",
-    outputCategory: "Policy Violation",
-    alertTitle: "SAST Critical Code Vulnerability Found in Build",
-    mitreTactics: ["TA0001"],
-    mitreTechniqueIds: ["T1190"],
-  },
-  {
     name: "Container SBOM Vulnerability Exceeds Threshold",
     description: "A container image scan reporting many DISTINCT critical/high CVEs — the image is shipping a known-vulnerable dependency set, not a single accepted finding.",
     ruleType: "threshold",
@@ -978,36 +762,6 @@ export const RULES_PACK07: SeedRule[] = [
   },
 
   // ── Identity Governance ────────────────────────────────────────────────────
-  {
-    name: "Orphaned Account - No Owner for 90 Days",
-    description: "Detects service or user accounts with no identified owner active for 90+ days.",
-    ruleType: "pattern_match",
-    conditions: [
-      { field: "message", operator: "regex", value: "(?i)(orphaned.*account.*90.*days|no.*owner.*account.*active|unowned.*service.*account.*active|IGA.*orphan.*account.*detect|account.*no.*manager.*active)" },
-    ],
-    ruleLogic: { threshold: 1 },
-    timeWindowMinutes: 60,
-    outputSeverity: "medium",
-    outputCategory: "Policy Violation",
-    alertTitle: "Orphaned Account Detected - No Owner for 90+ Days",
-    mitreTactics: ["TA0003"],
-    mitreTechniqueIds: ["T1078"],
-  },
-  {
-    name: "Excessive Failed Role Certification",
-    description: "Detects access certification campaigns with high failure/exception rates indicating rubber-stamping.",
-    ruleType: "threshold",
-    conditions: [
-      { field: "message", operator: "regex", value: "(?i)(access.*certification.*exception.*high|role.*recert.*rubber.*stamp|IGA.*certification.*bulk.*approve|access.*review.*mass.*approve.*unreviewed|certification.*campaign.*all.*approved)" },
-    ],
-    ruleLogic: { threshold: 50, groupBy: "user" },
-    timeWindowMinutes: 60,
-    outputSeverity: "medium",
-    outputCategory: "Policy Violation",
-    alertTitle: "Access Certification Rubber Stamping Pattern Detected",
-    mitreTactics: ["TA0003"],
-    mitreTechniqueIds: ["T1078"],
-  },
 
   // ── Hybrid Cloud Attacks ───────────────────────────────────────────────────
   {
@@ -1151,36 +905,6 @@ export const RULES_PACK07: SeedRule[] = [
   },
 
   // ── Threat Hunting - Behavioral Anomalies ─────────────────────────────────
-  {
-    name: "User First-Time Access to Sensitive Share",
-    description: "Detects a user accessing a sensitive network share for the first time, unusual for their role.",
-    ruleType: "pattern_match",
-    conditions: [
-      { field: "message", operator: "regex", value: "(?i)(first.*time.*access.*sensitive.*share|user.*new.*share.*access.*flag|unusual.*share.*access.*first.*time|SMB.*share.*first.*access.*user|network.*share.*new.*user.*access)" },
-    ],
-    ruleLogic: { threshold: 1 },
-    timeWindowMinutes: 5,
-    outputSeverity: "medium",
-    outputCategory: "Collection",
-    alertTitle: "User First-Time Access to Sensitive Network Share",
-    mitreTactics: ["TA0009"],
-    mitreTechniqueIds: ["T1039"],
-  },
-  {
-    name: "Abnormal Login Time for User",
-    description: "Detects login at unusual times (2AM-5AM) for user accounts without overnight job justification.",
-    ruleType: "pattern_match",
-    conditions: [
-      { field: "message", operator: "regex", value: "(?i)(login[^\\n]{0,100}unusual[^\\n]{0,100}hour[^\\n]{0,100}2am|auth[^\\n]{0,100}3am[^\\n]{0,100}workstation|logon[^\\n]{0,100}04:[^\\n]{0,100}unusual[^\\n]{0,100}time|user[^\\n]{0,100}login[^\\n]{0,100}nighttime[^\\n]{0,100}anomaly|authentication[^\\n]{0,100}0[23]:[^\\n]{0,100}unusual)" },
-    ],
-    ruleLogic: { threshold: 1 },
-    timeWindowMinutes: 5,
-    outputSeverity: "medium",
-    outputCategory: "Initial Access",
-    alertTitle: "Abnormal Login Time - Nighttime Authentication",
-    mitreTactics: ["TA0001"],
-    mitreTechniqueIds: ["T1078"],
-  },
   // WITHDRAWN: "User Accessing Unusual Number of Distinct Resources". It could
   // never count anything and its pattern matched almost anything.
   //
@@ -1201,21 +925,6 @@ export const RULES_PACK07: SeedRule[] = [
   // they match: `Cloud Storage Mass File Download` (100 distinct object keys),
   // `High Volume File Download Before Resignation` (100 downloads per user) and
   // `Bulk File Download / Data Staging` (50 per user).
-  {
-    name: "Peer Group Outlier - Unusual Application Access",
-    description: "Detects a user accessing applications never or rarely used by peers in same department.",
-    ruleType: "pattern_match",
-    conditions: [
-      { field: "message", operator: "regex", value: "(?i)(peer.*group.*outlier.*app.*access|UEBA.*peer.*anomaly.*application|user.*access.*rare.*for.*department|behavioral.*outlier.*app.*usage|dept.*peer.*unusual.*resource)" },
-    ],
-    ruleLogic: { threshold: 1 },
-    timeWindowMinutes: 30,
-    outputSeverity: "medium",
-    outputCategory: "Collection",
-    alertTitle: "Peer Group Outlier - Unusual Application Access Pattern",
-    mitreTactics: ["TA0009"],
-    mitreTechniqueIds: ["T1213"],
-  },
   // "Anomalous Data Transfer Volume for User" was WITHDRAWN here. Five wildcard prose
   // chains at threshold 1 — `data.*transfer.*anomaly.*volume`,
   // `upload.*exceed.*baseline.*user`, `UEBA.*transfer.*volume.*anomaly` — every one of
@@ -1347,21 +1056,6 @@ export const RULES_PACK07: SeedRule[] = [
     alertTitle: "Suspicious Child Process from Office Application",
     mitreTactics: ["TA0002"],
     mitreTechniqueIds: ["T1566.001"],
-  },
-  {
-    name: "Unsigned Binary Executed from Temp Directory",
-    description: "Detects unsigned executables running from temp directories indicating dropped malware.",
-    ruleType: "pattern_match",
-    conditions: [
-      { field: "message", operator: "regex", value: "(?i)(unsigned[^\\n]{0,100}binary[^\\n]{0,100}\\\\Temp\\\\|exe[^\\n]{0,100}run[^\\n]{0,100}%TEMP%[^\\n]{0,100}unsigned|unsigned[^\\n]{0,100}\\\\AppData[^\\n]{0,100}Temp[^\\n]{0,100}exec|no[^\\n]{0,100}signature[^\\n]{0,100}temp[^\\n]{0,100}directory[^\\n]{0,100}run|unsigned[^\\n]{0,100}executable[^\\n]{0,100}temp[^\\n]{0,100}drop)" },
-    ],
-    ruleLogic: { threshold: 1 },
-    timeWindowMinutes: 5,
-    outputSeverity: "high",
-    outputCategory: "Execution",
-    alertTitle: "Unsigned Binary Executed from Temp Directory",
-    mitreTactics: ["TA0002"],
-    mitreTechniqueIds: ["T1204.002"],
   },
 
   // ── Cloud Application Security ────────────────────────────────────────────
@@ -1508,36 +1202,6 @@ export const RULES_PACK07: SeedRule[] = [
   },
 
   // ── Security Operations Center (SOC) Metrics ──────────────────────────────
-  {
-    name: "Mean Time to Detect Threshold Exceeded",
-    description: "Triggers when a high-severity alert has been open without acknowledgment beyond SLA.",
-    ruleType: "pattern_match",
-    conditions: [
-      { field: "message", operator: "regex", value: "(?i)(MTTD.*SLA.*exceeded|alert.*unacknowledged.*hours.*high|critical.*alert.*unresponded.*SLA|SOC.*SLA.*breach.*critical|detection.*response.*SLA.*fail)" },
-    ],
-    ruleLogic: { threshold: 1 },
-    timeWindowMinutes: 60,
-    outputSeverity: "high",
-    outputCategory: "Policy Violation",
-    alertTitle: "Critical Alert SLA Response Time Exceeded",
-    mitreTactics: ["TA0040"],
-    mitreTechniqueIds: ["T1498"],
-  },
-  {
-    name: "False Positive Tuning Alert Storm",
-    description: "Detects alert storms indicating a rule generating excessive false positives needing tuning.",
-    ruleType: "threshold",
-    conditions: [
-      { field: "message", operator: "regex", value: "(?i)(alert.*storm.*rule.*false.*positive|rule.*alert.*storm.*high.*volume|SIEM.*rule.*excessive.*alert|alert.*volume.*spike.*same.*rule|SOC.*alert.*fatigue.*detect)" },
-    ],
-    ruleLogic: { threshold: 100, groupBy: "source" },
-    timeWindowMinutes: 60,
-    outputSeverity: "low",
-    outputCategory: "Policy Violation",
-    alertTitle: "Alert Storm Detected - Rule Tuning Required",
-    mitreTactics: ["TA0040"],
-    mitreTechniqueIds: ["T1498"],
-  },
 
   // ── Kubernetes Security - Advanced ────────────────────────────────────────
   {
@@ -1675,36 +1339,6 @@ export const RULES_PACK07: SeedRule[] = [
 
   // ── Reconnaissance Advanced ────────────────────────────────────────────────
   {
-    name: "Shodan/Censys Search for Organization Assets",
-    description: "Detects references to Shodan or Censys reconnaissance of organization's external assets.",
-    ruleType: "pattern_match",
-    conditions: [
-      { field: "message", operator: "regex", value: "(?i)(shodan.*org.*search|censys.*company.*recon|shodan.*IP.*org.*scan|attack.*surface.*shodan.*detect|external.*recon.*shodan.*censys)" },
-    ],
-    ruleLogic: { threshold: 1 },
-    timeWindowMinutes: 60,
-    outputSeverity: "medium",
-    outputCategory: "Reconnaissance",
-    alertTitle: "Internet Reconnaissance of Organization Assets via Shodan/Censys",
-    mitreTactics: ["TA0043"],
-    mitreTechniqueIds: ["T1596"],
-  },
-  {
-    name: "LinkedIn OSINT Employee Enumeration",
-    description: "Detects suspicious LinkedIn scraping that may indicate social engineering target research.",
-    ruleType: "pattern_match",
-    conditions: [
-      { field: "message", operator: "regex", value: "(?i)(LinkedIn.*employee.*scrape|OSINT.*LinkedIn.*enumerate|social.*media.*employee.*recon|LinkedIn.*company.*employee.*harvest|target.*research.*LinkedIn.*bulk)" },
-    ],
-    ruleLogic: { threshold: 1 },
-    timeWindowMinutes: 60,
-    outputSeverity: "low",
-    outputCategory: "Reconnaissance",
-    alertTitle: "LinkedIn OSINT Employee Enumeration Activity",
-    mitreTactics: ["TA0043"],
-    mitreTechniqueIds: ["T1591.004"],
-  },
-  {
     name: "Web Application Directory Enumeration",
     description: "Detects automated directory enumeration tools like gobuster or dirbuster against web apps.",
     ruleType: "threshold",
@@ -1719,38 +1353,8 @@ export const RULES_PACK07: SeedRule[] = [
     mitreTactics: ["TA0043"],
     mitreTechniqueIds: ["T1595.003"],
   },
-  {
-    name: "SSL Certificate Transparency Log Monitoring",
-    description: "Detects new SSL certificates issued for company domains via CT log monitoring (subdomain takeover prep).",
-    ruleType: "pattern_match",
-    conditions: [
-      { field: "message", operator: "regex", value: "(?i)(CT.*log.*new.*cert.*company.*domain|certificate.*transparency.*new.*subdomain|SSL.*cert.*issued.*company.*domain.*new|CT.*log.*monitor.*unexpected.*cert|new.*certificate.*company.*brand.*CT)" },
-    ],
-    ruleLogic: { threshold: 1 },
-    timeWindowMinutes: 60,
-    outputSeverity: "medium",
-    outputCategory: "Reconnaissance",
-    alertTitle: "New SSL Certificate Issued for Company Domain via CT Logs",
-    mitreTactics: ["TA0043"],
-    mitreTechniqueIds: ["T1596.001"],
-  },
 
   // ── Endpoint Telemetry - Process Behavior ─────────────────────────────────
-  {
-    name: "High CPU Usage by Unknown Process",
-    description: "Detects unknown processes consuming high CPU, possible crypto miner or exploit activity.",
-    ruleType: "pattern_match",
-    conditions: [
-      { field: "message", operator: "regex", value: "(?i)(unknown.*process.*high.*CPU|random.*process.*name.*CPU.*spike|process.*cpu.*95.*unknown|suspicious.*binary.*cpu.*high|new.*process.*cpu.*consume.*high)" },
-    ],
-    ruleLogic: { threshold: 3, groupBy: "host" },
-    timeWindowMinutes: 30,
-    outputSeverity: "medium",
-    outputCategory: "Impact",
-    alertTitle: "Unknown Process High CPU Usage - Possible Miner/Exploit",
-    mitreTactics: ["TA0040"],
-    mitreTechniqueIds: ["T1496"],
-  },
   {
     name: "Registry Key Deleted for Defense Evasion",
     description: "Detects deletion of security-related registry keys to weaken endpoint defenses.",
@@ -1835,20 +1439,5 @@ export const RULES_PACK07: SeedRule[] = [
     alertTitle: "MFA Disabled for a User Account",
     mitreTactics: ["TA0006"],
     mitreTechniqueIds: ["T1556.006"],
-  },
-  {
-    name: "Passive DNS Similarity to Known Bad Domain",
-    description: "Detects homograph or typosquat domain access closely matching known malicious domains.",
-    ruleType: "pattern_match",
-    conditions: [
-      { field: "message", operator: "regex", value: "(?i)(homograph.*domain.*access|typosquat.*domain.*hit|lookalike.*domain.*connect|Unicode.*domain.*homoglyph|IDN.*homograph.*phish.*detect)" },
-    ],
-    ruleLogic: { threshold: 1 },
-    timeWindowMinutes: 5,
-    outputSeverity: "medium",
-    outputCategory: "Initial Access",
-    alertTitle: "Homograph/Typosquat Domain Access Detected",
-    mitreTactics: ["TA0001"],
-    mitreTechniqueIds: ["T1583.001"],
   },
 ];

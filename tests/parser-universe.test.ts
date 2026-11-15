@@ -2195,8 +2195,8 @@ const covered = new Set<string>();
   ok(other <= CEILING,
     `parsers claimed by ANOTHER parser on their own emission shape: ${other} <= ${CEILING}`
     + (other > CEILING ? " — " + examples.join("; ") : ""));
-  ok(self >= 1319,
-    `parsers that claim their own emission shape: ${self} >= 1319 (may only grow)`);
+  ok(self >= 1081,
+    `parsers that claim their own emission shape: ${self} >= 1081 (may only grow; lowered from 1319 on 2026-11-14 when 392 unreachable parser names were withdrawn)`);
   if (other <= CEILING) console.log(`  ✓ self-routing ${self}, cross-claims ${other} (ceiling ${CEILING})`);
 
   // The two fixed this round, asserted in both directions.
@@ -4918,15 +4918,9 @@ const covered = new Set<string>();
   ok(det?.user === "jrivera",
     `3bc: the entity the Detective finding is ABOUT becomes the subject (got ${det?.user})`);
 
-  const acu: any = parseLogLine(JSON.stringify({ acunetix: true, scan_id: "9f2b",
-    target: "https://app.acme.com", vuln_id: "88213", affects_url: "/api/login",
-    severity: "high", vt_name: "SQL Injection", cvss_score: 9.8, status: "open" }));
-  ok(String(acu?.source ?? "").toLowerCase().includes("acunetix"),
-    `3bc: an Acunetix DAST finding is not filed as Rapid7 InsightVM (got ${acu?.source})`);
-  ok(/SQL Injection/i.test(String(acu?.message ?? "")),
-    `3bc: the vulnerability is named (got ${acu?.message})`);
-  ok(acu?.level === "error",
-    `3bc: CVSS 9.8 outranks the scanner's own top severity band (got ${acu?.level})`);
+  // (withdrawn 2026-11-14) The Acunetix check here fed a record carrying an invented
+  // marker key no product emits; the parser that keyed on it was removed with the
+  // other 391 unreachable names. tests/retired-content-stays-retired.test.ts holds that.
   // Rapid7's own records must still route to Rapid7.
   const r7: any = parseLogLine(JSON.stringify({ insightvm_version: "3.2.1", asset_id: "v1" }));
   ok(String(r7?.parserUsed ?? "").includes("Rapid7"),
@@ -5390,14 +5384,9 @@ const covered = new Set<string>();
   ok(/Retention lock disabled/.test(String(rbk?.message ?? "")) && rbk?.user === "svc_rubrik",
     `3bk: Rubrik — what changed and who changed it both survive (got ${rbk?.message})`);
 
-  const vee: any = parseLogLine(JSON.stringify({ veeam: true, EventId: 41000,
-    EventType: "BackupJobFinished", JobName: "Prod-SQL-Daily", JobResult: "Failed",
-    Severity: "Error", RepositoryName: "Immutable-Repo-01", ObjectName: "SQL-PROD-01",
-    ErrorMessage: "Repository immutability period modified", InitiatedBy: "ACME\\svc_backup" }));
-  ok(vee?.level === "error",
-    `3bk: Veeam — PascalCase Severity is read, so a failed job is not info (got ${vee?.level})`);
-  ok(/immutability period modified/.test(String(vee?.message ?? "")) && vee?.user === "svc_backup" && vee?.fields?.userDomain === "ACME",
-    `3bk: Veeam — the failure reason and the initiator survive (got ${vee?.message})`);
+  // (withdrawn 2026-11-14) The Veeam check here fed a record carrying an invented
+  // marker key no product emits; the parser that keyed on it was removed with the
+  // other 391 unreachable names. tests/retired-content-stays-retired.test.ts holds that.
 
   // Two records that reached no parser at all.
   const na: any = parseLogLine(JSON.stringify({ netapp: true, ontap_version: "9.14",
@@ -5609,16 +5598,9 @@ const covered = new Set<string>();
   ok(/symantec-ep|symantec/i.test(String(sep?.source ?? "")) && !/dlp/i.test(String(sep?.source ?? "")),
     `3bo: a genuine SEP detection is unaffected (got ${sep?.source})`);
 
-  const pp: any = parseLogLine(JSON.stringify({ proofpoint: true, eventType: "maillog",
-    guid: "9f2b", filter: { disposition: "reject", routeDirection: "inbound",
-      modules: { dmarc: { authResults: { dmarc: "fail" } } },
-      quarantine: { folder: "Quarantine", rule: "Impostor" } },
-    msg: { header: { from: ['"CEO" <ceo@acme-corp.example>'], to: ["cfo@acme.com"],
-      subject: ["Urgent wire"] } }, connection: { ip: "203.0.113.9", country: "ru" } }));
-  ok(/^(?:block|quarantine|reject)/i.test(String(pp?.action ?? "")) && pp?.level !== "info",
-    `3bo: Proofpoint — a REJECTED impostor mail carries its disposition (action=${pp?.action} level=${pp?.level})`);
-  ok(/Urgent wire/.test(String(pp?.message ?? "")) && pp?.sourceIp === "203.0.113.9",
-    `3bo: Proofpoint — the record lives under filter/msg.header, not at the top level (got ${pp?.message})`);
+  // (withdrawn 2026-11-14) The Proofpoint check here fed a record carrying an invented
+  // marker key no product emits; the parser that keyed on it was removed with the
+  // other 391 unreachable names. tests/retired-content-stays-retired.test.ts holds that.
 }
 
 

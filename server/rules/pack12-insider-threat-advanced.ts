@@ -67,21 +67,6 @@ export const RULES_PACK12: SeedRule[] = [
     mitreTechniqueIds: ["T1074"],
   },
   {
-    name: "Privileged User Accessing HR Systems for Targeting",
-    description: "Detects IT administrators or privileged users accessing HR systems for employee data beyond their job function.",
-    ruleType: "pattern_match",
-    conditions: [
-      { field: "message", operator: "regex", value: "(?i)(IT.*admin.*HR.*system.*access|sysadmin.*employee.*record.*access|privileged.*user.*HR.*database|admin.*payroll.*system.*unauthori[sz]ed.*access|IT.*personnel.*HR.*data.*anomaly|admin.*access.*HR.*beyond.*role)" },
-    ],
-    ruleLogic: { threshold: 1 },
-    timeWindowMinutes: 5,
-    outputSeverity: "high",
-    outputCategory: "Insider Threat",
-    alertTitle: "Privileged User Accessing HR System Anomaly",
-    mitreTactics: ["TA0009"],
-    mitreTechniqueIds: ["T1213"],
-  },
-  {
     name: "Employee Transferring Files to Personal Accounts",
     description: "Detects employees uploading corporate data to personal cloud accounts or email addresses.",
     ruleType: "pattern_match",
@@ -136,21 +121,6 @@ export const RULES_PACK12: SeedRule[] = [
     mitreTactics: ["TA0010"],
     mitreTechniqueIds: ["T1567.002"],
   },
-  {
-    name: "Abnormal Working Hours Pattern",
-    description: "Detects significant deviation from an employee's normal working hours pattern suggesting account compromise or insider threat.",
-    ruleType: "pattern_match",
-    conditions: [
-      { field: "message", operator: "regex", value: "(?i)(working.*hours.*anomaly.*user|user.*access.*outside.*normal.*hours|employee.*activity.*unusual.*time|access.*pattern.*time.*anomaly|UEBA.*working.*hours.*deviation|user.*behavior.*time.*anomaly)" },
-    ],
-    ruleLogic: { threshold: 1 },
-    timeWindowMinutes: 60,
-    outputSeverity: "medium",
-    outputCategory: "Insider Threat",
-    alertTitle: "Abnormal Working Hours Access Pattern",
-    mitreTactics: ["TA0009"],
-    mitreTechniqueIds: ["T1078"],
-  },
 
   // ── Nation-State Advanced Persistent Threat ───────────────────────────────────
   // "Midnight Blizzard Russia-Nexus Credential Attack" stood here until
@@ -203,51 +173,6 @@ export const RULES_PACK12: SeedRule[] = [
   },
 
   // ── Security Operations Center (SOC) Health Monitoring ────────────────────────
-  {
-    name: "SIEM Query Performance Degradation",
-    description: "Detects significant SIEM query performance degradation that may impact security monitoring effectiveness.",
-    ruleType: "pattern_match",
-    conditions: [
-      { field: "message", operator: "regex", value: "(?i)(SIEM.*query.*timeout|security.*platform.*performance.*degraded|correlation.*engine.*slow|SIEM.*search.*performance.*alert|security.*analytics.*latency.*high|SIEM.*ingestion.*lag)" },
-    ],
-    ruleLogic: { threshold: 1 },
-    timeWindowMinutes: 15,
-    outputSeverity: "medium",
-    outputCategory: "SOC Operations",
-    alertTitle: "SIEM Performance Degradation Detected",
-    mitreTactics: ["TA0040"],
-    mitreTechniqueIds: ["T1499"],
-  },
-  {
-    name: "Alert Fatigue Detection - Analyst Workload Spike",
-    description: "Detects alert volume spikes that may overwhelm SOC analysts leading to missed detections.",
-    ruleType: "threshold",
-    conditions: [
-      { field: "message", operator: "regex", value: "(?i)(alert.*volume.*spike.*SOC|analyst.*workload.*exceed|SOC.*alert.*queue.*overflow|security.*alert.*backlog.*high|analyst.*unhandled.*alert.*spike|SOC.*alert.*fatigue.*detect)" },
-    ],
-    ruleLogic: { threshold: 1000 },
-    timeWindowMinutes: 60,
-    outputSeverity: "high",
-    outputCategory: "SOC Operations",
-    alertTitle: "Alert Volume Spike - SOC Analyst Overload Risk",
-    mitreTactics: ["TA0040"],
-    mitreTechniqueIds: ["T1498"],
-  },
-  {
-    name: "Threat Intelligence Feed Health Check Failure",
-    description: "Detects when threat intelligence feeds fail to update, reducing detection quality.",
-    ruleType: "pattern_match",
-    conditions: [
-      { field: "message", operator: "regex", value: "(?i)(threat.*intel.*feed.*fail|TI.*feed.*update.*error|IOC.*feed.*stale|threat.*intelligence.*sync.*fail|TIP.*feed.*down|threat.*feed.*last.*update.*stale)" },
-    ],
-    ruleLogic: { threshold: 1 },
-    timeWindowMinutes: 60,
-    outputSeverity: "medium",
-    outputCategory: "SOC Operations",
-    alertTitle: "Threat Intelligence Feed Update Failure",
-    mitreTactics: ["TA0040"],
-    mitreTechniqueIds: ["T1499"],
-  },
 
   // ── Extended MITRE Techniques Coverage ────────────────────────────────────────
   {
@@ -344,36 +269,6 @@ export const RULES_PACK12: SeedRule[] = [
     mitreTactics: ["TA0009"],
     mitreTechniqueIds: ["T1560.001"],
   },
-  {
-    name: "T1074.002 Remote Data Staging",
-    description: "Detects data being staged on remote systems before exfiltration to avoid detection on source systems.",
-    ruleType: "pattern_match",
-    conditions: [
-      { field: "message", operator: "regex", value: "(?i)(remote.*data.*stage.*exfil|data.*collect.*intermediate.*host|staging.*server.*data.*collect|lateral.*collect.*stage.*exfil|remote.*file.*stage.*before.*exfil|pivot.*host.*data.*staging)" },
-    ],
-    ruleLogic: { threshold: 1 },
-    timeWindowMinutes: 30,
-    outputSeverity: "high",
-    outputCategory: "Collection",
-    alertTitle: "Remote Data Staging Before Exfiltration",
-    mitreTactics: ["TA0009"],
-    mitreTechniqueIds: ["T1074.002"],
-  },
-  {
-    name: "T1119 Automated Collection via Scripts",
-    description: "Detects automated data collection scripts gathering sensitive files, documents, or data for exfiltration.",
-    ruleType: "pattern_match",
-    conditions: [
-      { field: "message", operator: "regex", value: "(?i)(automated.*collect.*script.*sensitive|script.*bulk.*file.*collect|powershell.*collect.*documents.*script|python.*script.*data.*collect.*automated|bash.*collect.*sensitive.*files.*script|automated.*recon.*data.*collect)" },
-    ],
-    ruleLogic: { threshold: 1 },
-    timeWindowMinutes: 10,
-    outputSeverity: "high",
-    outputCategory: "Collection",
-    alertTitle: "Automated Data Collection Script Detected",
-    mitreTactics: ["TA0009"],
-    mitreTechniqueIds: ["T1119"],
-  },
 
   // ── Specific Windows Lateral Movement Techniques ──────────────────────────────
   {
@@ -464,21 +359,6 @@ export const RULES_PACK12: SeedRule[] = [
 
   // ── Advanced Discovery Techniques ─────────────────────────────────────────────
   {
-    name: "Cloud Infrastructure Discovery via AWS/Azure/GCP APIs",
-    description: "Detects bulk enumeration of cloud infrastructure resources via API calls.",
-    ruleType: "threshold",
-    conditions: [
-      { field: "message", operator: "regex", value: "(?i)(aws.*describe.*instances.*bulk|azure.*list.*resources.*enumerate|GCP.*list.*compute.*bulk|cloud.*infrastructure.*enum.*API|aws.*ec2.*describe.*all.*regions|azure.*subscription.*resource.*list.*bulk)" },
-    ],
-    ruleLogic: { threshold: 20, groupBy: "user" },
-    timeWindowMinutes: 10,
-    outputSeverity: "high",
-    outputCategory: "Discovery",
-    alertTitle: "Cloud Infrastructure Bulk Enumeration Detected",
-    mitreTactics: ["TA0007"],
-    mitreTechniqueIds: ["T1580"],
-  },
-  {
     name: "Container/Pod Environment Variable Discovery",
     description: "Detects enumeration of container environment variables which may contain secrets and credentials.",
     ruleType: "pattern_match",
@@ -539,36 +419,6 @@ export const RULES_PACK12: SeedRule[] = [
     alertTitle: "Indirect Syscall EDR Bypass Technique",
     mitreTactics: ["TA0005"],
     mitreTechniqueIds: ["T1562.001"],
-  },
-  {
-    name: "Binary Padding Anti-Analysis",
-    description: "Detects malware using binary padding with null bytes or junk data to avoid signature matching and increase file size.",
-    ruleType: "pattern_match",
-    conditions: [
-      { field: "message", operator: "regex", value: "(?i)(binary.*padding.*detect|file.*null.*byte.*pad.*anomaly|PE.*file.*padding.*anti.*detect|malware.*file.*size.*inflate|binary.*junk.*data.*append|PE.*overlay.*padding.*anomaly)" },
-    ],
-    ruleLogic: { threshold: 1 },
-    timeWindowMinutes: 5,
-    outputSeverity: "medium",
-    outputCategory: "Defense Evasion",
-    alertTitle: "Binary Padding Anti-Analysis Technique",
-    mitreTactics: ["TA0005"],
-    mitreTechniqueIds: ["T1027.001"],
-  },
-  {
-    name: "Virtualization/Sandbox Detection by Malware",
-    description: "Detects malware performing virtual machine or sandbox environment checks to avoid analysis.",
-    ruleType: "pattern_match",
-    conditions: [
-      { field: "message", operator: "regex", value: "(?i)(VM.*detect.*malware|sandbox.*detect.*malware|virtual.*machine.*check.*malware|CPUID.*VM.*detect|RDTSC.*timing.*VM.*check|registry.*VBOX.*check.*malware|malware.*VM.*aware.*detect)" },
-    ],
-    ruleLogic: { threshold: 1 },
-    timeWindowMinutes: 5,
-    outputSeverity: "medium",
-    outputCategory: "Defense Evasion",
-    alertTitle: "Malware VM/Sandbox Environment Detection Attempt",
-    mitreTactics: ["TA0005"],
-    mitreTechniqueIds: ["T1497"],
   },
   {
     name: "Sleep Obfuscation / Ekko Technique",
@@ -703,21 +553,6 @@ export const RULES_PACK12: SeedRule[] = [
     alertTitle: "Trading Algorithm Unauthorized Modification",
     mitreTactics: ["TA0040"],
     mitreTechniqueIds: ["T1565.001"],
-  },
-  {
-    name: "Money Laundering via Structured Transactions",
-    description: "Detects potential money laundering through structured transactions (smurfing) below reporting thresholds.",
-    ruleType: "threshold",
-    conditions: [
-      { field: "message", operator: "regex", value: "(?i)(structured.*transaction.*detect|smurfing.*detect|below.*threshold.*transaction.*pattern|transaction.*just.*below.*reporting|CTR.*avoidance.*structure|9000.*transaction.*pattern.*avoid)" },
-    ],
-    ruleLogic: { threshold: 5, groupBy: "user" },
-    timeWindowMinutes: 1440,
-    outputSeverity: "high",
-    outputCategory: "Financial Crime",
-    alertTitle: "Structured Transaction (Smurfing) Pattern Detected",
-    mitreTactics: ["TA0040"],
-    mitreTechniqueIds: ["T1657"],
   },
 
   // ── Specific Industry: Healthcare Advanced ────────────────────────────────────
@@ -1485,21 +1320,6 @@ export const RULES_PACK12: SeedRule[] = [
     mitreTactics: ["TA0001"],
     mitreTechniqueIds: ["T1190"],
   },
-  {
-    name: "Security Control Failure - Compensating Control Required",
-    description: "Detects failure of primary security controls requiring SOAR to activate compensating controls.",
-    ruleType: "pattern_match",
-    conditions: [
-      { field: "message", operator: "regex", value: "(?i)(primary.*security.*control.*fail|compensating.*control.*activate|security.*tool.*unavailable.*compensate|EDR.*offline.*compensate|firewall.*policy.*fail.*alternate|security.*control.*failure.*alert)" },
-    ],
-    ruleLogic: { threshold: 1 },
-    timeWindowMinutes: 5,
-    outputSeverity: "high",
-    outputCategory: "SOC Operations",
-    alertTitle: "SOAR: Security Control Failure - Activate Compensating Control",
-    mitreTactics: ["TA0040"],
-    mitreTechniqueIds: ["T1499"],
-  },
   // "Third-Party Vendor Access Anomaly" was WITHDRAWN here. Six wildcard prose chains
   // whose subject was an ANOMALY — `vendor.*access.*anomaly`,
   // `third.*party.*account.*unusual`, `third.*party.*user.*anomalous.*activity` — which
@@ -2072,21 +1892,6 @@ export const RULES_PACK12: SeedRule[] = [
     outputSeverity: "critical",
     outputCategory: "Malware",
     alertTitle: "Palo Alto Cortex XDR High Severity Incident",
-    mitreTactics: ["TA0002"],
-    mitreTechniqueIds: ["T1204"],
-  },
-  {
-    name: "Splunk SIEM Correlation Rule Alert",
-    description: "Detects critical Splunk SIEM correlation rule alerts being forwarded to ExSIEM for correlation.",
-    ruleType: "pattern_match",
-    conditions: [
-      { field: "message", operator: "regex", value: "(?i)(Splunk.*correlation.*rule.*critical|Splunk.*notable.*event.*critical|Splunk.*ES.*critical.*alert|Splunk.*Enterprise.*Security.*alert|Splunk.*risk.*score.*high.*critical)" },
-    ],
-    ruleLogic: { threshold: 1 },
-    timeWindowMinutes: 5,
-    outputSeverity: "high",
-    outputCategory: "Correlation",
-    alertTitle: "Splunk SIEM Critical Correlation Rule Alert",
     mitreTactics: ["TA0002"],
     mitreTechniqueIds: ["T1204"],
   },

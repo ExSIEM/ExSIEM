@@ -269,7 +269,7 @@ const POSITIVE_ON_MESSAGE = (c: any) =>
       structuredFields.add(String(c.field));
     }
   }
-  ok(total > 1400, `5: ${total} conditions in the shipped library`);
+  ok(total > 1250, `5: ${total} conditions in the shipped library (floor was 1400 before 204 rules that could not fire were retired on 2026-11-14)`);
   ok(structured >= 7,
     `5: ${structured} of them name a field other than message, across ${structuredFields.size} fields — floor 7, may only grow (${[...structuredFields].sort().join(", ")})`);
   console.log(`      (for the record: ${onMessage} conditions still match on message)`);

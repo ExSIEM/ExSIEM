@@ -9,7 +9,7 @@
 > longer accepted** — the license system was refactored to Ed25519-signed
 > tokens (`EXS2-…`) and no hardcoded support key exists in the code any more.)
 
-**Version 2.1405.0** | Free & Open Source | Enterprise-Grade Security | **3,891 Log Parsers · 1,326 Detection Rules · 42 Endpoint Agent Rules · 52 SOAR Playbooks** | **[Benchmarks](BENCHMARKS.md)**
+**Version 2.1405.0** | Free & Open Source | Enterprise-Grade Security | **3,499 Log Parsers · 1,122 Detection Rules · 42 Endpoint Agent Rules · 52 SOAR Playbooks** | **[Benchmarks](BENCHMARKS.md)**
 
 ExSIEM (**Extended SIEM**) is a **free, open-source (GPLv2) SIEM** built on the architecture the next
 generation of security platforms is converging on: **storage decoupled from
@@ -40,8 +40,8 @@ ingest to an unlogged staging table with a background drain — measured 7.6×
 ingest throughput on the same host, at the cost of a bounded crash-loss window
 (see `docs/CONFIGURATION.md` → "High-Throughput Ingest" for the contract).
 
-**In the box:** 3,891 log parsers · 1,326 detection rules mapped to MITRE ATT&CK
-(1,253 out-of-box · 42 cloud · 31 AI/MCP), of which **1,311 are enabled on a fresh
+**In the box:** 3,499 log parsers · 1,122 detection rules mapped to MITRE ATT&CK
+(1,049 out-of-box · 42 cloud · 31 AI/MCP), of which **1,107 are enabled on a fresh
 install** — 15 ship switched off because they need tuning to your environment
 before they are anything but noise · plus 42 endpoint agent rules ·
 52 SOAR playbooks with a visual builder · 1,068 built-in data fields aligned to
@@ -2285,7 +2285,7 @@ capability modules) reports across **endpoint, network, cloud, container, and
 identity** into one correlation pipeline — which is precisely what puts the
 "extended" in XDR:
 
-- **SIEM** — server-side log aggregation, 1,253 correlation rules, MITRE mapping
+- **SIEM** — server-side log aggregation, 1,049 correlation rules, MITRE mapping
 - **+ EDR** — endpoint telemetry & response: FIM, process-exec lineage,
   credential-theft (T1003), rootkit checks, YARA/hash scanning, active response
 - **+ NDR** — network detection: live-connection monitoring, C2 beaconing
@@ -2798,7 +2798,7 @@ is honest — and the docs say so in the same words.
 
 - **100% Free** — no license fees, no EPS caps, no feature gates
 - **AI-Native** — MITRE ATT&CK threat detection built into the ingestion pipeline
-- **Works Day One** — 1,253 out-of-box correlation rules, 3,891 log parsers, 60 MITRE technique detectors
+- **Works Day One** — 1,049 out-of-box correlation rules, 3,499 log parsers, 60 MITRE technique detectors
 - **Any AI Model** — OpenAI, Anthropic, Ollama (local CPU), vLLM, llamafile, or any OpenAI-compatible API
 - **Universal Log Ingestion** — syslog (RFC 3164/5424), JSON/NDJSON, CEF, LEEF, file upload, REST API — all normalized to the same schema
 - **Tiered Storage** — hot/warm/cold/frozen tiering with automatic data lifecycle
@@ -2886,7 +2886,7 @@ is honest — and the docs say so in the same words.
 ```
                     ┌─────────────────────────────────────────────┐
   Syslog UDP/TCP    │              ExSIEM Server                  │
-  ──────────────────►  Log Parser (3,891 parsers, all formats)    │
+  ──────────────────►  Log Parser (3,499 parsers, all formats)    │
                     │       │                                     │
   HTTP API Ingest   │       ▼  NormalizedLog schema               │
   ──────────────────►  Zero-Drop Ingest (spool → durable queue)   │
@@ -3015,7 +3015,7 @@ is honest — and the docs say so in the same words.
 
 **Threshold rules run on a streaming engine.** A rule like "5 failed logins from one IP in 5 minutes" is counted from event-time buckets kept in PostgreSQL: a matching event is one in-memory increment, a flush every 200 ms writes every pending key with one statement and reads every touched key's window with one more, and the keys that crossed fire through the usual cooldown and alert path. Work scales with the distinct keys touched per flush, never with events or with rows in `security_logs`, so a burst of thousands of users or source IPs — the shape a credential-stuffing run or a port sweep produces, and the one that used to fill the per-key waiter queue — is one flush with nothing deferred or lost. Counts are shared by every node of a cluster and survive a restart. `THRESHOLD_ENGINE=waiters` restores the previous window-recount path for one release; the settings are in [docs/CONFIGURATION.md](docs/CONFIGURATION.md#streaming-threshold-engine). A rule is live on every node within 10 s of landing in the database — created in the UI, imported from Sigma, seeded at first run or propagated from a parent tenant: each worker polls the rule table's fingerprint (row count and newest change) and reloads only when it moved, instead of waiting out the two-minute full reload.
 
-**1,253 Correlation Rules** covering MITRE ATT&CK tactics including: brute force (threshold + spray), account lockout, sudo/su abuse, admin group changes, SQLi, web shells, CVE exploits, encoded PowerShell, reverse shells, log clearing, AV disabled, credential dumping, shadow file access, PsExec, pass-the-hash, ransomware indicators, shadow copy deletion, NAS snapshot and replication removal, hypervisor mass forced VM termination, rejected hypervisor management logins, any-any firewall rules added, appliance and NAS admin console brute force, pfBlockerNG/Zeek/PAN-OS threat-feed IP matches, PHP framework RCE requests, ransomware admin-share fan-out across servers, browser cookie and session-token theft, Microsoft 365 and database audit logging disabled, Google Workspace OAuth consent phishing, network device administrator creation, data exfiltration, DNS tunneling, port scans, Kerberos attacks, DCOM lateral movement, SMB admin share abuse, LSASS dump, scheduled task persistence, registry run key persistence, new service installation, AMSI/ETW bypass, UAC bypass, Cobalt Strike beacon, C2 beaconing, VPN brute force, phishing, Active Directory enumeration, cloud storage exposure, cloud IAM privilege escalation, container escape, and more.
+**1,049 Correlation Rules** covering MITRE ATT&CK tactics including: brute force (threshold + spray), account lockout, sudo/su abuse, admin group changes, SQLi, web shells, CVE exploits, encoded PowerShell, reverse shells, log clearing, AV disabled, credential dumping, shadow file access, PsExec, pass-the-hash, ransomware indicators, shadow copy deletion, NAS snapshot and replication removal, hypervisor mass forced VM termination, rejected hypervisor management logins, any-any firewall rules added, appliance and NAS admin console brute force, pfBlockerNG/Zeek/PAN-OS threat-feed IP matches, PHP framework RCE requests, ransomware admin-share fan-out across servers, browser cookie and session-token theft, Microsoft 365 and database audit logging disabled, Google Workspace OAuth consent phishing, network device administrator creation, data exfiltration, DNS tunneling, port scans, Kerberos attacks, DCOM lateral movement, SMB admin share abuse, LSASS dump, scheduled task persistence, registry run key persistence, new service installation, AMSI/ETW bypass, UAC bypass, Cobalt Strike beacon, C2 beaconing, VPN brute force, phishing, Active Directory enumeration, cloud storage exposure, cloud IAM privilege escalation, container escape, and more.
 
 **42 Cloud Detection Rules** — built-in coverage across three major cloud platforms:
 - **25 AWS CloudTrail rules**: root account usage, IAM access key creation, S3 public ACL changes, GuardDuty findings, console login without MFA, and more
@@ -3024,7 +3024,7 @@ is honest — and the docs say so in the same words.
 
 **60 MITRE Techniques** across all 14 tactics.
 
-**3,891 Log Parsers** covering every major vendor and format — see [Log Parser Coverage](#log-parser-coverage) below.
+**3,499 Log Parsers** covering every major vendor and format — see [Log Parser Coverage](#log-parser-coverage) below.
 
 **52 SOAR Playbooks** seeded out of the box (plus 10 starter templates in the builder), including incident response for ransomware, brute force, data exfiltration, insider threat, cloud compromise, and more. **Response** (in the navigation for analysts and up) is where automation is watched and decided: every run waiting for approval says which alert or offense started it, which steps will run, which of them act on production, the address, user and host it will act on, when the request lapses, and whether you may approve it (the person who requested a run cannot); below that, the runs in flight, the last 24 hours by outcome with the engine's own failure reasons, the kinds of alert no playbook answered, and how each action has been going. A run opens step by step — outcome, duration, error, what each step returned, its configuration with secrets masked — and is approved, denied or stopped there. It is laid out to be used on a phone.
 
@@ -3102,7 +3102,7 @@ Five CI gates keep this honest: `tests/exnorm-model.test.ts` (every ExNorm spell
 
 ## Log Parser Coverage
 
-ExSIEM ships with **3,891 log parsers** in `server/logParsers.ts`. Every parser normalizes its input into a unified `NormalizedLog` schema for downstream correlation, AI analysis, and storage.
+ExSIEM ships with **3,499 log parsers** in `server/logParsers.ts`. Every parser normalizes its input into a unified `NormalizedLog` schema for downstream correlation, AI analysis, and storage.
 
 Parser quality is enforced in CI with a **real-data corpus**: 397 authentic vendor log lines across firewalls, EDR, cloud, IDS/WAF/proxy, web/DB/OS, and email/VPN/network (`tests/fixtures/parser-corpus/`). Every line must route to its vendor parser (never a generic fallback) and extract the expected fields (source IP, action, user, protocol, port) — see `tests/parser-corpus.test.ts`.
 

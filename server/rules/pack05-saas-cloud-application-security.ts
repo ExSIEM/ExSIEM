@@ -69,64 +69,10 @@ export const RULES_PACK05: SeedRule[] = [
     mitreTactics: ["TA0010"],
     mitreTechniqueIds: ["T1567"],
   },
-  {
-    name: "ServiceNow / JIRA Sensitive Ticket Viewed by Unauthorized User",
-    description: "Detects access to high-sensitivity tickets (incident, security, HR) in ITSM platforms by users outside the expected group.",
-    ruleType: "pattern_match",
-    conditions: [
-      { field: "message", operator: "regex", value: "(?i)(ServiceNow[^\\n]{0,100}sensitive[^\\n]{0,100}ticket[^\\n]{0,100}unauthori[sz]ed|JIRA[^\\n]{0,100}security[^\\n]{0,100}issue[^\\n]{0,100}unauthori[sz]ed[^\\n]{0,100}access|ITSM[^\\n]{0,100}ticket[^\\n]{0,100}classification[^\\n]{0,100}sensitive[^\\n]{0,100}wrong[^\\n]{0,100}user)" },
-    ],
-    ruleLogic: { threshold: 1 },
-    timeWindowMinutes: 5,
-    outputSeverity: "medium",
-    outputCategory: "Policy Violation",
-    alertTitle: "Sensitive ITSM Ticket Accessed by Unauthorized User",
-    mitreTactics: ["TA0009"],
-    mitreTechniqueIds: ["T1213"],
-  },
 
   // ── Vulnerability Scanning & Patching ─────────────────────────────────────
-  {
-    name: "Vulnerability Scanner Running from Production Host",
-    description: "Detects vulnerability scanning tools executing from production servers, which is abnormal and may indicate attacker reconnaissance.",
-    ruleType: "pattern_match",
-    conditions: [
-      // UNSERVICEABLE AS NAMED, and measured rather than asserted. Every branch asks
-      // the record to say the host was "production", which is a question about an asset
-      // inventory this product does not hold — the same missing capability already named
-      // for the home-country and asset/domain reference sets. A branch reading the
-      // scanning BINARY executing was written and then REVERTED: the mutation pass showed
-      // it changed nothing, because `Network Enumeration - nmap / Masscan` already owns
-      // that event, and a second alert for one nmap run is the duplication the
-      // multiplicity bench exists to prevent. What is left here is unreachable by design
-      // until an inventory can say which host a scanner belongs on. Withdrawal candidate.
-      { field: "message", operator: "regex", value: "(?i)(nessus.*prod.*server|openvas.*production.*host|tenable.*exec.*prod|qualys.*scanner.*unexpected.*host|nmap.*production.*server.*exec)" },
-    ],
-    ruleLogic: { threshold: 1 },
-    timeWindowMinutes: 5,
-    outputSeverity: "high",
-    outputCategory: "Reconnaissance",
-    alertTitle: "Vulnerability Scanner Executed from Production Host",
-    mitreTactics: ["TA0043"],
-    mitreTechniqueIds: ["T1595"],
-  },
 
   // ── Zero Trust Network Access ──────────────────────────────────────────────
-  {
-    name: "ZTNA Micro-Segment Bypass Attempt",
-    description: "Detects attempts to access resources across micro-segmentation boundaries without proper ZTNA authorization.",
-    ruleType: "pattern_match",
-    conditions: [
-      { field: "message", operator: "regex", value: "(?i)(micro.*segment.*bypass|ZTNA.*unauthori[sz]ed.*segment|east.*west.*traffic.*policy.*violation|lateral.*movement.*ztna.*block|zero.*trust.*segment.*access.*denied)" },
-    ],
-    ruleLogic: { threshold: 5, groupBy: "source_ip" },
-    timeWindowMinutes: 10,
-    outputSeverity: "high",
-    outputCategory: "Lateral Movement",
-    alertTitle: "ZTNA Micro-Segmentation Bypass Attempt",
-    mitreTactics: ["TA0008"],
-    mitreTechniqueIds: ["T1021"],
-  },
   {
     name: "Non-Compliant Device Allowed to Sign In",
     description:
@@ -521,21 +467,6 @@ export const RULES_PACK05: SeedRule[] = [
 
   // ── Insider Threat - Financial ─────────────────────────────────────────────
   {
-    name: "Unauthorized Discount or Price Override",
-    description: "Detects employees applying unauthorized discounts, price overrides, or refunds above their approval threshold in financial systems.",
-    ruleType: "threshold",
-    conditions: [
-      { field: "message", operator: "regex", value: "(?i)(discount.*override.*exceed|price.*manual.*adjust.*unauthori[sz]ed|refund.*exceed.*threshold|approval.*limit.*exceeded.*override)" },
-    ],
-    ruleLogic: { threshold: 3, groupBy: "user" },
-    timeWindowMinutes: 30,
-    outputSeverity: "medium",
-    outputCategory: "Policy Violation",
-    alertTitle: "Unauthorized Financial Override Detected",
-    mitreTactics: ["TA0009"],
-    mitreTechniqueIds: ["T1078"],
-  },
-  {
     name: "Ghost Employee or Vendor Creation",
     description: "Detects creation of employee or vendor records immediately followed by payment transactions, indicating ghost payee fraud.",
     ruleType: "sequence",
@@ -558,21 +489,6 @@ export const RULES_PACK05: SeedRule[] = [
     // narrowing logic has no reader ship disabled rather than assert a chain
     // nobody observed. Re-enable when sequence/baseline support lands.
     isEnabled: false,
-  },
-  {
-    name: "Excessive After-Hours Financial Transactions",
-    description: "Detects unusually high volume of financial transactions processed outside business hours by a single employee.",
-    ruleType: "threshold",
-    conditions: [
-      { field: "message", operator: "regex", value: "(?i)(transaction.*after.*hours|payment.*processed.*night|financial.*transaction.*weekend|SAP.*financial.*entry.*off.*hours)" },
-    ],
-    ruleLogic: { threshold: 10, groupBy: "user" },
-    timeWindowMinutes: 120,
-    outputSeverity: "high",
-    outputCategory: "Policy Violation",
-    alertTitle: "Excessive After-Hours Financial Transactions",
-    mitreTactics: ["TA0009"],
-    mitreTechniqueIds: ["T1078"],
   },
 
   // ── Geolocation & Travel Anomalies ────────────────────────────────────────
@@ -611,21 +527,6 @@ export const RULES_PACK05: SeedRule[] = [
   // as coverage. Declared in RETIRED_RULE_NAMES.
 
   // ── Email Infrastructure Attacks ──────────────────────────────────────────
-  {
-    name: "Subdomain Takeover for Email Spoofing",
-    description: "Detects dangling DNS CNAME records pointing to unclaimed cloud services that could be taken over for phishing.",
-    ruleType: "pattern_match",
-    conditions: [
-      { field: "message", operator: "regex", value: "(?i)(subdomain.*takeover|dangling.*CNAME|unclaimed.*subdomain|DNS.*CNAME.*no.*service|azurewebsites.*unclaimed|s3.*bucket.*not.*exist.*CNAME)" },
-    ],
-    ruleLogic: { threshold: 1 },
-    timeWindowMinutes: 60,
-    outputSeverity: "high",
-    outputCategory: "Phishing",
-    alertTitle: "Subdomain Takeover Risk Detected",
-    mitreTactics: ["TA0001"],
-    mitreTechniqueIds: ["T1584.001"],
-  },
   {
     name: "Mail Server Open Relay Detected",
     description: "Detects mail servers accepting and relaying email from unauthorized external senders, enabling spam and phishing abuse.",
@@ -987,55 +888,10 @@ export const RULES_PACK05: SeedRule[] = [
   },
 
   // ── Blockchain / DeFi Threats ──────────────────────────────────────────────
-  {
-    name: "Suspicious Cryptocurrency Transaction Pattern",
-    description: "Detects structured cryptocurrency transactions designed to evade transaction monitoring (chain-hopping, mixers, tumbling).",
-    ruleType: "pattern_match",
-    conditions: [
-      { field: "message", operator: "regex", value: "(?i)(crypto.*mixer|coin.*tumbler|tornado.*cash|wasabi.*wallet.*mix|chain.*hop.*crypto|crypto.*structuring|monero.*privacy.*coin.*corporate)" },
-    ],
-    ruleLogic: { threshold: 1 },
-    timeWindowMinutes: 30,
-    outputSeverity: "high",
-    outputCategory: "Policy Violation",
-    alertTitle: "Suspicious Cryptocurrency Transaction Structuring",
-    mitreTactics: ["TA0040"],
-    mitreTechniqueIds: ["T1657"],
-  },
-  {
-    name: "NFT Smart Contract Phishing",
-    description: "Detects wallet approval transactions granting unlimited token spending permissions to malicious smart contracts.",
-    ruleType: "pattern_match",
-    conditions: [
-      { field: "message", operator: "regex", value: "(?i)(setApprovalForAll.*malicious.*contract|ERC20.*approve.*unlimited.*suspicious|NFT.*approval.*phish|wallet.*drain.*approval|token.*unlimited.*approve.*unknown)" },
-    ],
-    ruleLogic: { threshold: 1 },
-    timeWindowMinutes: 5,
-    outputSeverity: "high",
-    outputCategory: "Phishing",
-    alertTitle: "Malicious NFT/Token Approval Phishing Detected",
-    mitreTactics: ["TA0001"],
-    mitreTechniqueIds: ["T1566"],
-  },
 
   // ── AI/ML Model Security ───────────────────────────────────────────────────
 
   // ── Targeted Phishing Variants ────────────────────────────────────────────
-  {
-    name: "Watering Hole Attack Indicator",
-    description: "Detects indicators of watering hole attacks where attacker-compromised websites serve malware to targeted visitors.",
-    ruleType: "pattern_match",
-    conditions: [
-      { field: "message", operator: "regex", value: "(?i)(watering.*hole|strategic.*web.*compromise|SWC.*detected|trusted.*site.*malware.*serve|industry.*site.*exploit.*kit|legitimate.*site.*iframe.*malicious)" },
-    ],
-    ruleLogic: { threshold: 1 },
-    timeWindowMinutes: 5,
-    outputSeverity: "high",
-    outputCategory: "Initial Access",
-    alertTitle: "Watering Hole Attack Indicator Detected",
-    mitreTactics: ["TA0001"],
-    mitreTechniqueIds: ["T1189"],
-  },
   // "Spear Phishing with LinkedIn Reconnaissance" was WITHDRAWN here. Four wildcard
   // prose chains — `spear.*phish.*linkedin`, `targeted.*phish.*employee.*profile`,
   // `personalized.*phish.*org.*chart`, `spear.*phish.*job.*title.*match` — and the
@@ -1046,21 +902,6 @@ export const RULES_PACK05: SeedRule[] = [
   // the event, and the event itself — a targeted message that fails authentication —
   // is read by `Email Thread Hijacking Attack` and `Phishing Email Detected`, both
   // measured in this release. Declared in RETIRED_RULE_NAMES.
-  {
-    name: "Callback Phishing (Voice Phishing / Vishing)",
-    description: "Detects callback phishing emails that instruct users to call a fake support number to initiate remote access scams.",
-    ruleType: "pattern_match",
-    conditions: [
-      { field: "message", operator: "regex", value: "(?i)(callback.*phishing|vishing.*email|call.*number.*subscription|fake.*support.*phone.*email|\\bBazarCall|\\bBazaCall|call.*cancel.*subscription.*phish)" },
-    ],
-    ruleLogic: { threshold: 1 },
-    timeWindowMinutes: 5,
-    outputSeverity: "high",
-    outputCategory: "Phishing",
-    alertTitle: "Callback Phishing (Vishing) Email Detected",
-    mitreTactics: ["TA0001"],
-    mitreTechniqueIds: ["T1566.001"],
-  },
 
   // ── Adversary Simulation Detection ────────────────────────────────────────
   {
@@ -1424,21 +1265,6 @@ export const RULES_PACK05: SeedRule[] = [
   },
 
   // ── Mobile & IoT Security ─────────────────────────────────────────────────
-  {
-    name: "Mobile Device Management Bypass Detected",
-    description: "Detects attempts to bypass or unenroll mobile devices from MDM management.",
-    ruleType: "pattern_match",
-    conditions: [
-      { field: "message", operator: "regex", value: "(?i)(MDM.*unenroll.*force|device.*management.*bypass|MDM.*profile.*removed.*unauthori[sz]ed|JAMF.*device.*escape|Intune.*unenroll.*unauthori[sz]ed)" },
-    ],
-    ruleLogic: { threshold: 1 },
-    timeWindowMinutes: 5,
-    outputSeverity: "high",
-    outputCategory: "Defense Evasion",
-    alertTitle: "MDM Management Bypass Detected",
-    mitreTactics: ["TA0005"],
-    mitreTechniqueIds: ["T1562.001"],
-  },
   // RETIRED into "Default Credentials Used on Network Device" (see
   // RETIRED_RULE_NAMES). Every branch of this rule required the LOG LINE to
   // contain the word "iot" or "device" — `admin.*admin.*login.*iot`,
@@ -1450,21 +1276,6 @@ export const RULES_PACK05: SeedRule[] = [
   // and the detection is not. The survivor covers the same technique
   // (T1078.001) on the same devices, reading the credential rather than the
   // category noun.
-  {
-    name: "MQTT Broker Unauthorized Topic Subscription",
-    description: "Detects unauthorized broad-scope MQTT topic subscriptions used for IoT espionage.",
-    ruleType: "pattern_match",
-    conditions: [
-      { field: "message", operator: "regex", value: "(?i)(MQTT[^\\n]{0,100}subscribe[^\\n]{0,100}#[^\\n]{0,100}wildcard|MQTT[^\\n]{0,100}unauthori[sz]ed[^\\n]{0,100}topic[^\\n]{0,100}all|mqtt[^\\n]{0,100}\\+\\/\\+[^\\n]{0,100}subscribe[^\\n]{0,100}anon|IoT[^\\n]{0,100}MQTT[^\\n]{0,100}espionage[^\\n]{0,100}subscription)" },
-    ],
-    ruleLogic: { threshold: 3, groupBy: "src_ip" },
-    timeWindowMinutes: 10,
-    outputSeverity: "medium",
-    outputCategory: "Collection",
-    alertTitle: "MQTT Broker Wildcard Topic Subscription by Unauthorized Client",
-    mitreTactics: ["TA0009"],
-    mitreTechniqueIds: ["T1119"],
-  },
 
   // ── Ransomware & Wiper Malware ────────────────────────────────────────────
   {
@@ -1755,21 +1566,6 @@ operator: "regex", value: "(?i)(local forwarding listening|remote forwarding (\\
 
   // ── Compliance & Data Governance ──────────────────────────────────────────
   {
-    name: "PCI DSS - Cardholder Data Access Outside Business Hours",
-    description: "Detects access to cardholder data stores outside normal business hours violating PCI DSS controls.",
-    ruleType: "pattern_match",
-    conditions: [
-      { field: "message", operator: "regex", value: "(?i)(cardholder.*data.*access.*after.*hours|PAN.*database.*access.*off.*hours|credit.*card.*data.*access.*weekend|PCI.*scope.*system.*access.*midnight)" },
-    ],
-    ruleLogic: { threshold: 1 },
-    timeWindowMinutes: 5,
-    outputSeverity: "high",
-    outputCategory: "Policy Violation",
-    alertTitle: "PCI DSS Cardholder Data Access Outside Business Hours",
-    mitreTactics: ["TA0009"],
-    mitreTechniqueIds: ["T1213"],
-  },
-  {
     name: "HIPAA PHI Unauthorized Email Disclosure",
     description: "Detects protected health information transmitted via email without proper encryption or authorization.",
     ruleType: "pattern_match",
@@ -1823,21 +1619,6 @@ operator: "regex", value: "(?i)(local forwarding listening|remote forwarding (\\
   },
 
   // ── Advanced Persistent Threat Indicators ────────────────────────────────
-  {
-    name: "Long-Term Dormant Account Sudden Activity",
-    description: "Detects sudden activity from accounts dormant for 90+ days, common APT access pattern.",
-    ruleType: "pattern_match",
-    conditions: [
-      { field: "message", operator: "regex", value: "(?i)(dormant.*account.*activity|account.*inactive.*days.*login|\\blast\\b.*logon.*90.*days.*activity|stale.*account.*sudden.*access|\\bAPT\\b.*dormant.*credential.*use)" },
-    ],
-    ruleLogic: { threshold: 1 },
-    timeWindowMinutes: 5,
-    outputSeverity: "high",
-    outputCategory: "Persistence",
-    alertTitle: "Dormant Account Sudden Activity - Possible APT",
-    mitreTactics: ["TA0001"],
-    mitreTechniqueIds: ["T1078"],
-  },
   {
     name: "Low-and-Slow Password Spraying",
     description: "Detects password spraying spread over extended periods to avoid account lockouts.",

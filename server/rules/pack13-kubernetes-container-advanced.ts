@@ -76,38 +76,8 @@ export const RULES_PACK13: SeedRule[] = [
     mitreTactics: ["TA0003"],
     mitreTechniqueIds: ["T1098.001"],
   },
-  {
-    name: "Privileged Account Created Outside ITSM Process",
-    description: "Detects privileged accounts created without corresponding ITSM/ITSM change requests.",
-    ruleType: "pattern_match",
-    conditions: [
-      { field: "message", operator: "regex", value: "(?i)(privileged[^\\n]{0,100}account[^\\n]{0,100}created[^\\n]{0,100}no[^\\n]{0,100}ticket|admin[^\\n]{0,100}account[^\\n]{0,100}created[^\\n]{0,100}without[^\\n]{0,100}ITSM|privileged[^\\n]{0,100}user[^\\n]{0,100}create[^\\n]{0,100}no[^\\n]{0,100}change[^\\n]{0,100}request|admin[^\\n]{0,100}account[^\\n]{0,100}ITSM[^\\n]{0,100}bypass[^\\n]{0,100}create|privileged[^\\n]{0,100}account[^\\n]{0,100}outside[^\\n]{0,100}process)" },
-    ],
-    ruleLogic: { threshold: 1 },
-    timeWindowMinutes: 5,
-    outputSeverity: "high",
-    outputCategory: "Governance",
-    alertTitle: "Privileged Account Created Outside ITSM Process",
-    mitreTactics: ["TA0003"],
-    mitreTechniqueIds: ["T1136"],
-  },
 
   // ── Extended Reconnaissance Techniques ───────────────────────────────────────
-  {
-    name: "Wayback Machine / Web Archive Reconnaissance",
-    description: "Detects systematic use of web archives to gather intelligence on target infrastructure history.",
-    ruleType: "pattern_match",
-    conditions: [
-      { field: "message", operator: "regex", value: "(?i)(wayback.*machine.*recon|web\\.archive\\.org.*OSINT|internet.*archive.*domain.*recon|wayback.*corporate.*recon|archive\\.org.*tech.*stack.*discover|web.*archive.*historical.*recon)" },
-    ],
-    ruleLogic: { threshold: 1 },
-    timeWindowMinutes: 10,
-    outputSeverity: "low",
-    outputCategory: "Reconnaissance",
-    alertTitle: "Web Archive Reconnaissance Activity Detected",
-    mitreTactics: ["TA0043"],
-    mitreTechniqueIds: ["T1596"],
-  },
   // WITHDRAWN: "Password Spray Against Cloud Identity Provider" — the third
   // rule for one technique, and the second prose one. Its branches needed a
   // cloud identity provider to write `password.*spray.*cloud.*IdP` or
@@ -226,21 +196,6 @@ export const RULES_PACK13: SeedRule[] = [
 
   // ── Organizational Risk Monitoring ────────────────────────────────────────────
   {
-    name: "Third-Party Software Vulnerability in Production",
-    description: "Detects critical vulnerabilities in third-party software components running in production environments.",
-    ruleType: "pattern_match",
-    conditions: [
-      { field: "message", operator: "regex", value: "(?i)(third.*party.*critical.*CVE.*production|vulnerable.*dependency.*production.*critical|open.*source.*component.*CVE.*production|SCA.*critical.*vulnerability.*deployed|SBOM.*critical.*vulnerability.*production|dependency.*check.*critical.*production)" },
-    ],
-    ruleLogic: { threshold: 1 },
-    timeWindowMinutes: 30,
-    outputSeverity: "high",
-    outputCategory: "Vulnerability",
-    alertTitle: "Critical Third-Party Vulnerability in Production",
-    mitreTactics: ["TA0001"],
-    mitreTechniqueIds: ["T1195.001"],
-  },
-  {
     name: "Exposed Internal Service on Internet",
     description:
       "An internal service was given a public front door. In a Kubernetes estate that is one API call — a Service changed from ClusterIP to LoadBalancer or NodePort — and the port says whether it matters: 443 is a website, 6379 is the cache with the session tokens in it. `kubectl proxy --address=0.0.0.0` does the same thing to the whole API, unauthenticated, in one command.",
@@ -277,36 +232,6 @@ export const RULES_PACK13: SeedRule[] = [
     alertTitle: "Internal Service Exposed to Internet Detected",
     mitreTactics: ["TA0001"],
     mitreTechniqueIds: ["T1190"],
-  },
-  {
-    name: "SSL/TLS Certificate Expired in Production",
-    description: "Detects expired SSL/TLS certificates in production environments creating security risks.",
-    ruleType: "pattern_match",
-    conditions: [
-      { field: "message", operator: "regex", value: "(?i)(SSL.*certificate.*expired.*production|TLS.*cert.*expired.*service|certificate.*validity.*expired.*prod|SSL.*cert.*expiry.*production.*alert|X509.*certificate.*expired.*service|certificate.*not.*after.*expired)" },
-    ],
-    ruleLogic: { threshold: 1 },
-    timeWindowMinutes: 60,
-    outputSeverity: "medium",
-    outputCategory: "Misconfiguration",
-    alertTitle: "SSL/TLS Certificate Expired in Production",
-    mitreTactics: ["TA0001"],
-    mitreTechniqueIds: ["T1600"],
-  },
-  {
-    name: "Geofence Violation - Access from Prohibited Country",
-    description: "Detects access from countries that are geofence-blocked due to regulatory or risk requirements.",
-    ruleType: "pattern_match",
-    conditions: [
-      { field: "message", operator: "regex", value: "(?i)(geofence.*violation.*access|prohibited.*country.*access|geo.*block.*bypass.*VPN|country.*restricted.*access.*detect|geofence.*policy.*violation|geo.*IP.*restricted.*access.*anomaly)" },
-    ],
-    ruleLogic: { threshold: 1 },
-    timeWindowMinutes: 5,
-    outputSeverity: "high",
-    outputCategory: "Policy Violation",
-    alertTitle: "Geofence Violation - Access from Prohibited Country",
-    mitreTactics: ["TA0001"],
-    mitreTechniqueIds: ["T1078"],
   },
 
   // ── Penetration Testing / Red Team Detection ──────────────────────────────────
@@ -495,21 +420,6 @@ export const RULES_PACK13: SeedRule[] = [
     alertTitle: "Malicious SVG File Delivered via Email",
     mitreTactics: ["TA0001"],
     mitreTechniqueIds: ["T1566.001"],
-  },
-  {
-    name: "ZIP Bomb / Decompression Bomb Detected",
-    description: "Detects ZIP bomb or decompression bomb files that could crash security scanners.",
-    ruleType: "pattern_match",
-    conditions: [
-      { field: "message", operator: "regex", value: "(?i)(zip.*bomb.*detect|decompression.*bomb.*detect|nested.*zip.*bomb|42\\.zip.*detect|zip.*archive.*decompress.*ratio.*extreme|decompression.*ratio.*anomaly.*zip)" },
-    ],
-    ruleLogic: { threshold: 1 },
-    timeWindowMinutes: 5,
-    outputSeverity: "medium",
-    outputCategory: "Defense Evasion",
-    alertTitle: "ZIP/Decompression Bomb File Detected",
-    mitreTactics: ["TA0005"],
-    mitreTechniqueIds: ["T1027"],
   },
 
   // ── Extended Privacy & Surveillance ──────────────────────────────────────────
@@ -1475,21 +1385,6 @@ export const RULES_PACK13: SeedRule[] = [
     mitreTactics: ["TA0009"],
     mitreTechniqueIds: ["T1048"],
   },
-  {
-    name: "Contractor Account Accessing Sensitive Systems",
-    description: "Detects contractor or third-party vendor accounts accessing highly sensitive systems.",
-    ruleType: "pattern_match",
-    conditions: [
-      { field: "message", operator: "regex", value: "(?i)(contractor.*access.*sensitive.*system|vendor.*account.*privileged.*access|third.*party.*access.*crown.*jewel|contractor.*admin.*access.*unusual|vendor.*account.*prod.*access|contractor.*PII.*access.*detect)" },
-    ],
-    ruleLogic: { threshold: 1 },
-    timeWindowMinutes: 5,
-    outputSeverity: "high",
-    outputCategory: "Insider Threat",
-    alertTitle: "Contractor Account Sensitive System Access",
-    mitreTactics: ["TA0001"],
-    mitreTechniqueIds: ["T1078.003"],
-  },
 
   // ── Batch 74: Mobile Security ─────────────────────────────────────────────
   {
@@ -1506,21 +1401,6 @@ export const RULES_PACK13: SeedRule[] = [
     alertTitle: "MDM Bypass or Unenrollment Detected",
     mitreTactics: ["TA0005"],
     mitreTechniqueIds: ["T1631"],
-  },
-  {
-    name: "Android Sideloading Malware Detected",
-    description: "Detects installation of APKs from non-official sources suggesting malware sideloading.",
-    ruleType: "pattern_match",
-    conditions: [
-      { field: "message", operator: "regex", value: "(?i)(android.*sideload.*detect|APK.*non.*play.*store.*install|android.*unknown.*source.*install|malicious.*APK.*detect|android.*malware.*sideload|APK.*backdoor.*install.*detect)" },
-    ],
-    ruleLogic: { threshold: 1 },
-    timeWindowMinutes: 5,
-    outputSeverity: "high",
-    outputCategory: "Malware",
-    alertTitle: "Android Malware Sideloading Detected",
-    mitreTactics: ["TA0001"],
-    mitreTechniqueIds: ["T1476"],
   },
   {
     name: "iOS Jailbreak Detected",

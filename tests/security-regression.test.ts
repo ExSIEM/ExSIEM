@@ -8008,7 +8008,8 @@ function goCaseWords(src: string, probe: string): string[] {
   const lateSites = (lp.match(/^\s*(?:if \(\(NG\.has\(\d+\)(?:\|\|NG\.has\(\d+\))*\)\) )?\{\s*(?:\/\*lit:[^*]*\*\/)?\s*const parsed = (parse\w+)\(trimmed\); if \(parsed\) return _memoHit\(\1, parsed\); \}$/gm) || []).length;
   const iLateFirst = lp.indexOf("{ const parsed = parseHAProxyLog(trimmed); if (parsed) return _memoHit(parseHAProxyLog, parsed); }");
   const iKvFallback = lp.indexOf("_parseKvGenericFallback(trimmed, line)");
-  ok(lateSites >= 1500 && iLateFirst > 0 && iKvFallback > iLateFirst,
+  // Floor was 1500 before 346 unreachable dispatch lines were withdrawn (2026-11-14).
+  ok(lateSites >= 1200 && iLateFirst > 0 && iKvFallback > iLateFirst,
     "logParsers: the late-chain batch dispatch block exists (wired parsers stay wired)");
 }
 
@@ -11581,7 +11582,8 @@ function goCaseWords(src: string, probe: string): string[] {
     "logParsers: safeIp and safeUser exist as the single funnels");
   const ipSites = (lp.match(/(?:sourceIp|destinationIp): safeIp\(/g) || []).length;
   const userSites = (lp.match(/user: safeUser\(/g) || []).length;
-  ok(ipSites >= 4000 && userSites >= 1500,
+  // IP floor was 4000 before 392 unreachable parsers were withdrawn (2026-11-14).
+  ok(ipSites >= 3700 && userSites >= 1500,
     `…and every identity field flows through them (${ipSites} IP sites, ${userSites} user sites)`);
   // A colon-bearing value is returned only as 8 full groups or a `::`-compressed
   // form; a 6-group MAC is neither and falls through to `return undefined`.
@@ -14020,7 +14022,8 @@ function goCaseWords(src: string, probe: string): string[] {
           `855: no shipped rule fires on ${why}  [${name}]`);
       }
     }
-    ok(examined > 1200,
+    // Floor was 1200 until 204 rules that could not fire were retired (2026-11-14).
+    ok(examined > 1000,
       `855: the whole rule library was walked, not a truncated slice of it  [${examined} rules]`);
   }
 
@@ -15515,7 +15518,9 @@ function goCaseWords(src: string, probe: string): string[] {
   ok(/A generic batch stub, dispatched EARLIER in the chain/.test(raw),
     "batch stubs: the shadowing is documented where the deferral lives");
   const delegations = (lp.match(/\{ const specific = parse\w+\((?:obj|line)\); if \(specific\) return specific; \}/g) ?? []).length;
-  ok(delegations >= 35,
+  // Was 35: five of the deferring stubs were among the 392 unreachable parser
+  // names withdrawn on 2026-11-14, so there is no stub left to defer.
+  ok(delegations >= 30,
     `batch stubs: every generic stub with a purpose-written twin defers to it (${delegations} deferrals)`);
 
   // Delegating exposed that a twin can carry the SAME over-broad gate the stub
@@ -18802,7 +18807,7 @@ function goCaseWords(src: string, probe: string): string[] {
     }
   }
   // Ratchet: lower this whenever a batch is rewritten. Never raise it.
-  const CEILING = 421;
+  const CEILING = 222;
   ok(chains <= CEILING,
     `852: the prose-chain backlog did not grow  [${chains} of ${conditions} conditions, ceiling ${CEILING}]`);
   // And keep the ceiling honest — one left far above the real number stops
@@ -27738,9 +27743,6 @@ function goCaseWords(src: string, probe: string): string[] {
     ["server/rules/pack04-security-tools-abuse.ts", "ICS Network Reconnaissance Scan",
       "elasticsearch: cluster network scan for new data nodes completed, 3 found",
       "ICS network scan detected from 10.20.0.55 against the process VLAN", "ics", "elasticsearch"],
-    ["server/rules/pack05-saas-cloud-application-security.ts", "Long-Term Dormant Account Sudden Activity",
-      "elasticsearch: logon 90 days activity report generated for index audit-2026",
-      "last logon 90 days activity: svc_legacy signed in after 214 days idle", "last", "elasticsearch"],
     ["server/rules/pack07-mobile-security-advanced.ts", "Registry Key Deleted for Defense Evasion",
       "cloudtrail: awsRegion eu-west-1 delete security provider binding for role app-ci",
       "reg delete security provider HKLM\\SOFTWARE\\Microsoft\\Windows Defender by cmd.exe", "reg", "awsregion"],
@@ -27753,9 +27755,6 @@ function goCaseWords(src: string, probe: string): string[] {
     ["server/rules/pack09-final-batch-miscellaneous-advanced-detection.ts", "Windows Subsystem for Linux Abuse",
       "mail01: newsletter batch bash exec suspicious-sender filter applied, 0 blocked",
       "WS-04: wsl bash exec suspicious payload /mnt/c/Users/Public/x.sh", "wsl", "newsletter"],
-    ["server/rules/pack11-cryptocurrency-blockchain-security.ts", "Low and Slow Network Scan",
-      "fw01: allowed at rate limit, port 443 scan protection counters nominal",
-      "ids01: low rate port scan from 198.51.100.9, one probe every 90 seconds", "low", "allowed"],
     ["server/rules/pack09-final-batch-miscellaneous-advanced-detection.ts", "Password Policy Discovery",
       "k8s: kubernetes service accounts domain policy enum completed for namespace prod",
       "WS-04: net accounts domain policy enum run by cmd.exe under jdoe", "net", "kubernetes"],
@@ -27798,11 +27797,13 @@ function goCaseWords(src: string, probe: string): string[] {
   // the same rules as above reached through a DIFFERENT run, which is what the
   // audit surfaced only once the first run was anchored.
   {
-    const dormant = compile939("server/rules/pack05-saas-cloud-application-security.ts", "Long-Term Dormant Account Sudden Activity");
-    ok(!dormant.fires("intune: laptop fleet dormant credential use report generated for 94 devices"),
-      "939: the dormant-account rule stays quiet on a `laptop` line — a-p-t is inside it");
-    ok(dormant.fires("APT dormant credential use: svc_legacy authenticated from 203.0.113.9"),
-      "939: …and still fires when APT is the token");
+    // "Long-Term Dormant Account Sudden Activity" and "Low and Slow Network Scan"
+    // were pinned here and in the list above. Both were withdrawn on 2026-11-14
+    // (RETIRED_RULE_NAMES): their patterns were sentences no log source writes,
+    // so there is no rule left whose word boundaries could regress.
+    ok(!/name: "Long-Term Dormant Account Sudden Activity"|name: "Low and Slow Network Scan"/.test(
+      read("server/rules/pack05-saas-cloud-application-security.ts") + read("server/rules/pack11-cryptocurrency-blockchain-security.ts")),
+      "939: the two withdrawn sentence-rules are gone from the library, not left behind unanchored");
     const otRemote = compile939("server/rules/pack04-security-tools-abuse.ts", "OT Remote Access Session from IT Network");
     ok(!otRemote.fires("sshd: root rdp relay session from corporate jump host 10.0.0.9 established"),
       "939: the OT-remote-access rule stays quiet on `root`, because a two-letter run is worse than a three-letter one");

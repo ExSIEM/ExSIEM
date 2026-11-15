@@ -42,53 +42,8 @@ export const RULES_PACK06: SeedRule[] = [
     mitreTactics: ["TA0001"],
     mitreTechniqueIds: ["T1195.001"],
   },
-  {
-    name: "Software Bill of Materials Violation",
-    description: "Detects deployment of software components not listed in the approved SBOM.",
-    ruleType: "pattern_match",
-    conditions: [
-      { field: "message", operator: "regex", value: "(?i)(SBOM.*violation.*component|unlisted.*dependency.*deployed|unapproved.*library.*detected|software.*inventory.*mismatch|component.*not.*in.*SBOM)" },
-    ],
-    ruleLogic: { threshold: 1 },
-    timeWindowMinutes: 5,
-    outputSeverity: "medium",
-    outputCategory: "Initial Access",
-    alertTitle: "Software Component Not in Approved SBOM",
-    mitreTactics: ["TA0001"],
-    mitreTechniqueIds: ["T1195.002"],
-  },
 
   // ── Application Layer Attacks ─────────────────────────────────────────────
-  {
-    name: "Business Logic Abuse - Mass Account Creation",
-    description: "Detects automated mass account creation indicating fraud or bot activity.",
-    ruleType: "threshold",
-    conditions: [
-      { field: "message", operator: "regex", value: "(?i)(account.*created.*bulk|mass.*registration.*detected|bot.*account.*creation|disposable.*email.*registration.*mass|automated.*signup.*detected)" },
-    ],
-    ruleLogic: { threshold: 20, groupBy: "src_ip" },
-    timeWindowMinutes: 10,
-    outputSeverity: "high",
-    outputCategory: "Fraud",
-    alertTitle: "Mass Automated Account Creation Detected",
-    mitreTactics: ["TA0040"],
-    mitreTechniqueIds: ["T1136"],
-  },
-  {
-    name: "API Rate Limit Bypass Attempt",
-    description: "Detects attempts to bypass API rate limiting through IP rotation or header manipulation.",
-    ruleType: "pattern_match",
-    conditions: [
-      { field: "message", operator: "regex", value: "(?i)(rate[^\\n]{0,100}limit[^\\n]{0,100}bypass[^\\n]{0,100}X-Forwarded-For|API[^\\n]{0,100}throttle[^\\n]{0,100}bypass[^\\n]{0,100}header|rate[^\\n]{0,100}limit[^\\n]{0,100}evade[^\\n]{0,100}IP[^\\n]{0,100}rotate|X-Real-IP[^\\n]{0,100}spoof[^\\n]{0,100}rate[^\\n]{0,100}limit|API[^\\n]{0,100}abuse[^\\n]{0,100}rate[^\\n]{0,100}limit[^\\n]{0,100}defeat)" },
-    ],
-    ruleLogic: { threshold: 5, groupBy: "src_ip" },
-    timeWindowMinutes: 10,
-    outputSeverity: "medium",
-    outputCategory: "Intrusion",
-    alertTitle: "API Rate Limit Bypass Attempt Detected",
-    mitreTactics: ["TA0040"],
-    mitreTechniqueIds: ["T1498"],
-  },
 
   // ── Cryptographic Attacks ─────────────────────────────────────────────────
   {
@@ -254,56 +209,8 @@ export const RULES_PACK06: SeedRule[] = [
     mitreTactics: ["TA0001"],
     mitreTechniqueIds: ["T1566.001"],
   },
-  {
-    name: "AgentTesla Keylogger Data Exfiltration",
-    description: "Detects AgentTesla keylogger exfiltrating captured credentials via SMTP or FTP.",
-    ruleType: "pattern_match",
-    conditions: [
-      { field: "message", operator: "regex", value: "(?i)(AgentTesla.*SMTP.*exfil|agenttesla.*keylog.*send|agent.*tesla.*credential.*email|smtp.*keylogger.*data.*send|AgentTesla.*FTP.*upload)" },
-    ],
-    ruleLogic: { threshold: 1 },
-    timeWindowMinutes: 5,
-    outputSeverity: "high",
-    outputCategory: "Exfiltration",
-    alertTitle: "AgentTesla Keylogger Data Exfiltration Detected",
-    mitreTactics: ["TA0010"],
-    mitreTechniqueIds: ["T1056.001"],
-  },
 
   // ── Social Engineering & Human Factor ────────────────────────────────────
-  {
-    name: "Pretexting Call to Help Desk Detected",
-    description: "Detects pattern of multiple password reset requests following suspicious pretext calls.",
-    ruleType: "sequence",
-    conditions: [
-      // Dropped a second `event_type equals "password_reset"` condition: logs
-      // have no event_type field, so ANDing it made this rule never fire. The
-      // message regex is the actual (and sufficiently specific) signal.
-      { field: "message", operator: "regex", value: "(?i)(help.*desk.*call.*password.*reset|social.*engineering.*helpdesk|IT.*support.*call.*credential|vishing.*helpdesk.*reset)" },
-    ],
-    ruleLogic: { threshold: 1 },
-    timeWindowMinutes: 30,
-    outputSeverity: "high",
-    outputCategory: "Initial Access",
-    alertTitle: "Possible Help Desk Vishing Social Engineering",
-    mitreTactics: ["TA0001"],
-    mitreTechniqueIds: ["T1566"],
-  },
-  {
-    name: "SMS Smishing Attack Detected",
-    description: "Detects SMS-based phishing campaigns targeting corporate mobile devices.",
-    ruleType: "pattern_match",
-    conditions: [
-      { field: "message", operator: "regex", value: "(?i)(smishing.*SMS.*phishing|SMS.*malicious.*link.*corp.*device|text.*message.*phish.*MDM.*detect|SMS.*credential.*harvest.*corporate)" },
-    ],
-    ruleLogic: { threshold: 3, groupBy: "user" },
-    timeWindowMinutes: 60,
-    outputSeverity: "medium",
-    outputCategory: "Initial Access",
-    alertTitle: "SMS Smishing Campaign Targeting Corporate Devices",
-    mitreTactics: ["TA0001"],
-    mitreTechniqueIds: ["T1566"],
-  },
 
   // ── Threat Hunting Query Triggers ─────────────────────────────────────────
   {
@@ -568,21 +475,6 @@ export const RULES_PACK06: SeedRule[] = [
     mitreTechniqueIds: ["T1552.001"],
   },
   {
-    name: "Broken Function Level Authorization in API",
-    description: "Detects exploitation of BFLA vulnerabilities where users access admin-level API functions.",
-    ruleType: "pattern_match",
-    conditions: [
-      { field: "message", operator: "regex", value: "(?i)(BFLA.*admin.*endpoint.*user|user.*access.*admin.*API.*function|broken.*function.*auth.*API|non-admin.*admin.*endpoint.*hit|API.*authori[sz]ation.*bypass.*admin)" },
-    ],
-    ruleLogic: { threshold: 5, groupBy: "user" },
-    timeWindowMinutes: 10,
-    outputSeverity: "high",
-    outputCategory: "Privilege Escalation",
-    alertTitle: "Broken Function Level Authorization Exploitation",
-    mitreTactics: ["TA0004"],
-    mitreTechniqueIds: ["T1078"],
-  },
-  {
     name: "JWT Token Manipulation Attack",
     description: "Detects JWT token manipulation including algorithm confusion (none alg) and key confusion attacks.",
     ruleType: "pattern_match",
@@ -701,21 +593,6 @@ export const RULES_PACK06: SeedRule[] = [
     alertTitle: "Network Device Configuration Exfiltration",
     mitreTactics: ["TA0009"],
     mitreTechniqueIds: ["T1005"],
-  },
-  {
-    name: "Subnet Pivot Scan from Compromised Host",
-    description: "Detects internal subnet scanning originating from a non-scanner workstation.",
-    ruleType: "threshold",
-    conditions: [
-      { field: "message", operator: "regex", value: "(?i)(internal.*scan.*workstation|subnet.*pivot.*scan|compromised.*host.*scan.*internal|lateral.*recon.*scan|host.*scanning.*internal.*subnet)" },
-    ],
-    ruleLogic: { threshold: 20, groupBy: "src_ip", uniqueField: "dst_ip" },
-    timeWindowMinutes: 5,
-    outputSeverity: "high",
-    outputCategory: "Reconnaissance",
-    alertTitle: "Internal Subnet Scan from Non-Scanner Host",
-    mitreTactics: ["TA0007"],
-    mitreTechniqueIds: ["T1046"],
   },
 
   // ── Identity Provider & SSO Attacks ──────────────────────────────────────
@@ -1126,21 +1003,6 @@ export const RULES_PACK06: SeedRule[] = [
     mitreTactics: ["TA0002"],
     mitreTechniqueIds: ["T1651"],
   },
-  {
-    name: "GCP Cloud Shell Persistent Backdoor",
-    description: "Detects persistence mechanisms established via Google Cloud Shell home directory.",
-    ruleType: "pattern_match",
-    conditions: [
-      { field: "message", operator: "regex", value: "(?i)(GCP.*Cloud.*Shell.*backdoor|cloudshell.*bashrc.*modified|cloud.*shell.*persist.*cron|GCP.*shell.*persistence.*mechanism|google.*cloud.*shell.*malicious)" },
-    ],
-    ruleLogic: { threshold: 1 },
-    timeWindowMinutes: 5,
-    outputSeverity: "high",
-    outputCategory: "Persistence",
-    alertTitle: "GCP Cloud Shell Persistence Backdoor Installed",
-    mitreTactics: ["TA0003"],
-    mitreTechniqueIds: ["T1059.004"],
-  },
 
   // ── Email Security Advanced ───────────────────────────────────────────────
   {
@@ -1249,21 +1111,6 @@ export const RULES_PACK06: SeedRule[] = [
   },
     // ── DNS Security Advanced ─────────────────────────────────────────────────
   {
-    name: "Malicious DNS CNAME Redirect Chain",
-    description: "Detects DNS CNAME chains redirecting to malicious infrastructure for phishing.",
-    ruleType: "pattern_match",
-    conditions: [
-      { field: "message", operator: "regex", value: "(?i)(CNAME.*chain.*redirect.*malicious|DNS.*CNAME.*phish.*chain|CNAME.*redirect.*TI.*hit|DNS.*CNAME.*suspicious.*final|cname.*chain.*C2)" },
-    ],
-    ruleLogic: { threshold: 1 },
-    timeWindowMinutes: 5,
-    outputSeverity: "high",
-    outputCategory: "Command and Control",
-    alertTitle: "Malicious DNS CNAME Redirect Chain Detected",
-    mitreTactics: ["TA0011"],
-    mitreTechniqueIds: ["T1568.001"],
-  },
-  {
     name: "DoH (DNS over HTTPS) C2 Tunneling",
     description: "Detects C2 communication tunneled through DNS-over-HTTPS to bypass traditional DNS monitoring.",
     ruleType: "pattern_match",
@@ -1291,21 +1138,6 @@ export const RULES_PACK06: SeedRule[] = [
     alertTitle: "DNS-over-HTTPS C2 Tunneling Detected",
     mitreTactics: ["TA0011"],
     mitreTechniqueIds: ["T1071.004"],
-  },
-  {
-    name: "DNS Amplification DDoS Attack",
-    description: "Detects DNS amplification attacks using large DNS responses to overwhelm victims.",
-    ruleType: "threshold",
-    conditions: [
-      { field: "message", operator: "regex", value: "(?i)(DNS.*amplification.*attack|ANY.*query.*amplification|DNS.*reflection.*DDoS|large.*DNS.*response.*amplify|DNS.*flood.*amplification)" },
-    ],
-    ruleLogic: { threshold: 100, groupBy: "src_ip" },
-    timeWindowMinutes: 5,
-    outputSeverity: "high",
-    outputCategory: "Impact",
-    alertTitle: "DNS Amplification DDoS Attack",
-    mitreTactics: ["TA0040"],
-    mitreTechniqueIds: ["T1498.002"],
   },
 
   // ── Insider Threat Advanced ───────────────────────────────────────────────
@@ -1430,21 +1262,6 @@ export const RULES_PACK06: SeedRule[] = [
     alertTitle: "Account Takeover Pattern - Credentials and Profile Changed",
     mitreTactics: ["TA0040"],
     mitreTechniqueIds: ["T1078"],
-  },
-  {
-    name: "Card Present Fraud - CNP Velocity",
-    description: "Detects card-not-present fraud via high velocity of transactions from single card.",
-    ruleType: "threshold",
-    conditions: [
-      { field: "message", operator: "regex", value: "(?i)(CNP.*transaction.*high.*velocity|card.*not.*present.*rapid.*charge|ecommerce.*card.*velocity.*fraud|credit.*card.*multiple.*merchant.*fast|card.*fraud.*CNP.*detect)" },
-    ],
-    ruleLogic: { threshold: 5, groupBy: "user" },
-    timeWindowMinutes: 10,
-    outputSeverity: "high",
-    outputCategory: "Fraud",
-    alertTitle: "Card-Not-Present Transaction Velocity Fraud",
-    mitreTactics: ["TA0040"],
-    mitreTechniqueIds: ["T1657"],
   },
 
   // ── Emerging Cloud Threats ────────────────────────────────────────────────
@@ -1674,21 +1491,6 @@ export const RULES_PACK06: SeedRule[] = [
 
   // ── Physical Security Integration ──────────────────────────────────────────
   {
-    name: "Badge Access to Restricted Area Outside Hours",
-    description: "Detects physical badge access to restricted areas outside authorized time windows.",
-    ruleType: "pattern_match",
-    conditions: [
-      { field: "message", operator: "regex", value: "(?i)(badge.*access.*restricted.*after.*hours|physical.*access.*server.*room.*off.*hours|data.*center.*access.*unauthori[sz]ed.*time|badge.*swipe.*restricted.*zone.*weekend|physical.*security.*alert.*after.*hours)" },
-    ],
-    ruleLogic: { threshold: 1 },
-    timeWindowMinutes: 5,
-    outputSeverity: "high",
-    outputCategory: "Initial Access",
-    alertTitle: "Badge Access to Restricted Area Outside Business Hours",
-    mitreTactics: ["TA0001"],
-    mitreTechniqueIds: ["T1078"],
-  },
-  {
     name: "Badge Cloning Suspected",
     description: "Detects badge card usage in two locations too close in time indicating cloning.",
     ruleType: "pattern_match",
@@ -1711,36 +1513,6 @@ export const RULES_PACK06: SeedRule[] = [
   },
 
   // ── Zero Trust Architecture Violations ───────────────────────────────────
-  {
-    name: "Unmanaged Device Accessing Corporate Resources",
-    description: "Detects corporate resource access from devices not enrolled in MDM or compliant with policy.",
-    ruleType: "pattern_match",
-    conditions: [
-      { field: "message", operator: "regex", value: "(?i)(unmanaged.*device.*corp.*access|non-compliant.*device.*O365|MDM.*unregistered.*access.*sharepoint|BYOD.*non-enrolled.*sensitive.*access|device.*compliance.*fail.*resource.*access)" },
-    ],
-    ruleLogic: { threshold: 1 },
-    timeWindowMinutes: 5,
-    outputSeverity: "medium",
-    outputCategory: "Policy Violation",
-    alertTitle: "Unmanaged/Non-Compliant Device Accessing Corporate Resources",
-    mitreTactics: ["TA0001"],
-    mitreTechniqueIds: ["T1078"],
-  },
-  {
-    name: "Micro-segmentation Policy Violation",
-    description: "Detects traffic violating zero trust micro-segmentation policies between workloads.",
-    ruleType: "pattern_match",
-    conditions: [
-      { field: "message", operator: "regex", value: "(?i)(micro.*segmentation.*violation|zero.*trust.*policy.*block|workload.*segmentation.*breach|NSX.*policy.*violation|Illumio.*policy.*block.*lateral)" },
-    ],
-    ruleLogic: { threshold: 3, groupBy: "src_ip" },
-    timeWindowMinutes: 10,
-    outputSeverity: "high",
-    outputCategory: "Lateral Movement",
-    alertTitle: "Zero Trust Micro-Segmentation Policy Violation",
-    mitreTactics: ["TA0008"],
-    mitreTechniqueIds: ["T1599"],
-  },
   // WITHDRAWN: "Continuous Verification Failed - Risk Score Spike". Five prose
   // chains — `UEBA.*risk.*score.*spike`, `adaptive.*auth.*risk.*score.*critical`,
   // `continuous.*verification.*fail` — against a numeric score nothing in a

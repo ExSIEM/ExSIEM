@@ -11,36 +11,6 @@ import type { SeedRule } from "./types";
 
 export const RULES_PACK10: SeedRule[] = [
   // ── Industry Vertical - Manufacturing ────────────────────────────────────
-  {
-    name: "Manufacturing ERP Production Data Tampering",
-    description: "Detects unauthorized modifications to manufacturing ERP production orders or BOM.",
-    ruleType: "pattern_match",
-    conditions: [
-      { field: "message", operator: "regex", value: "(?i)(manufacturing.*ERP.*production.*tamper|BOM.*bill.*materials.*modify.*unauth|production.*order.*change.*unauth|SAP.*manufacturing.*data.*tamper|MES.*production.*data.*modify.*unauth)" },
-    ],
-    ruleLogic: { threshold: 1 },
-    timeWindowMinutes: 5,
-    outputSeverity: "high",
-    outputCategory: "Impact",
-    alertTitle: "Manufacturing ERP Production Data Unauthorized Tampering",
-    mitreTactics: ["TA0040"],
-    mitreTechniqueIds: ["T1565.001"],
-  },
-  {
-    name: "Quality Control System Data Manipulation",
-    description: "Detects tampering with quality control data in manufacturing environments.",
-    ruleType: "pattern_match",
-    conditions: [
-      { field: "message", operator: "regex", value: "(?i)(QC.*data.*manipulate|quality.*control.*system.*tamper|inspection.*record.*modify.*unauth|manufacturing.*quality.*data.*alter|defect.*data.*hide.*manipulate)" },
-    ],
-    ruleLogic: { threshold: 1 },
-    timeWindowMinutes: 5,
-    outputSeverity: "high",
-    outputCategory: "Impact",
-    alertTitle: "Manufacturing Quality Control Data Manipulation",
-    mitreTactics: ["TA0040"],
-    mitreTechniqueIds: ["T1565"],
-  },
 
   // ── Industry Vertical - Legal & Law Firms ────────────────────────────────
   {
@@ -65,21 +35,6 @@ export const RULES_PACK10: SeedRule[] = [
   },
 
   // ── Industry Vertical - Education ────────────────────────────────────────
-  {
-    name: "Exam System Integrity Attack",
-    description: "Detects attacks targeting online exam systems for cheating or data theft.",
-    ruleType: "pattern_match",
-    conditions: [
-      { field: "message", operator: "regex", value: "(?i)(exam.*system.*attack.*integrity|online.*proctoring.*bypass|test.*platform.*cheat.*detect|exam.*answer.*access.*unauth|assessment.*system.*tamper)" },
-    ],
-    ruleLogic: { threshold: 1 },
-    timeWindowMinutes: 5,
-    outputSeverity: "medium",
-    outputCategory: "Impact",
-    alertTitle: "Online Exam System Integrity Attack",
-    mitreTactics: ["TA0040"],
-    mitreTechniqueIds: ["T1565"],
-  },
 
   // ── Industry Vertical - Retail & E-Commerce ───────────────────────────────
   {
@@ -103,53 +58,8 @@ export const RULES_PACK10: SeedRule[] = [
     mitreTactics: ["TA0009"],
     mitreTechniqueIds: ["T1185"],
   },
-  {
-    name: "Inventory System Manipulation for Fraud",
-    description: "Detects manipulation of inventory systems to hide theft or conduct fraud.",
-    ruleType: "pattern_match",
-    conditions: [
-      { field: "message", operator: "regex", value: "(?i)(inventory.*system.*manipulate.*fraud|stock.*count.*modify.*unauth|retail.*inventory.*tamper|POS.*inventory.*adjust.*unauthori[sz]ed|warehouse.*inventory.*fraud.*detect)" },
-    ],
-    ruleLogic: { threshold: 1 },
-    timeWindowMinutes: 5,
-    outputSeverity: "medium",
-    outputCategory: "Impact",
-    alertTitle: "Inventory System Manipulation - Fraud Indicator",
-    mitreTactics: ["TA0040"],
-    mitreTechniqueIds: ["T1565.001"],
-  },
 
   // ── Industry Vertical - Insurance ────────────────────────────────────────
-  {
-    name: "Insurance Claims System Fraud",
-    description: "Detects fraudulent claim submissions or manipulation in insurance management systems.",
-    ruleType: "pattern_match",
-    conditions: [
-      { field: "message", operator: "regex", value: "(?i)(insurance.*claim.*fraud.*detect|claim.*management.*system.*manipulate|fraudulent.*claim.*submit.*detect|Guidewire.*claim.*fraud|insurance.*system.*claim.*tamper)" },
-    ],
-    ruleLogic: { threshold: 1 },
-    timeWindowMinutes: 5,
-    outputSeverity: "high",
-    outputCategory: "Impact",
-    alertTitle: "Insurance Claims System Fraud Detection",
-    mitreTactics: ["TA0040"],
-    mitreTechniqueIds: ["T1565.001"],
-  },
-  {
-    name: "Actuarial Data Unauthorized Access",
-    description: "Detects unauthorized access to sensitive actuarial and risk assessment data.",
-    ruleType: "pattern_match",
-    conditions: [
-      { field: "message", operator: "regex", value: "(?i)(actuarial.*data.*unauth.*access|risk.*model.*data.*steal|insurance.*rating.*data.*unauth|underwriting.*data.*exfil|actuarial.*model.*access.*unauthori[sz]ed)" },
-    ],
-    ruleLogic: { threshold: 1 },
-    timeWindowMinutes: 5,
-    outputSeverity: "high",
-    outputCategory: "Collection",
-    alertTitle: "Actuarial/Insurance Risk Data Unauthorized Access",
-    mitreTactics: ["TA0009"],
-    mitreTechniqueIds: ["T1213"],
-  },
 
   // ── Industry Vertical - Media & Entertainment ─────────────────────────────
 
@@ -442,21 +352,6 @@ export const RULES_PACK10: SeedRule[] = [
 
   // ── Transportation & Logistics ───────────────────────────────────────────────
   {
-    name: "Fleet Telematics System Unauthorized Access",
-    description: "Detects unauthorized access to vehicle fleet telematics platforms that could allow remote vehicle tracking or control.",
-    ruleType: "pattern_match",
-    conditions: [
-      { field: "message", operator: "regex", value: "(?i)(fleet.*telematics.*unauthori[sz]ed|vehicle.*tracking.*API.*abuse|GPS.*fleet.*credential.*invalid|telematics.*platform.*brute|fleet.*management.*unauthori[sz]ed.*login|OBD.*remote.*access.*alert)" },
-    ],
-    ruleLogic: { threshold: 1 },
-    timeWindowMinutes: 10,
-    outputSeverity: "high",
-    outputCategory: "Unauthorized Access",
-    alertTitle: "Fleet Telematics Unauthorized Access",
-    mitreTactics: ["TA0001"],
-    mitreTechniqueIds: ["T1078"],
-  },
-  {
     name: "Rail SCADA Network Intrusion Detected",
     description: "Detects intrusion attempts against railway SCADA systems controlling signaling, switching, or traction power.",
     ruleType: "pattern_match",
@@ -476,36 +371,6 @@ export const RULES_PACK10: SeedRule[] = [
     alertTitle: "Rail SCADA Intrusion Attempt",
     mitreTactics: ["TA0040"],
     mitreTechniqueIds: ["T1489"],
-  },
-{
-    name: "Port/Maritime Logistics System Compromise",
-    description: "Detects compromise of port management systems, cargo tracking, or vessel traffic services.",
-    ruleType: "pattern_match",
-    conditions: [
-      { field: "message", operator: "regex", value: "(?i)(port.*management.*unauthori[sz]ed|cargo.*tracking.*tamper|vessel.*traffic.*system.*intrusion|maritime.*SCADA.*alert|AIS.*spoof|berth.*management.*unauthori[sz]ed|container.*tracking.*system.*compromise)" },
-    ],
-    ruleLogic: { threshold: 1 },
-    timeWindowMinutes: 10,
-    outputSeverity: "high",
-    outputCategory: "ICS/OT",
-    alertTitle: "Maritime Port System Compromise Detected",
-    mitreTactics: ["TA0040"],
-    mitreTechniqueIds: ["T1565"],
-  },
-  {
-    name: "Logistics Supply Chain Tracking Manipulation",
-    description: "Detects manipulation of logistics tracking systems that could mask theft or diversion of shipments.",
-    ruleType: "pattern_match",
-    conditions: [
-      { field: "message", operator: "regex", value: "(?i)(shipment.*tracking.*tamper|logistics.*data.*modified.*unauthori[sz]ed|package.*status.*altered.*anomaly|supply.*chain.*tracking.*injection|waybill.*unauthori[sz]ed.*update|freight.*system.*unauthori[sz]ed.*modify)" },
-    ],
-    ruleLogic: { threshold: 3 },
-    timeWindowMinutes: 15,
-    outputSeverity: "high",
-    outputCategory: "Data Manipulation",
-    alertTitle: "Logistics Tracking System Manipulation",
-    mitreTactics: ["TA0040"],
-    mitreTechniqueIds: ["T1565.001"],
   },
 
   // ── Pharmaceutical & Life Sciences ───────────────────────────────────────────
@@ -563,25 +428,6 @@ export const RULES_PACK10: SeedRule[] = [
   },
 
   // ── Agriculture & Food Safety ─────────────────────────────────────────────────
-  {
-    name: "Agricultural IoT Sensor Tampering",
-    description: "Detects tampering with precision agriculture IoT sensors controlling irrigation, fertilization, or crop monitoring.",
-    ruleType: "pattern_match",
-    conditions: [
-      // Every branch needed the log to state a CONCLUSION, so the rule could not
-      // fire on a real estate however the attack went. The verdict branches stay
-      // — a product that genuinely says this is real evidence — and what the
-      // system actually records is added alongside.
-      { field: "message", operator: "regex", value: "(?i)((tamper[\\s_-]?(switch|alarm|detect|flag)|enclosure[\\s_-]?(open|breach)|case[\\s_-]?intrusion|calibration[^\\n]{0,20}(chang|overrid|reset))[^\\n]{0,60}(sensor|node|gateway|probe|irriga|soil|silo|livestock|greenhouse)|(soil|moisture|silo|irrigation|livestock|greenhouse|grain)[^\\n]{0,30}sensor[^\\n]{0,40}(tamper|spoof|unauthori[sz]|implausible|out[\\s_-]?of[\\s_-]?range))" },
-    ],
-    ruleLogic: { threshold: 1 },
-    timeWindowMinutes: 15,
-    outputSeverity: "high",
-    outputCategory: "ICS/OT",
-    alertTitle: "Agricultural IoT Sensor Tampering",
-    mitreTactics: ["TA0040"],
-    mitreTechniqueIds: ["T1565"],
-  },
 
   // ── Space & Defense Contractors ───────────────────────────────────────────────
   {
@@ -631,21 +477,6 @@ export const RULES_PACK10: SeedRule[] = [
     alertTitle: "ITAR-Controlled Defense Data Exfiltration",
     mitreTactics: ["TA0010"],
     mitreTechniqueIds: ["T1041"],
-  },
-  {
-    name: "Defense Industrial Base Spearphishing Campaign",
-    description: "Detects spearphishing indicators targeting defense industrial base (DIB) organizations.",
-    ruleType: "pattern_match",
-    conditions: [
-      { field: "message", operator: "regex", value: "(?i)(DIB.*spearphishing|defense.*contractor.*phishing|DoD.*contractor.*email.*phish|defense.*sector.*targeted.*email|pentagon.*contractor.*spearphish|mil.*contractor.*phishing.*campaign)" },
-    ],
-    ruleLogic: { threshold: 1 },
-    timeWindowMinutes: 10,
-    outputSeverity: "high",
-    outputCategory: "Initial Access",
-    alertTitle: "Defense Industrial Base Spearphishing Detected",
-    mitreTactics: ["TA0001"],
-    mitreTechniqueIds: ["T1566.001"],
   },
 
   // ── 2024-2025 CVE-Specific Detection Rules ────────────────────────────────────
@@ -1073,21 +904,6 @@ export const RULES_PACK10: SeedRule[] = [
 
   // ── Network Protocol Abuse ────────────────────────────────────────────────────
   {
-    name: "GRE Tunnel Covert Channel",
-    description: "Detects use of GRE tunneling for data exfiltration or establishing covert communication channels.",
-    ruleType: "pattern_match",
-    conditions: [
-      { field: "message", operator: "regex", value: "(?i)(GRE.*tunnel.*unauthori[sz]ed|GRE.*encapsulation.*anomaly|protocol.*47.*unexpected.*traffic|GRE.*covert.*channel|generic.*routing.*encapsulation.*suspicious|GRE.*egress.*unusual.*volume)" },
-    ],
-    ruleLogic: { threshold: 5 },
-    timeWindowMinutes: 10,
-    outputSeverity: "high",
-    outputCategory: "Exfiltration",
-    alertTitle: "GRE Tunnel Covert Channel Detected",
-    mitreTactics: ["TA0010"],
-    mitreTechniqueIds: ["T1048"],
-  },
-  {
     name: "VXLAN Encapsulation Abuse for Lateral Movement",
     description: "Detects abuse of VXLAN encapsulation to bypass network segmentation controls.",
     ruleType: "pattern_match",
@@ -1113,38 +929,8 @@ export const RULES_PACK10: SeedRule[] = [
     mitreTactics: ["TA0008"],
     mitreTechniqueIds: ["T1599"],
   },
-  {
-    name: "MPLS Label Spoofing Attack",
-    description: "Detects MPLS label manipulation attacks that could enable traffic hijacking or network segmentation bypass.",
-    ruleType: "pattern_match",
-    conditions: [
-      { field: "message", operator: "regex", value: "(?i)(MPLS.*label.*spoof|MPLS.*label.*manipulation.*attack|multiprotocol.*label.*switch.*anomaly|MPLS.*traffic.*injection|LDP.*session.*hijack|MPLS.*VPN.*route.*leak)" },
-    ],
-    ruleLogic: { threshold: 1 },
-    timeWindowMinutes: 5,
-    outputSeverity: "high",
-    outputCategory: "Network Attack",
-    alertTitle: "MPLS Label Spoofing Attack Detected",
-    mitreTactics: ["TA0005"],
-    mitreTechniqueIds: ["T1599"],
-  },
 
   // ── Behavioral Analytics / UEBA Advanced ─────────────────────────────────────
-  {
-    name: "User Behavior Velocity Anomaly",
-    description: "Detects users accessing resources at an impossibly fast rate across geographically distributed locations.",
-    ruleType: "threshold",
-    conditions: [
-      { field: "message", operator: "regex", value: "(?i)(login.*from.*different.*country|geographic.*velocity.*anomaly|impossible.*travel.*speed|user.*auth.*multi.*location|login.*geo.*distance.*anomaly)" },
-    ],
-    ruleLogic: { threshold: 2, groupBy: "user", timeWindow: 60 },
-    timeWindowMinutes: 60,
-    outputSeverity: "high",
-    outputCategory: "Anomalous Activity",
-    alertTitle: "Impossible Travel / Geographic Velocity Anomaly",
-    mitreTactics: ["TA0001"],
-    mitreTechniqueIds: ["T1078"],
-  },
   {
     name: "Abnormal Data Access Volume by User",
     description: "Detects when a user accesses significantly more data than their historical baseline, indicating possible insider threat or account compromise.",
@@ -1198,36 +984,6 @@ export const RULES_PACK10: SeedRule[] = [
   // rule is withdrawn in the same commit, with the reasoning recorded there:
   // business hours are a property of the tenant, not of the record, and the one
   // rule that says so honestly ships disabled waiting for a reader.
-  {
-    name: "Stale Account Sudden Activity",
-    description: "Detects accounts that have been dormant for 90+ days suddenly becoming active, indicating potential account takeover.",
-    ruleType: "pattern_match",
-    conditions: [
-      { field: "message", operator: "regex", value: "(?i)(dormant.*account.*activity|stale.*account.*login|inactive.*account.*active|account.*last.*login.*90.*days|account.*dormant.*reauthenticate|long.*inactive.*account.*login|account.*unused.*90.*days.*access)" },
-    ],
-    ruleLogic: { threshold: 1 },
-    timeWindowMinutes: 5,
-    outputSeverity: "high",
-    outputCategory: "Anomalous Activity",
-    alertTitle: "Dormant Account Suddenly Active",
-    mitreTactics: ["TA0001"],
-    mitreTechniqueIds: ["T1078"],
-  },
-  {
-    name: "User Accessing Unusual Systems",
-    description: "Detects users accessing systems they have never accessed before or that are outside their peer group's normal access pattern.",
-    ruleType: "pattern_match",
-    conditions: [
-      { field: "message", operator: "regex", value: "(?i)(user.*first.*time.*access.*system|peer.*group.*outlier.*access|access.*unusual.*resource.*user|user.*never.*accessed.*this.*host|first.*auth.*to.*system.*anomaly|access.*outside.*peer.*baseline)" },
-    ],
-    ruleLogic: { threshold: 1 },
-    timeWindowMinutes: 10,
-    outputSeverity: "medium",
-    outputCategory: "Anomalous Activity",
-    alertTitle: "User Accessing Unusual/New System",
-    mitreTactics: ["TA0008"],
-    mitreTechniqueIds: ["T1078"],
-  },
 
   // ── MITRE T1499 Endpoint Denial of Service Sub-Techniques ────────────────────
   {
@@ -1308,53 +1064,8 @@ export const RULES_PACK10: SeedRule[] = [
   },
 
   // ── MITRE T1567 Exfiltration Over Web Services Sub-Techniques ────────────────
-  {
-    name: "Data Exfiltration via Pastebin/Code Sharing Sites",
-    description: "Detects data exfiltration through Pastebin, GitHub Gists, or similar code sharing services.",
-    ruleType: "pattern_match",
-    conditions: [
-      { field: "message", operator: "regex", value: "(?i)(pastebin.*upload.*data|paste.*site.*large.*post|ghostbin.*upload|hastebin.*post.*sensitive|privatebin.*upload.*anomaly|exfil.*via.*pastebin|rentry.co.*upload)" },
-    ],
-    ruleLogic: { threshold: 3 },
-    timeWindowMinutes: 15,
-    outputSeverity: "high",
-    outputCategory: "Exfiltration",
-    alertTitle: "Data Exfiltration via Code Sharing Site",
-    mitreTactics: ["TA0010"],
-    mitreTechniqueIds: ["T1567"],
-  },
-  {
-    name: "Exfiltration via Encrypted Messaging Apps",
-    description: "Detects data sent through encrypted messaging applications (Signal, Telegram, WhatsApp) from corporate endpoints.",
-    ruleType: "pattern_match",
-    conditions: [
-      { field: "message", operator: "regex", value: "(?i)(telegram.*upload.*corporate|signal.*desktop.*file.*upload|whatsapp.*web.*file.*transfer.*corporate|encrypted.*messaging.*data.*exfil|corporate.*data.*telegram.*bot|telegram.*API.*large.*send)" },
-    ],
-    ruleLogic: { threshold: 5 },
-    timeWindowMinutes: 15,
-    outputSeverity: "high",
-    outputCategory: "Exfiltration",
-    alertTitle: "Corporate Data Exfiltration via Encrypted Messaging",
-    mitreTactics: ["TA0010"],
-    mitreTechniqueIds: ["T1567"],
-  },
 
   // ── MITRE T1205 Traffic Signaling Variants ───────────────────────────────────
-  {
-    name: "Traffic Signaling via Wake-on-LAN Packets",
-    description: "Detects abuse of Wake-on-LAN magic packets as a covert signaling channel to trigger malware execution.",
-    ruleType: "pattern_match",
-    conditions: [
-      { field: "message", operator: "regex", value: "(?i)(WoL.*magic.*packet.*suspicious|wake-on-LAN.*anomalous.*source|WoL.*unexpected.*host|magic.*packet.*covert.*signal|udp.*9.*broadcast.*WoL.*anomaly|wake.*on.*LAN.*unexpected)" },
-    ],
-    ruleLogic: { threshold: 3 },
-    timeWindowMinutes: 5,
-    outputSeverity: "medium",
-    outputCategory: "Command and Control",
-    alertTitle: "Wake-on-LAN Covert Signaling Detected",
-    mitreTactics: ["TA0011"],
-    mitreTechniqueIds: ["T1205"],
-  },
 
   // ── Advanced Threat Actor TTPs ────────────────────────────────────────────────
   {
@@ -1371,21 +1082,6 @@ export const RULES_PACK10: SeedRule[] = [
     alertTitle: "APT29 WellMess Malware Activity",
     mitreTactics: ["TA0011"],
     mitreTechniqueIds: ["T1071.001"],
-  },
-  {
-    name: "TA453 Charming Kitten Spearphishing",
-    description: "Detects TA453 (Charming Kitten/APT35) spearphishing campaigns targeting journalists, researchers, and government officials.",
-    ruleType: "pattern_match",
-    conditions: [
-      { field: "message", operator: "regex", value: "(?i)(charming.*kitten.*phish|APT35.*spearphish|TA453.*campaign|phosphorus.*APT.*phish|charming.*kitten.*credential.*harvest|COBALT.*ILLUSION.*phish|APT35.*journalist.*target)" },
-    ],
-    ruleLogic: { threshold: 1 },
-    timeWindowMinutes: 10,
-    outputSeverity: "high",
-    outputCategory: "APT",
-    alertTitle: "TA453 Charming Kitten Spearphishing Detected",
-    mitreTactics: ["TA0001"],
-    mitreTechniqueIds: ["T1566.002"],
   },
 
   // ── Threat Hunting Rules ──────────────────────────────────────────────────────
@@ -1440,21 +1136,6 @@ export const RULES_PACK10: SeedRule[] = [
     outputCategory: "Unauthorized Access",
     alertTitle: "Orphaned Account with High Privileges Active",
     mitreTactics: ["TA0001"],
-    mitreTechniqueIds: ["T1078"],
-  },
-  {
-    name: "Role Mining Anomaly - Excessive Permission Accumulation",
-    description: "Detects users or service accounts accumulating excessive permissions over time through role creep.",
-    ruleType: "threshold",
-    conditions: [
-      { field: "message", operator: "regex", value: "(?i)(role.*permission.*accumulate|excessive.*role.*assignment|permission.*creep.*detect|user.*roles.*exceed.*baseline|access.*right.*accumulate.*anomaly|role.*creep.*user)" },
-    ],
-    ruleLogic: { threshold: 5, groupBy: "user" },
-    timeWindowMinutes: 1440,
-    outputSeverity: "medium",
-    outputCategory: "Privilege Escalation",
-    alertTitle: "Excessive Permission Accumulation (Role Creep)",
-    mitreTactics: ["TA0004"],
     mitreTechniqueIds: ["T1078"],
   },
 
@@ -1680,21 +1361,6 @@ export const RULES_PACK10: SeedRule[] = [
 
   // ── Social Media & OSINT-Based Attacks ───────────────────────────────────────
   {
-    name: "Corporate LinkedIn OSINT Harvesting",
-    description: "Detects automated LinkedIn scraping targeting corporate employees for social engineering campaigns.",
-    ruleType: "pattern_match",
-    conditions: [
-      { field: "message", operator: "regex", value: "(?i)(linkedin.*scrape.*corporate|linkedin.*employee.*harvest|linkedin.*OSINT.*corporate|linkedin.*bulk.*profile.*collect|fake.*recruiter.*linkedin.*corporate|linkedin.*social.*engineer.*target)" },
-    ],
-    ruleLogic: { threshold: 1 },
-    timeWindowMinutes: 10,
-    outputSeverity: "medium",
-    outputCategory: "Reconnaissance",
-    alertTitle: "Corporate LinkedIn OSINT Harvesting Detected",
-    mitreTactics: ["TA0043"],
-    mitreTechniqueIds: ["T1591.004"],
-  },
-  {
     name: "Business Email Compromise Setup",
     description: "Detects indicators of Business Email Compromise (BEC) setup including domain spoofing and lookalike domains.",
     ruleType: "pattern_match",
@@ -1808,21 +1474,6 @@ export const RULES_PACK10: SeedRule[] = [
     outputSeverity: "critical",
     outputCategory: "Exploitation",
     alertTitle: "ROP Chain Memory Exploitation Detected",
-    mitreTactics: ["TA0002"],
-    mitreTechniqueIds: ["T1203"],
-  },
-  {
-    name: "ASLR Bypass via Information Leak",
-    description: "Detects attempts to bypass Address Space Layout Randomization (ASLR) via information disclosure vulnerabilities.",
-    ruleType: "pattern_match",
-    conditions: [
-      { field: "message", operator: "regex", value: "(?i)(ASLR.*bypass.*info.*leak|address.*space.*randomization.*defeat|memory.*address.*leak.*exploit|ASLR.*defeat.*via.*side.*channel|memory.*disclosure.*ASLR.*bypass|kernel.*address.*leak.*KASLR)" },
-    ],
-    ruleLogic: { threshold: 1 },
-    timeWindowMinutes: 5,
-    outputSeverity: "high",
-    outputCategory: "Exploitation",
-    alertTitle: "ASLR Bypass via Information Leak Detected",
     mitreTactics: ["TA0002"],
     mitreTechniqueIds: ["T1203"],
   },

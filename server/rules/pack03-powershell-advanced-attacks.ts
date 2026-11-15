@@ -620,21 +620,6 @@ export const RULES_PACK03: SeedRule[] = [
 
   // ── Threat Hunting Enablement ──────────────────────────────────────────────
   {
-    name: "Long-Running Suspicious Process",
-    description: "Detects processes with unusual names running for extended periods from temp directories, which may indicate stealthy malware.",
-    ruleType: "pattern_match",
-    conditions: [
-      { field: "message", operator: "regex", value: "(?i)(process[^\\n]{0,100}running[^\\n]{0,100}[0-9]{3,}[^\\n]{0,100}hours[^\\n]{0,100}(\\bAppData|\\bTemp|ProgramData|\\\\Users\\\\Public)|long[^\\n]{0,100}running[^\\n]{0,100}suspicious[^\\n]{0,100}process)" },
-    ],
-    ruleLogic: { threshold: 1 },
-    timeWindowMinutes: 60,
-    outputSeverity: "medium",
-    outputCategory: "Persistence",
-    alertTitle: "Long-Running Suspicious Process Detected",
-    mitreTactics: ["TA0003"],
-    mitreTechniqueIds: ["T1543"],
-  },
-  {
     name: "Domain Generation Algorithm (DGA) Traffic",
     description: "Detects DNS queries to algorithmically generated domains commonly used by malware for resilient C2 communication.",
     ruleType: "pattern_match",
@@ -705,21 +690,6 @@ export const RULES_PACK03: SeedRule[] = [
     // narrowing logic has no reader ship disabled rather than assert a chain
     // nobody observed. Re-enable when sequence/baseline support lands.
     isEnabled: false,
-  },
-  {
-    name: "User Baseline Deviation - New Application Access",
-    description: "Detects when a user accesses an application they have never used before, which may indicate compromised credentials.",
-    ruleType: "aggregation",
-    conditions: [
-      { field: "message", operator: "regex", value: "(?i)(first.*time.*application|\\bnew\\b.*app.*access.*user|UEBA.*application.*anomaly|never.*accessed.*this.*app)" },
-    ],
-    ruleLogic: { threshold: 1 },
-    timeWindowMinutes: 10,
-    outputSeverity: "medium",
-    outputCategory: "Initial Access",
-    alertTitle: "User Accessing New Application - Baseline Deviation",
-    mitreTactics: ["TA0001"],
-    mitreTechniqueIds: ["T1078"],
   },
 
   // ── MITRE ICS / Cybersecurity Framework ──────────────────────────────────
@@ -866,21 +836,6 @@ export const RULES_PACK03: SeedRule[] = [
     mitreTactics: ["TA0043"],
     mitreTechniqueIds: ["T1592"],
   },
-  {
-    name: "Unpatched System Connecting to Sensitive Network",
-    description: "Detects when endpoints with overdue patches attempt to connect to sensitive network segments.",
-    ruleType: "pattern_match",
-    conditions: [
-      { field: "message", operator: "regex", value: "(?i)(unpatched.*device.*sensitive.*segment|patch.*compliance.*failed.*access|missing.*patches.*[0-9]{2,}.*days.*sensitive)" },
-    ],
-    ruleLogic: { threshold: 1 },
-    timeWindowMinutes: 10,
-    outputSeverity: "medium",
-    outputCategory: "Policy Violation",
-    alertTitle: "Unpatched Device Accessing Sensitive Network",
-    mitreTactics: ["TA0001"],
-    mitreTechniqueIds: ["T1190"],
-  },
 
   // ── SIEM Health & Integrity ───────────────────────────────────────────────
   {
@@ -976,21 +931,6 @@ export const RULES_PACK03: SeedRule[] = [
     alertTitle: "Physical Tailgating / Anti-Passback Violation",
     mitreTactics: ["TA0001"],
     mitreTechniqueIds: ["T1078"],
-  },
-  {
-    name: "Access to Server Room by Unauthorized Personnel",
-    description: "Detects badge access to server rooms or data centers by users not in the approved access control list.",
-    ruleType: "pattern_match",
-    conditions: [
-      { field: "message", operator: "regex", value: "(?i)(server[^\\n]{0,100}room[^\\n]{0,100}unauthori[sz]ed[^\\n]{0,100}access|data[^\\n]{0,100}center[^\\n]{0,100}badge[^\\n]{0,100}denied[^\\n]{0,100}then[^\\n]{0,100}entered|PACS[^\\n]{0,100}server[^\\n]{0,100}room[^\\n]{0,100}anomaly|cage[^\\n]{0,100}access[^\\n]{0,100}unauthori[sz]ed)" },
-    ],
-    ruleLogic: { threshold: 1 },
-    timeWindowMinutes: 5,
-    outputSeverity: "high",
-    outputCategory: "Initial Access",
-    alertTitle: "Unauthorized Server Room Access",
-    mitreTactics: ["TA0001"],
-    mitreTechniqueIds: ["T1200"],
   },
 
   // ── Deception Technology ──────────────────────────────────────────────────
@@ -1604,21 +1544,6 @@ operator: "regex", value: "(?i)(\\bpsexec\\b|\\bPSEXESVC\\b|\\bsmbexec\\b|crackm
 
   // ── Email Advanced Threats ─────────────────────────────────────────────────
   {
-    name: "Homoglyph / Unicode Domain Phishing",
-    description: "Detects phishing emails using homoglyph or Unicode lookalike characters in domains to impersonate legitimate organizations.",
-    ruleType: "pattern_match",
-    conditions: [
-      { field: "message", operator: "regex", value: "(?i)(homoglyph.*domain|punycode.*phish|IDN.*homoglyph|xn--.*phish|unicode.*lookalike.*domain|cyrillic.*latin.*mix)" },
-    ],
-    ruleLogic: { threshold: 1 },
-    timeWindowMinutes: 5,
-    outputSeverity: "high",
-    outputCategory: "Phishing",
-    alertTitle: "Homoglyph Domain Phishing Detected",
-    mitreTactics: ["TA0001"],
-    mitreTechniqueIds: ["T1566.001"],
-  },
-  {
     name: "HTML Smuggling via Email Attachment",
     description: "Detects HTML smuggling attacks where malicious files are assembled client-side from encoded blobs in HTML email attachments.",
     ruleType: "pattern_match",
@@ -1788,21 +1713,6 @@ operator: "regex", value: "(?i)(\\bpsexec\\b|\\bPSEXESVC\\b|\\bsmbexec\\b|crackm
   },
 
   // ── Serverless / Function-as-a-Service ────────────────────────────────────
-  {
-    name: "Cloud Function Invoked with Unexpected Parameters",
-    description: "Detects cloud function invocations with unexpected or anomalous parameters that may indicate exploitation.",
-    ruleType: "pattern_match",
-    conditions: [
-      { field: "message", operator: "regex", value: "(?i)(lambda.*anomalous.*invocation|cloud.*function.*unexpected.*param|serverless.*exploit.*attempt|function.*invoc.*SQL.*injection|function.*invoc.*command.*inject)" },
-    ],
-    ruleLogic: { threshold: 1 },
-    timeWindowMinutes: 5,
-    outputSeverity: "high",
-    outputCategory: "Intrusion",
-    alertTitle: "Cloud Function Invoked with Malicious Parameters",
-    mitreTactics: ["TA0002"],
-    mitreTechniqueIds: ["T1648"],
-  },
   {
     name: "Event-Driven Function Trigger Abuse",
     description: "An EventBridge rule was pointed at a Lambda function (PutTargets). Wiring a function to a schedule or to an event is how persistence is planted in an AWS account: the code then runs with the function's role every time the rule fires, with nobody signed in. Routine for deployment pipelines — exclude their roles; anything else deserves a look at which rule and which function.",
@@ -1978,21 +1888,6 @@ operator: "regex", value: "(?i)(\\bpsexec\\b|\\bPSEXESVC\\b|\\bsmbexec\\b|crackm
     alertTitle: "Deprecated TLS Version or Weak Cipher Detected",
     mitreTactics: ["TA0006"],
     mitreTechniqueIds: ["T1557.001"],
-  },
-  {
-    name: "Misconfigured CORS Policy Exploitation",
-    description: "Detects exploitation of misconfigured Cross-Origin Resource Sharing policies allowing unauthorized cross-origin requests.",
-    ruleType: "pattern_match",
-    conditions: [
-      { field: "message", operator: "regex", value: "(?i)(CORS.*wildcard.*exploit|Access-Control-Allow-Origin.*\\*.*sensitive|cors.*misconfiguration.*exploit|null.*origin.*cors.*accept)" },
-    ],
-    ruleLogic: { threshold: 1 },
-    timeWindowMinutes: 5,
-    outputSeverity: "medium",
-    outputCategory: "Intrusion",
-    alertTitle: "CORS Misconfiguration Exploited",
-    mitreTactics: ["TA0001"],
-    mitreTechniqueIds: ["T1190"],
   },
 
   // ── Threat Actor Toolkits ──────────────────────────────────────────────────

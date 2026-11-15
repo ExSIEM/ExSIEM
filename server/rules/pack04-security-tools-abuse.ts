@@ -83,21 +83,6 @@ export const RULES_PACK04: SeedRule[] = [
   },
 
   // ── Healthcare IT Specific ─────────────────────────────────────────────────
-  {
-    name: "HL7 / FHIR API Unauthorized Access",
-    description: "Detects unauthorized access to healthcare interoperability APIs (HL7, FHIR) which expose patient health records.",
-    ruleType: "pattern_match",
-    conditions: [
-      { field: "message", operator: "regex", value: "(?i)(FHIR[^\\n]{0,100}unauthori[sz]ed|HL7[^\\n]{0,100}access[^\\n]{0,100}denied|patient[^\\n]{0,100}record[^\\n]{0,100}api[^\\n]{0,100}unauthori[sz]ed|FHIR[^\\n]{0,100}bulk[^\\n]{0,100}export[^\\n]{0,100}unauthori[sz]ed|EHR[^\\n]{0,100}api[^\\n]{0,100}anomal)" },
-    ],
-    ruleLogic: { threshold: 1 },
-    timeWindowMinutes: 5,
-    outputSeverity: "high",
-    outputCategory: "Intrusion",
-    alertTitle: "Healthcare API Unauthorized Access",
-    mitreTactics: ["TA0009"],
-    mitreTechniqueIds: ["T1530"],
-  },
 
   // ── Geopolitical / Nation State Indicators ────────────────────────────────
   {
@@ -169,36 +154,6 @@ export const RULES_PACK04: SeedRule[] = [
   },
 
   // ── SOC Workflow & Triage ──────────────────────────────────────────────────
-  {
-    name: "Multiple Failed Incident Escalations",
-    description: "Detects when the same incident is repeatedly escalated without resolution, indicating analyst fatigue or unclear escalation paths.",
-    ruleType: "threshold",
-    conditions: [
-      { field: "message", operator: "regex", value: "(?i)(incident.*escalat.*again|re-escalat|escalation.*no.*response|ticket.*reassign.*unresolved)" },
-    ],
-    ruleLogic: { threshold: 3, groupBy: "user" },
-    timeWindowMinutes: 240,
-    outputSeverity: "medium",
-    outputCategory: "Policy Violation",
-    alertTitle: "Repeated Incident Escalation Without Resolution",
-    mitreTactics: ["TA0040"],
-    mitreTechniqueIds: ["T1499"],
-  },
-  {
-    name: "SLA Breach - P1 Incident Unacknowledged",
-    description: "Detects when a P1 (critical) incident has not been acknowledged within the required SLA timeframe.",
-    ruleType: "pattern_match",
-    conditions: [
-      { field: "message", operator: "regex", value: "(?i)(P1.*incident.*unacknowledged|critical.*incident.*SLA.*breach|priority.*1.*no.*response.*15.*min|sla.*breach.*critical)" },
-    ],
-    ruleLogic: { threshold: 1 },
-    timeWindowMinutes: 20,
-    outputSeverity: "high",
-    outputCategory: "Policy Violation",
-    alertTitle: "P1 Incident SLA Breach",
-    mitreTactics: ["TA0040"],
-    mitreTechniqueIds: ["T1499"],
-  },
 
   // ── Cloud Identity & Access Management ────────────────────────────────────
   {
@@ -520,21 +475,6 @@ export const RULES_PACK04: SeedRule[] = [
     mitreTechniqueIds: ["T1070.004"],
   },
   {
-    name: "Binary Padding / File Inflation",
-    description: "Detects abnormally large executable files which may have been padded to evade size-based AV scanning limits.",
-    ruleType: "pattern_match",
-    conditions: [
-      { field: "message", operator: "regex", value: "(?i)(binary.*padding|file.*inflat|executable.*oversized.*MB|pe.*file.*>50MB|binary.*null.*bytes.*padding|inflate.*pe.*size)" },
-    ],
-    ruleLogic: { threshold: 1 },
-    timeWindowMinutes: 5,
-    outputSeverity: "medium",
-    outputCategory: "Defense Evasion",
-    alertTitle: "Binary Padding / File Inflation Detected",
-    mitreTactics: ["TA0005"],
-    mitreTechniqueIds: ["T1027.001"],
-  },
-  {
     name: "Masquerading - Executable with Double Extension",
     description: "Detects files using double extensions (e.g., invoice.pdf.exe, photo.jpg.scr) to disguise malicious executables as benign files.",
     ruleType: "pattern_match",
@@ -789,21 +729,6 @@ operator: "regex", value: "(?i)([\\\\/](AppData|Temp|Downloads|Desktop|Public|Pr
     mitreTechniqueIds: ["T1098"],
   },
   {
-    name: "Cloud Billing Anomaly - Unexpected Cost Spike",
-    description: "Detects unexpected cloud spending spikes that may indicate cryptomining, data transfer exfiltration, or compromised credentials spinning up resources.",
-    ruleType: "pattern_match",
-    conditions: [
-      { field: "message", operator: "regex", value: "(?i)(billing.*anomaly|cost.*spike.*unexpected|cloud.*spend.*exceed.*threshold|budget.*alert.*critical|aws.*cost.*anomaly.*detection|azure.*cost.*alert)" },
-    ],
-    ruleLogic: { threshold: 1 },
-    timeWindowMinutes: 60,
-    outputSeverity: "high",
-    outputCategory: "Impact",
-    alertTitle: "Cloud Billing Anomaly Detected",
-    mitreTactics: ["TA0040"],
-    mitreTechniqueIds: ["T1496"],
-  },
-  {
     name: "Serverless Function Deployed with Public URL and No Auth",
     description: "Detects deployment of serverless functions with public HTTP endpoints configured without authentication.",
     ruleType: "pattern_match",
@@ -883,21 +808,6 @@ operator: "regex", value: "(?i)([\\\\/](AppData|Temp|Downloads|Desktop|Public|Pr
     mitreTechniqueIds: ["T1078"],
   },
   {
-    name: "Account Dormancy Violation - Long Inactive Account Active",
-    description: "Detects activity from accounts that have been dormant for 90+ days, indicating account takeover or misuse of stale credentials.",
-    ruleType: "pattern_match",
-    conditions: [
-      { field: "message", operator: "regex", value: "(?i)(dormant.*account.*active|inactive.*account.*login|account.*unused.*90.*days.*login|stale.*credential.*used|account.*reactivated.*unexpectedly)" },
-    ],
-    ruleLogic: { threshold: 1 },
-    timeWindowMinutes: 5,
-    outputSeverity: "high",
-    outputCategory: "Initial Access",
-    alertTitle: "Dormant Account Suddenly Active",
-    mitreTactics: ["TA0001"],
-    mitreTechniqueIds: ["T1078"],
-  },
-  {
     name: "User Agent String Anomaly - Known Malware Tool",
     description: "Detects HTTP requests using user agent strings associated with attack tools, scripts, or known malware families.",
     ruleType: "pattern_match",
@@ -934,21 +844,6 @@ operator: "regex", value: "(?i)([\\\\/](AppData|Temp|Downloads|Desktop|Public|Pr
 
   // ── Compliance & Audit ─────────────────────────────────────────────────────
   {
-    name: "Privileged Account Without MFA",
-    description: "Detects privileged accounts (admin, service accounts with broad access) authenticating successfully without MFA.",
-    ruleType: "pattern_match",
-    conditions: [
-      { field: "message", operator: "regex", value: "(?i)(admin[^\\n]{0,100}login[^\\n]{0,100}no[^\\n]{0,100}mfa|privileged[^\\n]{0,100}user[^\\n]{0,100}single[^\\n]{0,100}factor|mfa[^\\n]{0,100}bypass[^\\n]{0,100}admin[^\\n]{0,100}account|admin[^\\n]{0,100}auth[^\\n]{0,100}without[^\\n]{0,100}second[^\\n]{0,100}factor)" },
-    ],
-    ruleLogic: { threshold: 1 },
-    timeWindowMinutes: 5,
-    outputSeverity: "high",
-    outputCategory: "Policy Violation",
-    alertTitle: "Privileged Account Login Without MFA",
-    mitreTactics: ["TA0001"],
-    mitreTechniqueIds: ["T1078"],
-  },
-  {
     name: "Segregation of Duties Violation",
     description: "Detects when a single user performs actions that should be separated across multiple roles (e.g., creating and approving the same financial transaction).",
     ruleType: "pattern_match",
@@ -968,21 +863,6 @@ operator: "regex", value: "(?i)([\\\\/](AppData|Temp|Downloads|Desktop|Public|Pr
     alertTitle: "Segregation of Duties Violation",
     mitreTactics: ["TA0009","TA0004"],
     mitreTechniqueIds: ["T1078"],
-  },
-  {
-    name: "Password Policy Violation - Password Reuse",
-    description: "Detects use of previously used passwords which violates password policy and increases credential compromise risk.",
-    ruleType: "pattern_match",
-    conditions: [
-      { field: "message", operator: "regex", value: "(?i)(password.*history.*violation|password.*reuse.*detected|previous.*password.*rejected|4723.*password.*history|password.*change.*failed.*history)" },
-    ],
-    ruleLogic: { threshold: 1 },
-    timeWindowMinutes: 5,
-    outputSeverity: "low",
-    outputCategory: "Policy Violation",
-    alertTitle: "Password Reuse Policy Violation",
-    mitreTactics: ["TA0006"],
-    mitreTechniqueIds: ["T1110"],
   },
 
   // ── Operational Technology (OT) Extended ──────────────────────────────────
@@ -1261,51 +1141,6 @@ operator: "regex", value: "(?i)([\\\\/](AppData|Temp|Downloads|Desktop|Public|Pr
   },
 
   // ── Identity Governance ────────────────────────────────────────────────────
-  {
-    name: "Orphaned Account With Active Sessions",
-    description: "Detects active sessions or API calls from accounts flagged as orphaned (no owner, no active employee linked).",
-    ruleType: "pattern_match",
-    conditions: [
-      { field: "message", operator: "regex", value: "(?i)(orphaned.*account.*active|no.*owner.*account.*login|unmanaged.*account.*session|IGA.*orphan.*alert.*active)" },
-    ],
-    ruleLogic: { threshold: 1 },
-    timeWindowMinutes: 5,
-    outputSeverity: "high",
-    outputCategory: "Initial Access",
-    alertTitle: "Orphaned Account With Active Session Detected",
-    mitreTactics: ["TA0001"],
-    mitreTechniqueIds: ["T1078"],
-  },
-  {
-    name: "Access Certification Violation - Uncertified Access",
-    description: "Detects resource access using entitlements that failed the last access certification review and should have been revoked.",
-    ruleType: "pattern_match",
-    conditions: [
-      { field: "message", operator: "regex", value: "(?i)(access.*certification.*failed.*used|uncertified.*access.*used|IGA.*revoke.*still.*active|access.*review.*rejected.*still.*active)" },
-    ],
-    ruleLogic: { threshold: 1 },
-    timeWindowMinutes: 5,
-    outputSeverity: "high",
-    outputCategory: "Policy Violation",
-    alertTitle: "Access Used After Certification Failure",
-    mitreTactics: ["TA0001"],
-    mitreTechniqueIds: ["T1078"],
-  },
-  {
-    name: "Privileged Role Assigned Outside IAM Workflow",
-    description: "Detects privileged role assignments made directly in the system bypassing the standard IAM request and approval workflow.",
-    ruleType: "pattern_match",
-    conditions: [
-      { field: "message", operator: "regex", value: "(?i)(role.*assigned.*bypass.*workflow|privilege.*granted.*no.*ticket|admin.*role.*direct.*assign.*no.*IGA|privileged.*access.*out.*of.*band)" },
-    ],
-    ruleLogic: { threshold: 1 },
-    timeWindowMinutes: 5,
-    outputSeverity: "high",
-    outputCategory: "Privilege Escalation",
-    alertTitle: "Privileged Role Assigned Outside IAM Workflow",
-    mitreTactics: ["TA0004"],
-    mitreTechniqueIds: ["T1098"],
-  },
 
   // ── Incident Detection Enrichment ─────────────────────────────────────────
   {
@@ -1529,21 +1364,6 @@ operator: "regex", value: "(?i)([\\\\/](AppData|Temp|Downloads|Desktop|Public|Pr
     alertTitle: "Web Server Configuration Modified",
     mitreTactics: ["TA0005"],
     mitreTechniqueIds: ["T1505.004"],
-  },
-  {
-    name: "IIS Short File Name Enumeration",
-    description: "Detects exploitation of the IIS 8.3 short filename enumeration vulnerability to discover hidden files and directories.",
-    ruleType: "threshold",
-    conditions: [
-      { field: "message", operator: "regex", value: "(?i)(iis.*tilde.*enum|~1.*iis.*exploit|8\\.3.*filename.*scan|IIS.*short.*filename.*fuzz)" },
-    ],
-    ruleLogic: { threshold: 10, groupBy: "source_ip" },
-    timeWindowMinutes: 5,
-    outputSeverity: "medium",
-    outputCategory: "Reconnaissance",
-    alertTitle: "IIS Short Filename Enumeration",
-    mitreTactics: ["TA0043"],
-    mitreTechniqueIds: ["T1083"],
   },
   {
     name: "Open Redirect Exploitation",
@@ -1909,21 +1729,6 @@ operator: "regex", value: "(?i)([\\\\/](AppData|Temp|Downloads|Desktop|Public|Pr
 
   // ── Cryptographic Attacks ──────────────────────────────────────────────────
   {
-    name: "TLS Certificate Transparency Log Anomaly",
-    description: "Detects newly issued certificates for corporate domains that were not requested through official channels, possibly for phishing or MITM.",
-    ruleType: "pattern_match",
-    conditions: [
-      { field: "message", operator: "regex", value: "(?i)(certificate.*transparency.*new.*domain|CT.*log.*unexpected.*cert|new.*certificate.*corporate.*domain.*unauthori[sz]ed|cert.*issued.*not.*in.*system)" },
-    ],
-    ruleLogic: { threshold: 1 },
-    timeWindowMinutes: 60,
-    outputSeverity: "high",
-    outputCategory: "Intrusion",
-    alertTitle: "Unauthorized Certificate Issued for Corporate Domain",
-    mitreTactics: ["TA0006"],
-    mitreTechniqueIds: ["T1553.004"],
-  },
-  {
     name: "Weak Cryptographic Algorithm in Use",
     description: "Detects use of cryptographically weak algorithms (MD5, SHA1 for signatures, DES, 3DES, RC4) in security-sensitive contexts.",
     ruleType: "pattern_match",
@@ -2104,20 +1909,5 @@ operator: "regex", value: "(?i)([\\\\/](AppData|Temp|Downloads|Desktop|Public|Pr
     alertTitle: "Bash History Cleared or Disabled",
     mitreTactics: ["TA0005"],
     mitreTechniqueIds: ["T1070.003"],
-  },
-  {
-    name: "Recycle Bin Used to Stage Files Before Deletion",
-    description: "Detects large numbers of files moved to the Recycle Bin in bulk, potentially as part of data destruction or evidence elimination.",
-    ruleType: "threshold",
-    conditions: [
-      { field: "message", operator: "regex", value: "(?i)(\\$Recycle\\.Bin[^\\n]{0,100}bulk[^\\n]{0,100}move|RECYCLER[^\\n]{0,100}mass[^\\n]{0,100}delete|recycle[^\\n]{0,100}bin[^\\n]{0,100}large[^\\n]{0,100}count|SHFileOperation[^\\n]{0,100}DELETE[^\\n]{0,100}bulk)" },
-    ],
-    ruleLogic: { threshold: 50, groupBy: "user" },
-    timeWindowMinutes: 10,
-    outputSeverity: "medium",
-    outputCategory: "Defense Evasion",
-    alertTitle: "Bulk Files Moved to Recycle Bin",
-    mitreTactics: ["TA0005"],
-    mitreTechniqueIds: ["T1070.004"],
   },
 ];

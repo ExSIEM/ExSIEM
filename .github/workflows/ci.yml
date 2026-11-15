@@ -3137,6 +3137,9 @@ jobs:
       - name: "Rewritten rules fire on the real event and not on its ordinary neighbour"
         run: npx tsx tests/rewritten-rules-fire-on-the-real-event.test.ts
 
+      - name: Retired rules and withdrawn parser names stay out
+        run: npx tsx tests/retired-content-stays-retired.test.ts
+
       # Response: an approval says what started the run, what it will do and who
       # may approve it; a run reads step by step. Real playbooks queued by the
       # real execute route, the real engine resuming an approval, two tenants.

@@ -2453,21 +2453,6 @@ operator: "regex", value: "(?i)\\b(requersts|reqeusts|loging|loggging|bto3|boto3
 
   // ── Insider Threat Advanced ────────────────────────────────────────────────
   {
-    name: "Employee Accessing Competitor Intelligence",
-    description: "Detects employees accessing documents or systems related to competitors, pricing intelligence, or M&A information outside their normal job function.",
-    ruleType: "threshold",
-    conditions: [
-      { field: "message", operator: "regex", value: "(?i)(competitor.*analysis|m&a.*document|acquisition.*target|pricing.*intelligence|deal.*room.*unauthori[sz]ed)" },
-    ],
-    ruleLogic: { threshold: 5, groupBy: "user" },
-    timeWindowMinutes: 30,
-    outputSeverity: "medium",
-    outputCategory: "Policy Violation",
-    alertTitle: "Unauthorized Access to Competitor Intelligence",
-    mitreTactics: ["TA0009"],
-    mitreTechniqueIds: ["T1213"],
-  },
-  {
     name: "High Volume File Download by One User",
     description:
       "One account downloading or copying more than a hundred files in an hour. That is a fact a log carries and this rule can count. Whether the person is leaving is not: no statement of resignation reaches a file server, and this rule was named and titled as though one did — a high-severity accusation about somebody's employment, raised by a download count. Its sibling 'Departing Employee Data Staging' reads a DLP product's own departing-employee tag, which is the only place that fact legitimately comes from.",

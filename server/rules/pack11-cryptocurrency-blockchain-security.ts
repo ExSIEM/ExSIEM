@@ -328,21 +328,6 @@ export const RULES_PACK11: SeedRule[] = [
 
   // ── Mobile Security ───────────────────────────────────────────────────────────
   {
-    name: "MDM Policy Bypass Detected",
-    description: "Detects attempts to bypass Mobile Device Management policies on corporate devices.",
-    ruleType: "pattern_match",
-    conditions: [
-      { field: "message", operator: "regex", value: "(?i)(MDM.*policy.*bypass|MDM.*unenroll.*unauthori[sz]ed|mobile.*device.*management.*bypass|MDM.*profile.*remove.*unauthori[sz]ed|corporate.*MDM.*circumvent|device.*management.*bypass.*jailbreak)" },
-    ],
-    ruleLogic: { threshold: 1 },
-    timeWindowMinutes: 5,
-    outputSeverity: "high",
-    outputCategory: "Defense Evasion",
-    alertTitle: "MDM Policy Bypass Attempt Detected",
-    mitreTactics: ["TA0005"],
-    mitreTechniqueIds: ["T1629"],
-  },
-  {
     name: "Mobile App Dynamic Code Loading",
     description: "Detects mobile applications dynamically loading code from remote sources to bypass app store security review.",
     ruleType: "pattern_match",
@@ -356,21 +341,6 @@ export const RULES_PACK11: SeedRule[] = [
     alertTitle: "Mobile App Dynamic Code Loading Detected",
     mitreTactics: ["TA0005"],
     mitreTechniqueIds: ["T1407"],
-  },
-  {
-    name: "Android Accessibility Service Abuse",
-    description: "Detects Android malware abusing Accessibility Services for screen reading, keylogging, and UI interaction.",
-    ruleType: "pattern_match",
-    conditions: [
-      { field: "message", operator: "regex", value: "(?i)(android.*accessibility.*service.*malware|accessibility.*service.*overlay.*attack|android.*keylog.*accessibility|android.*RAT.*accessibility|android.*banking.*trojan.*accessibility|accessibility.*service.*screen.*read.*malicious)" },
-    ],
-    ruleLogic: { threshold: 1 },
-    timeWindowMinutes: 5,
-    outputSeverity: "high",
-    outputCategory: "Malware",
-    alertTitle: "Android Accessibility Service Abuse by Malware",
-    mitreTactics: ["TA0006"],
-    mitreTechniqueIds: ["T1417.001"],
   },
 
   // ── Threat Intelligence Integration Rules ─────────────────────────────────────
@@ -463,53 +433,8 @@ export const RULES_PACK11: SeedRule[] = [
   },
 
   // ── Container Orchestration Advanced ─────────────────────────────────────────
-  {
-    name: "Helm Chart Deploy from Untrusted Registry",
-    description: "Detects Helm chart deployments from untrusted or external container registries indicating supply chain risk.",
-    ruleType: "pattern_match",
-    conditions: [
-      { field: "message", operator: "regex", value: "(?i)(helm.*install.*untrusted.*registry|helm.*chart.*external.*registry|helm.*deploy.*unauthori[sz]ed.*source|helm.*pull.*unknown.*repo|helm.*chart.*unverified.*source|helm.*install.*public.*registry.*anomaly)" },
-    ],
-    ruleLogic: { threshold: 1 },
-    timeWindowMinutes: 10,
-    outputSeverity: "high",
-    outputCategory: "Supply Chain",
-    alertTitle: "Helm Chart Deployed from Untrusted Registry",
-    mitreTactics: ["TA0001"],
-    mitreTechniqueIds: ["T1195"],
-  },
 
   // ── Network Detection Advanced ────────────────────────────────────────────────
-  {
-    name: "Network Beaconing Pattern Detection",
-    description: "Detects regular periodic network connections characteristic of C2 beaconing behavior.",
-    ruleType: "aggregation",
-    conditions: [
-      { field: "message", operator: "regex", value: "(?i)(beacon.*interval.*detect|C2.*beacon.*periodic|regular.*interval.*connect.*C2|malware.*beacon.*pattern|network.*beacon.*jitter.*detect|consistent.*interval.*outbound.*connect)" },
-    ],
-    ruleLogic: { threshold: 10, groupBy: "dst_ip" },
-    timeWindowMinutes: 60,
-    outputSeverity: "high",
-    outputCategory: "Command and Control",
-    alertTitle: "Network C2 Beaconing Pattern Detected",
-    mitreTactics: ["TA0011"],
-    mitreTechniqueIds: ["T1071"],
-  },
-  {
-    name: "Low and Slow Network Scan",
-    description: "Detects low-and-slow reconnaissance scans designed to evade rate-based detection by spreading probes over time.",
-    ruleType: "aggregation",
-    conditions: [
-      { field: "message", operator: "regex", value: "(?i)(slow.*scan.*detect|\\blow\\b.*rate.*\\bport\\b.*scan|stealthy.*recon.*scan|evasive.*scan.*slow|\\blow\\b.*frequency.*\\bport\\b.*probe|slow.*scan.*evade.*detect)" },
-    ],
-    ruleLogic: { threshold: 50, groupBy: "src_ip" },
-    timeWindowMinutes: 1440,
-    outputSeverity: "medium",
-    outputCategory: "Reconnaissance",
-    alertTitle: "Low-and-Slow Network Reconnaissance Scan",
-    mitreTactics: ["TA0043"],
-    mitreTechniqueIds: ["T1595.001"],
-  },
   {
     name: "Peer-to-Peer Protocol Used for C2",
     description: "Detects use of P2P protocols (BitTorrent DHT, IPFS, Freenet) for command and control communications.",
@@ -549,21 +474,6 @@ export const RULES_PACK11: SeedRule[] = [
   },
 
   // ── API Security Advanced ─────────────────────────────────────────────────────
-  {
-    name: "gRPC Service Enumeration",
-    description: "Detects enumeration of gRPC service definitions using reflection or brute-force method discovery.",
-    ruleType: "threshold",
-    conditions: [
-      { field: "message", operator: "regex", value: "(?i)(grpc.*reflection.*query|grpc.*service.*enum|grpc.*method.*discover|grpc.*list.*services|grpc.*reflection.*API.*abuse|grpc.*server.*reflection.*brute)" },
-    ],
-    ruleLogic: { threshold: 20, groupBy: "src_ip" },
-    timeWindowMinutes: 5,
-    outputSeverity: "medium",
-    outputCategory: "Reconnaissance",
-    alertTitle: "gRPC Service Enumeration Detected",
-    mitreTactics: ["TA0043"],
-    mitreTechniqueIds: ["T1595"],
-  },
 
   // ── Ransomware-Specific Detection ─────────────────────────────────────────────
   {
@@ -1207,21 +1117,6 @@ export const RULES_PACK11: SeedRule[] = [
 
   // ── Wireless Security Advanced ────────────────────────────────────────────────
   {
-    name: "Wi-Fi Deauthentication Attack",
-    description: "Detects Wi-Fi deauthentication floods used to force clients to reconnect, enabling credential capture.",
-    ruleType: "threshold",
-    conditions: [
-      { field: "message", operator: "regex", value: "(?i)(802\\.11.*deauth.*flood|wireless.*deauthentication.*attack|WiFi.*deauth.*frame.*flood|WLAN.*deauth.*DoS|aircrack.*deauth.*detect|wireless.*client.*disconnect.*flood)" },
-    ],
-    ruleLogic: { threshold: 50 },
-    timeWindowMinutes: 5,
-    outputSeverity: "high",
-    outputCategory: "Network Attack",
-    alertTitle: "Wi-Fi Deauthentication Flood Attack",
-    mitreTactics: ["TA0040"],
-    mitreTechniqueIds: ["T1499"],
-  },
-  {
     name: "WPA3 Downgrade Attack (Dragonblood)",
     description: "Detects downgrade attacks against WPA3 networks forcing fallback to vulnerable WPA2.",
     ruleType: "pattern_match",
@@ -1257,21 +1152,6 @@ export const RULES_PACK11: SeedRule[] = [
   },
 
   // ── Log Source Integrity ──────────────────────────────────────────────────────
-  {
-    name: "Syslog Source IP Mismatch",
-    description: "Detects syslog messages arriving from unexpected IP addresses that may indicate source spoofing.",
-    ruleType: "pattern_match",
-    conditions: [
-      { field: "message", operator: "regex", value: "(?i)(syslog.*source.*IP.*mismatch|syslog.*unexpected.*sender|log.*source.*IP.*change|syslog.*sender.*anomaly|log.*source.*not.*registered|unexpected.*syslog.*source)" },
-    ],
-    ruleLogic: { threshold: 1 },
-    timeWindowMinutes: 5,
-    outputSeverity: "medium",
-    outputCategory: "Log Integrity",
-    alertTitle: "Syslog Source IP Mismatch Detected",
-    mitreTactics: ["TA0005"],
-    mitreTechniqueIds: ["T1562.006"],
-  },
   {
     name: "Log Forwarding Agent Stopped",
     description: "Detects when log forwarding agents (Filebeat, Fluentd, NXLog) stop sending logs indicating potential tampering.",
@@ -1314,36 +1194,6 @@ export const RULES_PACK11: SeedRule[] = [
   // See RETIRED_RULE_NAMES.
 
   // ── Zero Trust Architecture Violations ───────────────────────────────────────
-  {
-    name: "Zero Trust - Device Posture Check Failed",
-    description: "Detects access attempts from devices failing zero trust device posture checks.",
-    ruleType: "pattern_match",
-    conditions: [
-      { field: "message", operator: "regex", value: "(?i)(device.*posture.*check.*fail|zero.*trust.*device.*posture.*fail|endpoint.*compliance.*check.*fail.*access|device.*health.*attestation.*fail|ZTNA.*device.*posture.*denied|zero.*trust.*device.*non-compliant)" },
-    ],
-    ruleLogic: { threshold: 1 },
-    timeWindowMinutes: 5,
-    outputSeverity: "medium",
-    outputCategory: "Policy Violation",
-    alertTitle: "Zero Trust Device Posture Check Failed",
-    mitreTactics: ["TA0001"],
-    mitreTechniqueIds: ["T1078"],
-  },
-  {
-    name: "Zero Trust - Micro-Segmentation Boundary Violation",
-    description: "Detects traffic crossing zero trust micro-segmentation boundaries without authorization.",
-    ruleType: "pattern_match",
-    conditions: [
-      { field: "message", operator: "regex", value: "(?i)(micro.*segment.*boundary.*violation|zero.*trust.*segment.*cross.*unauthori[sz]ed|ZTNA.*policy.*violation.*segment|micro-segmentation.*deny.*log|workload.*segment.*lateral.*deny|zero.*trust.*segment.*breach)" },
-    ],
-    ruleLogic: { threshold: 1 },
-    timeWindowMinutes: 5,
-    outputSeverity: "high",
-    outputCategory: "Policy Violation",
-    alertTitle: "Zero Trust Micro-Segmentation Boundary Violation",
-    mitreTactics: ["TA0008"],
-    mitreTechniqueIds: ["T1021"],
-  },
 
   // ── Application Security - OWASP Top 10 Extensions ────────────────────────────
   {
@@ -1394,21 +1244,6 @@ export const RULES_PACK11: SeedRule[] = [
     alertTitle: "Azure Function App Compromise Detected",
     mitreTactics: ["TA0003"],
     mitreTechniqueIds: ["T1525"],
-  },
-  {
-    name: "GCP Cloud Run Serverless Container Abuse",
-    description: "Detects abuse of GCP Cloud Run for malicious compute or as a C2 endpoint.",
-    ruleType: "pattern_match",
-    conditions: [
-      { field: "message", operator: "regex", value: "(?i)(cloud.*run.*unauthori[sz]ed.*deploy|GCP.*cloud.*run.*malicious.*image|cloud.*run.*C2.*endpoint|GCP.*cloud.*run.*abuse|cloud.*run.*crypto.*mine|cloud.*run.*unauthori[sz]ed.*image.*deploy)" },
-    ],
-    ruleLogic: { threshold: 1 },
-    timeWindowMinutes: 10,
-    outputSeverity: "high",
-    outputCategory: "Execution",
-    alertTitle: "GCP Cloud Run Serverless Abuse Detected",
-    mitreTactics: ["TA0002"],
-    mitreTechniqueIds: ["T1610"],
   },
   {
     name: "Cloud API Key Exposed in Public Repository",
@@ -1520,51 +1355,6 @@ export const RULES_PACK11: SeedRule[] = [
   },
 
   // ── MITRE Pre-ATT&CK / Reconnaissance Extended ────────────────────────────────
-  {
-    name: "Certificate Transparency Log Mining",
-    description: "Detects automated mining of certificate transparency logs to discover organization's subdomains and infrastructure.",
-    ruleType: "pattern_match",
-    conditions: [
-      { field: "message", operator: "regex", value: "(?i)(certificate.*transparency.*mine|CT.*log.*subdomain.*harvest|crt\\.sh.*bulk.*query|certstream.*monitor.*domain|CT.*log.*recon.*subdomain|certificate.*log.*domain.*enum)" },
-    ],
-    ruleLogic: { threshold: 1 },
-    timeWindowMinutes: 10,
-    outputSeverity: "low",
-    outputCategory: "Reconnaissance",
-    alertTitle: "Certificate Transparency Log Mining Detected",
-    mitreTactics: ["TA0043"],
-    mitreTechniqueIds: ["T1596.003"],
-  },
-  {
-    name: "Shodan/Censys Infrastructure Scanning",
-    description: "Detects evidence that organizational infrastructure has been indexed by Shodan, Censys, or similar internet scanners.",
-    ruleType: "pattern_match",
-    conditions: [
-      { field: "message", operator: "regex", value: "(?i)(shodan.*scan.*detect|censys.*scan.*org|shodan.*IP.*index|masscan.*internet.*scan|shodan.*banner.*grab|censys.*TLS.*scan.*org|zoomeye.*scan.*detect)" },
-    ],
-    ruleLogic: { threshold: 1 },
-    timeWindowMinutes: 10,
-    outputSeverity: "low",
-    outputCategory: "Reconnaissance",
-    alertTitle: "Internet Scanner (Shodan/Censys) Activity Detected",
-    mitreTactics: ["TA0043"],
-    mitreTechniqueIds: ["T1595.002"],
-  },
-  {
-    name: "Job Posting Intelligence Gathering",
-    description: "Detects competitor or threat actor monitoring of job postings to gather intelligence on target technology stack.",
-    ruleType: "pattern_match",
-    conditions: [
-      { field: "message", operator: "regex", value: "(?i)(job.*posting.*tech.*stack.*OSINT|career.*page.*scrape.*technology|job.*listing.*monitor.*attacker|tech.*stack.*recon.*job.*board|job.*description.*infrastructure.*intel)" },
-    ],
-    ruleLogic: { threshold: 1 },
-    timeWindowMinutes: 60,
-    outputSeverity: "low",
-    outputCategory: "Reconnaissance",
-    alertTitle: "Job Posting Intelligence Gathering Detected",
-    mitreTactics: ["TA0043"],
-    mitreTechniqueIds: ["T1591"],
-  },
 
   // ── Compliance & Regulatory Monitoring ────────────────────────────────────────
   {
@@ -1672,66 +1462,6 @@ export const RULES_PACK11: SeedRule[] = [
   },
 
   // ── Network Traffic Analysis Advanced ────────────────────────────────────────
-  {
-    name: "HTTP Proxy Chain Detected",
-    description: "Detects multi-hop HTTP proxy chains used to obscure attacker origin or bypass network controls.",
-    ruleType: "pattern_match",
-    conditions: [
-      { field: "message", operator: "regex", value: "(?i)(proxy[^\\n]{0,100}chain[^\\n]{0,100}multi-hop|X-Forwarded-For[^\\n]{0,100}multiple[^\\n]{0,100}proxy|HTTP[^\\n]{0,100}proxy[^\\n]{0,100}chain[^\\n]{0,100}detect|Via[^\\n]{0,100}header[^\\n]{0,100}multiple[^\\n]{0,100}proxy|multi[^\\n]{0,100}hop[^\\n]{0,100}proxy[^\\n]{0,100}C2|proxy[^\\n]{0,100}chain[^\\n]{0,100}anonymize)" },
-    ],
-    ruleLogic: { threshold: 1 },
-    timeWindowMinutes: 5,
-    outputSeverity: "medium",
-    outputCategory: "Defense Evasion",
-    alertTitle: "Multi-Hop HTTP Proxy Chain Detected",
-    mitreTactics: ["TA0005"],
-    mitreTechniqueIds: ["T1090.001"],
-  },
-  {
-    name: "ICMP Tunneling Data Exfiltration",
-    description: "Detects data exfiltration via ICMP tunneling where payloads are encoded in ping packets.",
-    ruleType: "threshold",
-    conditions: [
-      { field: "message", operator: "regex", value: "(?i)(ICMP.*tunnel.*detect|icmp.*data.*exfil|ping.*tunnel.*large.*payload|ICMP.*exfiltration|icmp.*non-standard.*payload|ptunnel.*ICMP.*detect|ICMP.*tunnel.*C2)" },
-    ],
-    ruleLogic: { threshold: 100 },
-    timeWindowMinutes: 10,
-    outputSeverity: "high",
-    outputCategory: "Exfiltration",
-    alertTitle: "ICMP Tunneling Data Exfiltration Detected",
-    mitreTactics: ["TA0010"],
-    mitreTechniqueIds: ["T1048"],
-  },
-  {
-    name: "TCP/IP Covert Channel via Flag Manipulation",
-    description: "Detects covert channels embedded in TCP header flags or IP header fields for steganographic communication.",
-    ruleType: "pattern_match",
-    conditions: [
-      { field: "message", operator: "regex", value: "(?i)(TCP.*covert.*channel.*flag|TCP.*RST.*covert|IP.*ID.*field.*covert|TCP.*urgent.*pointer.*covert|packet.*header.*steganography|TCP.*option.*covert.*channel)" },
-    ],
-    ruleLogic: { threshold: 1 },
-    timeWindowMinutes: 5,
-    outputSeverity: "high",
-    outputCategory: "Exfiltration",
-    alertTitle: "TCP/IP Header Covert Channel Detected",
-    mitreTactics: ["TA0010"],
-    mitreTechniqueIds: ["T1048"],
-  },
-  {
-    name: "Network Traffic Spike to Single Destination",
-    description: "Detects sudden traffic volume spikes to a single destination indicating DDoS amplification or bulk exfiltration.",
-    ruleType: "threshold",
-    conditions: [
-      { field: "message", operator: "regex", value: "(?i)(traffic.*volume.*spike.*single.*dest|bandwidth.*spike.*anomaly|outbound.*traffic.*volume.*anomaly|network.*flow.*spike.*destination|egress.*traffic.*spike.*alert)" },
-    ],
-    ruleLogic: { threshold: 10000 },
-    timeWindowMinutes: 5,
-    outputSeverity: "high",
-    outputCategory: "Anomalous Activity",
-    alertTitle: "Network Traffic Spike to Single Destination",
-    mitreTactics: ["TA0010"],
-    mitreTechniqueIds: ["T1048"],
-  },
 
   // ── Endpoint Detection Advanced ───────────────────────────────────────────────
   {
@@ -1791,21 +1521,6 @@ export const RULES_PACK11: SeedRule[] = [
     alertTitle: "Bring Your Own Vulnerable Driver (BYOVD) Attack",
     mitreTactics: ["TA0004"],
     mitreTechniqueIds: ["T1068"],
-  },
-  {
-    name: "Endpoint Memory Forensic Evasion",
-    description: "Detects techniques to evade memory forensics including heap encryption and string obfuscation.",
-    ruleType: "pattern_match",
-    conditions: [
-      { field: "message", operator: "regex", value: "(?i)(memory.*forensic.*evade|heap.*encrypt.*malware|string.*obfuscat.*runtime.*decrypt|memory.*scan.*evade.*technique|PE.*header.*erase.*memory|reflective.*load.*erase.*header)" },
-    ],
-    ruleLogic: { threshold: 1 },
-    timeWindowMinutes: 5,
-    outputSeverity: "high",
-    outputCategory: "Defense Evasion",
-    alertTitle: "Memory Forensics Evasion Technique Detected",
-    mitreTactics: ["TA0005"],
-    mitreTechniqueIds: ["T1027"],
   },
 
   // ── Credential Harvesting Techniques ─────────────────────────────────────────

@@ -12,21 +12,6 @@ import type { SeedRule } from "./types";
 export const RULES_PACK08: SeedRule[] = [
   // ── Data Discovery & Classification ──────────────────────────────────────
   {
-    name: "Sensitive Data Discovered in Non-Approved Location",
-    description: "Detects sensitive/classified data discovered by DLP scan in non-approved storage locations.",
-    ruleType: "pattern_match",
-    conditions: [
-      { field: "message", operator: "regex", value: "(?i)(DLP.*sensitive.*data.*wrong.*location|PII.*discovered.*unapproved.*share|classified.*data.*non.*approved.*store|data.*classification.*violation.*location|sensitive.*file.*wrong.*repository)" },
-    ],
-    ruleLogic: { threshold: 1 },
-    timeWindowMinutes: 60,
-    outputSeverity: "high",
-    outputCategory: "Policy Violation",
-    alertTitle: "Sensitive Data Found in Non-Approved Storage Location",
-    mitreTactics: ["TA0009"],
-    mitreTechniqueIds: ["T1213"],
-  },
-  {
     name: "External or Guest Account Took Company Data",
     description: "An account the record itself marks as external — a Microsoft guest UPN carrying #EXT#, UserType 2, a contractor or partner address — downloading, exporting, syncing or anonymously sharing company data. It does NOT claim the access was beyond the vendor's contract: nothing in a log says what a vendor was contracted to do. Whether a given external account is entitled to that data is the customer's tuning decision.",
     ruleType: "pattern_match",
@@ -290,21 +275,6 @@ export const RULES_PACK08: SeedRule[] = [
   },
 
   // ── Threat Detection - Network Behavior ───────────────────────────────────
-  {
-    name: "Inbound Connection to Internal Service from Internet",
-    description: "Detects unexpected inbound connections from internet to internal services not meant to be public.",
-    ruleType: "pattern_match",
-    conditions: [
-      { field: "message", operator: "regex", value: "(?i)(internet.*inbound.*internal.*service|external.*connection.*internal.*server.*unexpected|public.*IP.*internal.*service.*connect|inbound.*internet.*internal.*port.*unexpected|external.*to.*internal.*unexpected.*service)" },
-    ],
-    ruleLogic: { threshold: 3, groupBy: "dst_ip" },
-    timeWindowMinutes: 10,
-    outputSeverity: "high",
-    outputCategory: "Initial Access",
-    alertTitle: "Unexpected Internet Connection to Internal Service",
-    mitreTactics: ["TA0001"],
-    mitreTechniqueIds: ["T1190"],
-  },
   {
     name: "High Volume of HTTPS POST to Single External IP",
     description: "Detects unusually high volume of HTTPS POST requests to a single external IP, possible exfil.",
@@ -773,36 +743,6 @@ export const RULES_PACK08: SeedRule[] = [
 
   // ── Linux Auditd Rules ────────────────────────────────────────────────────
   {
-    name: "Linux Auditd - Setuid/Setgid Binary Executed",
-    description: "Detects execution of setuid/setgid binaries via auditd logs for privilege escalation.",
-    ruleType: "pattern_match",
-    conditions: [
-      { field: "message", operator: "regex", value: "(?i)(auditd.*setuid.*exec|audit.*SETUID.*binary.*run|auditd.*priv.*exec.*setuid|linux.*audit.*setgid.*exec|auditd.*execve.*suid)" },
-    ],
-    ruleLogic: { threshold: 5, groupBy: "user" },
-    timeWindowMinutes: 10,
-    outputSeverity: "medium",
-    outputCategory: "Privilege Escalation",
-    alertTitle: "Linux Auditd - SUID/SGID Binary Execution Pattern",
-    mitreTactics: ["TA0004"],
-    mitreTechniqueIds: ["T1548.001"],
-  },
-  {
-    name: "Linux Auditd - Outbound Network Connection from Unexpected Process",
-    description: "Detects processes making unexpected outbound network connections via auditd socket logs.",
-    ruleType: "pattern_match",
-    conditions: [
-      { field: "message", operator: "regex", value: "(?i)(auditd.*connect.*syscall.*unexpected.*process|audit.*CONNECT.*unusual.*binary|auditd.*outbound.*non-network.*process|audit.*socket.*connect.*anomaly)" },
-    ],
-    ruleLogic: { threshold: 3, groupBy: "process_name" },
-    timeWindowMinutes: 10,
-    outputSeverity: "medium",
-    outputCategory: "Command and Control",
-    alertTitle: "Linux Unexpected Process Making Outbound Network Connection",
-    mitreTactics: ["TA0011"],
-    mitreTechniqueIds: ["T1071"],
-  },
-  {
     name: "Linux Ptrace Anti-Debug Detection Attempt",
     description: "Detects malware using ptrace system calls for anti-debugging or process injection.",
     ruleType: "pattern_match",
@@ -830,21 +770,6 @@ export const RULES_PACK08: SeedRule[] = [
   // `grantee=`/`granteeSelf` markers. Two names for one finding is two chances to
   // argue about which alert is real while the copy is already gone.
   // Declared in RETIRED_RULE_NAMES.
-  {
-    name: "AWS S3 Glacier Vault Restoration Anomaly",
-    description: "Detects unusual S3 Glacier vault restoration requests that could indicate ransomware preparation.",
-    ruleType: "pattern_match",
-    conditions: [
-      { field: "message", operator: "regex", value: "(?i)(Glacier.*vault.*restore.*unusual|S3.*glacier.*bulk.*restore|AWS.*Glacier.*archive.*restore.*anomaly|Glacier.*retrieval.*unusual.*volume|Glacier.*restore.*pre-ransomware)" },
-    ],
-    ruleLogic: { threshold: 5, groupBy: "user" },
-    timeWindowMinutes: 60,
-    outputSeverity: "medium",
-    outputCategory: "Collection",
-    alertTitle: "AWS Glacier Unusual Vault Restoration Activity",
-    mitreTactics: ["TA0009"],
-    mitreTechniqueIds: ["T1530"],
-  },
 
   // ── Telemetry & Monitoring Bypass ─────────────────────────────────────────
   {
@@ -935,21 +860,6 @@ export const RULES_PACK08: SeedRule[] = [
     alertTitle: "ArgoCD GitOps Deployment from Unauthorized Repository",
     mitreTactics: ["TA0003"],
     mitreTechniqueIds: ["T1195"],
-  },
-  {
-    name: "Terraform Cloud API Token Used from Unexpected Location",
-    description: "Detects Terraform Cloud API token usage from unexpected geographic locations.",
-    ruleType: "pattern_match",
-    conditions: [
-      { field: "message", operator: "regex", value: "(?i)(Terraform.*Cloud.*token.*geo.*unusual|TFC.*API.*access.*unexpected.*location|terraform.*token.*new.*country|Terraform.*Cloud.*auth.*unusual.*IP|TFC.*token.*suspicious.*location)" },
-    ],
-    ruleLogic: { threshold: 1 },
-    timeWindowMinutes: 5,
-    outputSeverity: "high",
-    outputCategory: "Initial Access",
-    alertTitle: "Terraform Cloud API Token Used from Unexpected Location",
-    mitreTactics: ["TA0001"],
-    mitreTechniqueIds: ["T1078.004"],
   },
 
   // ── Critical Infrastructure ────────────────────────────────────────────────
@@ -1047,38 +957,8 @@ export const RULES_PACK08: SeedRule[] = [
     mitreTactics: ["TA0010"],
     mitreTechniqueIds: ["T1537"],
   },
-  {
-    name: "NIS2 Directive Security Incident Report Required",
-    description: "Detects security incidents that trigger NIS2 mandatory 24-hour reporting obligation.",
-    ruleType: "pattern_match",
-    conditions: [
-      { field: "message", operator: "regex", value: "(?i)(NIS2.*incident.*reporting.*threshold|significant.*incident.*NIS2.*trigger|EU.*NIS2.*mandatory.*report|critical.*infrastructure.*NIS2.*alert|NIS2.*24hr.*reporting.*trigger)" },
-    ],
-    ruleLogic: { threshold: 1 },
-    timeWindowMinutes: 5,
-    outputSeverity: "high",
-    outputCategory: "Policy Violation",
-    alertTitle: "NIS2 Directive - Security Incident Requiring 24hr Notification",
-    mitreTactics: ["TA0040"],
-    mitreTechniqueIds: ["T1565"],
-  },
 
   // ── Automotive & Connected Vehicle Security ───────────────────────────────
-  {
-    name: "Connected Vehicle OBD-II Port Unauthorized Access",
-    description: "Detects unauthorized access to vehicle OBD-II diagnostic ports connected to corporate networks.",
-    ruleType: "pattern_match",
-    conditions: [
-      { field: "message", operator: "regex", value: "(?i)(OBD.*II.*unauth.*access|vehicle.*diagnostic.*port.*attack|CAN.*bus.*unauth.*inject|automotive.*OBD.*hack|connected.*vehicle.*port.*exploit)" },
-    ],
-    ruleLogic: { threshold: 1 },
-    timeWindowMinutes: 5,
-    outputSeverity: "high",
-    outputCategory: "Intrusion",
-    alertTitle: "Connected Vehicle OBD-II Unauthorized Access",
-    mitreTactics: ["TA0040"],
-    mitreTechniqueIds: ["T0855"],
-  },
   {
     name: "V2X Communication Anomaly",
     description: "Detects anomalous Vehicle-to-Everything (V2X) communication patterns.",
@@ -1129,51 +1009,6 @@ export const RULES_PACK08: SeedRule[] = [
     mitreTactics: ["TA0040"],
     mitreTechniqueIds: ["T1657"],
   },
-  {
-    name: "Quantum-Safe Migration Policy Violation",
-    description: "Detects use of quantum-vulnerable cryptography (RSA-2048, ECC-256) scheduled for migration.",
-    ruleType: "pattern_match",
-    conditions: [
-      { field: "message", operator: "regex", value: "(?i)(RSA-2048.*post-quantum.*violation|quantum.*vulnerable.*cipher.*use|NIST.*PQC.*migration.*violation|non-quantum-safe.*algorithm.*detect|quantum.*migration.*deadline.*pass)" },
-    ],
-    ruleLogic: { threshold: 5, groupBy: "host" },
-    timeWindowMinutes: 60,
-    outputSeverity: "medium",
-    outputCategory: "Policy Violation",
-    alertTitle: "Quantum-Vulnerable Cryptography Policy Violation",
-    mitreTactics: ["TA0006"],
-    mitreTechniqueIds: ["T1600"],
-  },
-  {
-    name: "Extended Reality (XR) Sensor Data Exfiltration",
-    description: "Detects corporate AR/VR headset sensor data (biometric, spatial) transmitted externally.",
-    ruleType: "pattern_match",
-    conditions: [
-      { field: "message", operator: "regex", value: "(?i)(XR.*biometric.*data.*exfil|AR.*VR.*sensor.*data.*external|headset.*spatial.*data.*transmit|Meta.*Quest.*corporate.*data.*exfil|XR.*device.*data.*unauthori[sz]ed.*send)" },
-    ],
-    ruleLogic: { threshold: 1 },
-    timeWindowMinutes: 5,
-    outputSeverity: "high",
-    outputCategory: "Exfiltration",
-    alertTitle: "XR/AR/VR Device Sensor Data Unauthorized Exfiltration",
-    mitreTactics: ["TA0010"],
-    mitreTechniqueIds: ["T1005"],
-  },
-  {
-    name: "5G Network Slicing Security Violation",
-    description: "Detects unauthorized access to 5G network slices or cross-slice data leakage.",
-    ruleType: "pattern_match",
-    conditions: [
-      { field: "message", operator: "regex", value: "(?i)(5G.*network.*slice.*violation|network.*slicing.*unauth.*access|5G.*slice.*cross.*contamination|NSSAI.*unauth.*access|5G.*core.*slice.*attack)" },
-    ],
-    ruleLogic: { threshold: 1 },
-    timeWindowMinutes: 5,
-    outputSeverity: "high",
-    outputCategory: "Intrusion",
-    alertTitle: "5G Network Slicing Security Violation",
-    mitreTactics: ["TA0001"],
-    mitreTechniqueIds: ["T1599"],
-  },
 
   // ── Satellite & Space Systems ─────────────────────────────────────────────
 
@@ -1221,53 +1056,8 @@ export const RULES_PACK08: SeedRule[] = [
     mitreTactics: ["TA0006"],
     mitreTechniqueIds: ["T1110"],
   },
-  {
-    name: "Conference Bridge Hijacking Attempt",
-    description: "Detects unauthorized access to conference call bridges or collaboration meeting IDs.",
-    ruleType: "pattern_match",
-    conditions: [
-      { field: "message", operator: "regex", value: "(?i)(conference.*bridge.*hijack|meeting.*ID.*brute.*force|Zoom.*bomb.*detect|WebEx.*meeting.*ID.*guess|Teams.*meeting.*unauth.*join)" },
-    ],
-    ruleLogic: { threshold: 5, groupBy: "src_ip" },
-    timeWindowMinutes: 10,
-    outputSeverity: "medium",
-    outputCategory: "Initial Access",
-    alertTitle: "Conference Bridge/Meeting ID Brute Force Attempt",
-    mitreTactics: ["TA0001"],
-    mitreTechniqueIds: ["T1078"],
-  },
 
   // ── Print & Document Security ─────────────────────────────────────────────
-  {
-    name: "Sensitive Document Printed by Unauthorized User",
-    description: "Detects printing of sensitive or classified documents by users without clearance.",
-    ruleType: "pattern_match",
-    conditions: [
-      { field: "message", operator: "regex", value: "(?i)(sensitive.*document.*print.*unauth|classified.*file.*print.*violation|DLP.*print.*sensitive.*block|confidential.*document.*printer.*unauth|print.*job.*sensitive.*unauthori[sz]ed)" },
-    ],
-    ruleLogic: { threshold: 1 },
-    timeWindowMinutes: 5,
-    outputSeverity: "high",
-    outputCategory: "Exfiltration",
-    alertTitle: "Sensitive Document Printed by Unauthorized User",
-    mitreTactics: ["TA0010"],
-    mitreTechniqueIds: ["T1048"],
-  },
-  {
-    name: "Mass Print Job Submission",
-    description: "Detects mass printing of documents possibly for physical exfiltration.",
-    ruleType: "threshold",
-    conditions: [
-      { field: "message", operator: "regex", value: "(?i)(print.*job.*mass.*submit|printer.*bulk.*print.*user|print.*queue.*mass.*document|user.*print.*large.*volume|printing.*exfil.*physical)" },
-    ],
-    ruleLogic: { threshold: 20, groupBy: "user" },
-    timeWindowMinutes: 30,
-    outputSeverity: "medium",
-    outputCategory: "Exfiltration",
-    alertTitle: "Mass Print Job Submission - Possible Physical Exfiltration",
-    mitreTactics: ["TA0010"],
-    mitreTechniqueIds: ["T1011.001"],
-  },
 
   // ── Backup & Recovery Security ────────────────────────────────────────────
   {
@@ -1399,85 +1189,10 @@ export const RULES_PACK08: SeedRule[] = [
   },
 
   // ── Threat Intelligence Platform (TIP) Integration ───────────────────────
-  {
-    name: "STIX/TAXII Indicator Match - IP",
-    description: "Detects network connections to IP addresses matching STIX threat intelligence indicators.",
-    ruleType: "pattern_match",
-    conditions: [
-      { field: "message", operator: "regex", value: "(?i)(STIX.*IP.*indicator.*match|TAXII.*IP.*IOC.*hit|TIP.*IP.*match.*connection|threat.*intel.*IP.*STIX.*hit|MISP.*IP.*indicator.*match)" },
-    ],
-    ruleLogic: { threshold: 1 },
-    timeWindowMinutes: 5,
-    outputSeverity: "high",
-    outputCategory: "Command and Control",
-    alertTitle: "STIX/TAXII Threat Intelligence IP Indicator Match",
-    mitreTactics: ["TA0011"],
-    mitreTechniqueIds: ["T1071"],
-  },
-  {
-    name: "STIX/TAXII Indicator Match - Domain",
-    description: "Detects DNS queries to domains matching STIX threat intelligence domain indicators.",
-    ruleType: "pattern_match",
-    conditions: [
-      { field: "message", operator: "regex", value: "(?i)(STIX.*domain.*indicator.*match|TAXII.*domain.*IOC.*hit|TIP.*domain.*threat.*intel.*match|MISP.*domain.*indicator.*DNS|threat.*feed.*domain.*match)" },
-    ],
-    ruleLogic: { threshold: 1 },
-    timeWindowMinutes: 5,
-    outputSeverity: "high",
-    outputCategory: "Command and Control",
-    alertTitle: "STIX/TAXII Threat Intelligence Domain Indicator Match",
-    mitreTactics: ["TA0011"],
-    mitreTechniqueIds: ["T1071.004"],
-  },
 
   // ── Adversarial Machine Learning ──────────────────────────────────────────
-  {
-    name: "Federated Learning Gradient Poisoning",
-    description: "Detects gradient poisoning attacks targeting federated learning model training.",
-    ruleType: "pattern_match",
-    conditions: [
-      { field: "message", operator: "regex", value: "(?i)(federated.*learning.*poison|gradient.*poison.*FL.*attack|federated.*model.*backdoor.*inject|FL.*participant.*malicious.*update|federated.*training.*poison)" },
-    ],
-    ruleLogic: { threshold: 1 },
-    timeWindowMinutes: 60,
-    outputSeverity: "high",
-    outputCategory: "Impact",
-    alertTitle: "Federated Learning Gradient Poisoning Attack",
-    mitreTactics: ["TA0040"],
-    mitreTechniqueIds: ["T1565"],
-  },
 
   // ── SaaS Application Security ──────────────────────────────────────────────
-  {
-    name: "Workday HR Data Mass Export",
-    description: "Detects mass export of HR employee data from Workday.",
-    ruleType: "pattern_match",
-    conditions: [
-      { field: "message", operator: "regex", value: "(?i)(Workday.*HR.*data.*bulk.*export|Workday.*employee.*mass.*download|Workday.*SOAP.*API.*bulk.*extract|Workday.*payroll.*data.*export.*unusual|Workday.*workforce.*data.*exfil)" },
-    ],
-    ruleLogic: { threshold: 1 },
-    timeWindowMinutes: 5,
-    outputSeverity: "high",
-    outputCategory: "Exfiltration",
-    alertTitle: "Workday HR Data Mass Export Detected",
-    mitreTactics: ["TA0010"],
-    mitreTechniqueIds: ["T1530"],
-  },
-  {
-    name: "ServiceNow Workflow Script Injection",
-    description: "Detects injection of malicious scripts into ServiceNow workflow automation.",
-    ruleType: "pattern_match",
-    conditions: [
-      { field: "message", operator: "regex", value: "(?i)(ServiceNow.*script.*inject|SNOW.*workflow.*malicious.*script|ServiceNow.*business.*rule.*inject|ITSM.*ServiceNow.*code.*inject|ServiceNow.*server-side.*script.*unauth)" },
-    ],
-    ruleLogic: { threshold: 1 },
-    timeWindowMinutes: 5,
-    outputSeverity: "high",
-    outputCategory: "Execution",
-    alertTitle: "ServiceNow Workflow Malicious Script Injection",
-    mitreTactics: ["TA0002"],
-    mitreTechniqueIds: ["T1059"],
-  },
   {
     name: "Confluence/Jira Admin Privilege Abuse",
     description: "Detects abuse of admin privileges in Confluence or Jira for data collection or persistence.",
@@ -1589,21 +1304,6 @@ export const RULES_PACK08: SeedRule[] = [
   // Declared in RETIRED_RULE_NAMES.
 
   // ── Shadow IT & Unauthorized Assets ──────────────────────────────────────
-  {
-    name: "Shadow IT - Unapproved SaaS Application Usage",
-    description: "Detects corporate users accessing unapproved SaaS applications.",
-    ruleType: "threshold",
-    conditions: [
-      { field: "message", operator: "regex", value: "(?i)(shadow.*IT.*SaaS.*detect|unapproved.*application.*access|unsanctioned.*cloud.*app.*use|CASB.*shadow.*IT.*detect|unauthori[sz]ed.*SaaS.*corp.*usage)" },
-    ],
-    ruleLogic: { threshold: 5, groupBy: "user" },
-    timeWindowMinutes: 60,
-    outputSeverity: "low",
-    outputCategory: "Policy Violation",
-    alertTitle: "Shadow IT - Unapproved SaaS Application Access",
-    mitreTactics: ["TA0001"],
-    mitreTechniqueIds: ["T1190"],
-  },
   {
     name: "Unauthorized Network Tap Detected",
     description: "Detects unauthorized network tap devices connected to corporate infrastructure.",
@@ -1751,21 +1451,6 @@ export const RULES_PACK08: SeedRule[] = [
     mitreTactics: ["TA0006"],
     mitreTechniqueIds: ["T1078"],
   },
-  {
-    name: "MAC Address Spoofing Detected",
-    description: "Detects MAC address spoofing used to bypass MAC-based access control.",
-    ruleType: "pattern_match",
-    conditions: [
-      { field: "message", operator: "regex", value: "(?i)(MAC.*address.*spoof.*detect|MAC.*clone.*bypass.*NAC|MAC.*address.*change.*rapid|duplicate.*MAC.*different.*port|MAC.*flood.*CAM.*table)" },
-    ],
-    ruleLogic: { threshold: 1 },
-    timeWindowMinutes: 5,
-    outputSeverity: "medium",
-    outputCategory: "Defense Evasion",
-    alertTitle: "MAC Address Spoofing for Access Control Bypass",
-    mitreTactics: ["TA0005"],
-    mitreTechniqueIds: ["T1036"],
-  },
 
   // ── Threat Detection - Cloud Native ──────────────────────────────────────
   {
@@ -1810,21 +1495,6 @@ export const RULES_PACK08: SeedRule[] = [
 
   // ── Application Performance & Availability ───────────────────────────────
   {
-    name: "Application Layer DDoS - HTTP Flood",
-    description: "Detects Layer 7 HTTP flood DDoS attacks targeting web applications.",
-    ruleType: "threshold",
-    conditions: [
-      { field: "message", operator: "regex", value: "(?i)(HTTP.*flood.*DDoS|Layer.*7.*HTTP.*attack|application.*DDoS.*flood|web.*request.*flood.*rate|HTTP.*GET.*flood.*rate.*high)" },
-    ],
-    ruleLogic: { threshold: 1000, groupBy: "dst_host" },
-    timeWindowMinutes: 5,
-    outputSeverity: "high",
-    outputCategory: "Impact",
-    alertTitle: "Layer 7 HTTP Flood DDoS Attack",
-    mitreTactics: ["TA0040"],
-    mitreTechniqueIds: ["T1499.003"],
-  },
-  {
     // T1499.004 had no rule at all, and the surrounding DoS rules all wait for a
     // security device to say "DDoS" or "flood". The host says it first and says
     // it plainly: systemd counts the restarts itself. One SEGV is a bug; a
@@ -1845,21 +1515,6 @@ export const RULES_PACK08: SeedRule[] = [
     alertTitle: "Service Crash Loop Detected",
     mitreTactics: ["TA0040"],
     mitreTechniqueIds: ["T1499.004"],
-  },
-  {
-    name: "NTP Amplification DDoS Attack",
-    description: "Detects NTP amplification attacks exploiting monlist command for DDoS.",
-    ruleType: "threshold",
-    conditions: [
-      { field: "message", operator: "regex", value: "(?i)(NTP.*amplification.*attack|NTP.*monlist.*DDoS|NTP.*reflection.*amplify|NTP.*flood.*amplification|ntpdc.*monlist.*exploit)" },
-    ],
-    ruleLogic: { threshold: 50, groupBy: "src_ip" },
-    timeWindowMinutes: 5,
-    outputSeverity: "high",
-    outputCategory: "Impact",
-    alertTitle: "NTP Amplification DDoS Attack Detected",
-    mitreTactics: ["TA0040"],
-    mitreTechniqueIds: ["T1498.002"],
   },
 
   // ── Hardware Security Module (HSM) ────────────────────────────────────────
@@ -1923,53 +1578,8 @@ export const RULES_PACK08: SeedRule[] = [
     mitreTactics: ["TA0006"],
     mitreTechniqueIds: ["T1555"],
   },
-  {
-    name: "RPA Bot Unauthorized Process Execution",
-    description: "Detects RPA bots executing unauthorized processes outside their defined workflow.",
-    ruleType: "pattern_match",
-    conditions: [
-      { field: "message", operator: "regex", value: "(?i)(RPA.*bot.*unauth.*process|UiPath.*bot.*execute.*unauth|RPA.*workflow.*malicious.*step|automation.*bot.*unauthori[sz]ed.*exec|RPA.*hijack.*process)" },
-    ],
-    ruleLogic: { threshold: 1 },
-    timeWindowMinutes: 5,
-    outputSeverity: "high",
-    outputCategory: "Execution",
-    alertTitle: "RPA Bot Unauthorized Process Execution",
-    mitreTactics: ["TA0002"],
-    mitreTechniqueIds: ["T1059"],
-  },
 
   // ── Smart Building & Facilities ───────────────────────────────────────────
-  {
-    name: "Building Management System Unauthorized Access",
-    description: "Detects unauthorized access to Building Management Systems (BMS/BAS).",
-    ruleType: "pattern_match",
-    conditions: [
-      { field: "message", operator: "regex", value: "(?i)(BMS.*unauthori[sz]ed.*access|Building.*Management.*System.*unauth|BAS.*HVAC.*unauth.*command|smart.*building.*control.*attack|BACnet.*unauthori[sz]ed.*command)" },
-    ],
-    ruleLogic: { threshold: 1 },
-    timeWindowMinutes: 5,
-    outputSeverity: "high",
-    outputCategory: "Intrusion",
-    alertTitle: "Building Management System Unauthorized Access",
-    mitreTactics: ["TA0040"],
-    mitreTechniqueIds: ["T0855"],
-  },
-  {
-    name: "Smart Lock Physical Access Bypass",
-    description: "Detects attempts to bypass smart lock systems on corporate facilities.",
-    ruleType: "pattern_match",
-    conditions: [
-      { field: "message", operator: "regex", value: "(?i)(smart.*lock.*bypass.*attempt|IoT.*lock.*exploit|electronic.*door.*lock.*attack|smart.*lock.*credential.*replay|connected.*lock.*attack.*detect)" },
-    ],
-    ruleLogic: { threshold: 1 },
-    timeWindowMinutes: 5,
-    outputSeverity: "high",
-    outputCategory: "Initial Access",
-    alertTitle: "Smart Lock Physical Access Bypass Attempt",
-    mitreTactics: ["TA0001"],
-    mitreTechniqueIds: ["T1078"],
-  },
 
   // ── Edge Computing & CDN Security ─────────────────────────────────────────
   {
@@ -1986,20 +1596,5 @@ export const RULES_PACK08: SeedRule[] = [
     alertTitle: "CDN Cache Poisoning Attack Detected",
     mitreTactics: ["TA0005"],
     mitreTechniqueIds: ["T1190"],
-  },
-  {
-    name: "Edge Node Compromise Indicator",
-    description: "Detects indicators of edge computing node compromise.",
-    ruleType: "pattern_match",
-    conditions: [
-      { field: "message", operator: "regex", value: "(?i)(edge.*node.*compromise|edge.*computing.*unauth.*exec|CDN.*edge.*function.*tamper|edge.*worker.*malicious.*exec|edge.*node.*backdoor.*detect)" },
-    ],
-    ruleLogic: { threshold: 1 },
-    timeWindowMinutes: 5,
-    outputSeverity: "high",
-    outputCategory: "Initial Access",
-    alertTitle: "Edge Computing Node Compromise Indicators",
-    mitreTactics: ["TA0001"],
-    mitreTechniqueIds: ["T1584"],
   },
 ];

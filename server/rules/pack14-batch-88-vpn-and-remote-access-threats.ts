@@ -91,46 +91,8 @@ export const RULES_PACK14: SeedRule[] = [
   },
 
   // ── Batch 91: Physical/Environmental Security ──────────────────────────────────
-  {
-    name: "Badge/Physical Access Anomaly",
-    description: "Detects physical security anomalies like tailgating or after-hours access",
-    ruleType: "pattern_match",
-    conditions: [
-      // Dropped the `tailgat.*detect` and `anti-passback.*violat` branches: both
-      // belong to the tailgating rule, and carrying them here meant one badge
-      // event raised two alerts. What is left is what only this rule reads —
-      // after-hours access, an unusual-time badge, a cloned credential, repeated
-      // denials and a forced door.
-      // The `badge.*cloned` branch moved out to "Badge Cloning Suspected", which
-      // is named for it. Two rules whose names differ by one word were both
-      // firing on the same cloned-card event.
-      { field: "message", operator: "regex", value: "(?i)(physical[^\\n]{0,20}access[^\\n]{0,20}after[^\\n]{0,10}hours|badge[^\\n]{0,20}access[^\\n]{0,20}unusual[^\\n]{0,20}time|door[^\\n]{0,20}access[^\\n]{0,20}denied[^\\n]{0,20}multiple|access[^\\n]{0,20}control[^\\n]{0,20}bypass|physical[^\\n]{0,20}intrusion[^\\n]{0,20}detect|door[^\\n]{0,20}forced[^\\n]{0,10}open)" },
-    ],
-    ruleLogic: { threshold: 1 },
-    timeWindowMinutes: 5,
-    outputSeverity: "high",
-    outputCategory: "Physical Security",
-    alertTitle: "Physical Access Security Anomaly Detected",
-    mitreTactics: ["TA0001"],
-    mitreTechniqueIds: ["T1200"],
-  },
 
   // ── Batch 92: Application Layer Attacks ───────────────────────────────────────
-  {
-    name: "CORS Misconfiguration Exploitation",
-    description: "Detects exploitation of CORS misconfiguration to steal data",
-    ruleType: "pattern_match",
-    conditions: [
-      { field: "message", operator: "regex", value: "(?i)(cors.*misconfigur.*exploit|access-control-allow-origin.*null|cors.*wildcard.*sensitive|cors.*bypass.*detect|cors.*reflect.*origin.*credenti|cors.*exploit.*token|cors.*misconfigur.*api)" },
-    ],
-    ruleLogic: { threshold: 1 },
-    timeWindowMinutes: 5,
-    outputSeverity: "medium",
-    outputCategory: "Collection",
-    alertTitle: "CORS Misconfiguration Exploitation Detected",
-    mitreTactics: ["TA0009"],
-    mitreTechniqueIds: ["T1190"],
-  },
 
   // ── Batch 93: Wireless/RF Threats ─────────────────────────────────────────────
   {
@@ -186,21 +148,6 @@ export const RULES_PACK14: SeedRule[] = [
     alertTitle: "Anti-Forensic File Wiping Detected",
     mitreTactics: ["TA0005"],
     mitreTechniqueIds: ["T1070.004"],
-  },
-  {
-    name: "Memory Forensics Countermeasures",
-    description: "Detects attempts to thwart memory forensics and analysis",
-    ruleType: "pattern_match",
-    conditions: [
-      { field: "message", operator: "regex", value: "(?i)(memory.*wipe.*detect|ram.*scrub.*forensic|process.*memory.*clear|heap.*spray.*forensic|anti.*memory.*dump|memory.*forensic.*evade|volatility.*detect.*evade|winpmem.*block|memory.*artifact.*destroy)" },
-    ],
-    ruleLogic: { threshold: 1 },
-    timeWindowMinutes: 5,
-    outputSeverity: "high",
-    outputCategory: "Defense Evasion",
-    alertTitle: "Memory Forensics Countermeasures Detected",
-    mitreTactics: ["TA0005"],
-    mitreTechniqueIds: ["T1070"],
   },
   {
     name: "Log Injection Attack",
@@ -424,36 +371,6 @@ export const RULES_PACK14: SeedRule[] = [
   },
 
   // ── Batch 100: SIEM Evasion Techniques ────────────────────────────────────────
-  {
-    name: "Indicator of Compromise Masking",
-    description: "Detects techniques used to mask or hide indicators of compromise",
-    ruleType: "pattern_match",
-    conditions: [
-      { field: "message", operator: "regex", value: "(?i)(ioc.*mask|indicator.*hide|hash.*spoof|malware.*hash.*change|binary.*pad.*evade|pe.*section.*rename.*evade|signature.*evade.*detect|av.*bypass.*hash|ioc.*strip.*detect|artifact.*scrub.*detect)" },
-    ],
-    ruleLogic: { threshold: 1 },
-    timeWindowMinutes: 5,
-    outputSeverity: "high",
-    outputCategory: "Defense Evasion",
-    alertTitle: "IOC Masking / Defense Evasion Detected",
-    mitreTactics: ["TA0005"],
-    mitreTechniqueIds: ["T1027"],
-  },
-  {
-    name: "SIEM Query Evasion Pattern",
-    description: "Detects attackers testing or evading SIEM detection rules",
-    ruleType: "pattern_match",
-    conditions: [
-      { field: "message", operator: "regex", value: "(?i)(siem.*evasion|detection.*rule.*bypass|siem.*blind.*spot|alert.*threshold.*abuse|event.*rate.*suppress|noise.*flood.*siem|siem.*rule.*test.*attacker|log.*flood.*security.*tool|detection.*evade.*threshold)" },
-    ],
-    ruleLogic: { threshold: 1 },
-    timeWindowMinutes: 10,
-    outputSeverity: "high",
-    outputCategory: "Defense Evasion",
-    alertTitle: "SIEM Detection Evasion Attempt",
-    mitreTactics: ["TA0005"],
-    mitreTechniqueIds: ["T1562"],
-  },
 
   // ── Batch 101 – Authentication / Identity Providers ──────────────────────
   {
@@ -1032,21 +949,6 @@ export const RULES_PACK14: SeedRule[] = [
     outputSeverity: "high",
     outputCategory: "Data Loss Prevention",
     alertTitle: "Slack DLP Sensitive Data Violation",
-    mitreTactics: ["TA0010"],
-    mitreTechniqueIds: ["T1048"],
-  },
-  {
-    name: "Zoom Recording Downloaded",
-    description: "Detects Zoom meeting recordings being downloaded which may indicate data exfiltration.",
-    ruleType: "pattern_match",
-    conditions: [
-      { field: "message", operator: "regex", value: "(?i)(zoom.*recording.*download|recording.*download.*zoom|zoom.*board.*meeting.*recording|Zoom.*recording.*sensitive|zoom.*rec.*exfil|recording.*trashed.*zoom|event.*recording.*zoom)" },
-    ],
-    ruleLogic: { threshold: 1 },
-    timeWindowMinutes: 10,
-    outputSeverity: "medium",
-    outputCategory: "Data Loss Prevention",
-    alertTitle: "Zoom Recording Downloaded",
     mitreTactics: ["TA0010"],
     mitreTechniqueIds: ["T1048"],
   },
@@ -2273,21 +2175,6 @@ export const RULES_PACK14: SeedRule[] = [
     alertTitle: "AWS Console Password Set on an Existing IAM Identity",
     mitreTactics: ["TA0003"],
     mitreTechniqueIds: ["T1098.001"],
-  },
-  {
-    name: "Bot Activity Detected",
-    description: "Detects automated bot traffic identified by Cloudflare Bot Management.",
-    ruleType: "pattern_match",
-    conditions: [
-      { field: "message", operator: "regex", value: "(?i)(Action[^\\n]{0,100}challenge[^\\n]{0,100}Source[^\\n]{0,100}bm|Source[^\\n]{0,100}bm[^\\n]{0,100}challenge|cloudflare[^\\n]{0,100}bot[^\\n]{0,100}challenge|Bot[^\\n]{0,100}Management[^\\n]{0,100}challenge|Go-http-client[^\\n]{0,100}cloudflare|cloudflare[^\\n]{0,100}bm[^\\n]{0,100}block)" },
-    ],
-    ruleLogic: { threshold: 1 },
-    timeWindowMinutes: 5,
-    outputSeverity: "low",
-    outputCategory: "Reconnaissance",
-    alertTitle: "Bot Traffic Detected (Cloudflare)",
-    mitreTactics: ["TA0043"],
-    mitreTechniqueIds: ["T1595"],
   },
   {
     name: "Data Loss Prevention Alert",

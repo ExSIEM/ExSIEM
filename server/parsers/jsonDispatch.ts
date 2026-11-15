@@ -35,57 +35,57 @@ import {
   parseAkamaiEtpJson,
 } from "./pack07-aws-bedrock-azure-openai-google-vertex-ai-hu";
 import {
-  parseAgariExtJson, parseAkamaiJson, parseAnomaliExtJson, parseAnsibleTowerExtJson, parseAppViewXJsonB144, parseArubaClearPassExtJson,
-  parseAuthentic8Json, parseAwarenessTechJson, parseAwsCdkJson, parseAzureCdnJson, parseBarracudaEmailExtJson, parseBeyondTrustPsmJson,
-  parseBigIdJson, parseBitSightJson, parseBradfordNacJson, parseBroadcomDlpJson, parseCalypsoAiJson, parseCarbonBlackExtJson, parseCatoJsonB143,
+  parseAnomaliExtJson, parseAnsibleTowerExtJson, parseAppViewXJsonB144, parseArubaClearPassExtJson,
+  parseAuthentic8Json, parseAwarenessTechJson, parseAwsCdkJson, parseAzureCdnJson, parseBeyondTrustPsmJson,
+  parseBradfordNacJson, parseBroadcomDlpJson, parseCalypsoAiJson, parseCarbonBlackExtJson, parseCatoJsonB143,
   parseCentrifyJson, parseCertManagerJsonB144, parseCheckovB166Json, parseCiscoEmailExtJson, parseCiscoIseExtJson, parseCloudFrontJsonB161,
   parseContrastSecJson, parseCorelight2Json, parseCrossplaneB189Json, parseCybehavenJson, parseCyberArkPsmJson, parseCybereasonExtJson,
-  parseCyborgSecurityJson, parseCywareB173Json, parseD3SecurityB171Json, parseDataDomeJsonB141, parseDatadogAsmJson, parseDigiCertJsonB144,
+  parseCywareB173Json, parseD3SecurityB171Json, parseDataDomeJsonB141, parseDatadogAsmJson, parseDigiCertJsonB144,
   parseDigitalGuardianJsonB142, parseDtexJson, parseEclecticIqJson, parseEricomJson, parseExtraHopExtJson, parseFalcosidekickJson,
   parseFastlyWafJson, parseForcepointDlpJson, parseForescoutExtJson, parseFortisdwanJson, parseGarrisonJson, parseGigamonJson, parseHiddenLayerJson,
   parseHumanSecurityJson, parseImpervaCdnJson, parseIngenicoJson, parseJscramblerJson, parseKicsJson, parseKountJson, parseKubeArmorExtJson,
-  parseMandiantAdvJson, parseMcAfeeDlpExtJson, parseMenloJson, parseMimecastExtJson, parseMitreNavJson, parseModelScanJson, parseMorphisecExtJson,
-  parseNcrJson, parseNetflowB169Json, parseNetskopesDlpJson, parseNightfallJsonB142, parseObserveItJson, parsePanoraysJson, parsePerimeterXJson,
-  parsePrismaSdwanJson, parseProofpointTapExtJson, parseProtectAiJson, parsePulsePolicyJson, parsePulumiJson, parseReaQtaExtJson,
-  parseRecordedFutureExtJson, parseRfHuntJson, parseRiskReconB192Json, parseRiskifiedJson, parseRobustIntelJson, parseScrutinizerJson,
-  parseSectigoJsonB144, parseSecurityScorecardB192Json, parseShuffleJson, parseSignalSciJson, parseSnykIacJson, parseSqreenJson, parseSquareJson,
+  parseMandiantAdvJson, parseMcAfeeDlpExtJson, parseMenloJson, parseMitreNavJson, parseModelScanJson, parseMorphisecExtJson,
+  parseNcrJson, parseNetflowB169Json, parseNetskopesDlpJson, parseNightfallJsonB142, parseObserveItJson, parsePerimeterXJson,
+  parsePrismaSdwanJson, parseProtectAiJson, parsePulsePolicyJson, parsePulumiJson, parseReaQtaExtJson,
+  parseRecordedFutureExtJson, parseRfHuntJson, parseRiskifiedJson, parseRobustIntelJson, parseScrutinizerJson,
+  parseSectigoJsonB144, parseShuffleJson, parseSignalSciJson, parseSnykIacJson, parseSqreenJson, parseSquareJson,
   parseSshBastionJson, parseSwimlaneSyslogJson, parseSymantecDlpExtJson, parseSymantecRbiJson, parseSysdigSecureB167Json, parseTaniumExtJson,
   parseTeramindJson, parseTerraformCloudJson, parseTerrascanB166Json, parseTetragonB167Json, parseTfsecB166Json, parseThreatQExtJson,
-  parseTinesExtJson, parseToastPosJson, parseTorqExtJson, parseTqHuntJson, parseTraceeB167Json, parseUpGuardJson, parseVeloCloudJson,
+  parseTinesExtJson, parseToastPosJson, parseTorqExtJson, parseTqHuntJson, parseTraceeB167Json, parseVeloCloudJson,
   parseVenafiJsonB144, parseVeriatoJson, parseVerifoneJson, parseViptelaJson, parseWallixSessionJson, parseZscalerDlpJson,
 } from "./pack08-stellar-cyber-hunters-ai-code42-incydr-threa";
 import {
-  parseA10NetworksJson, parseAbbJson, parseAcronisB197Json, parseActimizeJsonB149, parseActiveMqJson, parseAppDynamicsJson, parseAppMeshJson,
+  parseA10NetworksJson, parseAbbJson, parseActimizeJsonB149, parseActiveMqJson, parseAppDynamicsJson, parseAppMeshJson,
   parseAquaWaveB196Json, parseAquaWaveJson, parseArgusCyberJson, parseAttackerKbJson, parseAutocryptJson, parseAviNetworksJson, parseAwsIotJson,
-  parseAwsSecLakeJson, parseAzureDevOpsJson, parseAzureFuncJson, parseAzureIotJson, parseAzureSentinelExtJson, parseBeyondCorpJson,
-  parseBigIdExtJson, parseBigQueryExtJson, parseBioCatchJson, parseBitbucketJsonB157, parseBitdefenderExtB195Json, parseBlueCatJson,
+  parseAwsSecLakeJson, parseAzureDevOpsJson, parseAzureFuncJson, parseAzureIotJson, parseBeyondCorpJson,
+  parseBigIdExtJson, parseBigQueryExtJson, parseBioCatchJson, parseBitbucketJsonB157,
   parseBoschVideoJson, parseBottomlineJson, parseC2ASecurityJson, parseCaAcf2Json, parseCernerJson, parseCfAccessJson, parseCfGamingJson,
-  parseCfWorkersJson, parseCiscoIosXrJson, parseCitrixAdcJson, parseCofenseB155Json, parseCohesityExtJson, parseConsulConnectJsonB159,
-  parseDatabricksExtJson, parseDatadogApmJson, parseDeepInstinctExtB195Json, parseDellPowerStoreJson, parseDeltaControlsJson, parseDepTrackJson,
-  parseDruvaJson, parseDynatraceExtJson, parseEfficientIpJson, parseElasticApmJson, parseElasticSecExtJson, parseEmersonDeltaVJson,
-  parseEntrustPqcJson, parseEnvoyJson, parseEpicEhrJson, parseEpssJson, parseEricssonOssJson, parseExterroJson, parseF5BigIpExtJson,
-  parseFastlyComputeJson, parseFeaturespaceJsonB149, parseFossaJson, parseGameLiftJson, parseGameShieldJson, parseGcpChronicleJson, parseGcpFuncJson,
-  parseGeGridJson, parseGeProficyJson, parseGenetecJson, parseGerritJson, parseGithubAdvSecJson, parseGitlabSastJson, parseGoogleSecOpsJson,
-  parseGridinSoftJson, parseGuardKnoxJson, parseGuardiumExtJson, parseHoneywellBmsJson, parseHoneywellEnergyJson, parseHoneywellExperionJson,
+  parseCfWorkersJson, parseCiscoIosXrJson, parseCitrixAdcJson, parseCofenseB155Json, parseConsulConnectJsonB159,
+  parseDatabricksExtJson, parseDatadogApmJson, parseDellPowerStoreJson, parseDeltaControlsJson, parseDepTrackJson,
+  parseDynatraceExtJson, parseElasticApmJson, parseEmersonDeltaVJson,
+  parseEntrustPqcJson, parseEnvoyJson, parseEpicEhrJson, parseEricssonOssJson, parseExterroJson, parseF5BigIpExtJson,
+  parseFastlyComputeJson, parseFeaturespaceJsonB149, parseFossaJson, parseGameLiftJson, parseGameShieldJson, parseGcpFuncJson,
+  parseGeGridJson, parseGeProficyJson, parseGenetecJson, parseGerritJson, parseGithubAdvSecJson, parseGitlabSastJson,
+  parseGuardKnoxJson, parseGuardiumExtJson, parseHoneywellBmsJson, parseHoneywellEnergyJson, parseHoneywellExperionJson,
   parseHpeNimbleJson, parseHuaweiU2000Json, parseIbmQuantumSafeJson, parseIbmSpectrumJson, parseIllumioJson, parseImpervaDamJson, parseImprivataJson,
-  parseInTotoJsonB156, parseInfobloxExtJson, parseInfosecIqJson, parseInmarsatJson, parseIridiumJson, parseIstioJsonB159, parseJohnsonCtrlJson,
-  parseJunosExtJson, parseKafkaJson, parseKmsPqcJson, parseKnowBe4JsonB155, parseKubeBenchB194Json, parseKubeHunterB194Json, parseKyvernoB194Json,
-  parseLaceworkB196Json, parseLaceworkExtJson, parseLambdaJson, parseLenelJson, parseLinkerdJsonB159, parseMalwarebytesExtB195Json,
-  parseMcAfeeDamB181Json, parseMeditechJson, parseMenAndMiceJson, parseMilestoneXprotectJson, parseMimecastAwareJson, parseMinervaLabsJson,
+  parseInTotoJsonB156, parseInfosecIqJson, parseInmarsatJson, parseIridiumJson, parseIstioJsonB159, parseJohnsonCtrlJson,
+  parseJunosExtJson, parseKafkaJson, parseKmsPqcJson, parseKnowBe4JsonB155,
+  parseLaceworkExtJson, parseLambdaJson, parseLenelJson, parseLinkerdJsonB159,
+  parseMcAfeeDamB181Json, parseMeditechJson, parseMilestoneXprotectJson,
   parseNatsJson, parseNetAppOntapExtJson, parseNetskopeB148Json, parseNewRelicExtJson, parseNiceActimizeJson, parseNokiaNetActJson, parseNuanceJson,
-  parseNuixJson, parseNvdFeedJson, parseOneTrustExtJson, parseOpaGatekeeperJson, parseOracleAuditVaultJson, parseOrcaB196Json, parseOrcaExtJson,
-  parseOsiSoftPiJson, parsePalantirJson, parsePaloPqcJson, parsePolarisJson, parsePrismaComputeJson, parsePrismaExtJson, parsePrivitarJson,
+  parseNuixJson, parseNvdFeedJson, parseOneTrustExtJson, parseOracleAuditVaultJson, parseOrcaExtJson,
+  parseOsiSoftPiJson, parsePalantirJson, parsePaloPqcJson, parsePrismaExtJson, parsePrivitarJson,
   parseProofpointSaJson, parsePulsarJson, parsePureStorageJson, parseRabbitMqJson, parseRacfExtJson, parseRadwareJson, parseRedshiftExtJson,
-  parseRelativityJson, parseRubrikExtJson, parseSchneiderBmsJson, parseSchneiderElecJson, parseSecuritiAiJson, parseSiemensDesigoJson,
+  parseRelativityJson, parseSchneiderBmsJson, parseSchneiderElecJson, parseSecuritiAiJson, parseSiemensDesigoJson,
   parseSiemensEnergyJson, parseSigstoreJson, parseSlsaJson, parseSnowflakeExtJson, parseSoftwareHouseJson, parseStarlinkJson, parseSteamGuardJson,
-  parseSysdigB196Json, parseThalesPqcJson, parseTopSecretJson, parseTrustArcJson, parseTrustwaveDbJson, parseUmbrellaExtJson, parseUpstreamJson,
-  parseVanguardJson, parseVeeamExtJson, parseVeritasEdiscJson, parseVulnDbJson, parseVulnersJson, parseWizExtJson, parseYokogawaJson,
+  parseThalesPqcJson, parseTopSecretJson, parseTrustArcJson, parseTrustwaveDbJson, parseUpstreamJson,
+  parseVanguardJson, parseVeritasEdiscJson, parseWizExtJson, parseYokogawaJson,
   parseZSecureJson, parseZlTechJson, parseZosJson, parseZscalerZpaJson,
 } from "./pack09-batch-194-json-parsers-kube-bench-kube-hunte";
 import {
   parseATTUSMJson, parseAWSCognitoJson, parseAWSEKSJson, parseAWSElastiCacheJson, parseAWSGlueJson, parseAWSKinesisJson, parseAWSLambdaJson,
   parseAWSRDSJson, parseAWSRedshiftJson, parseAWSSNSJson, parseAWSSQSJson, parseAbnormalSecurityJson, parseActimizeJson, parseAgariEmailJson,
-  parseAlertLogicJson, parseAmbassadorJson, parseAnchoreJsonB146, parseApigeeJson, parseAquaSecurityJsonB146, parseArcherGRCJson, parseArconJson,
+  parseAlertLogicJson, parseAmbassadorJson, parseAnchoreJsonB146, parseApigeeJson, parseArcherGRCJson, parseArconJson,
   parseArconPAMJson, parseArea1EmailJson, parseAristaEOSJson, parseArmisPlatformJson, parseArubaClpJson, parseAsanaJson, parseAsteriskJson,
   parseAttivoJson, parseAwakeSecurityJson, parseAxoniusJson, parseAzureContainerRegistryJson, parseAzureEventHubJson, parseAzureMonitorJson,
   parseAzureStorageJson, parseBetterStackJson, parseBlackBerryUEMJson, parseCentreonJson, parseCequenceJson, parseCheckmarxSastJson,
@@ -891,7 +891,6 @@ export function parseJSON(line: string): NormalizedLog | null {
     if (obsidian) return obsidian;
 
     // ── Batch 161 JSON parsers — Akamai, Fastly WAF, AWS CloudFront, Azure CDN, Imperva CDN
-    const b161akamaiJ = parseAkamaiJson(line); if (b161akamaiJ) return b161akamaiJ;
     const b161fastlyWafJ = parseFastlyWafJson(line); if (b161fastlyWafJ) return b161fastlyWafJ;
     const b161cloudFrontJ = parseCloudFrontJsonB161(line); if (b161cloudFrontJ) return b161cloudFrontJ;
     const b161azureCdnJ = parseAzureCdnJson(line); if (b161azureCdnJ) return b161azureCdnJ;
@@ -1003,74 +1002,33 @@ export function parseJSON(line: string): NormalizedLog | null {
     const b189ansibleTowerExtJ = parseAnsibleTowerExtJson(line); if (b189ansibleTowerExtJ) return b189ansibleTowerExtJ;
 
     // ── Batch 191 JSON parsers — Cyborg Security, EclecticIQ, Recorded Future Hunt, ThreatQuotient Hunt, MITRE Navigator
-    const b191cyborgSecurityJ = parseCyborgSecurityJson(line); if (b191cyborgSecurityJ) return b191cyborgSecurityJ;
     const b191eclecticIqJ = parseEclecticIqJson(line); if (b191eclecticIqJ) return b191eclecticIqJ;
     const b191rfHuntJ = parseRfHuntJson(line); if (b191rfHuntJ) return b191rfHuntJ;
     const b191tqHuntJ = parseTqHuntJson(line); if (b191tqHuntJ) return b191tqHuntJ;
     const b191mitreNavJ = parseMitreNavJson(line); if (b191mitreNavJ) return b191mitreNavJ;
 
     // ── Batch 192 JSON parsers — BitSight, SecurityScorecard, RiskRecon, Panorays, UpGuard
-    const b192bitSightJ = parseBitSightJson(line); if (b192bitSightJ) return b192bitSightJ;
-    const b192securityScorecardJ = parseSecurityScorecardB192Json(line); if (b192securityScorecardJ) return b192securityScorecardJ;
-    const b192riskReconJ = parseRiskReconB192Json(line); if (b192riskReconJ) return b192riskReconJ;
-    const b192panoraysJ = parsePanoraysJson(line); if (b192panoraysJ) return b192panoraysJ;
-    const b192upGuardJ = parseUpGuardJson(line); if (b192upGuardJ) return b192upGuardJ;
 
     // ── Batch 193 JSON parsers — Proofpoint TAP ext, Mimecast ext, Barracuda Email ext, Cisco Email ext, Agari ext
-    const b193proofpointTapExtJ = parseProofpointTapExtJson(line); if (b193proofpointTapExtJ) return b193proofpointTapExtJ;
-    const b193mimecastExtJ = parseMimecastExtJson(line); if (b193mimecastExtJ) return b193mimecastExtJ;
-    const b193barracudaEmailExtJ = parseBarracudaEmailExtJson(line); if (b193barracudaEmailExtJ) return b193barracudaEmailExtJ;
     const b193ciscoEmailExtJ = parseCiscoEmailExtJson(line); if (b193ciscoEmailExtJ) return b193ciscoEmailExtJ;
-    const b193agariExtJ = parseAgariExtJson(line); if (b193agariExtJ) return b193agariExtJ;
 
     // ── Batch 194 JSON parsers — kube-bench, kube-hunter, Polaris, OPA Gatekeeper, Kyverno
-    const b194kubeBenchJ = parseKubeBenchB194Json(line); if (b194kubeBenchJ) return b194kubeBenchJ;
-    const b194kubeHunterJ = parseKubeHunterB194Json(line); if (b194kubeHunterJ) return b194kubeHunterJ;
-    const b194polarisJ = parsePolarisJson(line); if (b194polarisJ) return b194polarisJ;
-    const b194opaGatekeeperJ = parseOpaGatekeeperJson(line); if (b194opaGatekeeperJ) return b194opaGatekeeperJ;
-    const b194kyvernoJ = parseKyvernoB194Json(line); if (b194kyvernoJ) return b194kyvernoJ;
 
     // ── Batch 196 JSON parsers — Sysdig extended, Lacework extended, Prisma Cloud Compute, Aqua Wave, Orca extended
-    const b196sysdigJ = parseSysdigB196Json(line); if (b196sysdigJ) return b196sysdigJ;
-    const b196laceworkJ = parseLaceworkB196Json(line); if (b196laceworkJ) return b196laceworkJ;
-    const b196prismaComputeJ = parsePrismaComputeJson(line); if (b196prismaComputeJ) return b196prismaComputeJ;
     const b196aquaWaveJ = parseAquaWaveB196Json(line); if (b196aquaWaveJ) return b196aquaWaveJ;
-    const b196orcaJ = parseOrcaB196Json(line); if (b196orcaJ) return b196orcaJ;
 
     // ── Batch 197 JSON parsers — Veeam ext, Cohesity ext, Rubrik ext, Druva, Acronis
-    const b197veeamExtJ = parseVeeamExtJson(line); if (b197veeamExtJ) return b197veeamExtJ;
-    const b197cohesityExtJ = parseCohesityExtJson(line); if (b197cohesityExtJ) return b197cohesityExtJ;
-    const b197rubrikExtJ = parseRubrikExtJson(line); if (b197rubrikExtJ) return b197rubrikExtJ;
-    const b197druvaJ = parseDruvaJson(line); if (b197druvaJ) return b197druvaJ;
-    const b197acronisJ = parseAcronisB197Json(line); if (b197acronisJ) return b197acronisJ;
 
     // ── Batch 198 JSON parsers — Infoblox ext, BlueCat, Men&Mice, EfficientIP, Cisco Umbrella ext
-    const b198infobloxExtJ = parseInfobloxExtJson(line); if (b198infobloxExtJ) return b198infobloxExtJ;
-    const b198blueCatJ = parseBlueCatJson(line); if (b198blueCatJ) return b198blueCatJ;
-    const b198menAndMiceJ = parseMenAndMiceJson(line); if (b198menAndMiceJ) return b198menAndMiceJ;
-    const b198efficientIpJ = parseEfficientIpJson(line); if (b198efficientIpJ) return b198efficientIpJ;
-    const b198umbrellaExtJ = parseUmbrellaExtJson(line); if (b198umbrellaExtJ) return b198umbrellaExtJ;
 
     // ── Batch 199 JSON parsers — Vulners, VulnDB, NVD feeds, EPSS, AttackerKB
-    const b199vulnersJ = parseVulnersJson(line); if (b199vulnersJ) return b199vulnersJ;
-    const b199vulnDbJ = parseVulnDbJson(line); if (b199vulnDbJ) return b199vulnDbJ;
     const b199nvdFeedJ = parseNvdFeedJson(line); if (b199nvdFeedJ) return b199nvdFeedJ;
-    const b199epssJ = parseEpssJson(line); if (b199epssJ) return b199epssJ;
     const b199attackerKbJ = parseAttackerKbJson(line); if (b199attackerKbJ) return b199attackerKbJ;
 
     // ── Batch 200 JSON parsers — AWS Security Lake, Azure Sentinel ext, GCP Chronicle, Google SecOps, Elastic Security ext
     const b200awsSecLakeJ = parseAwsSecLakeJson(line); if (b200awsSecLakeJ) return b200awsSecLakeJ;
-    const b200azureSentinelExtJ = parseAzureSentinelExtJson(line); if (b200azureSentinelExtJ) return b200azureSentinelExtJ;
-    const b200gcpChronicleJ = parseGcpChronicleJson(line); if (b200gcpChronicleJ) return b200gcpChronicleJ;
-    const b200googleSecOpsJ = parseGoogleSecOpsJson(line); if (b200googleSecOpsJ) return b200googleSecOpsJ;
-    const b200elasticSecExtJ = parseElasticSecExtJson(line); if (b200elasticSecExtJ) return b200elasticSecExtJ;
 
     // ── Batch 195 JSON parsers — Minerva Labs, Deep Instinct ext, Malwarebytes ext, Bitdefender ext, GridinSoft
-    const b195minervaLabsJ = parseMinervaLabsJson(line); if (b195minervaLabsJ) return b195minervaLabsJ;
-    const b195deepInstinctExtJ = parseDeepInstinctExtB195Json(line); if (b195deepInstinctExtJ) return b195deepInstinctExtJ;
-    const b195malwarebytesExtJ = parseMalwarebytesExtB195Json(line); if (b195malwarebytesExtJ) return b195malwarebytesExtJ;
-    const b195bitdefenderExtJ = parseBitdefenderExtB195Json(line); if (b195bitdefenderExtJ) return b195bitdefenderExtJ;
-    const b195gridinSoftJ = parseGridinSoftJson(line); if (b195gridinSoftJ) return b195gridinSoftJ;
 
     // ── Batch 190 JSON parsers — OneTrust ext, TrustArc, Privitar, BigID ext, Securiti.ai ext
     const b190oneTrustExtJ = parseOneTrustExtJson(line); if (b190oneTrustExtJ) return b190oneTrustExtJ;
@@ -1210,7 +1168,6 @@ export function parseJSON(line: string): NormalizedLog | null {
     const b155proofpointSaJ = parseProofpointSaJson(line); if (b155proofpointSaJ) return b155proofpointSaJ;
     const b155cofenseJ = parseCofenseB155Json(line); if (b155cofenseJ) return b155cofenseJ;
     const b155infosecIqJ = parseInfosecIqJson(line); if (b155infosecIqJ) return b155infosecIqJ;
-    const b155mimecastAwareJ = parseMimecastAwareJson(line); if (b155mimecastAwareJ) return b155mimecastAwareJ;
 
     // ── Batch 154 JSON parsers — Snowflake ext, Databricks, BigQuery ext, Redshift ext, Palantir
     const b154snowflakeExtJ = parseSnowflakeExtJson(line); if (b154snowflakeExtJ) return b154snowflakeExtJ;
@@ -1271,7 +1228,6 @@ export function parseJSON(line: string): NormalizedLog | null {
     // ── Batch 146 JSON parsers — Falco extended, Sysdig, Aqua Security, Anchore, Snyk Container
     const b146falcoExtJ = parseFalcoExtJson(line); if (b146falcoExtJ) return b146falcoExtJ;
     const b146sysdigJ = parseSysdigB146Json(line); if (b146sysdigJ) return b146sysdigJ;
-    const b146aquaSecurityJ = parseAquaSecurityJsonB146(line); if (b146aquaSecurityJ) return b146aquaSecurityJ;
     const b146anchoreJ = parseAnchoreJsonB146(line); if (b146anchoreJ) return b146anchoreJ;
     const b146snykContainerJ = parseSnykContainerJson(line); if (b146snykContainerJ) return b146snykContainerJ;
 
@@ -1301,7 +1257,6 @@ export function parseJSON(line: string): NormalizedLog | null {
     const b142digitalGuardianJ = parseDigitalGuardianJsonB142(line); if (b142digitalGuardianJ) return b142digitalGuardianJ;
     const b142nightfallJ = parseNightfallJsonB142(line); if (b142nightfallJ) return b142nightfallJ;
     const b142cybehavenJ = parseCybehavenJson(line); if (b142cybehavenJ) return b142cybehavenJ;
-    const b142bigIdJ = parseBigIdJson(line); if (b142bigIdJ) return b142bigIdJ;
 
     // ── Batch 141 JSON parsers — DataDome, HUMAN Security, PerimeterX, Kount, Riskified
     const b141dataDomeJ = parseDataDomeJsonB141(line); if (b141dataDomeJ) return b141dataDomeJ;

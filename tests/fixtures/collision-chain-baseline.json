@@ -27,17 +27,14 @@
     "either anchor it or leave a reason beside it here."
   ],
   "rules": [
-    "API Key Leaked and Used from Unexpected Source",
     "API Rate Limit Violation - Automated Scanning",
     "AWS IAM Access Key Created",
     "AWS MFA Not Enabled for IAM User",
-    "Group Policy Preferences Password Exposure",
     "High Volume File Download by One User",
     "Indicator Removal via File Deletion",
     "Log Source Going Silent",
     "Okta API Token Created",
     "Private Key Material Exposed in Logs",
-    "Syslog Source IP Mismatch",
     "Timestomping File Attribute Manipulation"
   ]
 }

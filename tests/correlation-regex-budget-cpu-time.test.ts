@@ -73,7 +73,7 @@ ok(!withinExecutionBudget(compile(CATASTROPHIC), CATASTROPHIC + "|probe"),
 // The live-observed benign rule that was being silently killed — must be accepted.
 const LOGISTICS = "(?i)(shipment.*tracking.*tamper|logistics.*data.*modified.*unauthorized|package.*status.*altered.*anomaly|supply.*chain.*tracking.*injection|waybill.*unauthorized.*update|freight.*system.*unauthorized.*modify)";
 ok(withinExecutionBudget(compile(LOGISTICS), LOGISTICS + "|probe"),
-   "the shipped 'Logistics Supply Chain Tracking Manipulation' rule regex is accepted (CPU cost <1 ms)");
+   "a long benign alternation — the regex of the since-withdrawn 'Logistics Supply Chain Tracking Manipulation' rule, which first showed this — is accepted (CPU cost <1 ms)");
 
 console.log(`\n${passed} passed, ${failed} failed`);
 process.exit(failed === 0 ? 0 : 1);

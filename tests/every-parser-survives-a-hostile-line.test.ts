@@ -108,7 +108,7 @@ const parsers = new Map<string, { fn: Function; file: string }>();
     }
   }
 }
-ok(parsers.size >= 3900, `0: the library enumerates ${parsers.size} line parsers (floor 3900)`);
+ok(parsers.size >= 3500, `0: the library enumerates ${parsers.size} line parsers (floor 3500; was 3900 before 392 unreachable names were withdrawn on 2026-11-14)`);
 // Every excluded name must still EXIST, or the exclusion is hiding a deletion.
 {
   const src = readdirSync(join(ROOT, "server", "parsers")).filter((x) => x.endsWith(".ts"))
@@ -169,7 +169,7 @@ const PROTO_KEYS = new Set(["__proto__", "constructor", "prototype"]);
       if (label === "empty" || label === "blank") bad(`claims a blank line as ${r.source}`);
     }
   }
-  ok(calls >= 3900 * HOSTILE.length - 100, `1: ${calls} hostile calls made`);
+  ok(calls >= 3500 * HOSTILE.length - 100, `1: ${calls} hostile calls made`);
   ok(threw === 0, `1: no parser throws on hostile input (${threw} do)`);
   ok(problems.length === 0,
     `1: every result satisfies the NormalizedLog contract (${problems.length} violations)\n      ${problems.join("\n      ")}`);
