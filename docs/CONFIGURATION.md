@@ -3006,6 +3006,26 @@ ExSIEM organisation — transfer it and change the two constants in
 ---
 
 
+## Text-search indexes on the log table
+
+Every message search in ExSIEM is a substring match (`message ILIKE '%…%'`). On PostgreSQL that is fast only with a trigram index, and a trigram index on `message` is the most expensive thing an insert has to maintain — so it is **off by default** and the operator chooses.
+
+| Variable | Default | What it does |
+|---|---|---|
+| `ENABLE_TRGM_INDEXES` | `false` | `true` creates trigram (GIN) indexes on `security_logs.message`, `source`, `category` and `user` at startup. Substring search then uses an index instead of reading the table. |
+
+What it costs and buys, measured on a copy of `security_logs` (150,000 rows per insert run, 600,000 rows for the searches; one machine, so read the ratios, not the absolutes):
+
+| | Without (default) | With `ENABLE_TRGM_INDEXES=true` |
+|---|---|---|
+| Insert, 150,000 rows | about 9.5 s | about 21 s — the `message` trigram index alone is roughly half of all insert time |
+| `count(*)` of a substring match over 600,000 rows | about 390 ms, growing in step with the table | a few ms for a selective term |
+| Newest 50 matches of a common term | fast either way — read newest-first off the time index | same |
+
+Turn it on when analysts search for rare strings across a large table and ingest has headroom; leave it off when ingest rate is the constraint, or when ClickHouse holds the searchable copy. The indexes are built `CONCURRENTLY`, so enabling it on a large table takes time but does not block ingest. Setting it back to `false` stops creating them; it does not drop them.
+
+A third text index used to exist: a word (tsvector) index on `message`, created on every install. No query ever used it, and it cost about a third of insert time on a default install (14.4–15.2 s against 9.4–9.5 s for the same 150,000 rows). It is no longer created, and an existing install drops it at the next start.
+
 ## Performance Tuning Summary
 
 For a dedicated 500K+ EPS deployment:

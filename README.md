@@ -40,6 +40,8 @@ ingest to an unlogged staging table with a background drain — measured 7.6×
 ingest throughput on the same host, at the cost of a bounded crash-loss window
 (see `docs/CONFIGURATION.md` → "High-Throughput Ingest" for the contract).
 
+Message search is a substring match, which PostgreSQL only serves quickly from a trigram index — and that index roughly doubles the cost of every insert. So it is **off by default**: set `ENABLE_TRGM_INDEXES=true` when analysts search for rare strings across a large table and ingest has headroom ([measurements](docs/CONFIGURATION.md#text-search-indexes-on-the-log-table)).
+
 **In the box:** 3,499 log parsers · 1,122 detection rules mapped to MITRE ATT&CK
 (1,049 out-of-box · 42 cloud · 31 AI/MCP), of which **1,107 are enabled on a fresh
 install** — 15 ship switched off because they need tuning to your environment

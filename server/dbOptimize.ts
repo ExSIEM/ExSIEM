@@ -359,17 +359,13 @@ const TRGM_INDEXES = [
 const STRUCTURED_GIN_INDEXES = [
   `CREATE INDEX CONCURRENTLY IF NOT EXISTS idx_security_logs_iocs_gin ON security_logs USING gin (iocs) WHERE iocs IS NOT NULL`,
   `CREATE INDEX CONCURRENTLY IF NOT EXISTS idx_security_logs_norm_payload_gin ON security_logs USING gin (normalized_payload jsonb_path_ops) WHERE normalized_payload IS NOT NULL`,
-  // Splunk tsidx equivalent: tsvector GIN for single-keyword search on
-  // the message column. Benched 2-3x faster than the trigram path on
-  // every keyword query, 60% smaller on disk (50 MB vs 127 MB at 200k
-  // rows), supports OR/AND/NOT natively. The exqlEngine "contains"
-  // builder auto-routes single alphanumeric tokens to this index;
-  // multi-token / substring queries still go through trigram.
-  //
-  // 'simple' config (not 'english'): SIEM analysts search for exact
-  // tokens including stems ("running"/"runs"/"ran") — stemming would
-  // collapse them which is the opposite of what we want.
-  `CREATE INDEX CONCURRENTLY IF NOT EXISTS idx_security_logs_message_tsv ON security_logs USING gin (to_tsvector('simple', message))`,
+  // (There was a third: a tsvector GIN on `message`, "for single-keyword
+  // search". Nothing ever queried it — no to_tsquery / @@ exists anywhere in
+  // the server; every message search is ILIKE — and it could not simply be
+  // wired in, because a word match is not a substring match ("fail" finds
+  // "failed" with ILIKE and not with a tsvector). It was the largest single
+  // cost of an insert on a default install. Retired in DROP_HEAVY_INDEXES;
+  // tests/log-table-indexes-are-queried.test.ts keeps it from coming back.)
 ];
 
 // PostgreSQL session-level performance settings applied once at startup.
@@ -406,6 +402,10 @@ const PG_PERF_SETTINGS = [
 // Drop them on startup if they still exist from a previous install.
 const DROP_HEAVY_INDEXES = [
   `DROP INDEX CONCURRENTLY IF EXISTS idx_security_logs_cover_list`,
+  // An index no query can use. Measured on a copy of security_logs with the
+  // default index set (no trigram), 150,000 rows per run: 14.4–15.2 s with it,
+  // 9.4–9.5 s without — a third of insert time, for nothing (2026-11-15).
+  `DROP INDEX CONCURRENTLY IF EXISTS idx_security_logs_message_tsv`,
   // Redundant index pairs — confirmed structural duplicates. Dropping
   // these removes ~71 MB and 3 index updates per insert (~10% ingest gain).
   //

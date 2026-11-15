@@ -64,6 +64,11 @@ export default defineConfig({
           ],
           "vendor-tanstack": ["@tanstack/react-query", "wouter"],
           "vendor-icons":   ["lucide-react"],
+          // Tiny helpers every screen uses. Left unassigned, Rollup put clsx in
+          // vendor-charts (recharts depends on it), which made the entry chunk
+          // import the charts chunk — and the whole charts library was preloaded
+          // on the login page for the sake of one 300-byte function.
+          "vendor-utils":   ["clsx", "tailwind-merge", "class-variance-authority"],
         },
       },
     },

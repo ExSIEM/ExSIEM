@@ -3152,6 +3152,15 @@ jobs:
       - name: 'Per-source "is it working?", and trying a line before sending it'
         run: npx tsx tests/get-logs-in.test.ts
 
+      - name: No index on the log table that nothing queries
+        run: npx tsx tests/log-table-indexes-are-queried.test.ts
+
+      - name: An unrecognised JSON line walks the vendor branches once
+        run: npx tsx tests/generic-json-is-walked-once.test.ts
+
+      - name: The first load carries no charts or animation library
+        run: npx tsx tests/first-load-carries-no-charts.test.ts
+
       # Response: an approval says what started the run, what it will do and who
       # may approve it; a run reads step by step. Real playbooks queued by the
       # real execute route, the real engine resuming an approval, two tenants.

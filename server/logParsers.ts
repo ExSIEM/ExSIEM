@@ -961,6 +961,13 @@ function parseLogLineInternal(line: string, tenantId?: string, sourceKey?: strin
         // Own try/catch: the memoized call skips the cold-path gate that
         // guarantees this parser's preconditions — an exception here must
         // degrade to a miss, never surface as a parse_error for the line.
+        // The memoized parser is parseJSON and step 1 has ALREADY run it on this
+        // very line and is holding its generic result: calling it again returns
+        // the same thing after walking the same ~1,500 vendor branches a second
+        // time. That second walk was half the cost of every unrecognised JSON
+        // line (measured: 438 µs → 260 µs per line for a source of generic
+        // JSON). Same function, same input — reuse the result.
+        if (_affEntry.fn === parseJSON && _jsonGeneric) { _affinityStats.hits++; return _jsonGeneric; }
         try { _affHit = _affEntry.fn(trimmed); } catch { /* treat as miss */ }
         if (_affHit) { _affinityStats.hits++; return _affHit; }
         _affinityStats.misses++;

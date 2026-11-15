@@ -183,7 +183,9 @@ console.log("\n=== the home page cannot flex-crush the Live EPS widget ===");
   const home = read("client/src/pages/home.tsx");
   const col = /className="flex flex-col gap-4 min-h-0 overflow-y-auto"/.test(home);
   ok(col, "the right column scrolls on short viewports (overflow-y-auto) instead of crushing children");
-  const wrapped = /<div className="shrink-0">\s*<LiveEpsWidget \/>/.test(home);
+  // The widget is lazy now (it carries the charts library), so it sits inside a
+  // Suspense whose fallback holds its height — still inside the shrink-0 wrapper.
+  const wrapped = /<div className="shrink-0">\s*<Suspense fallback=\{<div className="h-24" aria-hidden \/>\}><LiveEpsWidget \/><\/Suspense>/.test(home);
   ok(wrapped, "LiveEpsWidget is wrapped in shrink-0 so its zero min-height Card cannot be crushed");
 }
 

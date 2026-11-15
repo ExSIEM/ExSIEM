@@ -1,6 +1,6 @@
 import { shiftQueries, readTotal, SHIFT_LIST_LIMIT } from "@/lib/shiftQueue";
 import { formatDate } from "@/lib/clock";
-import { useState, useMemo } from "react";
+import { useState, useMemo, lazy, Suspense } from "react";
 import { useAuth } from "@/hooks/useAuth";
 import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
 import { Button } from "@/components/ui/button";
@@ -35,7 +35,11 @@ import {
   Loader2,
 } from "lucide-react";
 import { cn } from "@/lib/utils";
-import { LiveEpsWidget } from "@/components/LiveEpsWidget";
+// Lazy, as in AppShell: LiveEpsWidget pulls recharts + framer-motion. This page
+// is in the entry bundle (it is the landing page), so a static import here put
+// both libraries on the critical path of EVERY first load — the login screen
+// included, which draws no chart.
+const LiveEpsWidget = lazy(() => import("@/components/LiveEpsWidget").then((m) => ({ default: m.LiveEpsWidget })));
 import { useRole } from "@/hooks/useRole";
 import { visibleQuickActions } from "@/lib/quickActions";
 
@@ -536,7 +540,7 @@ export default function Home() {
         <div className="flex flex-col gap-4 min-h-0 overflow-y-auto">
           {/* Live EPS widget */}
           <div className="shrink-0">
-            <LiveEpsWidget />
+            <Suspense fallback={<div className="h-24" aria-hidden />}><LiveEpsWidget /></Suspense>
           </div>
 
           {/* System health */}
