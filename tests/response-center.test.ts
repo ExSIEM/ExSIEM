@@ -45,7 +45,8 @@ console.log("\n=== the screens ===");
   ok(/<Route path="\/response" component=\{ResponseCenter\}/.test(app) && /path="\/response\/runs\/:id"/.test(app), "Response and the run view are routed");
   ok(/label: "Response", href: "\/response", requires: "analyst"/.test(nav), "Response is in the navigation for analysts — the people who approve");
   const routes = src("server/routes/responseCenterRoutes.ts");
-  ok((routes.match(/isAuthenticated, requireAnalyst, enforceTenantIsolation/g) ?? []).length === 2, "both read routes are authenticated, analyst-and-up and tenant-isolated");
+  ok(/app\.get\("\/api\/soar\/response-center", apiLimiter, isAuthenticated, requireAnalyst, enforceTenantIsolation/.test(routes)
+    && /app\.get\("\/api\/soar\/executions\/:id\/detail", apiLimiter, isAuthenticated, requireAnalyst, enforceTenantIsolation/.test(routes), "both read routes are authenticated, analyst-and-up and tenant-isolated");
   const page = src("client/src/pages/response-center.tsx"), run = src("client/src/pages/response-run.tsx"), card = src("client/src/components/response/ApprovalCard.tsx");
   ok(/"\/api\/soar\/response-center"/.test(page) && /\/api\/soar\/executions\/\$\{id\}\/detail/.test(run), "each screen reads its own endpoint");
   ok(/apiJson\(`\/api\/soar\/executions\/\$\{id\}`, "PATCH"/.test(page) && /apiJson\(`\/api\/soar\/executions\/\$\{id\}`, "PATCH"/.test(run), "approve / deny / stop go through the existing transition route");

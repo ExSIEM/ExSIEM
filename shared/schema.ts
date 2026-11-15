@@ -5942,3 +5942,43 @@ export const networkFlows = pgTable("network_flows", {
 ]);
 
 export type NetworkFlow = typeof networkFlows.$inferSelect;
+
+// ── SOAR: protected assets, and the containments held because of them ───────
+// server/soarProtectedAssets.ts. `value` is stored normalised (lower-case host
+// or account, canonical address/network), so the unique index is on the column.
+export const soarProtectedAssets = pgTable("soar_protected_assets", {
+  id: varchar("id").primaryKey().default(sql`gen_random_uuid()`),
+  tenantId: varchar("tenant_id").notNull(),
+  kind: text("kind", { enum: ["host", "ip", "user"] }).notNull(),
+  value: text("value").notNull(),
+  note: text("note"),
+  createdBy: varchar("created_by"),
+  createdAt: timestamp("created_at").defaultNow().notNull(),
+}, (t) => [
+  uniqueIndex("uq_soar_protected_assets").on(t.tenantId, t.kind, t.value),
+]);
+export type SoarProtectedAsset = typeof soarProtectedAssets.$inferSelect;
+
+export const soarHeldActions = pgTable("soar_held_actions", {
+  id: varchar("id").primaryKey().default(sql`gen_random_uuid()`),
+  tenantId: varchar("tenant_id").notNull(),
+  verb: text("verb", { enum: ["block_ip", "isolate_host", "disable_user"] }).notNull(),
+  target: text("target").notNull(),
+  protectedReason: text("protected_reason").notNull(),
+  actionReason: text("action_reason"),
+  hostHint: text("host_hint"),
+  requestedBy: varchar("requested_by"),
+  executionId: varchar("execution_id"),
+  playbookName: text("playbook_name"),
+  stepName: text("step_name"),
+  status: text("status", { enum: ["pending", "approved", "rejected"] }).default("pending").notNull(),
+  decidedBy: varchar("decided_by"),
+  decidedAt: timestamp("decided_at"),
+  decisionNote: text("decision_note"),
+  outcome: jsonb("outcome"),
+  expiresAt: timestamp("expires_at").notNull(),
+  createdAt: timestamp("created_at").defaultNow().notNull(),
+}, (t) => [
+  index("idx_soar_held_actions_tenant_status").on(t.tenantId, t.status, t.createdAt),
+]);
+export type SoarHeldAction = typeof soarHeldActions.$inferSelect;

@@ -328,6 +328,46 @@ async function main() {
       await page.goto(`${BASE}/response`, { waitUntil: "domcontentloaded", timeout: 40_000 });
       ok(/Nothing is waiting for approval/.test(await waitText(page, tid("text-no-approvals"), /Nothing/, 20_000)), "back on Response, the queue is empty");
       ok(/connector timed out/.test(await text(page, tid("list-failures"))), "…and the day's failure is listed with its reason");
+
+      // ── Protected assets: the list, and a containment held because of it ──
+      console.log("\n=== response: a containment held on a protected asset ===");
+      await page.waitForSelector(tid("card-protected-assets"), { timeout: 20_000 });
+      ok(/Nothing is on the list yet/.test(await waitText(page, tid("text-no-protected"), /Nothing/, 20_000)), "the protected list starts empty and says so");
+      await page.type(tid("input-protected-value"), "DC01");
+      await page.type(tid("input-protected-note"), "domain controller");
+      await page.click(tid("button-add-protected"));
+      const listed = await waitText(page, tid("list-protected"), /dc01/, 20_000);
+      ok(/Host · dc01/.test(listed.replace(/\s+/g, " ")) && /domain controller/.test(listed), `an administrator adds a host with the reason it is protected  ["${listed.replace(/\s+/g, " ").trim().slice(0, 60)}"]`);
+      // The hold itself is filed by the dispatcher (tests/protected-assets-hold-containment.test.ts
+      // proves that path); here one is placed as that path writes it, asked for by someone else.
+      const held = await one(`INSERT INTO soar_held_actions (tenant_id, verb, target, protected_reason, action_reason, requested_by, playbook_name, step_name, expires_at)
+        VALUES ($1,'isolate_host','dc01','target is on the protected list (dc01 — domain controller)','ui walk',$2,'Contain host','Isolate the host', NOW() + INTERVAL '1 day') RETURNING id`, [me.tenantId, requester]);
+      await page.setViewport({ width: 390, height: 844 });
+      await page.goto(`${BASE}/response`, { waitUntil: "domcontentloaded", timeout: 40_000 });
+      await page.waitForSelector(tid(`card-held-${held}`), { timeout: 40_000 });
+      ok((await text(page, tid("text-count-approvals"))).trim() === "1", "the held action counts as waiting for approval");
+      ok(/Isolate the host\s*dc01/.test(await text(page, tid(`text-held-action-${held}`))), "the card says what approving will do, and to what");
+      const why = await text(page, tid(`text-held-why-${held}`));
+      ok(/Not run: target is on the protected list \(dc01 — domain controller\)/.test(why) && /the playbook “Contain host”, step “Isolate the host”, run by Riley Requester/.test(why),
+        "…why it did not run, and which playbook, step and person asked");
+      const heldPhone = await page.evaluate((sel) => {
+        const b = document.querySelector(sel) as HTMLElement; const r = b.getBoundingClientRect();
+        return { h: r.height, inView: r.left >= 0 && r.right <= window.innerWidth, overflow: document.documentElement.scrollWidth - window.innerWidth };
+      }, tid(`button-held-approve-${held}`));
+      ok(heldPhone.h >= 44 && heldPhone.inView && heldPhone.overflow <= 1, `on a 390-pixel screen its Approve button is a full-size target and nothing runs off the side  [${Math.round(heldPhone.h)} px tall, overflow ${heldPhone.overflow}]`);
+      await page.click(tid(`button-held-approve-${held}`));
+      // No agent or connector covers dc01 in this database, so the approved action
+      // cannot take effect — and the page has to say that, not "done".
+      const outcome = await waitText(page, tid(`row-held-recent-${held}`), /Approved/, 30_000);
+      ok(/Approved by Builder Ui, but it did not take effect/.test(outcome), `approving runs it and reports what really happened  ["${outcome.replace(/\s+/g, " ").trim().slice(0, 110)}"]`);
+      ok(/Nothing is waiting for approval/.test(await waitText(page, tid("text-no-approvals"), /Nothing/, 20_000)), "…and the queue is empty again");
+      const stored = (await pool.query(`SELECT status, decided_by, outcome FROM soar_held_actions WHERE id = $1`, [held])).rows[0];
+      ok(stored.status === "approved" && stored.decided_by === me.id && stored.outcome?.effected === false && !/^refused: target is on the protected list/.test(stored.outcome?.detail ?? ""),
+        `the decision is stored with who made it, and the action got past the protection  [${String(stored.outcome?.detail).slice(0, 80)}]`);
+      await page.setViewport({ width: 1440, height: 1000 });
+      const assetId = (await pool.query(`SELECT id FROM soar_protected_assets WHERE tenant_id = $1 AND value = 'dc01'`, [me.tenantId])).rows[0]?.id;
+      await page.click(tid(`button-remove-protected-${assetId}`));
+      ok(/Nothing is on the list yet/.test(await waitText(page, tid("text-no-protected"), /Nothing/, 20_000)), "an administrator removes the entry");
       await pool.end();
     }
 

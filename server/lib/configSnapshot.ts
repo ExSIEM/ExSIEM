@@ -99,6 +99,7 @@ export const CONFIG_SETS: readonly ConfigSet[] = [
   // ── Response ──
   { table: "soar_playbooks", dir: "response/soar-playbooks", label: "SOAR playbooks",
     children: [{ table: "soar_playbook_steps", fk: "playbook_id", as: "steps", orderBy: ["step_order", "id"] }] },
+  { table: "soar_protected_assets", dir: "response/protected-assets", label: "Protected assets", key: ["kind", "value"], nameFrom: ["value"] },
   { table: "automation_playbooks", dir: "response/automation-playbooks", label: "Automation playbooks", omit: ["last_executed"] },
   { table: "notification_channels", dir: "notifications/channels", label: "Notification channels" },
   // ── Integrations ──
@@ -176,7 +177,7 @@ export const NOT_CONFIGURATION: Readonly<Record<string, string>> = {
   // Runtime and bookkeeping.
   agents: "enrolled endpoints, not settings", agent_actions: "action queue", agent_queries: "query runs", agent_query_batches: "query runs",
   agent_upgrade_rollouts: "rollout state", agent_upgrade_rollout_members: "rollout state", cluster_nodes: "cluster state",
-  containment_leases: "active containment state", playbook_executions: "run records", soar_playbook_executions: "run records",
+  containment_leases: "active containment state", soar_held_actions: "decision records", playbook_executions: "run records", soar_playbook_executions: "run records",
   soar_actions: "action log", inference_jobs: "queue", ai_inference_events: "telemetry", ai_insights: "engine output",
   ai_dashboard_requests: "telemetry", ai_feedback_events: "feedback log", ai_improvement_recommendations: "engine output",
   ai_query_cache: "cache", ai_token_usage: "metering", ai_token_budget: "metering state", ai_model_user_access: "per-user grants",

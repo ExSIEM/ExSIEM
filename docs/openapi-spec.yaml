@@ -28550,6 +28550,43 @@ paths:
           cookieAuth: []
         -
           apiKeyAuth: []
+  /api/soar/held-actions/{id}/decide:
+    post:
+      tags:
+        - soar
+      summary: "Approve or reject a containment held because its target is protected; approving runs that one action once, and the person who asked for it cannot approve it (analyst and up)"
+      operationId: post_api_soar_held_actions_id_decide
+      responses:
+        200:
+          description: Success
+        400:
+          description: Bad request
+        401:
+          description: Authentication required
+        403:
+          description: Forbidden (insufficient role / tenant)
+        404:
+          description: Not found
+        500:
+          description: Server error
+      parameters:
+        -
+          name: id
+          in: path
+          required: true
+          schema:
+            type: string
+          description: id identifier
+      requestBody:
+        content:
+          application/json:
+            schema:
+              type: object
+      security:
+        -
+          cookieAuth: []
+        -
+          apiKeyAuth: []
   /api/soar/metrics:
     get:
       tags:
@@ -29264,6 +29301,90 @@ paths:
           description: Not found
         500:
           description: Server error
+      security:
+        -
+          cookieAuth: []
+        -
+          apiKeyAuth: []
+  /api/soar/protected-assets:
+    get:
+      tags:
+        - soar
+      summary: "The tenant's protected assets: hosts, addresses or networks, and accounts that a containment may not touch without a second person's approval (analyst and up)"
+      operationId: get_api_soar_protected_assets
+      responses:
+        200:
+          description: Success
+        400:
+          description: Bad request
+        401:
+          description: Authentication required
+        403:
+          description: Forbidden (insufficient role / tenant)
+        404:
+          description: Not found
+        500:
+          description: Server error
+      security:
+        -
+          cookieAuth: []
+        -
+          apiKeyAuth: []
+    post:
+      tags:
+        - soar
+      summary: "Add a protected asset: kind (host, ip or user), value, and a note saying why it is protected (admin)"
+      operationId: post_api_soar_protected_assets
+      responses:
+        200:
+          description: Success
+        400:
+          description: Bad request
+        401:
+          description: Authentication required
+        403:
+          description: Forbidden (insufficient role / tenant)
+        404:
+          description: Not found
+        500:
+          description: Server error
+      requestBody:
+        content:
+          application/json:
+            schema:
+              type: object
+      security:
+        -
+          cookieAuth: []
+        -
+          apiKeyAuth: []
+  /api/soar/protected-assets/{id}:
+    delete:
+      tags:
+        - soar
+      summary: "Remove a protected asset, after which automation may act on it unattended (admin)"
+      operationId: delete_api_soar_protected_assets_id
+      responses:
+        200:
+          description: Success
+        400:
+          description: Bad request
+        401:
+          description: Authentication required
+        403:
+          description: Forbidden (insufficient role / tenant)
+        404:
+          description: Not found
+        500:
+          description: Server error
+      parameters:
+        -
+          name: id
+          in: path
+          required: true
+          schema:
+            type: string
+          description: id identifier
       security:
         -
           cookieAuth: []

@@ -4,7 +4,8 @@
  *
  * The playbook library (SOAR Playbooks) is where automation is written. This is
  * where it is watched and decided: approvals first, each saying what approving
- * it will do; then the runs in flight; then the last day in numbers, the kinds
+ * it will do — including any containment held because it landed on a protected
+ * asset, and the list of those assets; then the runs in flight; then the last day in numbers, the kinds
  * of alert nothing answers, and how each kind of action has been going.
  *
  * Everything shown is read from the run and alert tables by
@@ -23,6 +24,7 @@ import { apiJson } from "@/lib/queryClient";
 import { formatNumber } from "@/lib/clock";
 import { timeAgo } from "@/lib/safeDate";
 import { Workflow } from "lucide-react";
+import { HeldActionCard, ProtectedAssetsCard, HELD_VERB, heldOutcomeLine, type HeldItem } from "@/components/response/ProtectedAssets";
 import { ApprovalCard, SURFACE_LABEL, triggerSentence, type ApprovalItem, type Surface, type TriggerSummary } from "@/components/response/ApprovalCard";
 
 interface RunningItem {
@@ -33,6 +35,10 @@ interface ResponseCenter {
   generatedAt: string;
   approvals: ApprovalItem[];
   running: RunningItem[];
+  /** Containments not run because the target is protected — waiting for a second person. */
+  held: HeldItem[];
+  heldRecent: HeldItem[];
+  protectedAssets: number;
   day: {
     since: string;
     runs: { total: number; completed: number; failed: number; cancelled: number; rejected: number };
@@ -50,7 +56,7 @@ export const actionName = (t: string) => { const s = t.replace(/_/g, " "); retur
 export default function ResponseCenterPage() {
   const { toast } = useToast();
   const qc = useQueryClient();
-  const { isContentDev } = useRole();
+  const { isContentDev, isAdmin } = useRole();
   const { data, isLoading, isError } = useQuery<ResponseCenter>({ queryKey: ["/api/soar/response-center"], refetchInterval: 15_000 });
 
   const decide = useMutation({
@@ -63,7 +69,19 @@ export default function ResponseCenterPage() {
     onError: (e: unknown) => toast({ title: "That did not go through", description: e instanceof Error ? e.message : String(e), variant: "destructive" }),
   });
 
+  const decideHeld = useMutation({
+    mutationFn: ({ id, decision }: { id: string; decision: "approve" | "reject" }) => apiJson<HeldItem>(`/api/soar/held-actions/${id}/decide`, "POST", { decision }),
+    onSuccess: (h, v) => {
+      if (v.decision === "reject") toast({ title: "Not run", description: "The action was closed without running." });
+      else if (h.outcome?.effected) toast({ title: "Approved — it ran", description: h.outcome.detail });
+      else toast({ title: "Approved, but it did not take effect", description: h.outcome?.detail ?? "No outcome was reported.", variant: "destructive" });
+      void qc.invalidateQueries({ queryKey: ["/api/soar/response-center"] });
+    },
+    onError: (e: unknown) => toast({ title: "That did not go through", description: e instanceof Error ? e.message : String(e), variant: "destructive" }),
+  });
+
   const day = data?.day;
+  const waitingCount = (data?.approvals.length ?? 0) + (data?.held.length ?? 0);
   const pct = day && day.alerts.total > 0 ? Math.round((100 * day.alerts.withRun) / day.alerts.total) : null;
   const most = data?.coverage[0]?.count ?? 0;
 
@@ -83,8 +101,8 @@ export default function ResponseCenterPage() {
           <>
             <div className="grid grid-cols-2 gap-4 lg:grid-cols-4">
               <Card><CardContent className="pt-6">
-                <div className={`text-2xl font-bold ${data.approvals.length ? "text-amber-600 dark:text-amber-400" : ""}`} data-testid="text-count-approvals">{formatNumber(data.approvals.length)}</div>
-                <p className="text-xs text-muted-foreground">Waiting for approval{data.approvals[0]?.waitingSince ? ` · oldest ${timeAgo(data.approvals[0].waitingSince)}` : ""}</p>
+                <div className={`text-2xl font-bold ${waitingCount ? "text-amber-600 dark:text-amber-400" : ""}`} data-testid="text-count-approvals">{formatNumber(waitingCount)}</div>
+                <p className="text-xs text-muted-foreground">Waiting for approval{data.held.length ? ` · ${formatNumber(data.held.length)} on a protected asset` : data.approvals[0]?.waitingSince ? ` · oldest ${timeAgo(data.approvals[0].waitingSince)}` : ""}</p>
               </CardContent></Card>
               <Card><CardContent className="pt-6">
                 <div className="text-2xl font-bold" data-testid="text-count-running">{formatNumber(data.running.length)}</div>
@@ -106,7 +124,10 @@ export default function ResponseCenterPage() {
               <div className="space-y-6 lg:col-span-3 min-w-0">
                 <section className="space-y-3" aria-label="Waiting for you">
                   <h2 className="text-base font-semibold text-foreground">Waiting for approval</h2>
-                  {data.approvals.length === 0 ? (
+                  {data.held.map((h) => (
+                    <HeldActionCard key={h.id} item={h} busy={decideHeld.isPending && decideHeld.variables?.id === h.id} onDecide={(id, decision) => decideHeld.mutate({ id, decision })} />
+                  ))}
+                  {waitingCount === 0 ? (
                     <Card><CardContent className="pt-6 text-sm text-muted-foreground" data-testid="text-no-approvals">Nothing is waiting for approval.</CardContent></Card>
                   ) : data.approvals.map((a) => (
                     <ApprovalCard key={a.id} item={a} busy={decide.isPending && decide.variables?.id === a.id} onDecide={(id, status) => decide.mutate({ id, status })} />
@@ -153,6 +174,23 @@ export default function ResponseCenterPage() {
               </div>
 
               <div className="space-y-6 lg:col-span-2 min-w-0">
+                <ProtectedAssetsCard canEdit={isAdmin} />
+                {data.heldRecent.length > 0 && (
+                  <Card>
+                    <CardHeader>
+                      <CardTitle className="text-base">Held actions, last 7 days</CardTitle>
+                      <CardDescription>What happened to each containment that landed on a protected asset.</CardDescription>
+                    </CardHeader>
+                    <CardContent className="text-sm" data-testid="list-held-recent">
+                      {data.heldRecent.map((h) => (
+                        <div key={h.id} className="border-b py-3 last:border-0" data-testid={`row-held-recent-${h.id}`}>
+                          <div>{HELD_VERB[h.verb]} <span className="font-mono break-all">{h.target}</span></div>
+                          <p className="mt-1 break-words text-xs text-muted-foreground">{heldOutcomeLine(h)}</p>
+                        </div>
+                      ))}
+                    </CardContent>
+                  </Card>
+                )}
                 <Card>
                   <CardHeader>
                     <CardTitle className="text-base">Alerts no playbook answered</CardTitle>

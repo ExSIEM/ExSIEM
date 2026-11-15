@@ -23,6 +23,14 @@ export const OVERRIDES: Record<string, string> = {
     "The Response screen: runs waiting for approval (what started each, the steps it will run, which act on production, when it lapses, whether the caller may approve), runs in flight, the last 24 hours by outcome, alerts no playbook answered, and how each action went (analyst and up)",
   "GET /api/soar/executions/:id/detail":
     "One run step by step: each step's outcome, duration, error and returned output, its configuration with secrets masked, what started the run, who requested and approved it (analyst and up)",
+  "GET /api/soar/protected-assets":
+    "The tenant's protected assets: hosts, addresses or networks, and accounts that a containment may not touch without a second person's approval (analyst and up)",
+  "POST /api/soar/protected-assets":
+    "Add a protected asset: kind (host, ip or user), value, and a note saying why it is protected (admin)",
+  "DELETE /api/soar/protected-assets/:id":
+    "Remove a protected asset, after which automation may act on it unattended (admin)",
+  "POST /api/soar/held-actions/:id/decide":
+    "Approve or reject a containment held because its target is protected; approving runs that one action once, and the person who asked for it cannot approve it (analyst and up)",
   "GET /api/gate-verdicts":
     "What the log gate did, by source: stored, kept because a detection rule matches, dropped by reason, with the last dropped lines of each (admin; the caller's own tenant only)",
   "POST /api/mcp":

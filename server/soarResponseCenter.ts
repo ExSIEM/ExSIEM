@@ -20,6 +20,7 @@
  * Every query is tenant-scoped by the caller's tenant; `undefined` is the
  * superadmin's cross-tenant view, as on the existing SOAR routes.
  */
+import { listHeldActions, listProtectedAssets, type HeldAction } from "./soarProtectedAssets";
 import { and, desc, eq, inArray, sql } from "drizzle-orm";
 import { db } from "./db";
 import { alerts, offenses, soarPlaybookExecutions, soarPlaybookSteps, soarPlaybooks, users } from "@shared/schema";
@@ -116,6 +117,8 @@ async function stepsOf(playbookIds: string[]): Promise<Map<string, PlannedStep[]
 }
 
 const scope = (tenantId: string | undefined) => (tenantId ? sql`tenant_id = ${tenantId}` : sql`TRUE`);
+
+export type HeldItem = HeldAction & { requestedByName: string | null; decidedByName: string | null; canApprove: boolean; cannotApproveReason: string | null };
 
 export async function buildResponseCenter(tenantId: string | undefined, userId: string | undefined) {
   const execWhere = (statuses: readonly string[]) => tenantId
@@ -218,9 +221,25 @@ export async function buildResponseCenter(tenantId: string | undefined, userId: 
   for (const r of rowsOf(statusRes)) byStatus[String(r.status)] = Number(r.n);
   const alertRow = rowsOf(alertRes)[0] ?? { total: 0, with_run: 0 };
 
+  // Containments held because they landed on a protected asset. A tenant is
+  // required: the hold and the list are both per tenant.
+  let held: HeldItem[] = [], heldRecent: HeldItem[] = [], protectedAssets = 0;
+  if (tenantId) {
+    const [h, assets] = await Promise.all([listHeldActions(tenantId), listProtectedAssets(tenantId)]);
+    const who = await namesOf([...h.open, ...h.recent].flatMap((x) => [x.requestedBy, x.decidedBy]));
+    const shape = (x: HeldAction): HeldItem => ({
+      ...x,
+      requestedByName: x.requestedBy ? who.get(x.requestedBy) ?? null : null,
+      decidedByName: x.decidedBy ? who.get(x.decidedBy) ?? null : null,
+      canApprove: !!userId && x.requestedBy !== userId,
+      cannotApproveReason: !userId ? "Sign in to decide this." : x.requestedBy === userId ? "You asked for this action, so someone else has to approve it." : null,
+    });
+    held = h.open.map(shape); heldRecent = h.recent.map(shape); protectedAssets = assets.length;
+  }
+
   return {
     generatedAt: new Date().toISOString(),
-    approvals, running,
+    approvals, running, held, heldRecent, protectedAssets,
     day: {
       since: since.toISOString(),
       runs: {

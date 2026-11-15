@@ -68,7 +68,7 @@ async function main() {
     const ed = strip(read("server/edrResponseActions.ts"));
     ok(/export function isValidHostTarget\(host: string\)/.test(ed) && /if \(isUser \? !isValidUserTarget\(target\) : !isValidHostTarget\(target\)\)/.test(ed), "EDR targets are validated before any vendor filter is spliced");
     const cd = strip(read("server/containmentDispatch.ts"));
-    ok(/export async function protectedTargetReason\(/.test(cd) && /const protectedReason = await protectedTargetReason\(tenantId, verb, target\);/.test(cd) && /criticality = 'critical'/.test(cd) && /role IN \('admin', 'superadmin'\)/.test(cd), "isolate_host / disable_user refuse protected targets");
+    ok(/export async function protectedTargetReason\(/.test(cd) && /const verdict = await protectedTargetVerdict\(tenantId, verb, target\);/.test(cd) && /const reason = await protectedTargetReason\(tenantId, verb, target\);/.test(cd) && /criticality = 'critical'/.test(cd) && /role IN \('admin', 'superadmin'\)/.test(cd), "isolate_host / disable_user refuse protected targets (through the verdict, which adds whether a person may approve it)");
     const ob = strip(read("server/outOfBoxPlaybooks.ts"));
     ok(/export const CONTAINMENT_ACTIONS = new Set\(\["isolate_host", "block_ip", "disable_user", "run_script", "rate_limit"\]\)/.test(ob) && /requiresApproval: containment \? true : /.test(ob), "shipped containment playbooks are seeded approval-gated");
     const se = strip(read("server/soarEngine.ts")); const rt = strip(readRouteSource());

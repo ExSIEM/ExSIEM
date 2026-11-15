@@ -593,6 +593,11 @@ function assertNotAborted(signal: AbortSignal | undefined, what: string): void {
   if (signal?.aborted) throw new Error(`cancelled before ${what} was dispatched`);
 }
 
+/** Which run and step asked for a containment — so a hold on a protected asset can say. */
+function holdOrigin(context: Record<string, any>, step: any) {
+  return { executionId: context.executionId ?? null, playbookName: context.playbookName ?? null, stepName: step?.name ?? null };
+}
+
 async function executeStep(
   step: any,
   context: Record<string, any>,
@@ -673,7 +678,7 @@ async function executeStep(
         const results = [] as Array<{ ip: string; effected: boolean; via: string; detail: string }>;
         for (const oneIp of ips) {
           assertNotAborted(signal, "block_ip");
-          const oc = await dispatchContainment(context.tenantId, "block_ip", oneIp, { reason, requestedBy: context.actor?.userId ?? null });
+          const oc = await dispatchContainment(context.tenantId, "block_ip", oneIp, { reason, requestedBy: context.actor?.userId ?? null, origin: holdOrigin(context, step) });
           results.push({ ip: oneIp, effected: oc.effected, via: oc.via, detail: oc.detail });
           // The authored `duration` is now enforced: an effected block records a
           // lease and the leader-gated sweep lifts it. Absent/"permanent" holds.
@@ -734,7 +739,7 @@ async function executeStep(
         // connector (CrowdStrike contain / Defender isolate / S1 disconnect).
         const isoReason = config.reason || `SOAR playbook "${context.playbookName}" isolate_host`;
         assertNotAborted(signal, "isolate_host");
-        const iso = await dispatchContainment(context.tenantId, "isolate_host", host, { reason: isoReason, requestedBy: context.actor?.userId ?? null });
+        const iso = await dispatchContainment(context.tenantId, "isolate_host", host, { reason: isoReason, requestedBy: context.actor?.userId ?? null, origin: holdOrigin(context, step) });
         if (iso.effected) {
           const isoMs = parseAuthoredDuration(config.duration);
           if (isoMs) await recordContainmentLease({
@@ -1613,7 +1618,7 @@ async function executeStep(
           const duReason = config.reason || `SOAR playbook "${context.playbookName}" disable_user`;
           const hostHint = (config.hostname && !String(config.hostname).startsWith("{{")) ? config.hostname : context.triggerData?.hostname;
           assertNotAborted(signal, "disable_user");
-          const du = await dispatchContainment(context.tenantId, "disable_user", username, { reason: duReason, requestedBy: context.actor?.userId ?? null, hostHint });
+          const du = await dispatchContainment(context.tenantId, "disable_user", username, { reason: duReason, requestedBy: context.actor?.userId ?? null, hostHint, origin: holdOrigin(context, step) });
           if (context.tenantId) {
             await db.insert(alerts).values({
               tenantId: context.tenantId,

@@ -25,6 +25,7 @@
  * #StumpIndustriesLLC;)
  */
 
+import { findProtectedAsset, fileHeldAction } from "./soarProtectedAssets";
 import os from "os";
 import { db } from "./db";
 import { sql } from "drizzle-orm";
@@ -47,6 +48,8 @@ export interface ContainmentOutcome {
   /** Set when routed through the agent queue, for the audit trail. */
   agentActionId?: string;
   connectorId?: string;
+  /** Set when the action was not run because the target is protected and a person must decide (server/soarProtectedAssets.ts). */
+  heldActionId?: string;
 }
 
 /** How recently an agent must have heartbeat to be considered live enough to command. */
@@ -167,6 +170,23 @@ export async function dispatchHostAgentAction(
 function envProtectedTargets(): Set<string> {
   return new Set((process.env.SOAR_PROTECTED_TARGETS ?? "").split(",").map((s) => s.trim().toLowerCase()).filter(Boolean));
 }
+/**
+ * Why `target` is protected, and whether a person may approve the action anyway.
+ *
+ * Absolute (no hold, no override): an empty target, SOAR_PROTECTED_TARGETS, the
+ * SIEM's own host, an ExSIEM administrator account. Held for a person: an asset
+ * the inventory marks critical, and anything on the tenant's protected list.
+ */
+export async function protectedTargetVerdict(
+  tenantId: string, verb: ContainmentVerb, target: string,
+): Promise<{ reason: string; overridable: boolean } | null> {
+  const reason = await protectedTargetReason(tenantId, verb, target);
+  if (!reason) return null;
+  return { reason, overridable: reason === CRITICAL_ASSET_REASON || reason.startsWith(TENANT_LIST_REASON) };
+}
+const CRITICAL_ASSET_REASON = "target is a critical asset in the asset inventory";
+const TENANT_LIST_REASON = "target is on the protected list";
+
 export async function protectedTargetReason(tenantId: string, verb: ContainmentVerb, target: string): Promise<string | null> {
   const t = String(target ?? "").trim().toLowerCase();
   if (!t) return "empty target";
@@ -183,7 +203,7 @@ export async function protectedTargetReason(tenantId: string, verb: ContainmentV
         WHERE tenant_id = ${tenantId} AND criticality = 'critical'
           AND (lower(hostname) = ${t} OR lower(ip_address) = ${t} OR lower(name) = ${t})
         LIMIT 1`);
-      if ((rows.rows ?? rows).length) return "target is a critical asset in the asset inventory";
+      if ((rows.rows ?? rows).length) return CRITICAL_ASSET_REASON;
     } catch { /* inventory unavailable — the other checks still apply */ }
   }
   if (verb === "disable_user") {
@@ -196,6 +216,9 @@ export async function protectedTargetReason(tenantId: string, verb: ContainmentV
       if ((rows.rows ?? rows).length) return "target is an ExSIEM administrator account";
     } catch { /* fall through */ }
   }
+  // The tenant's own list, kept in the product (Response → Protected assets).
+  const listed = await findProtectedAsset(tenantId, verb, String(target ?? "").trim());
+  if (listed) return `${TENANT_LIST_REASON} (${listed.value}${listed.note ? ` — ${listed.note}` : ""})`;
   return null;
 }
 
@@ -203,7 +226,13 @@ export async function dispatchContainment(
   tenantId: string,
   verb: ContainmentVerb,
   target: string,
-  opts: { reason: string; requestedBy?: string | null; hostHint?: string } = { reason: "SOAR containment" },
+  opts: {
+    reason: string; requestedBy?: string | null; hostHint?: string;
+    /** A person approved THIS action on a protected asset. Set only by decideHeldAction. */
+    protectedOverride?: { approvedBy: string; heldActionId: string };
+    /** Where the request came from, so a hold can say which run and step asked. */
+    origin?: { executionId?: string | null; playbookName?: string | null; stepName?: string | null };
+  } = { reason: "SOAR containment" },
 ): Promise<ContainmentOutcome> {
   const requestedBy = opts.requestedBy ?? null;
 
@@ -213,10 +242,34 @@ export async function dispatchContainment(
   // their targets come from log fields on the auto path. Refuse the SIEM host,
   // assets the tenant marked critical, ExSIEM admin accounts and anything on
   // SOAR_PROTECTED_TARGETS, with a reason the run log and the operator see.
-  const protectedReason = await protectedTargetReason(tenantId, verb, target);
-  if (protectedReason) {
-    log.warn(`${verb} refused for protected target '${target}': ${protectedReason}`);
-    return { effected: false, via: "none", detail: `refused: ${protectedReason}` };
+  const verdict = await protectedTargetVerdict(tenantId, verb, target);
+  if (verdict) {
+    const protectedReason = verdict.reason;
+    if (verdict.overridable && opts.protectedOverride) {
+      // A second person looked at this exact action and said yes. Run it — and
+      // only it: the override rides on this call, it is not stored anywhere a
+      // later call could find it.
+      log.warn(`${verb} on protected target '${target}' proceeding: approved by ${opts.protectedOverride.approvedBy} (held action ${opts.protectedOverride.heldActionId}); ${protectedReason}`);
+    } else if (verdict.overridable) {
+      // Not refused for good — held. Someone other than the requester decides.
+      let heldActionId: string | undefined;
+      try {
+        heldActionId = (await fileHeldAction({
+          tenantId, verb, target, protectedReason, actionReason: opts.reason, hostHint: opts.hostHint ?? null, requestedBy,
+          executionId: opts.origin?.executionId ?? null, playbookName: opts.origin?.playbookName ?? null, stepName: opts.origin?.stepName ?? null,
+        })).id;
+      } catch (e: any) {
+        log.error(`could not file a hold for ${verb} on '${target}': ${e?.message ?? e}`);
+      }
+      log.warn(`${verb} refused for protected target '${target}': ${protectedReason}${heldActionId ? ` — held for approval (${heldActionId})` : ""}`);
+      return {
+        effected: false, via: "none", heldActionId,
+        detail: `refused: ${protectedReason}${heldActionId ? " — held for a person to approve on the Response page" : ""}`,
+      };
+    } else {
+      log.warn(`${verb} refused for protected target '${target}': ${protectedReason}`);
+      return { effected: false, via: "none", detail: `refused: ${protectedReason}` };
+    }
   }
 
   // ── 1. Endpoint agent (the product's own effector) ──────────────────────────
