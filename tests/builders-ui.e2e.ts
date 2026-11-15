@@ -368,6 +368,32 @@ async function main() {
       const assetId = (await pool.query(`SELECT id FROM soar_protected_assets WHERE tenant_id = $1 AND value = 'dc01'`, [me.tenantId])).rows[0]?.id;
       await page.click(tid(`button-remove-protected-${assetId}`));
       ok(/Nothing is on the list yet/.test(await waitText(page, tid("text-no-protected"), /Nothing/, 20_000)), "an administrator removes the entry");
+
+      // ── In force now: a containment, and an undo that cannot take effect ──
+      console.log("\n=== response: undo a containment, retry a failed run ===");
+      const blockId = await one(`INSERT INTO containment_leases (tenant_id, verb, target, via, reason, requested_by) VALUES ($1,'block_ip','203.0.113.50','fortigate:addrgrp-add','ui walk',$2) RETURNING id`, [me.tenantId, requester]);
+      await page.goto(`${BASE}/response`, { waitUntil: "domcontentloaded", timeout: 40_000 });
+      await page.waitForSelector(tid(`row-containment-${blockId}`), { timeout: 40_000 });
+      const inForce = (await text(page, tid(`row-containment-${blockId}`))).replace(/\s+/g, " ");
+      ok(/Blocked 203\.0\.113\.50/.test(inForce) && /asked for by Riley Requester/.test(inForce) && /until someone lifts it/.test(inForce), `the block is listed as in force, with who asked and that it does not lift itself  ["${inForce.slice(0, 110)}"]`);
+      await page.click(tid(`button-undo-${blockId}`));
+      await page.waitForSelector(tid("button-undo-confirm"), { timeout: 10_000 });
+      await page.click(tid("button-undo-confirm"));
+      // No firewall is connected in this database, so the unblock cannot happen.
+      const problem = await waitText(page, tid(`text-containment-problem-${blockId}`), /Last attempt/, 30_000);
+      ok(/Last attempt to lift it:/.test(problem) && (await page.$(tid(`row-containment-${blockId}`))) !== null, `an undo that did not take effect leaves it listed, with the reason  ["${problem.replace(/\s+/g, " ").slice(0, 100)}"]`);
+      const still = (await pool.query(`SELECT lifted_at FROM containment_leases WHERE id = $1`, [blockId])).rows[0];
+      ok(still.lifted_at === null, "…and it is still recorded as in force");
+
+      // ── Retry from the failed step ──
+      await page.goto(`${BASE}/response/runs/${failedRun}`, { waitUntil: "domcontentloaded", timeout: 40_000 });
+      await page.waitForSelector(tid("button-retry-run"), { timeout: 30_000 });
+      ok(/Retrying starts at “Remember who”/.test(await text(page, tid("text-run-retry-plan"))), "a failed run says where a retry would start");
+      await page.click(tid("button-retry-run"));
+      await page.waitForSelector(tid("text-run-retry-of"), { timeout: 30_000 });
+      const newRun = page.url().split("/").pop();
+      ok(newRun !== failedRun && /A retry of an earlier run/.test(await text(page, tid("text-run-retry-of"))), "retrying opens the new run, which says which run it continues");
+      ok(/Waiting for approval/.test(await waitText(page, tid("text-run-status"), /Waiting/, 20_000)), "this playbook needs approval, so its retry waits for approval too");
       await pool.end();
     }
 

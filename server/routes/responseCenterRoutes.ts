@@ -14,6 +14,7 @@ import { requireAdmin, requireAnalyst } from "../rbac";
 import { apiLimiter, enforceTenantIsolation } from "../security";
 import { asyncHandler } from "../lib/asyncHandler";
 import { buildResponseCenter, buildRunDetail } from "../soarResponseCenter";
+import { undoContainment } from "../containmentDispatch";
 import { addProtectedAsset, decideHeldAction, listProtectedAssets, removeProtectedAsset } from "../soarProtectedAssets";
 
 const userIdOf = (req: any): string | undefined => req.user?.claims?.sub || req.user?.id;
@@ -75,5 +76,18 @@ export function registerResponseCenterRoutes(app: Express): void {
     const out = await decideHeldAction({ tenantId, id: String(req.params.id), decision: body.decision, userId: userIdOf(req), note: body.note });
     if (!out.ok) { res.status(out.status).json({ message: out.message }); return; }
     res.json(out.action);
+  }));
+
+  // ── Undoing a containment ─────────────────────────────────────────────────
+  // Reverses one isolate / block through whatever applied it; for a disabled
+  // account (no reverse exists) `manual: true` records that a person re-enabled
+  // it elsewhere. Analyst and up: the people who answer for the containment.
+  // eslint-disable-next-line @typescript-eslint/no-misused-promises
+  app.post("/api/soar/containments/:id/undo", apiLimiter, isAuthenticated, requireAnalyst, enforceTenantIsolation, asyncHandler(async (req: Request, res: Response) => {
+    const tenantId = (req as any).tenantId as string | undefined;
+    if (!tenantId) { res.status(400).json({ message: "Choose a tenant first." }); return; }
+    const out = await undoContainment({ tenantId, id: String(req.params.id), userId: userIdOf(req), manual: (req.body ?? {}).manual === true });
+    if (!out.ok) { res.status(out.status).json({ message: out.message }); return; }
+    res.json({ record: out.record, detail: out.detail });
   }));
 }

@@ -9,7 +9,7 @@
  */
 import { useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { Link, useParams } from "wouter";
+import { Link, useLocation, useParams } from "wouter";
 import SIEMNavigation from "@/components/SIEMNavigation";
 import { PageContainer } from "@/components/layout/PageContainer";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
@@ -34,6 +34,9 @@ interface RunDetail {
   caseId: string | null; errorMessage: string | null;
   approval: { expiresAt: string | null; canApprove: boolean; cannotApproveReason: string | null } | null;
   canStop: boolean;
+  /** Offered on a failed run; `unavailable` says why it cannot be retried from the failed step. */
+  retry: { fromStepId: string; fromStepName: string; reuses: number } | { unavailable: string } | null;
+  retryOf: string | null;
   totals: { steps: number; done: number; failed: number; skipped: number };
   steps: RunStep[];
 }
@@ -73,6 +76,17 @@ export default function ResponseRunPage() {
     onError: (e: unknown) => toast({ title: "That did not go through", description: e instanceof Error ? e.message : String(e), variant: "destructive" }),
   });
 
+  const [, navigate] = useLocation();
+  const retry = useMutation({
+    mutationFn: () => apiJson<{ executionId: string | null; status: string; message: string }>(`/api/soar/executions/${id}/retry`, "POST", {}),
+    onSuccess: (r) => {
+      toast({ title: r.status === "waiting_approval" ? "Retry waiting for approval" : "Retry started", description: r.status === "waiting_approval" ? "This playbook needs approval, so the retry does too." : "Steps that already succeeded are not run again." });
+      void qc.invalidateQueries({ queryKey: ["/api/soar/response-center"] });
+      if (r.executionId) navigate(`/response/runs/${r.executionId}`);
+    },
+    onError: (e: unknown) => toast({ title: "The retry was not started", description: e instanceof Error ? e.message : String(e), variant: "destructive" }),
+  });
+
   return (
     <>
       <SIEMNavigation title="Response" icon={Workflow} />
@@ -92,11 +106,29 @@ export default function ResponseRunPage() {
               <div className="flex flex-wrap items-center gap-2">
                 <span className="rounded border px-2 py-1 text-sm" data-testid="text-run-status">{STATUS[run.status] ?? run.status}</span>
                 {run.caseId && <Link href={`/cases/${run.caseId}`}><Button variant="outline" className="min-h-11" data-testid="link-run-case">Open the case</Button></Link>}
+                {run.retry && "fromStepId" in run.retry && (
+                  <Button className="min-h-11" disabled={retry.isPending} onClick={() => retry.mutate()} data-testid="button-retry-run">
+                    {retry.isPending ? "Starting…" : "Retry from the failed step"}
+                  </Button>
+                )}
                 {run.canStop && (
                   <Button variant="outline" className="min-h-11 text-destructive" disabled={change.isPending} onClick={() => change.mutate("cancelled")} data-testid="button-stop-run">Stop the run</Button>
                 )}
               </div>
             </div>
+            {run.retryOf && (
+              <p className="text-sm text-muted-foreground" data-testid="text-run-retry-of">
+                A retry of <Link href={`/response/runs/${run.retryOf}`} className="text-primary hover:underline">an earlier run</Link> — steps that had already succeeded there were not run again.
+              </p>
+            )}
+            {run.retry && "fromStepId" in run.retry && (
+              <p className="text-sm text-muted-foreground" data-testid="text-run-retry-plan">
+                Retrying starts at “{run.retry.fromStepName}”. {run.retry.reuses === 0 ? "No earlier step is skipped." : `${run.retry.reuses} earlier step${run.retry.reuses === 1 ? "" : "s"} that already succeeded will not run again.`}
+              </p>
+            )}
+            {run.retry && "unavailable" in run.retry && (
+              <p className="text-sm text-muted-foreground" data-testid="text-run-retry-unavailable">{run.retry.unavailable}</p>
+            )}
 
             {run.approval && (
               <ApprovalCard

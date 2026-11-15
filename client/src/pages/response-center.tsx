@@ -24,6 +24,7 @@ import { apiJson } from "@/lib/queryClient";
 import { formatNumber } from "@/lib/clock";
 import { timeAgo } from "@/lib/safeDate";
 import { Workflow } from "lucide-react";
+import { ContainmentsCard, type ContainmentItem } from "@/components/response/ContainmentsCard";
 import { HeldActionCard, ProtectedAssetsCard, HELD_VERB, heldOutcomeLine, type HeldItem } from "@/components/response/ProtectedAssets";
 import { ApprovalCard, SURFACE_LABEL, triggerSentence, type ApprovalItem, type Surface, type TriggerSummary } from "@/components/response/ApprovalCard";
 
@@ -39,6 +40,9 @@ interface ResponseCenter {
   held: HeldItem[];
   heldRecent: HeldItem[];
   protectedAssets: number;
+  /** Isolations, blocks and disabled accounts in force, and those lifted lately. */
+  containments: ContainmentItem[];
+  containmentsLifted: ContainmentItem[];
   day: {
     since: string;
     runs: { total: number; completed: number; failed: number; cancelled: number; rejected: number };
@@ -56,7 +60,7 @@ export const actionName = (t: string) => { const s = t.replace(/_/g, " "); retur
 export default function ResponseCenterPage() {
   const { toast } = useToast();
   const qc = useQueryClient();
-  const { isContentDev, isAdmin } = useRole();
+  const { isContentDev, isAdmin, isAnalyst } = useRole();
   const { data, isLoading, isError } = useQuery<ResponseCenter>({ queryKey: ["/api/soar/response-center"], refetchInterval: 15_000 });
 
   const decide = useMutation({
@@ -133,6 +137,8 @@ export default function ResponseCenterPage() {
                     <ApprovalCard key={a.id} item={a} busy={decide.isPending && decide.variables?.id === a.id} onDecide={(id, status) => decide.mutate({ id, status })} />
                   ))}
                 </section>
+
+                <ContainmentsCard active={data.containments} lifted={data.containmentsLifted} canUndo={isAnalyst} />
 
                 <section className="space-y-3" aria-label="Running now">
                   <h2 className="text-base font-semibold text-foreground">Running now</h2>

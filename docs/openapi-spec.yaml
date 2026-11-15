@@ -28360,6 +28360,43 @@ paths:
           cookieAuth: []
         -
           apiKeyAuth: []
+  /api/soar/containments/{id}/undo:
+    post:
+      tags:
+        - soar
+      summary: "Undo a containment now: reverses an isolate or block through the agent, EDR or firewall that applied it and reports whether it took effect; manual:true records that a disabled account was re-enabled elsewhere (analyst and up)"
+      operationId: post_api_soar_containments_id_undo
+      responses:
+        200:
+          description: Success
+        400:
+          description: Bad request
+        401:
+          description: Authentication required
+        403:
+          description: Forbidden (insufficient role / tenant)
+        404:
+          description: Not found
+        500:
+          description: Server error
+      parameters:
+        -
+          name: id
+          in: path
+          required: true
+          schema:
+            type: string
+          description: id identifier
+      requestBody:
+        content:
+          application/json:
+            schema:
+              type: object
+      security:
+        -
+          cookieAuth: []
+        -
+          apiKeyAuth: []
   /api/soar/execute:
     post:
       tags:
@@ -28508,6 +28545,43 @@ paths:
           schema:
             type: string
           description: id identifier
+      security:
+        -
+          cookieAuth: []
+        -
+          apiKeyAuth: []
+  /api/soar/executions/{id}/retry:
+    post:
+      tags:
+        - soar
+      summary: "Retry a failed run from the step that failed (or body.fromStepId): a new run of the same playbook on the same trigger in which earlier steps that already succeeded are not run again; needs approval again when the playbook does (playbooks:execute)"
+      operationId: post_api_soar_executions_id_retry
+      responses:
+        200:
+          description: Success
+        400:
+          description: Bad request
+        401:
+          description: Authentication required
+        403:
+          description: Forbidden (insufficient role / tenant)
+        404:
+          description: Not found
+        500:
+          description: Server error
+      parameters:
+        -
+          name: id
+          in: path
+          required: true
+          schema:
+            type: string
+          description: id identifier
+      requestBody:
+        content:
+          application/json:
+            schema:
+              type: object
       security:
         -
           cookieAuth: []

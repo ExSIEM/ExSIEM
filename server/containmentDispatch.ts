@@ -47,6 +47,8 @@ export interface ContainmentOutcome {
   detail: string;
   /** Set when routed through the agent queue, for the audit trail. */
   agentActionId?: string;
+  /** The agent that enforced it — needed to tell the SAME agent to reverse it. */
+  agentId?: string;
   connectorId?: string;
   /** Set when the action was not run because the target is protected and a person must decide (server/soarProtectedAssets.ts). */
   heldActionId?: string;
@@ -96,7 +98,7 @@ async function findLiveAgentForTarget(tenantId: string, target: string): Promise
 /** Enqueue a signed action for the covering agent to execute. */
 async function enqueueAgentAction(
   agent: any,
-  actionType: "block_ip" | "isolate_host" | "disable_user" | "kill_process",
+  actionType: "block_ip" | "isolate_host" | "disable_user" | "kill_process" | "unblock_ip" | "unisolate_host",
   params: Record<string, any>,
   reason: string,
   requestedBy: string | null,
@@ -222,7 +224,28 @@ export async function protectedTargetReason(tenantId: string, verb: ContainmentV
   return null;
 }
 
+/**
+ * Resolve a containment verb to a real effect — and write down every one that
+ * takes effect (recordContainmentEffect), so there is a list of what is in
+ * force and each entry can be undone.
+ */
 export async function dispatchContainment(
+  tenantId: string,
+  verb: ContainmentVerb,
+  target: string,
+  opts: Parameters<typeof dispatchContainmentInner>[3] = { reason: "SOAR containment" },
+): Promise<ContainmentOutcome> {
+  const outcome = await dispatchContainmentInner(tenantId, verb, target, opts);
+  if (outcome.effected) {
+    await recordContainmentEffect({
+      tenantId, verb, target, via: outcome.via, connectorId: outcome.connectorId ?? null, agentId: outcome.agentId ?? null,
+      reason: opts.reason, requestedBy: opts.requestedBy ?? null,
+    });
+  }
+  return outcome;
+}
+
+async function dispatchContainmentInner(
   tenantId: string,
   verb: ContainmentVerb,
   target: string,
@@ -297,6 +320,7 @@ export async function dispatchContainment(
           via: "agent",
           detail: `queued ${verb} on agent ${agent.name} (${agent.hostname ?? agent.id}); signed action ${id}`,
           agentActionId: id,
+          agentId: agent.id,
         };
       } catch (e: any) {
         log.warn(`agent enqueue failed, falling back to EDR: ${e?.message ?? e}`);
@@ -370,23 +394,66 @@ export async function ensureContainmentLeaseTable(): Promise<void> {
       via           TEXT,
       connector_id  TEXT,
       reason        TEXT,
-      expires_at    TIMESTAMPTZ NOT NULL,
+      expires_at    TIMESTAMPTZ,
       lifted_at     TIMESTAMPTZ,
       lift_detail   TEXT,
       lift_attempts INTEGER NOT NULL DEFAULT 0,
       created_at    TIMESTAMPTZ NOT NULL DEFAULT NOW()
     )`);
+  // The table began as "containments that expire". It is now every containment
+  // in force: one with no authored duration has no expiry and stays until a
+  // person undoes it. Older installs get the columns that needs.
+  await db.execute(sql`ALTER TABLE containment_leases ALTER COLUMN expires_at DROP NOT NULL`);
+  await db.execute(sql`ALTER TABLE containment_leases ADD COLUMN IF NOT EXISTS agent_id TEXT`);
+  await db.execute(sql`ALTER TABLE containment_leases ADD COLUMN IF NOT EXISTS requested_by TEXT`);
+  await db.execute(sql`ALTER TABLE containment_leases ADD COLUMN IF NOT EXISTS lifted_by TEXT`);
   await db.execute(sql`CREATE INDEX IF NOT EXISTS idx_containment_leases_due ON containment_leases (expires_at) WHERE lifted_at IS NULL`);
+  await db.execute(sql`CREATE INDEX IF NOT EXISTS idx_containment_leases_open ON containment_leases (tenant_id, created_at) WHERE lifted_at IS NULL`);
   _leaseTableReady = true;
 }
 
-/** Record that an effected containment should be lifted at `expiresAt`. */
+/**
+ * Write down a containment that took effect. No expiry: it holds until a lease
+ * is put on it (recordContainmentLease) or a person undoes it. Never fails the
+ * containment — but an unrecorded one cannot be listed or undone, so it is
+ * logged as an error rather than swallowed.
+ */
+async function recordContainmentEffect(args: {
+  tenantId: string; verb: ContainmentVerb; target: string; via?: string;
+  connectorId?: string | null; agentId?: string | null; reason?: string; requestedBy?: string | null;
+}): Promise<void> {
+  try {
+    await ensureContainmentLeaseTable();
+    await db.execute(sql`
+      INSERT INTO containment_leases (tenant_id, verb, target, via, connector_id, agent_id, reason, requested_by, expires_at)
+      VALUES (${args.tenantId}, ${args.verb}, ${args.target}, ${args.via ?? null}, ${args.connectorId ?? null},
+              ${args.agentId ?? null}, ${args.reason ?? null}, ${args.requestedBy ?? null}, NULL)`);
+  } catch (err: any) {
+    log.error(`could not record ${args.verb} of ${args.target} — it is in force but will not be listed or undoable: ${err?.message ?? String(err)}`);
+  }
+}
+
+/**
+ * Put an expiry on a containment: `expiresAt` is when the sweep lifts it. The
+ * dispatcher has just recorded the containment itself, so this sets the expiry
+ * on that row; called on its own (no row from the last minute) it records one.
+ */
 export async function recordContainmentLease(args: {
   tenantId: string; verb: ContainmentVerb; target: string; via?: string;
   connectorId?: string | null; reason?: string; expiresAt: Date;
 }): Promise<void> {
   try {
     await ensureContainmentLeaseTable();
+    const updated: any = await db.execute(sql`
+      UPDATE containment_leases SET expires_at = ${args.expiresAt.toISOString()}
+      WHERE id = (
+        SELECT id FROM containment_leases
+        WHERE tenant_id = ${args.tenantId} AND verb = ${args.verb} AND target = ${args.target}
+          AND lifted_at IS NULL AND expires_at IS NULL AND created_at > NOW() - INTERVAL '1 minute'
+        ORDER BY created_at DESC LIMIT 1
+      )
+      RETURNING id`);
+    if ((updated.rows ?? updated).length) return;
     await db.execute(sql`
       INSERT INTO containment_leases (tenant_id, verb, target, via, connector_id, reason, expires_at)
       VALUES (${args.tenantId}, ${args.verb}, ${args.target}, ${args.via ?? null},
@@ -403,6 +470,115 @@ const LIFT_VERB: Partial<Record<ContainmentVerb, "unblock_ip" | "unisolate_host"
   block_ip: "unblock_ip",
   isolate_host: "unisolate_host",
 };
+
+/**
+ * Reverse one containment through the effector that applied it. An isolation or
+ * block an ExSIEM AGENT enforced is reversed by that same agent — the lift used
+ * to go to the EDR / firewall tier whatever had applied it, so an agent's
+ * isolation was never lifted at all: the lease "expired" and the host stayed
+ * cut off.
+ */
+async function liftContainment(
+  r: { tenant_id: string; verb: string; target: string; via?: string | null; agent_id?: string | null },
+  reason: string, requestedBy: string | null,
+): Promise<{ effected: boolean; detail: string }> {
+  const lift = LIFT_VERB[r.verb as ContainmentVerb];
+  if (!lift) return { effected: false, detail: "no automated reverse for this verb" };
+  try {
+    if (r.via === "agent") {
+      const agent = r.agent_id ? await storage.getAgentById(r.agent_id) : (r.verb === "isolate_host" ? await findLiveAgentForTarget(r.tenant_id, r.target) : null);
+      if (!agent || (agent as any).tenantId !== r.tenant_id) return { effected: false, detail: "the agent that applied it is no longer enrolled — lift it on the host" };
+      const id = await enqueueAgentAction(agent, lift, lift === "unblock_ip" ? { ip: r.target } : {}, reason, requestedBy);
+      return { effected: true, detail: `queued ${lift} on agent ${(agent as any).name ?? (agent as any).id}; signed action ${id}` };
+    }
+    const res: any = lift === "unblock_ip"
+      ? await dispatchFirewallBlock(r.tenant_id, r.target, { reason, unblock: true } as any)
+      : await dispatchEdrResponse(r.tenant_id, "unisolate_host" as any, r.target);
+    return { effected: !!res?.effected, detail: String(res?.detail ?? (res?.effected ? "lifted" : "not effected")) };
+  } catch (err: any) {
+    return { effected: false, detail: String(err?.message ?? err) };
+  }
+}
+
+export interface ContainmentRecord {
+  id: string; verb: ContainmentVerb; target: string; via: string | null; reason: string | null;
+  requestedBy: string | null; createdAt: string; expiresAt: string | null;
+  liftedAt: string | null; liftedBy: string | null; liftDetail: string | null;
+  /** False for disable_user: ExSIEM cannot re-enable an account, only record that someone did. */
+  canUndo: boolean;
+}
+const recordOf = (r: any): ContainmentRecord => ({
+  id: r.id, verb: r.verb, target: r.target, via: r.via ?? null, reason: r.reason ?? null, requestedBy: r.requested_by ?? null,
+  createdAt: new Date(r.created_at).toISOString(), expiresAt: r.expires_at ? new Date(r.expires_at).toISOString() : null,
+  liftedAt: r.lifted_at ? new Date(r.lifted_at).toISOString() : null, liftedBy: r.lifted_by ?? null, liftDetail: r.lift_detail ?? null,
+  canUndo: !!LIFT_VERB[r.verb as ContainmentVerb],
+});
+
+/** What is in force now (one line per action and target, the latest), and what was lifted in the last 7 days. */
+export async function listContainments(tenantId: string): Promise<{ active: ContainmentRecord[]; lifted: ContainmentRecord[] }> {
+  await ensureContainmentLeaseTable();
+  const active: any = await db.execute(sql`
+    SELECT DISTINCT ON (verb, lower(target)) * FROM containment_leases
+    WHERE tenant_id = ${tenantId} AND lifted_at IS NULL
+    ORDER BY verb, lower(target), created_at DESC LIMIT 200`);
+  const lifted: any = await db.execute(sql`
+    SELECT * FROM containment_leases
+    WHERE tenant_id = ${tenantId} AND lifted_at IS NOT NULL AND lifted_at > NOW() - INTERVAL '7 days'
+    ORDER BY lifted_at DESC LIMIT 20`);
+  const byNewest = (a: ContainmentRecord, b: ContainmentRecord) => b.createdAt.localeCompare(a.createdAt);
+  return { active: (active.rows ?? active).map(recordOf).sort(byNewest), lifted: (lifted.rows ?? lifted).map(recordOf) };
+}
+
+export type UndoResult =
+  | { ok: true; record: ContainmentRecord; detail: string }
+  | { ok: false; status: number; message: string };
+
+/**
+ * Undo a containment now. The row is claimed first (one UPDATE), so two people
+ * pressing Undo reverse it once; if the reverse does not take effect the claim
+ * is released and the containment stays listed as in force, with the reason.
+ *
+ * `manual` is for the verb with no reverse (disable_user): it records that a
+ * person re-enabled the account elsewhere, and says so.
+ */
+export async function undoContainment(args: { tenantId: string; id: string; userId: string | null | undefined; manual?: boolean }): Promise<UndoResult> {
+  await ensureContainmentLeaseTable();
+  if (!args.userId) return { ok: false, status: 401, message: "A signed-in person must undo this." };
+  const found: any = await db.execute(sql`SELECT * FROM containment_leases WHERE tenant_id = ${args.tenantId} AND id = ${args.id}`);
+  const row = (found.rows ?? found)[0];
+  if (!row) return { ok: false, status: 404, message: "Containment not found" };
+  if (row.lifted_at) return { ok: false, status: 409, message: "This was already lifted." };
+  const reversible = !!LIFT_VERB[row.verb as ContainmentVerb];
+  if (!reversible && !args.manual) {
+    return { ok: false, status: 409, message: "ExSIEM cannot re-enable an account. Re-enable it where it was disabled, then mark it here." };
+  }
+  if (reversible && args.manual) return { ok: false, status: 400, message: "This action can be undone from here — use Undo." };
+  const claimed: any = await db.execute(sql`
+    UPDATE containment_leases SET lifted_at = NOW(), lifted_by = ${args.userId}, lift_detail = ${reversible ? "lifting" : "marked re-enabled by a person — done outside ExSIEM"}
+    WHERE tenant_id = ${args.tenantId} AND id = ${args.id} AND lifted_at IS NULL RETURNING *`);
+  const mine = (claimed.rows ?? claimed)[0];
+  if (!mine) return { ok: false, status: 409, message: "Someone else lifted this a moment ago." };
+  // Every still-open record of the same action on the same target is the same
+  // containment (a second alert re-applied it); they close together.
+  const closeTwins = async (detail: string) => db.execute(sql`
+    UPDATE containment_leases SET lifted_at = NOW(), lifted_by = ${args.userId}, lift_detail = ${detail}
+    WHERE tenant_id = ${args.tenantId} AND verb = ${row.verb} AND lower(target) = ${String(row.target).toLowerCase()} AND lifted_at IS NULL`);
+  if (!reversible) {
+    await closeTwins("marked re-enabled by a person — done outside ExSIEM");
+    log.info(`${row.verb} of '${row.target}' marked lifted by ${args.userId}`);
+    return { ok: true, record: recordOf(mine), detail: mine.lift_detail };
+  }
+  const res = await liftContainment(row, `undone by ${args.userId}`, args.userId);
+  if (!res.effected) {
+    await db.execute(sql`UPDATE containment_leases SET lifted_at = NULL, lifted_by = NULL, lift_detail = ${res.detail} WHERE id = ${args.id}`);
+    log.warn(`undo of ${row.verb} on '${row.target}' by ${args.userId} did not take effect: ${res.detail}`);
+    return { ok: false, status: 502, message: `It is still in force — the undo did not take effect: ${res.detail}` };
+  }
+  const done: any = await db.execute(sql`UPDATE containment_leases SET lift_detail = ${res.detail} WHERE id = ${args.id} RETURNING *`);
+  await closeTwins(`lifted with ${args.id}`);
+  log.warn(`${row.verb} of '${row.target}' undone by ${args.userId}: ${res.detail}`);
+  return { ok: true, record: recordOf((done.rows ?? done)[0] ?? mine), detail: res.detail };
+}
 
 /**
  * Lift every lease whose time is up. Leader-gated (index.ts): lifting twice from
@@ -422,28 +598,20 @@ export async function sweepExpiredContainments(): Promise<{ lifted: number; fail
       WHERE lifted_at IS NULL AND expires_at <= NOW() AND lift_attempts < ${MAX_LIFT_ATTEMPTS}
       ORDER BY expires_at LIMIT 200 FOR UPDATE SKIP LOCKED
     )
-    RETURNING id, tenant_id, verb, target, connector_id`);
+    RETURNING id, tenant_id, verb, target, connector_id, via, agent_id`);
   const rows: any[] = claimed.rows ?? [];
   for (const r of rows) {
-    const lift = LIFT_VERB[r.verb as ContainmentVerb];
-    if (!lift) {
+    if (!LIFT_VERB[r.verb as ContainmentVerb]) {
       await db.execute(sql`UPDATE containment_leases SET lifted_at = NOW(), lift_detail = ${"no automated reverse for this verb"} WHERE id = ${r.id}`);
       continue;
     }
-    try {
-      const res = lift === "unblock_ip"
-        ? await dispatchFirewallBlock(r.tenant_id, r.target, { reason: "containment lease expired", unblock: true } as any)
-        : await dispatchEdrResponse(r.tenant_id, "unisolate_host" as any, r.target);
-      if ((res as any)?.effected) {
-        out.lifted++;
-        await db.execute(sql`UPDATE containment_leases SET lifted_at = NOW(), lift_detail = ${String((res as any).detail ?? "lifted")} WHERE id = ${r.id}`);
-      } else {
-        out.failed++;
-        await db.execute(sql`UPDATE containment_leases SET lift_detail = ${String((res as any)?.detail ?? "not effected")} WHERE id = ${r.id}`);
-      }
-    } catch (err: any) {
+    const res = await liftContainment(r, "containment lease expired", null);
+    if (res.effected) {
+      out.lifted++;
+      await db.execute(sql`UPDATE containment_leases SET lifted_at = NOW(), lift_detail = ${res.detail} WHERE id = ${r.id}`);
+    } else {
       out.failed++;
-      await db.execute(sql`UPDATE containment_leases SET lift_detail = ${String(err?.message ?? err)} WHERE id = ${r.id}`);
+      await db.execute(sql`UPDATE containment_leases SET lift_detail = ${res.detail} WHERE id = ${r.id}`);
     }
   }
   if (out.lifted || out.failed) log.info(`containment lease sweep: lifted ${out.lifted}, still held ${out.failed}`);

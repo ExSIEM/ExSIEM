@@ -3143,6 +3143,9 @@ jobs:
       - name: A containment on a protected asset is held for a second person
         run: npx tsx tests/protected-assets-hold-containment.test.ts
 
+      - name: A containment can be undone and a failed run retried from where it failed
+        run: npx tsx tests/soar-undo-and-retry.test.ts
+
       - name: One screen per job — no page re-implements another
         run: npx tsx tests/one-screen-per-job.test.ts
 

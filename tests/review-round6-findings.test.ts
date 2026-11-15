@@ -90,7 +90,7 @@ async function main() {
     const ak = strip(read("server/apiKeyRoutes.ts"));
     ok(/if \(owner\?\.role && !roleAtLeast\(caller, owner\.role as any\)\) return null;/.test(ak) && /if \(issued && !roleAtLeast\(caller, issued as any\)\) return null;/.test(ak), "a key owned by (or issued at) a higher role is not the tenant admin's to rotate");
     const rb = strip(read("server/rbac.ts")); const rt = strip(readRouteSource());
-    ok(/const user = stored \? \{ role: effectiveRoleFor\(req\), tenantId: tenantForPerms \} : undefined;/.test(rb) && !/requirePermission\("playbooks:(create|execute)"\), enforceTenantIsolation,/.test(rt) && (rt.match(/enforceTenantIsolation, requirePermission\("playbooks:(create|execute)"\)/g) ?? []).length === 9, "requirePermission authorises the effective role against the selected tenant, and runs after isolation");
+    ok(/const user = stored \? \{ role: effectiveRoleFor\(req\), tenantId: tenantForPerms \} : undefined;/.test(rb) && !/requirePermission\("playbooks:(create|execute)"\), enforceTenantIsolation,/.test(rt) && (rt.match(/enforceTenantIsolation, requirePermission\("playbooks:(create|execute)"\)/g) ?? []).length === 10 /* 9 + the retry route (server/routes/soarRetryRoute.ts) */, "requirePermission authorises the effective role against the selected tenant, and runs after isolation");
     const ks = strip(read("server/apiKeyService.ts"));
     const writeRules = ks.slice(ks.indexOf("const WRITE_PATH_RULES"), ks.indexOf("\n];", ks.indexOf("const WRITE_PATH_RULES")));
     ok(/"\/api\/ip-access-rules"[\s\S]{0,600}scopes: \["manage:config"\] \}/.test(writeRules) && /"\/api\/ldap"/.test(writeRules) && /"\/api\/branding"/.test(writeRules), "admin-config namespaces need manage:config to write");

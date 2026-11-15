@@ -189,6 +189,8 @@ import { gateRules, insertGateRuleSchema, offenseArtifacts, offenseActivities, o
 import { TACTIC_META, tacticMeta, tacticsForTechniques, tacticForCategory } from './lib/killChain';
 import { investigate as agenticInvestigate, getAvailableActions } from './agenticAI';
 import { selectOffenseSummary } from './offenseSummarySelection';
+import { stripRetryMarker } from "./soarRetry";
+import { registerSoarRetryRoute } from "./routes/soarRetryRoute";
 import { executePlaybook, playbookCooldownActive, encryptActionConfigSecrets, decryptActionConfigSecrets, redactActionConfigSecrets, mergeActionConfigSecrets, maskedActionConfigField, playbookStepsBudgetProblem, playbookStepsHash } from "./soarEngine";
 import { snapshotPlaybookVersion, listPlaybookVersions, revertPlaybookToVersion } from './soarPlaybookVersions';
 // Redact each step's action_config secrets for a GET response so a webhook/API
@@ -18146,7 +18148,11 @@ Be specific, actionable, and concise. Use security terminology.`;
       // short-circuits on null — letting a native-auth user approve their own
       // requiresApproval execution (host isolation, run_script). Match the resolution.
       const userId = req.user?.claims?.sub || req.user?.id;
-      const { triggerSource, triggerEntityId, triggerEntityType, inputData } = req.body;
+      const { triggerSource, triggerEntityId, triggerEntityType } = req.body;
+      // `_retry` makes the engine continue an earlier run instead of starting
+      // one. Only POST /api/soar/executions/:id/retry may set it, after checking
+      // the earlier run — a caller of this route does not get to.
+      const inputData = stripRetryMarker(req.body.inputData);
 
       const playbook = await storage.getSoarPlaybook(req.params.id);
       if (!playbook) return res.status(404).json({ message: "Playbook not found" });
@@ -18196,6 +18202,9 @@ Be specific, actionable, and concise. Use security terminology.`;
       res.status(500).json({ message: "Failed to execute playbook" });
     }
   });
+
+  // Retry a failed run from the step that failed lives in its own module.
+  registerSoarRetryRoute(app);
 
   app.get("/api/soar/executions", apiLimiter, isAuthenticated, enforceTenantIsolation, async (req: any, res) => {
     try {

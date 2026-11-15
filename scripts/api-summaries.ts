@@ -31,6 +31,10 @@ export const OVERRIDES: Record<string, string> = {
     "Remove a protected asset, after which automation may act on it unattended (admin)",
   "POST /api/soar/held-actions/:id/decide":
     "Approve or reject a containment held because its target is protected; approving runs that one action once, and the person who asked for it cannot approve it (analyst and up)",
+  "POST /api/soar/executions/:id/retry":
+    "Retry a failed run from the step that failed (or body.fromStepId): a new run of the same playbook on the same trigger in which earlier steps that already succeeded are not run again; needs approval again when the playbook does (playbooks:execute)",
+  "POST /api/soar/containments/:id/undo":
+    "Undo a containment now: reverses an isolate or block through the agent, EDR or firewall that applied it and reports whether it took effect; manual:true records that a disabled account was re-enabled elsewhere (analyst and up)",
   "GET /api/gate-verdicts":
     "What the log gate did, by source: stored, kept because a detection rule matches, dropped by reason, with the last dropped lines of each (admin; the caller's own tenant only)",
   "POST /api/mcp":

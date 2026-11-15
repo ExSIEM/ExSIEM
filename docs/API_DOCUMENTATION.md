@@ -1,6 +1,6 @@
 # ExSIEM API Reference
 
-> Version 2.1405.0 · 1233 endpoints · generated from the live route table.
+> Version 2.1405.0 · 1235 endpoints · generated from the live route table.
 
 > Two kinds of endpoint are deliberately absent, because a walk of the router stack cannot see them. The `/api/detection-coverage/*` routes are reached through a closure that forwards to their router (server/routes.ts mounts them that way on purpose, so the router's blanket `isAuthenticated` does not gate all of `/api`), and nothing can enumerate a router held inside a closure. `/api/login`, `/api/callback` and `/api/logout` exist only when OIDC SSO is configured, so they are absent from a default install's table. Said here rather than left for a reader to discover.
 
@@ -167,7 +167,7 @@ Auth: session cookie (`POST /api/auth/login`) or `X-API-Key` header. All endpoin
 - [security-logs](#security-logs) (1)
 - [setup](#setup) (3)
 - [siem](#siem) (129)
-- [soar](#soar) (37)
+- [soar](#soar) (39)
 - [soc](#soc) (23)
 - [soc-command-center](#soc-command-center) (1)
 - [soc-metrics](#soc-metrics) (7)
@@ -1902,11 +1902,13 @@ Auth: session cookie (`POST /api/auth/login`) or `X-API-Key` header. All endpoin
 | `GET` | `/api/soar/action-playbooks` | List action playbooks |
 | `GET` | `/api/soar/actions` | List actions |
 | `POST` | `/api/soar/check-triggers` | Create check trigger |
+| `POST` | `/api/soar/containments/:id/undo` | Undo a containment now: reverses an isolate or block through the agent, EDR or firewall that applied it and reports whether it took effect; manual:true records that a disabled account was re-enabled elsewhere (analyst and up) |
 | `POST` | `/api/soar/execute` | Create execute |
 | `GET` | `/api/soar/executions` | List executions |
 | `GET` | `/api/soar/executions/:id` | Get execution by id |
 | `PATCH` | `/api/soar/executions/:id` | Update execution |
 | `GET` | `/api/soar/executions/:id/detail` | One run step by step: each step's outcome, duration, error and returned output, its configuration with secrets masked, what started the run, who requested and approved it (analyst and up) |
+| `POST` | `/api/soar/executions/:id/retry` | Retry a failed run from the step that failed (or body.fromStepId): a new run of the same playbook on the same trigger in which earlier steps that already succeeded are not run again; needs approval again when the playbook does (playbooks:execute) |
 | `POST` | `/api/soar/executions/:id/summarize` | Summarize summarize |
 | `POST` | `/api/soar/held-actions/:id/decide` | Approve or reject a containment held because its target is protected; approving runs that one action once, and the person who asked for it cannot approve it (analyst and up) |
 | `GET` | `/api/soar/metrics` | List metrics |

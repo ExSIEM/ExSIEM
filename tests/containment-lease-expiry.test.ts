@@ -51,7 +51,7 @@ async function main() {
     "each verb maps to its reverse effector");
   ok(/unblock: true/.test(cd) && /"unisolate_host" as any/.test(cd),
     "…and the sweep actually calls them");
-  ok(/lift_detail = \$\{String\(\(res as any\)\?\.detail \?\? "not effected"\)\}/.test(cd),
+  ok(/out\.failed\+\+;\s*await db\.execute\(sql`UPDATE containment_leases SET lift_detail = \$\{res\.detail\} WHERE id = \$\{r\.id\}`\);/.test(cd) && /detail: String\(res\?\.detail \?\? \(res\?\.effected \? "lifted" : "not effected"\)\)/.test(cd),
     "a lift that does not take is recorded with its reason and retried, not marked lifted");
   ok(/onBecomeLeader\(\(\) => startContainmentLeaseSweep\(\)\)/.test(read("server/index.ts")) &&
      /onLoseLeader\(\(\) => stopContainmentLeaseSweep\(\)\)/.test(read("server/index.ts")),

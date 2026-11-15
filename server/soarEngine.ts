@@ -51,6 +51,7 @@ import { sendSlackNotification, sendDiscordNotification, sendTeamsNotification, 
 import { createTicketForCase } from "./ticketSync";
 import { encryptField, decryptField, isEncrypted } from "./security";
 import { storage, escapeLike } from "./storage";
+import { loadRetryPlan, rerunsOnRetry, restoreStepContext, type RetryPlan } from "./soarRetry";
 import { dispatchContainment, recordContainmentLease, dispatchHostAgentAction, findLiveAgentForHost } from "./containmentDispatch";
 import { resolveCaseIdForSoarTrigger, recordPlaybookRunOnCase, createCaseFromSoarAction } from "./caseRoutes";
 import { findOrCreateOffenseByTitle } from "./offenseTitleStitch";
@@ -2229,8 +2230,25 @@ async function runPlaybookSteps(
   const MAX_GOTO_JUMPS = Math.min(200, Math.max(20, steps.length * 5));
   let gotoJumps = 0;
 
+  // ── Retry from a failed step (server/soarRetry.ts) ─────────────────────────
+  // A run whose input names an earlier failed run continues it: the steps
+  // before the starting point that already succeeded are not run again. The
+  // plan is read from that run's stored log; a retry that cannot be planned
+  // fails this run with the reason instead of running from the top unasked.
+  let retry: RetryPlan | null = null;
+  let retryRefused: string | null = null;
+  try {
+    retry = await loadRetryPlan(inputData, playbook, steps);
+  } catch (e: any) {
+    retryRefused = e?.message ?? String(e);
+    slog.warn(`Playbook "${playbook.name}" execution ${execution.id}: ${retryRefused}`);
+    executionLog.push({ stepId: steps[0]?.id ?? "retry", stepName: "Retry", status: "failed", output: { error: retryRefused }, error: retryRefused, durationMs: 0 } as StepResult);
+    stepsFailed++;
+    finalStatus = "failed";
+  }
+
   // Execute steps
-  for (let i = 0; i < steps.length; i++) {
+  for (let i = 0; i < steps.length && !retryRefused; i++) {
     const step = steps[i];
 
     // A prior step chose the 'end' branch (condition trueAction/falseAction=end,
@@ -2247,6 +2265,33 @@ async function runPlaybookSteps(
         output: { reason: "Skipped by previous condition" }, durationMs: 0,
       });
       continue;
+    }
+
+    // Retry: a step before the starting point that succeeded in the earlier run
+    // is not run again — its recorded result goes back where later steps read
+    // it. set_variable / condition (and the read-only query_logs /
+    // collect_evidence) fall through and run: they are what rebuild this run's
+    // variables, rows and branch flags.
+    if (retry && i < retry.fromIndex && !retry.used.has(step.id)) {
+      retry.used.add(step.id);
+      const prior = retry.prior.get(step.id);
+      if (prior?.status === "success" && !rerunsOnRetry(step.actionType)) {
+        context[`step_${i + 1}_output`] = prior.output;
+        const alias = step.storeAs || step.actionConfig?.storeAs;
+        if (typeof alias === "string" && alias && !PROTECTED_CONTEXT_KEYS.has(alias)) context[alias] = prior.output;
+        restoreStepContext(step.actionType, prior.output, context);
+        if ((step.onSuccess ?? "continue") === "skip_next") context._skipNext = true;
+        executionLog.push({
+          stepId: step.id, stepName: step.name, status: "skipped",
+          output: {
+            reusedFromRun: retry.of,
+            reason: "Already done in the earlier run — not run again; its result is reused",
+            ...(prior.output?._truncated ? { note: "the stored result was shortened, so later steps see the shortened form" } : {}),
+          },
+          durationMs: 0,
+        });
+        continue;
+      }
     }
 
     // ── Execution-policy gate (V74-AI-002) ────────────────────────────────

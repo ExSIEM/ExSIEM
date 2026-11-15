@@ -1042,6 +1042,8 @@ curl -X POST /api/ai-analyst/investigate \
 | `GET` | `/api/soar/protected-assets` | The tenant's protected assets — hosts, addresses or networks, accounts (analyst and up) |
 | `POST` | `/api/soar/protected-assets` | Add a protected asset: `kind` (`host`, `ip`, `user`), `value`, `note` (admin) |
 | `DELETE` | `/api/soar/protected-assets/:id` | Remove a protected asset (admin) |
+| `POST` | `/api/soar/executions/:id/retry` | Retry a failed run from its failed step (or `fromStepId`); earlier steps that succeeded are not run again (`playbooks:execute`) |
+| `POST` | `/api/soar/containments/:id/undo` | Undo a containment now through whatever applied it; `manual: true` marks a disabled account as re-enabled elsewhere (analyst and up) |
 | `POST` | `/api/soar/held-actions/:id/decide` | Approve or reject a containment held because its target is protected; the requester cannot approve (analyst and up) |
 | `GET` | `/api/soar/metrics` | Playbook performance and success rate metrics |
 | `POST` | `/api/soar/check-triggers` | Manually trigger rule-based auto-execution check |

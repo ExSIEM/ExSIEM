@@ -20,6 +20,8 @@
  * Every query is tenant-scoped by the caller's tenant; `undefined` is the
  * superadmin's cross-tenant view, as on the existing SOAR routes.
  */
+import { RETRYABLE_STATUSES, firstFailedStepId, planRetry, rerunsOnRetry, retryRequestOf } from "./soarRetry";
+import { listContainments, type ContainmentRecord } from "./containmentDispatch";
 import { listHeldActions, listProtectedAssets, type HeldAction } from "./soarProtectedAssets";
 import { and, desc, eq, inArray, sql } from "drizzle-orm";
 import { db } from "./db";
@@ -118,6 +120,7 @@ async function stepsOf(playbookIds: string[]): Promise<Map<string, PlannedStep[]
 
 const scope = (tenantId: string | undefined) => (tenantId ? sql`tenant_id = ${tenantId}` : sql`TRUE`);
 
+export type ContainmentItem = ContainmentRecord & { requestedByName: string | null; liftedByName: string | null };
 export type HeldItem = HeldAction & { requestedByName: string | null; decidedByName: string | null; canApprove: boolean; cannotApproveReason: string | null };
 
 export async function buildResponseCenter(tenantId: string | undefined, userId: string | undefined) {
@@ -237,9 +240,20 @@ export async function buildResponseCenter(tenantId: string | undefined, userId: 
     held = h.open.map(shape); heldRecent = h.recent.map(shape); protectedAssets = assets.length;
   }
 
+  // What containment is in force right now, and what was lifted lately.
+  let containments: ContainmentItem[] = [], containmentsLifted: ContainmentItem[] = [];
+  if (tenantId) {
+    const c = await listContainments(tenantId);
+    const who = await namesOf([...c.active, ...c.lifted].flatMap((x) => [x.requestedBy, x.liftedBy]));
+    const shape = (x: ContainmentRecord): ContainmentItem => ({
+      ...x, requestedByName: x.requestedBy ? who.get(x.requestedBy) ?? null : null, liftedByName: x.liftedBy ? who.get(x.liftedBy) ?? null : null,
+    });
+    containments = c.active.map(shape); containmentsLifted = c.lifted.map(shape);
+  }
+
   return {
     generatedAt: new Date().toISOString(),
-    approvals, running, held, heldRecent, protectedAssets,
+    approvals, running, held, heldRecent, protectedAssets, containments, containmentsLifted,
     day: {
       since: since.toISOString(),
       runs: {
@@ -271,6 +285,20 @@ export interface RunStep extends PlannedStep {
   note: string | null;
   /** The step's configuration with secrets redacted. */
   config: Record<string, unknown>;
+}
+
+function retryOffer(run: ExecRow, stepRows: (typeof soarPlaybookSteps.$inferSelect)[]): { fromStepId: string; fromStepName: string; reuses: number } | { unavailable: string } | null {
+  if (!(RETRYABLE_STATUSES as readonly string[]).includes(String(run.status))) return null;
+  const fromStepId = firstFailedStepId(run.executionLog);
+  if (!fromStepId) return { unavailable: "No step of this run failed, so there is nowhere to retry from — run the playbook from the start." };
+  const planned = planRetry({ of: run.id, fromStepId }, run.executionLog, stepRows as any);
+  if (!planned.ok) return { unavailable: `Cannot retry from the failed step: ${planned.reason}.` };
+  const before = stepRows.slice(0, planned.plan.fromIndex);
+  return {
+    fromStepId,
+    fromStepName: stepRows[planned.plan.fromIndex]?.name ?? "the failed step",
+    reuses: before.filter((st) => !rerunsOnRetry(st.actionType) && planned.plan.prior.get(st.id)?.status === "success").length,
+  };
 }
 
 export async function buildRunDetail(id: string, tenantId: string | undefined, userId: string | undefined) {
@@ -319,6 +347,11 @@ export async function buildRunDetail(id: string, tenantId: string | undefined, u
       canApprove: !own, cannotApproveReason: own ? "You requested this run. Someone else has to approve it." : null,
     } : null,
     canStop: run.status === "running",
+    // Retry from the failed step (server/soarRetry.ts): offered when the run
+    // failed and the retry can actually be planned against the playbook as it
+    // is now; otherwise the reason is given instead of a button that 409s.
+    retry: retryOffer(run, stepRows),
+    retryOf: retryRequestOf(run.inputData)?.of ?? null,
     totals: { steps: steps.length, done: steps.filter((s) => s.state === "success").length, failed: steps.filter((s) => s.state === "failed").length, skipped: steps.filter((s) => s.state === "skipped").length },
     steps,
   };
