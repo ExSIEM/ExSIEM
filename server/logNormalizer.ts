@@ -364,9 +364,9 @@ function getNestedValue(obj: Record<string, unknown>, path: string): unknown {
     if (_pathParts.size < 8192) _pathParts.set(path, parts);
   }
   let cur: unknown = obj;
-  for (let i = 0; i < parts.length; i++) {
+  for (const p of parts) {
     if (cur === null || cur === undefined || typeof cur !== "object") return undefined;
-    cur = (cur as Record<string, unknown>)[parts[i]];
+    cur = (cur as Record<string, unknown>)[p];
   }
   return cur;
 }
