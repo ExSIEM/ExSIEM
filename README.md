@@ -3463,6 +3463,17 @@ return **503 with no grade, score, breach probability or cost estimate** and nam
 the input that failed — they used to answer 200 with a risk score of 0 and an
 A grade, which reads as "nothing is wrong" when the truth is "we cannot see".
 
+The same holds when there is simply nothing to measure. With no event received
+and no alert raised in 30 days the summary is **Not rated** — it used to score 0
+and grade A on a server installed that morning. And it no longer shows a **breach
+probability** or an **estimated breach cost**: the first was one of four fixed
+percentages chosen by the risk score (never under 5%), the second that percentage
+times an industry average, so an empty install reported "5%, $146K". In their
+place are the alerts and events actually counted. "Top business risks" and the
+recommendations list only what the period's alerts call for — two risks and three
+recommendations used to appear on every tenant with unsourced percentages — and
+the weekly chart plots alerts per day, not a per-day score that was never computed.
+
 A **scheduled** executive report that is withheld for the same reason now says so
 on the schedule itself. The run is claimed by stamping `last_run_at` *before*
 generation — that claim is what stops two replicas firing the same schedule — so

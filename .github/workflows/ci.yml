@@ -3173,6 +3173,12 @@ jobs:
       - name: A broad search on the Query screen does not wait for an exact count
         run: npx tsx tests/exql-hot-count-stops-at-the-cap.test.ts
 
+      - name: The executive summary and board briefing say what was counted, nothing guessed
+        run: npx tsx tests/executive-summary-counts-not-guesses.test.ts
+
+      - name: An analyst who has resolved nothing is not shown a response time
+        run: npx tsx tests/no-response-time-without-a-resolution.test.ts
+
       # Response: an approval says what started the run, what it will do and who
       # may approve it; a run reads step by step. Real playbooks queued by the
       # real execute route, the real engine resuming an approval, two tenants.

@@ -538,7 +538,7 @@ export default function NetworkHierarchy({ embedded = false }: { embedded?: bool
     <div>
       {/* Header */}
       <header className="border-b border-border bg-background/80 backdrop-blur shadow-sm">
-        <div className="container mx-auto px-4 py-4 flex justify-between items-center">
+        <div className={`container mx-auto px-4 py-4 flex items-center ${embedded ? "justify-end" : "justify-between"}`}>
           {!embedded && (<div className="flex items-center space-x-4">
             {/* Goes where it says (it was window.history.back() — the previous
                 page, whatever that was, or out of the app in a fresh tab). */}

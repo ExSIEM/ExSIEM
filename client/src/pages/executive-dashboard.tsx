@@ -26,7 +26,7 @@ import { Progress } from "@/components/ui/progress";
 import { Dialog, DialogContent, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import { EmbeddableHeader } from "@/components/layout/Embeddable";
 import { PageContainer } from "@/components/layout/PageContainer";
-import { SEVERITY_COLORS, chartColor } from "@/lib/chartTheme";
+import { SEVERITY_COLORS } from "@/lib/chartTheme";
 import {
   TrendingUp,
   TrendingDown,
@@ -34,7 +34,6 @@ import {
   AlertTriangle,
   Shield,
   Clock,
-  DollarSign,
   Activity,
   CheckCircle2,
   XCircle,
@@ -56,13 +55,13 @@ import { formatNumber, formatTick } from "@/lib/clock";
 interface TopRisk {
   title: string;
   impact: "critical" | "high" | "medium";
-  likelihood: number;
+  /** What was counted, in words — there is no likelihood percentage. */
+  evidence: string;
   description: string;
 }
 
 interface DayTrend {
   date: string;
-  riskScore: number;
   incidents: number;
   criticalAlerts: number;
 }
@@ -82,16 +81,18 @@ interface Recommendation {
 }
 
 interface RiskSummary {
-  overallRiskScore: number;
+  /** false when the last 30 days hold no event and no alert: score and grade are then null. */
+  enoughData: boolean;
+  overallRiskScore: number | null;
   riskTrend: "improving" | "stable" | "worsening";
   riskTrendPercent: number;
-  breachProbability30Days: number;
-  estimatedBreachCost: number;
+  alertsLast30Days: { total: number; critical: number; high: number; medium: number };
+  eventsLast30Days: number;
   criticalThreatsActive: number;
   /** null when the window contains no measurable detect/respond time. */
   meanTimeToDetect: number | null;
   meanTimeToRespond: number | null;
-  securityPostureGrade: "A" | "B" | "C" | "D" | "F";
+  securityPostureGrade: "A" | "B" | "C" | "D" | "F" | null;
   detectionTechniquesCovered?: number;
   detectionRulesEnabled?: number;
   topRisks: TopRisk[];
@@ -160,18 +161,23 @@ function TrendIcon({ trend }: { trend: "improving" | "stable" | "worsening" }) {
   return <Minus className="h-5 w-5 text-yellow-400" />;
 }
 
-function formatCurrency(n: number): string {
-  if (n >= 1_000_000) return `$${(n / 1_000_000).toFixed(2)}M`;
-  if (n >= 1_000)     return `$${Math.round(n / 1_000)}K`;
-  return `$${n}`;
-}
-
 // Risk-trend axis label; the tooltip rows carry the zone.
 const formatDate = (iso: string): string => formatTick(iso, "day");
 
 // ─── Risk Score Gauge ─────────────────────────────────────────────────────────
 
-function RiskGauge({ score, grade }: { score: number; grade: string }) {
+function RiskGauge({ score, grade }: { score: number | null; grade: string | null }) {
+  // Nothing received and nothing raised in 30 days: there is no score to draw.
+  // This used to be a full green gauge reading 0 with the grade "A".
+  if (score === null || grade === null) {
+    return (
+      <div className="flex h-[236px] flex-col items-center justify-center px-2 text-center" data-testid="risk-not-rated">
+        <p className="text-3xl font-black text-muted-foreground">Not rated</p>
+        <p className="mt-2 text-sm text-muted-foreground">No event was received and no alert was raised in the last 30 days.</p>
+        <p className="mt-1 text-xs text-muted-foreground">This is not a low-risk result — connect a log source.</p>
+      </div>
+    );
+  }
   const color = riskScoreColor(score);
   const gc = gradeColor(grade);
 
@@ -268,7 +274,6 @@ function MetricCard({
 function RiskTrendChart({ data }: { data: DayTrend[] }) {
   const chartData = data.map((d) => ({
     date: formatDate(d.date),
-    "Risk Score": d.riskScore,
     Incidents: d.incidents,
     Critical: d.criticalAlerts,
   }));
@@ -293,7 +298,6 @@ function RiskTrendChart({ data }: { data: DayTrend[] }) {
           itemStyle={{ color: "hsl(var(--foreground))" }}
         />
         <Legend wrapperStyle={{ fontSize: "11px", color: "hsl(var(--muted-foreground))" }} />
-        <Line type="monotone" dataKey="Risk Score" stroke={chartColor(0)} strokeWidth={2} dot={false} />
         <Line type="monotone" dataKey="Incidents" stroke={SEVERITY_COLORS.high} strokeWidth={2} dot={false} />
         <Line type="monotone" dataKey="Critical" stroke={SEVERITY_COLORS.critical} strokeWidth={1.5} strokeDasharray="5 3" dot={false} />
       </LineChart>
@@ -494,8 +498,9 @@ export default function ExecutiveDashboard({ embedded = false }: { embedded?: bo
     overallRiskScore,
     riskTrend,
     riskTrendPercent,
-    breachProbability30Days,
-    estimatedBreachCost,
+    enoughData,
+    alertsLast30Days,
+    eventsLast30Days,
     criticalThreatsActive,
     meanTimeToDetect,
     meanTimeToRespond,
@@ -549,34 +554,42 @@ export default function ExecutiveDashboard({ embedded = false }: { embedded?: bo
             <Card className="lg:col-span-1">
               <CardContent className="pt-6 pb-4 flex flex-col items-center">
                 <RiskGauge score={overallRiskScore} grade={securityPostureGrade} />
+                {enoughData && (
                 <div className={`mt-3 flex items-center gap-1.5 text-sm ${
                   riskTrend === "improving" ? "text-green-400" :
                   riskTrend === "worsening" ? "text-red-400" : "text-yellow-400"
                 }`}>
                   <TrendIcon trend={riskTrend} />
                   <span className="capitalize">{riskTrend}</span>
-                  {riskTrendPercent > 0 && <span className="text-muted-foreground">vs. last week</span>}
+                  {/* The comparison is with the 30 days before (it said "last week"). */}
+                  {riskTrendPercent > 0 && <span className="text-muted-foreground">vs. the 30 days before</span>}
                 </div>
+                )}
               </CardContent>
             </Card>
 
             {/* Row 1 — Business risk metrics */}
             <div className="lg:col-span-3 grid grid-cols-2 md:grid-cols-2 xl:grid-cols-4 gap-4">
+              {/* Counted, not modelled. These two tiles were "Breach Probability —
+                  next 30 days" and "Estimated Breach Cost — risk-adjusted
+                  exposure": a percentage picked from four literals by the risk
+                  score (never under 5%) and that percentage times an industry
+                  average. An install with no data showed 5% and $146K. */}
               <MetricCard
-                title="Breach Probability"
-                value={`${breachProbability30Days}%`}
-                subtitle="Next 30 days"
+                title="Alerts, Last 30 Days"
+                value={formatNumber(alertsLast30Days.total)}
+                subtitle={alertsLast30Days.total === 0 ? "None raised" : `${formatNumber(alertsLast30Days.critical)} critical · ${formatNumber(alertsLast30Days.high)} high`}
                 icon={AlertTriangle}
-                color={breachProbability30Days > 25 ? "text-red-400" : breachProbability30Days > 12 ? "text-yellow-400" : "text-green-400"}
-                trend={riskTrend === "improving" ? "down" : riskTrend === "worsening" ? "up" : "neutral"}
-                trendLabel={`${riskTrendPercent}% shift`}
+                color={alertsLast30Days.critical > 0 ? "text-red-400" : alertsLast30Days.high > 0 ? "text-yellow-400" : "text-green-400"}
+                trend={!enoughData ? undefined : riskTrend === "improving" ? "down" : riskTrend === "worsening" ? "up" : "neutral"}
+                trendLabel={enoughData ? `${riskTrendPercent}% shift` : undefined}
               />
               <MetricCard
-                title="Estimated Breach Cost"
-                value={formatCurrency(estimatedBreachCost)}
-                subtitle="Risk-adjusted exposure"
-                icon={DollarSign}
-                color={estimatedBreachCost > 1_000_000 ? "text-red-400" : estimatedBreachCost > 500_000 ? "text-yellow-400" : "text-green-400"}
+                title="Events Analysed"
+                value={formatNumber(eventsLast30Days)}
+                subtitle={eventsLast30Days === 0 ? "Nothing received in 30 days" : "Last 30 days"}
+                icon={Activity}
+                color={eventsLast30Days === 0 ? "text-muted-foreground" : "text-cyan-400"}
               />
               {/* An unmeasured mean time reads as unmeasured. These used to fall
                   back to server-side constants of 4.2h and 18h and were then
@@ -642,7 +655,7 @@ export default function ExecutiveDashboard({ embedded = false }: { embedded?: bo
             {/* 7-day risk trend */}
             <Card>
               <CardHeader className="pb-2">
-                <CardTitle className="text-sm text-foreground/80 font-semibold">7-Day Risk Trend</CardTitle>
+                <CardTitle className="text-sm text-foreground/80 font-semibold">Alerts, Last 7 Days</CardTitle>
               </CardHeader>
               <CardContent>
                 <RiskTrendChart data={weeklyTrend} />
@@ -652,9 +665,14 @@ export default function ExecutiveDashboard({ embedded = false }: { embedded?: bo
             {/* Top risks table */}
             <Card>
               <CardHeader className="pb-2">
-                <CardTitle className="text-sm text-foreground/80 font-semibold">Top Business Risks</CardTitle>
+                <CardTitle className="text-sm text-foreground/80 font-semibold">What the Alerts Show</CardTitle>
               </CardHeader>
               <CardContent>
+                {topRisks.length === 0 && (
+                  <p className="py-6 text-center text-sm text-muted-foreground" data-testid="no-top-risks">
+                    {enoughData ? "Nothing in the last 30 days of alerts stands out as a risk." : "No data yet — nothing has been received to assess."}
+                  </p>
+                )}
                 <div className="space-y-3">
                   {topRisks.map((risk, idx) => (
                     <div key={idx} className="flex items-start gap-3 p-3 rounded-lg bg-muted border border-border">
@@ -666,23 +684,11 @@ export default function ExecutiveDashboard({ embedded = false }: { embedded?: bo
                           </Badge>
                         </div>
                         <p className="text-xs text-muted-foreground leading-relaxed">{risk.description}</p>
-                        <div className="mt-2 flex items-center gap-2">
-                          <span className="text-xs text-muted-foreground">Likelihood</span>
-                          <div className="flex-1 h-1.5 bg-background rounded-full overflow-hidden">
-                            <div
-                              className="h-full rounded-full"
-                              style={{
-                                width: `${risk.likelihood}%`,
-                                backgroundColor: risk.impact === "critical" ? SEVERITY_COLORS.critical :
-                                                 risk.impact === "high" ? SEVERITY_COLORS.high : SEVERITY_COLORS.medium,
-                              }}
-                            />
-                          </div>
-                          <span className={`text-xs font-medium ${
-                            risk.impact === "critical" ? "text-red-400" :
-                            risk.impact === "high" ? "text-orange-400" : "text-yellow-400"
-                          }`}>{risk.likelihood}%</span>
-                        </div>
+                        {/* What was counted. There was a "Likelihood NN%" bar here; nothing computed a likelihood. */}
+                        <p className={`mt-2 text-xs font-medium ${
+                          risk.impact === "critical" ? "text-red-400" :
+                          risk.impact === "high" ? "text-orange-400" : "text-yellow-400"
+                        }`}>{risk.evidence}</p>
                       </div>
                     </div>
                   ))}
@@ -716,9 +722,14 @@ export default function ExecutiveDashboard({ embedded = false }: { embedded?: bo
                 <CheckCircle2 className="h-4 w-4 text-cyan-400" />
                 Recommended Security Improvements
               </CardTitle>
-              <p className="text-xs text-muted-foreground">Prioritised by risk reduction impact</p>
+              <p className="text-xs text-muted-foreground">Only what the last 30 days of alerts call for</p>
             </CardHeader>
             <CardContent>
+              {recommendations.length === 0 && (
+                <p className="py-4 text-center text-sm text-muted-foreground" data-testid="no-recommendations">
+                  Nothing in the last 30 days of alerts calls for a recommendation.
+                </p>
+              )}
               <div className="space-y-3">
                 {recommendations.map((rec) => {
                   const effort = effortBadge(rec.estimatedEffort);

@@ -237,9 +237,9 @@ export default function OperationsDashboard({ embedded = false }: { embedded?: b
         <div className="container mx-auto py-6 px-4">
             <div className="flex items-center justify-between mb-6">
               <div>
-                <h1 className="text-2xl font-semibold text-foreground" data-testid="page-title">
+                {!embedded && (<h1 className="text-2xl font-semibold text-foreground" data-testid="page-title">
                   Operations Dashboard
-                </h1>
+                </h1>)}
                 <p className="text-sm text-gray-500 dark:text-gray-400">
                   Real-time SIEM metrics and system health monitoring
                 </p>

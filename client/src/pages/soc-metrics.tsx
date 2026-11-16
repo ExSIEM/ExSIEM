@@ -10,6 +10,7 @@ import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@
 import { useToast } from "@/hooks/use-toast";
 import { apiJson, apiRequest } from "@/lib/queryClient";
 import { EmbeddableHeader } from "@/components/layout/Embeddable";
+import { formatMttr } from "@/lib/formatMttr";
 import { PageContainer } from "@/components/layout/PageContainer";
 import { chartColor } from "@/lib/chartTheme";
 import {
@@ -177,12 +178,6 @@ function getRankBg(rank: string): string {
   return bgs[tier] || bgs[0];
 }
 
-function formatMttr(minutes: number): string {
-  if (minutes < 1) return "<1m";
-  if (minutes < 60) return `${Math.round(minutes)}m`;
-  return `${Math.floor(minutes / 60)}h ${Math.round(minutes % 60)}m`;
-}
-
 function formatNumber(n: number): string {
   if (n >= 1_000_000) return `${(n / 1_000_000).toFixed(1)}M`;
   if (n >= 1_000) return `${(n / 1_000).toFixed(1)}K`;
@@ -276,7 +271,7 @@ function MyStatsCard({ myStats }: { myStats: MyStats }) {
               { label: "Alerts Triaged", value: formatNumber(m.alertsTriaged), icon: <Activity className="w-4 h-4 text-blue-400" /> },
               { label: "Offenses Resolved", value: formatNumber(m.offensesResolved), icon: <CheckCircle className="w-4 h-4 text-green-400" /> },
               { label: "Hunts Completed", value: formatNumber(m.threatHuntsCompleted), icon: <Crosshair className="w-4 h-4 text-orange-400" /> },
-              { label: "Avg MTTR", value: formatMttr(m.meanTimeToResolve), icon: <Clock className="w-4 h-4 text-purple-400" /> },
+              { label: "Avg MTTR", value: formatMttr(m.meanTimeToResolve, m.offensesResolved), icon: <Clock className="w-4 h-4 text-purple-400" /> },
             ].map(stat => (
               <div key={stat.label} className="flex items-center gap-2 p-2 rounded-lg bg-muted/50">
                 {stat.icon}
@@ -433,7 +428,7 @@ function LeaderboardTab({
                     <TableCell className="text-right text-foreground/80">{entry.alertsTriaged}</TableCell>
                     <TableCell className="text-right text-foreground/80">{entry.offensesResolved}</TableCell>
                     <TableCell className="text-right text-foreground/80">{entry.threatHuntsCompleted}</TableCell>
-                    <TableCell className="text-right text-foreground/80">{formatMttr(entry.meanTimeToResolve)}</TableCell>
+                    <TableCell className="text-right text-foreground/80">{formatMttr(entry.meanTimeToResolve, entry.offensesResolved)}</TableCell>
                   </TableRow>
                 );
               })}
@@ -562,7 +557,7 @@ function MyStatsTab({ myStats }: { myStats: MyStats }) {
                   </RadialBarChart>
                 </ResponsiveContainer>
                 <div className="absolute inset-0 flex flex-col items-center justify-center">
-                  <p className="text-xl font-bold text-foreground">{formatMttr(m.meanTimeToResolve)}</p>
+                  <p className="text-xl font-bold text-foreground">{formatMttr(m.meanTimeToResolve, m.offensesResolved)}</p>
                   <p className="text-xs text-muted-foreground">Avg MTTR</p>
                 </div>
               </div>
@@ -736,7 +731,7 @@ function TeamPerformanceTab({ teamSummary }: { teamSummary: TeamSummary }) {
           { label: "Alerts Triaged", value: formatNumber((teamSummary.totalAlertsTriaged ?? 0)), icon: <Activity className="w-4 h-4" />, color: "text-green-400" },
           { label: "Offenses Resolved", value: formatNumber((teamSummary.totalOffensesResolved ?? 0)), icon: <CheckCircle className="w-4 h-4" />, color: "text-purple-400" },
           { label: "Team XP", value: formatNumber(teamSummary.totalScore ?? 0), icon: <Trophy className="w-4 h-4" />, color: "text-yellow-400" },
-          { label: "Avg MTTR", value: formatMttr(teamSummary.avgMttr ?? 0), icon: <Clock className="w-4 h-4" />, color: "text-orange-400" },
+          { label: "Avg MTTR", value: formatMttr(teamSummary.avgMttr ?? 0, teamSummary.totalOffensesResolved ?? 0), icon: <Clock className="w-4 h-4" />, color: "text-orange-400" },
           { label: "Avg FP Rate", value: `${teamSummary.avgFalsePositiveRate ?? 0}%`, icon: <AlertTriangle className="w-4 h-4" />, color: "text-red-400" },
           { label: "Threat Hunts", value: formatNumber((teamSummary.totalThreatHunts ?? 0)), icon: <Crosshair className="w-4 h-4" />, color: "text-cyan-400" },
           {
@@ -909,13 +904,13 @@ export default function SOCMetrics({ embedded = false }: { embedded?: boolean })
         <PageContainer className="max-w-[1400px]">
           {/* Header */}
           <div className="mb-6">
-            <div className="flex items-center gap-3 mb-1">
+            {!embedded && (<div className="flex items-center gap-3 mb-1">
               <div className="p-2 rounded-lg bg-yellow-500/20 border border-yellow-500/30">
                 <Trophy className="w-5 h-5 text-yellow-400" />
               </div>
               <h1 className="text-2xl font-bold text-foreground">SOC Analyst Metrics & Gamification</h1>
-            </div>
-            <p className="text-muted-foreground ml-12">Track performance, earn achievements, and compete with your team</p>
+            </div>)}
+            <p className={embedded ? "text-muted-foreground" : "text-muted-foreground ml-12"}>Track performance, earn achievements, and compete with your team</p>
           </div>
 
           {/* My stats hero card */}

@@ -326,7 +326,7 @@ export default function NetworkFlowPage({ embedded = false }: { embedded?: boole
           {/* Header row */}
           <div className="flex items-center justify-between mb-6">
             <div>
-              <h2 className="text-2xl font-bold">Network Flow Analysis</h2>
+              {!embedded && <h2 className="text-2xl font-bold">Network Flow Analysis</h2>}
               <p className="text-muted-foreground">NetFlow v5/v9 and IPFIX traffic intelligence</p>
             </div>
             <div className="flex items-center gap-3">

@@ -886,13 +886,13 @@ export default function BreachCalculator({ embedded = false }: { embedded?: bool
         <PageContainer className="max-w-[1600px]">
           {/* Header */}
           <div className="mb-6">
-            <div className="flex items-center gap-3 mb-1">
+            {!embedded && (<div className="flex items-center gap-3 mb-1">
               <div className="p-2 rounded-lg bg-red-500/20 border border-red-500/30">
                 <DollarSign className="w-5 h-5 text-red-400" />
               </div>
               <h1 className="text-2xl font-bold text-foreground">Regulatory Breach Impact Calculator</h1>
-            </div>
-            <p className="text-muted-foreground ml-12">Estimate your regulatory fine exposure when a breach is detected</p>
+            </div>)}
+            <p className={embedded ? "text-muted-foreground" : "text-muted-foreground ml-12"}>Estimate your regulatory fine exposure when a breach is detected</p>
           </div>
 
           <div className="flex gap-4">

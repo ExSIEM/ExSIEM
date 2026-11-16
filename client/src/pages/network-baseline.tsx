@@ -280,10 +280,10 @@ export default function NetworkBaselinePage({ embedded = false }: { embedded?: b
           {/* Header */}
           <div className="flex items-center justify-between">
             <div>
-              <h1 className="text-2xl font-bold text-foreground flex items-center gap-2">
+              {!embedded && (<h1 className="text-2xl font-bold text-foreground flex items-center gap-2">
                 <Activity className="h-6 w-6 text-cyan-400" />
                 Network Baseline
-              </h1>
+              </h1>)}
               <p className="text-sm text-muted-foreground mt-1">
                 Traffic profiling and behavioral anomaly detection per IP address
               </p>

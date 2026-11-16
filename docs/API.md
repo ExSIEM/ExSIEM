@@ -2035,7 +2035,7 @@ POST /api/reputation/ips      — batch: { "ips": ["1.2.3.4", ...] } → object 
 ## Executive Risk & ROI
 
 ```
-GET /api/executive/risk-summary   — board-level rollup: overall risk score, trend, breach probability, MTTD/MTTR, posture grade, top risks, recommendations
+GET /api/executive/risk-summary   — board-level rollup: risk score and posture grade (null with `enoughData: false` when the last 30 days hold no event and no alert), trend, alerts and events counted in the last 30 days, MTTD/MTTR, the risks and recommendations those alerts call for (often none). No breach probability or cost: neither is modelled.
 GET /api/executive/report         — the same data rendered as a text/plain board briefing
 ```
 

@@ -515,6 +515,8 @@ async function main() {
           return {
             title: (document.querySelector('[data-testid="screen-tabs"] [role="tablist"]')?.getAttribute("aria-label") ?? "").replace(/ sections$/, ""),
             h1: [...document.querySelectorAll("h1")].filter((e) => e.getBoundingClientRect().width > 0 && e.getBoundingClientRect().height > 0).length,
+            // A page title in all but tag: a large heading at the very top of the tab.
+            bigTop: [...(panel?.querySelectorAll("h1, h2") ?? [])].filter((e) => { const r = e.getBoundingClientRect(); return r.width > 0 && parseFloat(getComputedStyle(e).fontSize) >= 22 && r.top - (panel as Element).getBoundingClientRect().top < 160; }).map((e) => (e.textContent ?? "").trim().slice(0, 40)),
             chars: (panel?.textContent ?? "").trim().length,
             back: [...(panel?.querySelectorAll("button") ?? [])].filter((b) => b.getBoundingClientRect().width > 0 && /^\s*Back( to \w+)?\s*$/.test(b.textContent ?? "")).length,
             crashed: /Something went wrong|Access Restricted/.test(panel?.textContent ?? ""),
@@ -523,7 +525,8 @@ async function main() {
         // UI_SHOTS=<dir> keeps a picture of each, for a person to look at.
         if (process.env.UI_SHOTS) await page.screenshot({ path: `${process.env.UI_SHOTS}/${addr.slice(1)}.png` }).catch(() => undefined);
         ok(got === tab && seen.chars > 40 && !seen.crashed, `${addr} opens ${screen} on ${tab}, with the screen drawn  [tab "${got}", ${seen.chars} chars]`);
-        ok(seen.title === screen && seen.h1 <= 1 && seen.back === 0, `…as a tab of ${screen}, with at most one heading and no Back button of its own  [screen "${seen.title}", ${seen.h1} h1, ${seen.back} back]`);
+        // A dashboard you built is titled with its own name (and you rename it there); no other tab repeats a title.
+        ok(seen.title === screen && seen.h1 === 0 && seen.bigTop.length === 0 && seen.back === 0, `…as a tab of ${screen}, with no second title and no Back button of its own  [screen "${seen.title}", ${seen.h1} h1, ${seen.back} back${seen.bigTop.length ? `, titled "${seen.bigTop.join(" / ")}"` : ""}]`);
       }
       const sidebar4 = await page.$$eval("nav a, aside a", (els) => els.map((e) => (e.textContent ?? "").trim()).filter(Boolean));
       ok(["Dashboard Hub", "Executive & Metrics", "Operations", "Vulnerabilities", "Investigate", "Case Management", "Assets & Network", "Risk & Compliance", "Help & Support"].every((l) => sidebar4.includes(l))

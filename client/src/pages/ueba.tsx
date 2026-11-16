@@ -727,12 +727,12 @@ export default function UebaPage({ embedded = false }: { embedded?: boolean }) {
       />
 
       <PageContainer>
-        <div className="flex items-center justify-between mb-6">
+        {!embedded && (<div className="flex items-center justify-between mb-6">
           <div>
             <h2 className="text-2xl font-bold">User & Entity Behavior Analytics (UEBA)</h2>
             <p className="text-muted-foreground">Detect insider threats and anomalous user behavior</p>
           </div>
-        </div>
+        </div>)}
 
         <div className="grid grid-cols-1 md:grid-cols-4 gap-4 mb-6">
           <Card>

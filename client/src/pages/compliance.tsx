@@ -216,7 +216,7 @@ export default function Compliance({ embedded = false }: { embedded?: boolean })
 
         <PageContainer wide>
           <div>
-            <h2 className="text-2xl font-bold text-foreground">Compliance Reports</h2>
+            {!embedded && <h2 className="text-2xl font-bold text-foreground">Compliance Reports</h2>}
             <p className="text-sm text-muted-foreground">
               Generate compliance assessment reports for major security frameworks.
             </p>

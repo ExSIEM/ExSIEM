@@ -338,10 +338,10 @@ export default function ZeroTrustPage({ embedded = false }: { embedded?: boolean
             {/* Header */}
             <div className="flex items-start justify-between">
               <div>
-                <h1 className="text-2xl font-bold text-foreground flex items-center gap-2">
+                {!embedded && (<h1 className="text-2xl font-bold text-foreground flex items-center gap-2">
                   <Shield className="h-7 w-7 text-blue-500" />
                   Zero Trust Posture Score
-                </h1>
+                </h1>)}
                 <p className="text-sm text-muted-foreground mt-1">
                   NIST SP 800-207 — Six-pillar Zero Trust evaluation from your log evidence
                 </p>

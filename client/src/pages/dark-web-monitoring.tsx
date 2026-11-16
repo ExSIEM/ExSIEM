@@ -210,7 +210,7 @@ export default function DarkWebMonitoringPage({ embedded = false }: { embedded?:
         <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 py-8">
           <div className="flex items-center justify-between mb-6">
             <div>
-              <h2 className="text-2xl font-bold">Dark Web & Credential Monitoring</h2>
+              {!embedded && <h2 className="text-2xl font-bold">Dark Web & Credential Monitoring</h2>}
               <p className="text-muted-foreground">Monitor for leaked credentials and dark web mentions of your organization</p>
             </div>
             <AdminOnly><Dialog open={isAddDomainOpen} onOpenChange={setIsAddDomainOpen}>

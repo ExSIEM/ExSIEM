@@ -603,10 +603,10 @@ export default function AttackChains({ embedded = false }: { embedded?: boolean 
           {/* Header */}
           <div className="border-b px-6 py-4 flex items-center justify-between shrink-0">
             <div>
-              <h1 className="text-xl font-bold flex items-center gap-2">
+              {!embedded && (<h1 className="text-xl font-bold flex items-center gap-2">
                 <Brain className="h-6 w-6 text-red-500" />
                 Attack Chain Predictor
-              </h1>
+              </h1>)}
               <p className="text-sm text-muted-foreground">
                 MITRE ATT&amp;CK kill chain analysis with predictive next-move modeling
               </p>

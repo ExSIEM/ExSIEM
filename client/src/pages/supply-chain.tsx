@@ -358,10 +358,10 @@ export default function SupplyChainPage({ embedded = false }: { embedded?: boole
             {/* Header */}
             <div className="flex items-center justify-between">
               <div>
-                <h1 className="text-2xl font-bold text-foreground flex items-center gap-2">
+                {!embedded && (<h1 className="text-2xl font-bold text-foreground flex items-center gap-2">
                   <GitBranch className="h-7 w-7 text-orange-500" />
                   Supply Chain Risk Monitor
-                </h1>
+                </h1>)}
                 <p className="text-sm text-muted-foreground mt-1">
                   Detects supply chain compromise indicators in your log data — typosquats, CI/CD
                   compromise, dependency confusion, and more.

@@ -801,7 +801,7 @@ export default function FleetDashboard({ embedded = false }: { embedded?: boolea
             {/* ── Header ───────────────────────────────────────────── */}
             <div className="flex items-center justify-between">
               <div>
-                <h1 className="text-2xl font-bold text-foreground">Fleet Management</h1>
+                {!embedded && (<h1 className="text-2xl font-bold text-foreground">Fleet Management</h1>)}
                 <p className="text-muted-foreground text-sm mt-0.5">Central pane of glass for all ExSIEM nodes</p>
               </div>
               <Badge className="bg-blue-500/20 text-blue-300 border border-blue-500/30 text-xs font-semibold px-3 py-1">

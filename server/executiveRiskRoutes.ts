@@ -13,13 +13,13 @@ const execLog = createChildLogger("executive-risk");
 interface TopRisk {
   title: string;
   impact: "critical" | "high" | "medium";
-  likelihood: number; // 0-100
+  /** What was counted, in words. There is no likelihood percentage: nothing here models one. */
+  evidence: string;
   description: string;
 }
 
 interface DayTrend {
   date: string;
-  riskScore: number;
   incidents: number;
   criticalAlerts: number;
 }
@@ -38,17 +38,23 @@ interface Recommendation {
   estimatedEffort: "low" | "medium" | "high";
 }
 
-interface RiskSummary {
-  overallRiskScore: number;
+export interface RiskSummary {
+  /**
+   * false when the last 30 days hold no event and no alert. There is then
+   * nothing to score: the risk score and the grade are null, not 0 and "A".
+   */
+  enoughData: boolean;
+  overallRiskScore: number | null;
   riskTrend: "improving" | "stable" | "worsening";
   riskTrendPercent: number;
-  breachProbability30Days: number;
-  estimatedBreachCost: number;
+  /** Counted, not modelled: the alerts and events of the last 30 days. */
+  alertsLast30Days: { total: number; critical: number; high: number; medium: number };
+  eventsLast30Days: number;
   criticalThreatsActive: number;
   /** null when no alert in the window has a measurable detect/respond time. */
   meanTimeToDetect: number | null;
   meanTimeToRespond: number | null;
-  securityPostureGrade: "A" | "B" | "C" | "D" | "F";
+  securityPostureGrade: "A" | "B" | "C" | "D" | "F" | null;
   /** Distinct MITRE ATT&CK technique IDs referenced by enabled correlation rules. */
   detectionTechniquesCovered: number;
   detectionRulesEnabled: number;
@@ -67,12 +73,15 @@ function calcRiskScore(critical: number, high: number, medium: number, logCount:
   return Math.min(100, Math.max(0, Math.round(raw)));
 }
 
-function calcBreachProbability(riskScore: number): number {
-  if (riskScore > 80) return 45;
-  if (riskScore > 60) return 25;
-  if (riskScore > 40) return 12;
-  return 5;
-}
+// There is no breach-probability function here any more, and no breach cost.
+// calcBreachProbability mapped the risk score onto four literals (5, 12, 25,
+// 45 — never lower than 5%), and the cost multiplied that by an industry
+// average and a "size factor" guessed from log volume. An install that had
+// ingested nothing therefore told its board "5% chance of a breach in the next
+// 30 days, $146K exposure". Neither number was a measurement of this
+// organisation or the output of any model of it. The summary now carries what
+// was counted instead (alertsLast30Days, eventsLast30Days). A breach-cost
+// estimate from inputs the user supplies is the Breach calculator's job.
 
 function calcGrade(riskScore: number): "A" | "B" | "C" | "D" | "F" {
   if (riskScore <= 20) return "A";
@@ -89,51 +98,50 @@ function calcTrend(current: number, previous: number): { trend: "improving" | "s
   return { trend: diff < 0 ? "improving" : "worsening", percent };
 }
 
-function buildTopRisks(riskScore: number, criticalCount: number, highCount: number): TopRisk[] {
+/**
+ * Risks the last 30 days of alerts actually show — and only those.
+ *
+ * This used to end with two entries pushed unconditionally: "Credential-Based
+ * Attack Risk — 35%" ("industry-wide increase … organisations of similar
+ * size") and "Third-Party Supply Chain Exposure — 20%". They appeared on every
+ * tenant, under "Top Business Risks", on a page with a Generate Board Report
+ * button, and nothing had looked at this tenant's credentials or vendors. The
+ * measured entries carried a "likelihood" too — 40 + 5 per critical alert — a
+ * percentage with no model behind it. Each entry now says what was counted.
+ * A quiet tenant gets an empty list, which is the true answer.
+ */
+function buildTopRisks(riskScore: number | null, criticalCount: number, highCount: number): TopRisk[] {
   const risks: TopRisk[] = [];
+  const plural = (n: number, one: string, many: string) => `${n} ${n === 1 ? one : many}`;
 
   if (criticalCount > 0) {
     risks.push({
-      title: "Active Critical Security Incidents",
+      title: "Critical alerts in the last 30 days",
       impact: "critical",
-      likelihood: Math.min(99, 40 + criticalCount * 5),
-      description: `${criticalCount} critical threat${criticalCount > 1 ? "s" : ""} currently active — immediate response required to prevent potential data breach.`,
+      evidence: plural(criticalCount, "critical alert", "critical alerts"),
+      description: "Each needs an owner and a decision. A critical alert left open is how an intrusion becomes a breach.",
     });
   }
 
-  if (riskScore > 60) {
+  if (riskScore !== null && riskScore > 60) {
     risks.push({
-      title: "Elevated Breach Risk",
+      title: "High alert pressure for the volume of activity",
       impact: "high",
-      likelihood: calcBreachProbability(riskScore),
-      description: "Current threat activity level significantly increases the likelihood of a security breach within 30 days.",
+      evidence: `risk score ${riskScore} of 100`,
+      description: "Weighted critical, high and medium alerts per thousand events are well above what this platform treats as normal.",
     });
   }
 
   if (highCount > 5) {
     risks.push({
-      title: "Unresolved High-Severity Alerts",
+      title: "High-severity alerts accumulating",
       impact: "high",
-      likelihood: Math.min(90, 30 + highCount * 2),
-      description: `${highCount} high-severity alerts remain unaddressed. Each unresolved alert extends attacker dwell time.`,
+      evidence: plural(highCount, "high-severity alert", "high-severity alerts"),
+      description: "More than a handful of high-severity alerts in one month usually means a detection that needs tuning or an incident that needs opening.",
     });
   }
 
-  risks.push({
-    title: "Credential-Based Attack Risk",
-    impact: "medium",
-    likelihood: 35,
-    description: "Industry-wide increase in credential stuffing and phishing attacks targeting organisations of similar size.",
-  });
-
-  risks.push({
-    title: "Third-Party Supply Chain Exposure",
-    impact: "medium",
-    likelihood: 20,
-    description: "Vendors and partners with access to your network represent an indirect attack surface that requires continuous monitoring.",
-  });
-
-  return risks.slice(0, 5);
+  return risks;
 }
 
 /**
@@ -149,7 +157,7 @@ function buildTopRisks(riskScore: number, criticalCount: number, highCount: numb
  * point at where real evidence lives, but a score is only ever emitted from an
  * actual assessment — and there is none, so it is null.
  */
-function buildComplianceStatus(_riskScore: number): ComplianceStatus[] {
+function buildComplianceStatus(): ComplianceStatus[] {
   return ["PCI-DSS", "SOC 2", "HIPAA", "NIST CSF", "ISO 27001"].map((framework) => ({
     framework,
     score: null,
@@ -157,7 +165,7 @@ function buildComplianceStatus(_riskScore: number): ComplianceStatus[] {
   }));
 }
 
-function buildRecommendations(riskScore: number, criticalCount: number, mttd: number | null): Recommendation[] {
+function buildRecommendations(riskScore: number | null, criticalCount: number, mttd: number | null): Recommendation[] {
   const recs: Recommendation[] = [];
   let priority = 1;
 
@@ -179,36 +187,22 @@ function buildRecommendations(riskScore: number, criticalCount: number, mttd: nu
     });
   }
 
-  if (riskScore > 60) {
+  if (riskScore !== null && riskScore > 60) {
     recs.push({
-      priority: priority++,
+      priority,
       title: "Deploy Additional Detection Coverage",
       description: "Risk score indicates gaps in detection coverage. Review MITRE ATT&CK coverage map and create correlation rules for uncovered high-priority techniques.",
       estimatedEffort: "high",
     });
   }
 
-  recs.push({
-    priority: priority++,
-    title: "Enable Multi-Factor Authentication Enforcement",
-    description: "Enforce MFA across all privileged accounts. Credential-based attacks account for 61% of breaches. This single control reduces breach likelihood by ~40%.",
-    estimatedEffort: "low",
-  });
-
-  recs.push({
-    priority: priority++,
-    title: "Conduct Tabletop Exercise",
-    description: "Schedule a quarterly incident response tabletop exercise with the security team and business stakeholders to validate response procedures.",
-    estimatedEffort: "low",
-  });
-
-  recs.push({
-    priority: priority++,
-    title: "Review Third-Party Access Controls",
-    description: "Audit vendor access to internal systems and remove any unnecessary permissions. 15% of breaches originate via compromised third-party credentials.",
-    estimatedEffort: "medium",
-  });
-
+  // Nothing is appended unconditionally. Three entries used to be: MFA
+  // ("credential-based attacks account for 61% of breaches … reduces breach
+  // likelihood by ~40%"), a tabletop exercise, and third-party access ("15% of
+  // breaches"). They appeared whatever the tenant's state — MFA was recommended
+  // to tenants that enforce it — and the statistics had no source. A briefing
+  // that says it is "generated from live security telemetry" lists what the
+  // telemetry calls for, and nothing when it calls for nothing.
   return recs;
 }
 
@@ -239,7 +233,7 @@ export class RiskDataUnavailable extends Error {
   }
 }
 
-async function buildRiskSummary(tenantId: string): Promise<RiskSummary> {
+export async function buildRiskSummary(tenantId: string): Promise<RiskSummary> {
       const now = new Date();
       const thirtyDaysAgo = new Date(now.getTime() - 30 * 24 * 60 * 60 * 1000);
       const sevenDaysAgo  = new Date(now.getTime() -  7 * 24 * 60 * 60 * 1000);
@@ -356,15 +350,17 @@ async function buildRiskSummary(tenantId: string): Promise<RiskSummary> {
         }
       } catch (e) { throw new RiskDataUnavailable("detection-coverage", e); }
 
-      const riskScore = calcRiskScore(criticalAlerts, highAlerts, mediumAlerts, logCount);
+      // No event and no alert in 30 days is not a clean bill of health — it is
+      // nothing to look at. That case used to score 0 and grade "A": a server
+      // installed this morning, with no log source connected, told its board
+      // the security posture was A. Score and grade are null until there is
+      // something to score.
+      const enoughData = logCount > 0 || totalAlerts > 0;
+      const scored = calcRiskScore(criticalAlerts, highAlerts, mediumAlerts, logCount);
+      const riskScore: number | null = enoughData ? scored : null;
       const prevScore = calcRiskScore(prevCritical, prevHigh, prevMedium, Math.max(1, logCount));
-      const { trend: riskTrend, percent: riskTrendPercent } = calcTrend(riskScore, prevScore);
-      const breachProbability30Days = calcBreachProbability(riskScore);
-      // IBM/Ponemon 2024 global average breach cost: $4.88M; scale by log volume proxy for org size
-      const avgBreachCostUsd = 4_880_000;
-      const sizeFactor = logCount > 100_000 ? 2.5 : logCount > 10_000 ? 1.5 : logCount > 1_000 ? 1.0 : 0.6;
-      const estimatedBreachCost = Math.round(breachProbability30Days / 100 * avgBreachCostUsd * sizeFactor);
-      const securityPostureGrade = calcGrade(riskScore);
+      const { trend: riskTrend, percent: riskTrendPercent } = enoughData ? calcTrend(scored, prevScore) : { trend: "stable" as const, percent: 0 };
+      const securityPostureGrade = enoughData ? calcGrade(scored) : null;
 
       // ── Weekly trend (last 7 days) ────────────────────────────────────────
       const weeklyTrend: DayTrend[] = [];
@@ -393,10 +389,12 @@ async function buildRiskSummary(tenantId: string): Promise<RiskSummary> {
         for (let i = 6; i >= 0; i--) {
           const d = new Date(now.getTime() - i * 86_400_000).toISOString().split("T")[0];
           const dayData = byDay[d] ?? { incidents: 0, critical: 0 };
-          // Approximate daily risk from that day's alert composition
+          // The day's counts, and nothing else. Each day used to carry a
+          // "riskScore" too: TODAY's 30-day score scaled by 0.9–1.0 according to
+          // that day's share of criticals — so the chart drew a week of a number
+          // that was never computed for any of those days.
           weeklyTrend.push({
             date: d,
-            riskScore: Math.min(100, Math.max(0, Math.round(riskScore * (0.9 + (dayData.critical / Math.max(dayData.incidents, 1)) * 0.1)))),
             incidents: dayData.incidents,
             criticalAlerts: dayData.critical,
           });
@@ -412,11 +410,12 @@ async function buildRiskSummary(tenantId: string): Promise<RiskSummary> {
       }
 
       return {
+        enoughData,
         overallRiskScore: riskScore,
         riskTrend,
         riskTrendPercent,
-        breachProbability30Days,
-        estimatedBreachCost,
+        alertsLast30Days: { total: totalAlerts, critical: criticalAlerts, high: highAlerts, medium: mediumAlerts },
+        eventsLast30Days: logCount,
         criticalThreatsActive: criticalAlerts,
         meanTimeToDetect,
         meanTimeToRespond,
@@ -425,9 +424,87 @@ async function buildRiskSummary(tenantId: string): Promise<RiskSummary> {
         securityPostureGrade,
         topRisks: buildTopRisks(riskScore, criticalAlerts, highAlerts),
         weeklyTrend,
-        complianceStatus: buildComplianceStatus(riskScore),
+        complianceStatus: buildComplianceStatus(),
         recommendations: buildRecommendations(riskScore, criticalAlerts, meanTimeToDetect),
       };
+}
+
+/**
+ * The board briefing, as text, from a summary. A function of its own so that a
+ * test can read what a board would be told for a given tenant
+ * (tests/executive-summary-counts-not-guesses.test.ts).
+ */
+export function renderBriefing(summary: RiskSummary): string {
+    // Read directly, with no `??` defaults. buildRiskSummary now either returns
+    // every one of these as a measurement or throws RiskDataUnavailable, so a
+    // default here could only ever substitute an invented number for a missing
+    // one — which is what "grade C, risk 0, 5%, $0.21M" was doing.
+    const grade = summary.securityPostureGrade;
+    const riskScore = summary.overallRiskScore;
+    const trend = summary.riskTrend;
+    const a30 = summary.alertsLast30Days;
+    const events30 = summary.eventsLast30Days;
+    // A board briefing must never quote a number the product did not measure.
+    // These used to fall back to 4.2 / 18.0 hours and the template then graded
+    // them "EXCEEDING TARGET", so a system that had never detected anything
+    // produced a briefing claiming best-in-class detection.
+    const mttd = summary.meanTimeToDetect ?? null;
+    const mttr = summary.meanTimeToRespond ?? null;
+    const benchmark = (v: number | null, excellentBelow: number) =>
+      v === null
+        ? "Not enough resolved incidents in the reporting period to measure."
+        : `${v} hours ${v <= excellentBelow ? "(industry benchmark: <24 hours — EXCEEDING TARGET)" : v <= 24 ? "(industry benchmark: <24 hours — ON TARGET)" : "(industry benchmark: <24 hours — ACTION REQUIRED)"}`;
+    const criticals = summary.criticalThreatsActive;
+    const today = new Date().toLocaleDateString("en-US", { month: "long", day: "numeric", year: "numeric" });
+    // No default title: "Review security posture" was printed as "the security
+    // team's top priority recommendation" when there was no recommendation.
+    const recs = summary.recommendations ?? [];
+    const n = (v: number) => v.toLocaleString("en-US");
+    // The trend is a comparison of two counts. It used to be explained as well
+    // ("reflecting recent investments in detection capability") — a cause
+    // nobody had established.
+    const trendText = trend === "improving" ? "improving: fewer weighted alerts per thousand events than in the 30 days before"
+      : trend === "worsening" ? "worsening: more weighted alerts per thousand events than in the 30 days before"
+      : "stable against the 30 days before";
+    const posture = summary.enoughData
+      ? `OVERALL SECURITY POSTURE: ${grade} (Risk Score: ${riskScore}/100)\n\n` +
+        `As of ${today}, the organisation's security posture is rated "${grade}" with an overall risk score of ${riskScore} out of 100. ` +
+        `The score weighs the period's critical, high and medium alerts against the volume of events analysed. The trend is ${trendText}.`
+      : "OVERALL SECURITY POSTURE: NOT RATED\n\n" +
+        `As of ${today} there is nothing to rate: no event was received and no alert was raised in the last 30 days. ` +
+        "This is not a low-risk result. Connect a log source and regenerate this briefing once it has data.";
+    // What was counted. This section used to be "BREACH RISK OUTLOOK": a breach
+    // probability and a dollar exposure that no model of this organisation produced.
+    const activity =
+      `• Events analysed: ${n(events30)}\n` +
+      `• Alerts raised: ${n(a30.total)} (${n(a30.critical)} critical, ${n(a30.high)} high, ${n(a30.medium)} medium)\n` +
+      "ExSIEM does not estimate the probability or the cost of a breach in this briefing; neither can be read off alert counts. " +
+      "A cost estimate from figures you supply is available from the Breach calculator.";
+
+    return `
+SECURITY POSTURE EXECUTIVE BRIEFING
+Generated: ${today}
+Prepared for: Board of Directors / C-Suite
+
+${posture}
+
+ALERT ACTIVITY (LAST 30 DAYS)
+${activity}
+
+OPERATIONAL METRICS
+• Mean Time to Detect (MTTD): ${benchmark(mttd, 4)}
+• Mean Time to Respond (MTTR): ${benchmark(mttr, 4)}
+• Critical Active Threats: ${criticals} ${criticals === 0 ? "(no critical incidents — satisfactory)" : "(requires immediate executive oversight)"}
+
+KEY RECOMMENDATIONS FOR BOARD CONSIDERATION
+${recs.length === 0 ? "Nothing in the last 30 days of alerts calls for a recommendation." : `The top priority is: "${recs[0].title}."${recs.slice(1, 3).map(r => `\n  • ${r.title}: ${r.description}`).join("")}`}
+
+COMPLIANCE SUMMARY
+ExSIEM does not assess control compliance for these frameworks; no score is implied by this briefing.
+${(summary.complianceStatus ?? []).map(c => `  • ${c.framework}: ${c.score === null ? "Not assessed" : `${c.score}% (${c.status.replace(/_/g, " ").toUpperCase()})`}`).join("\n")}
+
+This report is generated automatically from live security telemetry. For detailed technical analysis, please consult the ExSIEM Security Operations Centre dashboard.
+    `.trim();
 }
 
 // ─── Route registration ───────────────────────────────────────────────────────
@@ -466,55 +543,7 @@ export function registerExecutiveRiskRoutes(app: Express): void {
       // risk 0, breach probability 5%, cost "$0.21M" — presented as measurement.
       const summary: RiskSummary = await buildRiskSummary(tenantId);
 
-      // Read directly, with no `??` defaults. buildRiskSummary now either returns
-      // every one of these as a measurement or throws RiskDataUnavailable, so a
-      // default here could only ever substitute an invented number for a missing
-      // one — which is what "grade C, risk 0, 5%, $0.21M" was doing.
-      const grade = summary.securityPostureGrade;
-      const riskScore = summary.overallRiskScore;
-      const trend = summary.riskTrend;
-      const breachProb = summary.breachProbability30Days;
-      const cost = `$${(summary.estimatedBreachCost / 1_000_000).toFixed(2)}M`;
-      // A board briefing must never quote a number the product did not measure.
-      // These used to fall back to 4.2 / 18.0 hours and the template then graded
-      // them "EXCEEDING TARGET", so a system that had never detected anything
-      // produced a briefing claiming best-in-class detection.
-      const mttd = summary.meanTimeToDetect ?? null;
-      const mttr = summary.meanTimeToRespond ?? null;
-      const benchmark = (v: number | null, excellentBelow: number) =>
-        v === null
-          ? "Not enough resolved incidents in the reporting period to measure."
-          : `${v} hours ${v <= excellentBelow ? "(industry benchmark: <24 hours — EXCEEDING TARGET)" : v <= 24 ? "(industry benchmark: <24 hours — ON TARGET)" : "(industry benchmark: <24 hours — ACTION REQUIRED)"}`;
-      const criticals = summary.criticalThreatsActive;
-      const topRec = summary.recommendations?.[0]?.title ?? "Review security posture";
-      const today = new Date().toLocaleDateString("en-US", { month: "long", day: "numeric", year: "numeric" });
-
-      const reportText = `
-SECURITY POSTURE EXECUTIVE BRIEFING
-Generated: ${today}
-Prepared for: Board of Directors / C-Suite
-
-OVERALL SECURITY POSTURE: ${grade} (Risk Score: ${riskScore}/100)
-
-As of ${today}, the organisation's security posture is rated "${grade}" with an overall risk score of ${riskScore} out of 100. The security risk trend is currently ${trend === "improving" ? "improving — a positive development reflecting recent investments in detection capability" : trend === "worsening" ? "worsening — requiring immediate board-level attention and resource allocation" : "stable — consistent with prior reporting periods"}.
-
-BREACH RISK OUTLOOK (NEXT 30 DAYS)
-The estimated probability of a security breach within the next 30 days stands at ${breachProb}%. Based on IBM's 2024 Cost of a Data Breach report ($4.88M average), the risk-adjusted financial exposure is approximately ${cost}. This figure accounts for regulatory fines, remediation costs, reputational damage, and business disruption.
-
-OPERATIONAL METRICS
-• Mean Time to Detect (MTTD): ${benchmark(mttd, 4)}
-• Mean Time to Respond (MTTR): ${benchmark(mttr, 4)}
-• Critical Active Threats: ${criticals} ${criticals === 0 ? "(no critical incidents — satisfactory)" : "(requires immediate executive oversight)"}
-
-KEY RECOMMENDATIONS FOR BOARD CONSIDERATION
-The security team's top priority recommendation is: "${topRec}."${(summary.recommendations ?? []).slice(1, 3).map(r => `\n  • ${r.title}: ${r.description}`).join("")}
-
-COMPLIANCE SUMMARY
-ExSIEM does not assess control compliance for these frameworks; no score is implied by this briefing.
-${(summary.complianceStatus ?? []).map(c => `  • ${c.framework}: ${c.score === null ? "Not assessed" : `${c.score}% (${c.status.replace(/_/g, " ").toUpperCase()})`}`).join("\n")}
-
-This report is generated automatically from live security telemetry. For detailed technical analysis, please consult the ExSIEM Security Operations Centre dashboard.
-      `.trim();
+      const reportText = renderBriefing(summary);
 
       res.setHeader("Content-Type", "text/plain");
       res.send(reportText);
