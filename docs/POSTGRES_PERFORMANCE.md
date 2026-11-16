@@ -157,6 +157,64 @@ drift affects both equally.
 > controlled experiment proves the *direction and mechanism*; it is not a claim
 > that production ingest jumps 26%.
 
+### What each `security_logs` index costs on insert (2026-11-16)
+
+After the parser and normaliser work of the same day, parsing plus normalising
+a line costs about 30 µs of application CPU. Writing the row costs 83–108 µs
+through the real COPY path (`createSecurityLogBatch`, 25,000-row batches,
+one connection, stock PG 16 on the same 2-core box) — so the write is now the
+largest per-event cost, and almost all of it is PostgreSQL maintaining indexes.
+
+Measured on a scratch copy (`LIKE security_logs INCLUDING ALL`), loading the
+same 100,000 realistic rows (sshd, web access, firewall key=value, JSON
+application log, with their normalised payloads) by `INSERT … SELECT`, table
+recreated for every trial, best of three:
+
+| Indexes present | Load time | Over primary key alone |
+| --- | --- | --- |
+| all 23 | 6,146 ms | +5,560 ms |
+| primary key only | 586 ms | — |
+| + `gin (message gin_trgm_ops)` | 2,578 ms | +1,992 ms |
+| + `gin (normalized_payload jsonb_path_ops)` | 1,061 ms | +475 ms |
+| + `(tenant_id, source_ip, timestamp)` | 913 ms | +327 ms |
+| + `(tenant_id, lower(source_ip), timestamp)` | 899 ms | +313 ms |
+| + `(tenant_id, timestamp DESC)` | 802 ms | +216 ms |
+| + `(source_ip, category, timestamp)` | 798 ms | +212 ms |
+| + `(tenant_id, source, timestamp)` | 779 ms | +193 ms |
+| + `(tenant_id, category, timestamp DESC)` | 779 ms | +193 ms |
+| + `(tenant_id, level, timestamp)` | 760 ms | +174 ms |
+| + `(ai_priority_score)` | 727 ms | +141 ms |
+| + `(tenant_id, destination_ip, timestamp)` | 710 ms | +124 ms |
+| + `(action)` | 694 ms | +108 ms |
+| each of the other eleven (partial, BRIN, `iocs` GIN) | 546–637 ms | under +55 ms |
+
+Read it for what it is: each row is that index *alone* beside the primary key,
+on a table that starts empty, so the figures rank the indexes and do not add up
+to the total (together they contend for cache and WAL). The trigram index on
+`message` is about a third of all index maintenance by itself.
+
+**Tuning the trigram index's pending list does not help — measured, not applied.**
+Same data, primary key plus the trigram index only, the deferred cleanup
+(`gin_clean_pending_list`) counted in the total, best of three:
+
+| Setting | Insert + cleanup |
+| --- | --- |
+| default (pending list 4 MB) | 2,623 + 28 = 2,651 ms |
+| `work_mem` 64 MB | 2,670 + 27 = 2,697 ms |
+| pending list 16 MB, `work_mem` 64 MB | 2,561 + 27 = 2,588 ms |
+| pending list 64 MB, `work_mem` 128 MB | 2,127 + 341 = 2,468 ms |
+| `fastupdate = off` | 18,012 ms |
+
+The best case is 7% on this one index, paid for with a larger unmerged list
+that every free-text search must scan first. Not worth it. `fastupdate` must
+stay on.
+
+No index was changed by this measurement. The two source-address indexes that
+look alike are both in use: the realtime threshold fetch filters on
+`lower(source_ip)` and the raw-column index cannot serve that. Retiring one
+would mean guaranteeing a single spelling of every stored address on every
+ingest path first.
+
 ## Current configuration (this deployment)
 
 ```
