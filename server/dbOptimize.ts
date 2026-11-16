@@ -11,6 +11,7 @@ const dlog = createChildLogger("db-optimize");
 // Every statement in this module runs on the DDL pool: no statement_timeout,
 // so an index build on a large table can finish instead of being cancelled at
 // 30 s and left INVALID for the next boot to drop and retry (see db.ts).
+import { ensureDurableStagingTable } from "./lib/stagingDurability";
 import { ddlDb as db } from "./db";
 import { sql } from "drizzle-orm";
 
@@ -748,20 +749,9 @@ export async function optimizeDatabase(): Promise<{ applied: number; errors: num
     try { await db.execute(sql.raw(stmt)); } catch { /* ignore */ }
   }
 
-  // Create UNLOGGED staging table for high-throughput ingest path.
-  // COPY hits the staging table (no indexes → 200k+ rows/sec), then a background
-  // worker moves rows to the indexed main table every STAGING_FLUSH_MS milliseconds.
-  // Set SYSLOG_STAGING_TABLE=true to enable; off by default so existing deploys are unaffected.
-  if (process.env.SYSLOG_STAGING_TABLE === "true") {
-    try {
-      await db.execute(sql.raw(`
-        CREATE UNLOGGED TABLE IF NOT EXISTS security_logs_staging (LIKE security_logs)
-      `));
-      dlog.info("security_logs_staging UNLOGGED table ready (SYSLOG_STAGING_TABLE mode)");
-    } catch (err: any) {
-      dlog.warn(`Could not create security_logs_staging: ${err?.message ?? String(err)}`, { stack: err?.stack });
-    }
-  }
+  // The staging table of SYSLOG_STAGING_TABLE mode: created when the mode is on,
+  // and made write-ahead logged whenever it exists (lib/stagingDurability.ts).
+  await ensureDurableStagingTable(process.env.SYSLOG_STAGING_TABLE === "true");
 
   // STRUCTURED_GIN_INDEXES always-on — modest write cost, big query win
   // on IOC + JSONB lookups (benched 0ms vs 24-33ms seq scans on 200k rows).

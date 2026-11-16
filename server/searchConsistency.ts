@@ -8,7 +8,7 @@
  * That false negative can happen whenever the tier a search reads lags the tier
  * that acknowledged the event: ClickHouse-primary reads behind the PG hot
  * store, rows still sitting in the durable ingest_queue (INGEST_QUEUE_MODE=pg)
- * or the unlogged security_logs_staging table (SYSLOG_STAGING_TABLE=true)
+ * or the security_logs_staging table (SYSLOG_STAGING_TABLE=true)
  * before their drain, or any future search-tier regression.
  *
  * This module makes a zero-result answer HONEST instead of silently clean:

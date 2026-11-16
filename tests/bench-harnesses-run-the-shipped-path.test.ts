@@ -86,8 +86,8 @@ console.log("=== the ingest worker measures staging mode end to end ===");
     "imports the shipped staging flusher");
   ok(/if \(STAGING\) \{[\s\S]*?startStagingFlusher\(\);/.test(src),
     "starts the flusher before the timed run when SYSLOG_STAGING_TABLE=true");
-  ok(/CREATE UNLOGGED TABLE IF NOT EXISTS security_logs_staging \(LIKE security_logs\)/.test(src),
-    "creates the staging table the server would have created at boot");
+  ok(/if \(STAGING\) await ensureDurableStagingTable\(true\);/.test(src) && !/CREATE UNLOGGED TABLE/.test(src),
+    "creates the staging table the way the server does — write-ahead logged, through ensureDurableStagingTable");
   const flushIdx = src.lastIndexOf("await batchLogWriter.flushAll();");
   const drainIdx = src.indexOf("await awaitStagingDrained(tenant", flushIdx);
   const countIdx = src.indexOf("const persisted = (await count()) - before;", flushIdx);

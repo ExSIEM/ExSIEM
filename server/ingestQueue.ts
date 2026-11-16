@@ -49,8 +49,8 @@ let _tableReady = false;
 let _enqueuedTotal = 0;
 
 /**
- * The durable queue table. LOGGED (survives crash, unlike the UNLOGGED staging
- * table) and shaped `LIKE security_logs INCLUDING DEFAULTS` so `id`/`timestamp`/
+ * The durable queue table. LOGGED (survives crash — as the staging table
+ * now does too) and shaped `LIKE security_logs INCLUDING DEFAULTS` so `id`/`timestamp`/
  * `created_at` defaults apply to a column-subset INSERT and the drain's
  * `SELECT *` lines up column-for-column with security_logs. LIKE does not copy
  * the source PK, so one cheap unique btree on id follows — needed for the

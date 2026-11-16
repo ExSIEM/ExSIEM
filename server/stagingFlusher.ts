@@ -1,8 +1,9 @@
 /**
  * Staging Table Flusher — Multi-Lane Drain Edition
  *
- * When SYSLOG_STAGING_TABLE=true, syslog ingest writes to the UNLOGGED
- * security_logs_staging table (no btree indexes → 300k+ rows/sec via COPY).
+ * When SYSLOG_STAGING_TABLE=true, syslog ingest writes to the
+ * security_logs_staging table: write-ahead logged (lib/stagingDurability.ts),
+ * with no indexes, which is what makes the COPY fast.
  *
  * This worker wakes every STAGING_FLUSH_MS milliseconds and runs
  * STAGING_LANES parallel drain workers, each moving BATCH_MAX rows per CTE
@@ -117,8 +118,37 @@ async function flush(): Promise<number> {
   return totalMoved;
 }
 
+/**
+ * Staging mode is off, but a staging table left by an earlier run may still
+ * hold accepted rows — the mode was turned off, or the process stopped, before
+ * the drain finished. Nothing else would ever move them, so they are moved now.
+ * Returns how many rows were carried into security_logs.
+ */
+export async function drainLeftoverStaging(): Promise<number> {
+  const client = await copyPool.connect();
+  try {
+    const t = await client.query(`SELECT to_regclass('security_logs_staging') IS NOT NULL AS present`);
+    if (!t.rows[0]?.present) return 0;
+    const any = await client.query(`SELECT 1 FROM security_logs_staging LIMIT 1`);
+    if ((any.rowCount ?? 0) === 0) return 0;
+  } finally {
+    client.release();
+  }
+  let moved = 0;
+  for (;;) {
+    const n = await flush();
+    if (n === 0) break;
+    moved += n;
+  }
+  if (moved > 0) flog.warn(`[StagingFlusher] staging mode is off, but ${moved} accepted row(s) were still in security_logs_staging — moved into security_logs`);
+  return moved;
+}
+
 export function startStagingFlusher(): void {
-  if (!ENABLED) return;
+  if (!ENABLED) {
+    drainLeftoverStaging().catch((err) => flog.error(`[StagingFlusher] leftover drain failed: ${err?.message ?? err}`));
+    return;
+  }
   // Double-start guard: a second call would spawn a second drain loop and
   // orphan the prior handle — stopStagingFlusher can only clear the latest.
   if (_timer) return;

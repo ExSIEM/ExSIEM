@@ -3174,6 +3174,8 @@ jobs:
 
       - name: The log table carries no single-column index that a tenant-led index shadows
         run: npx tsx tests/log-table-has-no-shadowed-index.test.ts
+      - name: Staging table is write-ahead logged (accepted rows survive a crash; unlogged tables are converted; undurable staging is refused)
+        run: npx tsx tests/staging-table-survives-a-crash.test.ts
 
       - name: No screen downloads the database schema before it can draw
         run: npx tsx tests/screens-do-not-load-the-database-schema.test.ts

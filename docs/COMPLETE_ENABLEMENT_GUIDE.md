@@ -121,9 +121,10 @@ Forwarder Ingest*.
 
 ### 3f. High-throughput lanes (optional)
 - **Staging-table ingest**: `SYSLOG_STAGING_TABLE=true` — batch COPY into an
-  unlogged staging table with a background drain (measured ~7.6× ingest on the
-  same host; bounded crash-loss window — read CONFIGURATION.md → *High-Throughput
-  Ingest* before enabling).
+  index-free, write-ahead-logged staging table with a background drain. Absorbs
+  bursts (COPY accepted 45–54k rows/s against 11–12k direct on one 2-core host);
+  a database crash loses nothing accepted. Read CONFIGURATION.md →
+  *High-Throughput Ingest* for what it does and does not buy.
 - **Kafka + Go processor firehose** (500K+ EPS with ClickHouse): `go-processor/`
   consumes `KAFKA_BROKERS`, writes ClickHouse directly; punt topic sends
   unclaimed lines to the Node full-fidelity chain. See CONFIGURATION.md → *Go

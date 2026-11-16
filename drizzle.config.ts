@@ -94,6 +94,11 @@ const BOOT_CREATED_TABLES = [
   "push_subscriptions",
   "scheduled_reports",
   "schema_migrations",
+  // The staging table of SYSLOG_STAGING_TABLE mode (server/lib/stagingDurability.ts).
+  // It was created with `CREATE UNLOGGED TABLE`, which the check that keeps this
+  // list complete could not see, so a schema push on an install with the mode on
+  // proposed DROPping it — with whatever accepted rows it still held.
+  "security_logs_staging",
   // Indexes a failed db:push rebuild still owes (tools/db-push.cjs, OPS-02).
   // Created before the push, so without this entry drizzle-kit would ask
   // whether a brand-new schema table is a rename of it.

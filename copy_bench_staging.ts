@@ -1,5 +1,5 @@
 /**
- * COPY benchmark comparing indexed main table vs UNLOGGED staging table.
+ * COPY benchmark comparing indexed main table vs the index-free staging table.
  * Run with: DATABASE_URL=... npx tsx copy_bench_staging.ts
  */
 import { Pool } from 'pg';
@@ -41,7 +41,7 @@ async function copyToTable(count: number, table: string, label: string) {
   }
 }
 
-console.log('=== COPY benchmark: main (indexed) vs staging (UNLOGGED, no indexes) ===\n');
+console.log('=== COPY benchmark: main (indexed) vs staging (no indexes) ===\n');
 
 // Main table (with btree indexes)
 await copyToTable(1_000,  'security_logs',         'main-1k   ');
@@ -50,7 +50,7 @@ await copyToTable(25_000, 'security_logs',         'main-25k  ');
 
 console.log('');
 
-// Staging table (UNLOGGED, no indexes)
+// Staging table (no indexes)
 await copyToTable(1_000,  'security_logs_staging', 'staging-1k ');
 await copyToTable(5_000,  'security_logs_staging', 'staging-5k ');
 await copyToTable(25_000, 'security_logs_staging', 'staging-25k');

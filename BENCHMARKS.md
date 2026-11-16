@@ -163,6 +163,18 @@ SYSLOG_STAGING_TABLE=true DATABASE_URL=… npx tsx tools/bench-ingest-worker.ts 
 | `SYSLOG_STAGING_TABLE=true` — COPY into the unlogged staging table | **40,473 · 42,739** | — | 2.47 s · 2.34 s: what the writer *accepts* |
 | `SYSLOG_STAGING_TABLE=true` — **end to end**, rows visible in `security_logs` | **6,688 · 3,864** | 100,000 / 100,000 | 14.95 s · 25.88 s wall; staging empty at the end; the flusher moved the rows in two cycles (≈21k, then ≈79k in one CTE) |
 
+> **2026-11-16 — the staging table is now write-ahead logged.** The staging rows
+> above were measured while it was UNLOGGED, which PostgreSQL empties on crash
+> recovery; it no longer is, so a crash loses nothing accepted. Re-run on a
+> different, 2-core host with the logged table (two runs each, alternating,
+> `bench-ingest-worker.ts`, 100,000 rows): default path 11,761 · 10,948 EPS;
+> staging COPY accepted 45,165 · 54,185 rows/s; staging end to end 8,070 · 7,618
+> EPS; 100,000 / 100,000 persisted, 0 dropped, every time. Not comparable row
+> for row with the table above (different host), but the shape is the same:
+> staging takes a burst four to five times faster and is no faster end to end.
+> Isolated cost of the write-ahead log on that host: 468 ms logged against
+> 240 ms unlogged per 100,000 rows.
+
 Two runs of each, in alternation, same corpus, staging table and flusher present. The
 staging mode does what its contract says — the writer accepts a 100k burst in 2.4 s
 instead of 13 s, because the COPY lands in a table with no indexes — but the rows are not

@@ -1,4 +1,5 @@
 import { createChildLogger } from "./logger";
+import { stagingWritesAllowed } from "./lib/stagingDurability";
 import { uebaProfileWhere } from "./uebaProfileFilter";
 import { networkAssetWhere, type NetworkAssetFilter } from "./networkAssetFilter";
 import { soarPlaybookWhere, type SoarPlaybookFilter } from "./soarPlaybookFilter";
@@ -1976,11 +1977,9 @@ export class DatabaseStorage implements IStorage {
       });
 
       const csvData = rows.join('\n') + '\n';
-      // SYSLOG_STAGING_TABLE=true: write to the UNLOGGED staging table first (no btree indexes
-      // → ~200k rows/sec), then a background worker migrates rows to the indexed main table.
-      const targetTable = process.env.SYSLOG_STAGING_TABLE === "true"
-        ? "security_logs_staging"
-        : "security_logs";
+      // SYSLOG_STAGING_TABLE=true: COPY into the index-free staging table, which a background
+      // worker drains into the indexed one — only once that table is known to be write-ahead logged.
+      const targetTable = (await stagingWritesAllowed()) ? "security_logs_staging" : "security_logs";
       // Use dedicated COPY pool — never competes with API route connections.
       // This eliminates the 400ms pool-wait overhead when the main pool is busy.
       const client = await copyPool.connect();

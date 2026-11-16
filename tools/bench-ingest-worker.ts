@@ -7,7 +7,7 @@
  * security_logs (+ ClickHouse JSONEachRow insert when CLICKHOUSE_URL is set).
  *
  * SYSLOG_STAGING_TABLE=true measures the whole shipped path, not half of it:
- * COPY lands in the unlogged security_logs_staging table and the staging
+ * COPY lands in the index-free security_logs_staging table and the staging
  * flusher (server/stagingFlusher.ts, which only server/index.ts used to start)
  * moves rows into security_logs. `eps` is end-to-end — the rows are counted
  * in security_logs after staging drains — and `stagingCopyEps` is the rate at
@@ -29,6 +29,7 @@ import { db } from "../server/db";
 import { batchLogWriter } from "../server/batchLogWriter";
 import { clickhouse } from "../server/clickhouseClient";
 import { startStagingFlusher, stopStagingFlusher } from "../server/stagingFlusher";
+import { ensureDurableStagingTable } from "../server/lib/stagingDurability";
 import { sql } from "drizzle-orm";
 
 const STAGING = process.env.SYSLOG_STAGING_TABLE === "true";
@@ -114,7 +115,7 @@ async function main() {
   // Same for the staging table (server/dbOptimize.ts creates it at boot): without
   // it the writer's COPY silently falls back to the indexed path and the run
   // measures the default mode under the staging mode's name.
-  if (STAGING) await db.execute(sql.raw(`CREATE UNLOGGED TABLE IF NOT EXISTS security_logs_staging (LIKE security_logs)`));
+  if (STAGING) await ensureDurableStagingTable(true);
   await db.execute(sql`INSERT INTO tenants (id, name, contact_email) VALUES (${tenant}, ${tenant}, ${tenant + "@local"}) ON CONFLICT (id) DO NOTHING`);
   await db.execute(sql`INSERT INTO tenants (id, name, contact_email) VALUES ('bench-warmup', 'bench-warmup', 'w@local') ON CONFLICT (id) DO NOTHING`);
 

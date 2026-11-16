@@ -35,9 +35,11 @@ Writing a spec sheet or an SLA from these? [docs/WHAT-TO-PROMISE.md](docs/WHAT-T
 says which of them are properties you can promise on any hardware, which are floors measured
 on a weaker box than yours, and what to measure before quoting anything about a GPU.
 
-Need more than ~25k EPS on one node? `SYSLOG_STAGING_TABLE=true` switches batch
-ingest to an unlogged staging table with a background drain — measured 7.6×
-ingest throughput on the same host, at the cost of a bounded crash-loss window
+Senders arriving in bursts? `SYSLOG_STAGING_TABLE=true` switches batch ingest to an
+index-free staging table with a background drain. The staging table is
+write-ahead logged, so a database crash loses nothing that was accepted. It
+absorbs bursts — COPY accepted 45–54k rows/s into staging against 11–12k
+direct on one 2-core host — and does not raise the sustained ceiling
 (see `docs/CONFIGURATION.md` → "High-Throughput Ingest" for the contract).
 
 Message search is a substring match, which PostgreSQL only serves quickly from a trigram index — and that index roughly doubles the cost of every insert. So it is **off by default**: set `ENABLE_TRGM_INDEXES=true` when analysts search for rare strings across a large table and ingest has headroom ([measurements](docs/CONFIGURATION.md#text-search-indexes-on-the-log-table)).

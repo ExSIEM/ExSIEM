@@ -312,18 +312,35 @@ Eager flush triggers when any lane reaches **50% of max size**.
 ## High-Throughput Ingest (staging table)
 
 Off by default. `SYSLOG_STAGING_TABLE=true` routes batch-ingest COPY into the
-UNLOGGED `security_logs_staging` table (no btree indexes, no WAL), and a
-background drain (`server/stagingFlusher.ts`) moves rows into the indexed
-`security_logs` table in large CTE batches.
+`security_logs_staging` table (no indexes), and a background drain
+(`server/stagingFlusher.ts`) moves rows into the indexed `security_logs` table
+in large CTE batches.
 
-**The trade is durability for throughput.** PostgreSQL truncates unlogged
-tables during crash recovery, so rows still sitting in staging when the
-database crashes are lost — the exposure is bounded by the drain lag (rows
-become query-visible after at most `STAGING_FLUSH_MS` plus drain time). Rows
-already drained to `security_logs` have normal WAL durability. This is the
-same class of trade purpose-built log stores make by default; ExSIEM keeps it
-opt-in. It buys burst absorption and sender latency, not a higher sustained
-ceiling: measured on one 4-vCPU host, same corpus and batching, COPY accepted
+**A database crash loses nothing that was accepted.** The staging table is an
+ordinary write-ahead-logged table, and each drain batch is one statement — the
+rows leave staging and arrive in `security_logs` in the same transaction, or
+not at all. Until 2026-11-16 the table was UNLOGGED, which PostgreSQL empties
+during crash recovery; that trade is gone:
+
+- An install upgraded with an unlogged staging table has it converted at
+  start-up (`ALTER TABLE … SET LOGGED`, rows kept), whether or not the mode is
+  still on.
+- A process writes to staging only after it has seen that the table is logged.
+  If the table cannot be made so, staging is refused and ingest writes directly
+  to `security_logs` — slower, nothing lost — and the log says why.
+- If the mode is turned off while rows are still in staging, they are drained
+  into `security_logs` at the next start instead of being left there.
+
+Keeping the write-ahead log costs part of the speed-up, not most of it: loading
+100,000 rows (PG 16, 2 cores, median of five) took 240 ms into an unlogged
+table, 468 ms into the logged one, and 9,512 ms straight into the indexed
+table. Through the shipped writer on that host, COPY accepted 45–54k rows/s
+into logged staging against 11–12k on the direct path.
+
+What remains a trade is visibility: a row is searchable once drained, at most
+`STAGING_FLUSH_MS` plus drain time after it was accepted. The mode buys burst
+absorption and sender latency, not a higher sustained
+ceiling: measured on one 4-vCPU host with the then-unlogged table, same corpus and batching, COPY accepted
 41–43k rows/s into staging against 6.9–7.6k on the direct path, but the drain
 into the indexed `security_logs` table ran at the direct path's rate, so end to
 end the mode persisted 3.9–6.7k EPS — no more than the default path on that
@@ -332,7 +349,7 @@ earlier appendix quoted 72k EPS, which was the COPY-only half of that path).
 
 | Variable | Default | Description |
 |---|---|---|
-| `SYSLOG_STAGING_TABLE` | `false` | The mode switch. `true` sends batch-ingest COPY to the unlogged staging table and starts the background drain. Anything else keeps the default direct-to-`security_logs` path. |
+| `SYSLOG_STAGING_TABLE` | `false` | The mode switch. `true` sends batch-ingest COPY to the write-ahead-logged staging table and starts the background drain. Anything else keeps the default direct-to-`security_logs` path. |
 | `STAGING_FLUSH_MS` | `500` | How often the drain wakes. Also the ceiling on how long a newly ingested row can stay invisible to queries. |
 | `STAGING_BATCH_MAX` | `100000` | Rows each drain lane moves per CTE call. |
 | `STAGING_LANES` | `4` | Parallel drain workers (one PG connection each). Sustained drain ≈ ~30k rows/sec per lane; size so drain keeps pace with ingest. |

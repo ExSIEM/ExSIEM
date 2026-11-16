@@ -895,7 +895,7 @@ When senders are being held back by index maintenance on `security_logs`
 SYSLOG_STAGING_TABLE=true
 ```
 
-COPY then lands in an unlogged, index-free staging table and a background
+COPY then lands in an index-free, write-ahead-logged staging table and a background
 drain moves rows into the indexed `security_logs` table. Measured on one
 4-vCPU host (BENCHMARKS.md §2): COPY accepts **41–43k rows/s** into staging
 against 6.9–7.6k on the direct path, so a 100k-row burst is taken in 2.4 s
@@ -904,10 +904,13 @@ skipped, at the direct path's rate, so **end to end the mode persisted
 3.9–6.7k EPS on that host, no more than the default path**. What it buys is
 burst absorption and sender latency, not a higher sustained ceiling; that
 ceiling is the indexed table, and scaling it means a faster disk, fewer
-indexes, or more database. The trade-off: rows still in staging when
-PostgreSQL crashes are lost (unlogged tables are truncated by crash
-recovery), and new rows become query-visible after a short drain lag
-(≤ ~1s at defaults). Tuning knobs and the full durability contract:
+indexes, or more database. (Those figures were measured while the staging
+table was still unlogged; logged, the same 100,000-row load took 468 ms
+against 240 ms, and 9,512 ms into the indexed table.) Nothing accepted is lost
+if PostgreSQL crashes: the staging table is write-ahead logged, and the drain
+moves rows in one transaction. The trade-off that remains: new rows become
+query-visible after a short drain lag (≤ ~1s at defaults). Tuning knobs and
+the full durability contract:
 `docs/CONFIGURATION.md` → "High-Throughput Ingest".
 
 ## Troubleshooting
