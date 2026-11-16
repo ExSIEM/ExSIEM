@@ -1530,7 +1530,14 @@ POST /api/breach-assessments/auto-detect/:offenseId — build an assessment from
 
 ### Breach Likelihood (`/api/breach-likelihood`)
 
-Predictive breach-probability score, recomputed continuously.
+A breach **risk index**, recomputed every five minutes: a weighted score of ten
+indicators (open critical offenses, active attack chains, dwell time, lateral
+movement, IOC hits, AI confidence, escalation rate, defense evasion, data staging,
+C2). `probability4h` is that index, 0.0–1.0; it is **0 when none of the ten is
+present** (`signalsPresent: 0`). It has not been calibrated against breach
+outcomes, so despite the field name it is not a probability. `probability1h` and
+`probability24h` are fixed multiples of it (0.4× and 2.2×, capped at 1), not
+separate estimates.
 
 ```
 GET  /api/breach-likelihood            — current score (cached ≤5 min); 404 until first computed

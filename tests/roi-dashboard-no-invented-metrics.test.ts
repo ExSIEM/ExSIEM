@@ -96,6 +96,26 @@ ok(/FROM security_logs[\s\S]{0,120}?tenant_id = \$\{tenantId\}/.test(routesCode)
 ok(/timestamp >= \$\{periodStart\}/.test(routesCode),
   "the count is scoped to the selected reporting period");
 
+// ── Dollar figures only from the configured assumptions ──────────────────────
+// The server stopped inventing dollar values when the ROI_* assumptions are
+// unset; the page kept three of its own. Each row of the threat summary printed
+// "~$N saved": the count times $25,000 (malware), $14,800 (phishing) and
+// $4,450,000 (data breaches) — literals in the page, shown whether or not any
+// assumption was configured. And with nothing configured the tiles read
+// "0% ROI" and a bare "h".
+console.log("\n── the page computes no dollars of its own ──");
+{
+  // JSX comments are stripped too: the page's own note names the old literals.
+  const jsx = pageCode.replace(/\{\/\*[\s\S]*?\*\/\}/g, "");
+  const multiplied = [...jsx.matchAll(/formatCurrency\(([^()]*)\)/g)].map((m) => m[1]).filter((arg) => /[*+\/]\s*\d/.test(arg));
+  ok(multiplied.length === 0, `no currency figure is a count times a number in the page${multiplied.length ? `  [${multiplied.join(" | ")}]` : ""}`);
+  // (The labelled, sourced "Threat Cost Reference" table further down still lists industry averages; that is a reference, not a claim about this tenant.)
+  ok(!/\} saved/.test(jsx) && !/~\{formatCurrency/.test(jsx), "no row claims a dollar amount \"saved\"");
+  ok(/totalRoiUsd == null \? "ROI not calculated"/.test(jsx), "with no assumptions the ROI line says it was not calculated, not 0%");
+  ok(/manualHoursSaved == null \? "—"/.test(jsx), "and hours saved prints a dash, not a bare \"h\"");
+  ok(!/Estimated based on attack patterns/.test(jsx) && /Offenses categorised as data breach or exfiltration/.test(jsx), "the data-theft row says what it counts — offenses by category — not an estimate of breaches prevented");
+}
+
 console.log(`\n${passed} passed, ${failed} failed`);
 if (failed > 0) { console.log("FAILURES:\n - " + fails.join("\n - ")); process.exit(1); }
 console.log("ALL PASS");

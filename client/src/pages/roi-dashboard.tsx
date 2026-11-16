@@ -257,7 +257,8 @@ export default function RoiDashboardPage({ embedded = false }: { embedded?: bool
                       {formatCurrency(latestMetric.grossValueDeliveredUsd ?? (latestMetric.totalRoiUsd == null ? null : Math.max(0, latestMetric.totalRoiUsd)))}
                     </p>
                     <p className="text-sm text-green-600 dark:text-green-400 mt-1">
-                      {Math.max(0, latestMetric.roiPercentage)}% ROI
+                      {/* No ROI without the dollar assumptions: "0% ROI" under a dash read as a measured zero. */}
+                      {latestMetric.totalRoiUsd == null ? "ROI not calculated" : `${Math.max(0, latestMetric.roiPercentage)}% ROI`}
                     </p>
                   </div>
                   <DollarSign className="h-12 w-12 text-green-600 dark:text-green-400 opacity-80" />
@@ -288,7 +289,8 @@ export default function RoiDashboardPage({ embedded = false }: { embedded?: bool
                   <div>
                     <p className="text-sm text-purple-700 dark:text-purple-300">Time Saved</p>
                     <p className="text-3xl font-bold text-purple-800 dark:text-purple-200">
-                      {latestMetric.manualHoursSaved}h
+                      {/* Hours saved come from ROI_HOURS_PER_RESPONSE; unset, this printed a bare "h". */}
+                      {latestMetric.manualHoursSaved == null ? "—" : `${latestMetric.manualHoursSaved}h`}
                     </p>
                     <p className="text-sm text-purple-600 dark:text-purple-400 mt-1">
                       {formatCurrency(latestMetric.staffTimeSavedUsd)} staff costs
@@ -332,15 +334,15 @@ export default function RoiDashboardPage({ embedded = false }: { embedded?: bool
                     <div className="flex items-center gap-3">
                       <AlertTriangle className="h-5 w-5 text-red-600" />
                       <div>
+                        {/* Counts only. Each of these three rows also printed "~$N saved":
+                            the count times $25,000, $14,800 and $4,450,000 — literals in
+                            this file, shown even when no dollar assumption is configured. */}
                         <p className="font-medium">Malware Incidents Blocked</p>
                         <p className="text-sm text-muted-foreground">Including ransomware, trojans, worms</p>
                       </div>
                     </div>
                     <div className="text-right">
                       <p className="text-2xl font-bold text-red-600">{latestMetric.malwareIncidentsBlocked}</p>
-                      <p className="text-sm text-muted-foreground">
-                        ~{formatCurrency(latestMetric.malwareIncidentsBlocked * 25000)} saved
-                      </p>
                     </div>
                   </div>
 
@@ -354,9 +356,6 @@ export default function RoiDashboardPage({ embedded = false }: { embedded?: bool
                     </div>
                     <div className="text-right">
                       <p className="text-2xl font-bold text-orange-600">{latestMetric.phishingAttacksBlocked}</p>
-                      <p className="text-sm text-muted-foreground">
-                        ~{formatCurrency(latestMetric.phishingAttacksBlocked * 14800)} saved
-                      </p>
                     </div>
                   </div>
 
@@ -364,15 +363,12 @@ export default function RoiDashboardPage({ embedded = false }: { embedded?: bool
                     <div className="flex items-center gap-3">
                       <Shield className="h-5 w-5 text-purple-600" />
                       <div>
-                        <p className="font-medium">Data Breaches Prevented</p>
-                        <p className="text-sm text-muted-foreground">Estimated based on attack patterns</p>
+                        <p className="font-medium">Data-Theft Offenses Contained</p>
+                        <p className="text-sm text-muted-foreground">Offenses categorised as data breach or exfiltration</p>
                       </div>
                     </div>
                     <div className="text-right">
                       <p className="text-2xl font-bold text-purple-600">{latestMetric.dataBreachesPreventedEstimate}</p>
-                      <p className="text-sm text-muted-foreground">
-                        ~{formatCurrency(latestMetric.dataBreachesPreventedEstimate * 4450000)} saved
-                      </p>
                     </div>
                   </div>
                 </div>

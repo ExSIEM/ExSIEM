@@ -106,8 +106,11 @@ interface DrivingFactor {
 
 interface BreachLikelihood {
   probability1h: number;
+  /** The index itself, 0.0–1.0. (1h and 24h are fixed multiples of it; the screen shows this one.) */
   probability4h: number;
   probability24h: number;
+  /** How many of the ten indicators are present; absent on a score computed before the field existed. */
+  signalsPresent?: number;
   riskLevel: string;
   drivingFactors: DrivingFactor[];
   recommendations: string[];
@@ -143,9 +146,10 @@ function riskScoreColor(score: number): string {
   return "bg-blue-500";
 }
 
+/** Gauge colour, on the same thresholds as the tile and the server's risk level (high from 60, medium from 35). */
 function probabilityColor(pct: number): string {
-  if (pct > 70) return "#ef4444";
-  if (pct > 40) return "#f97316";
+  if (pct >= 60) return "#ef4444";
+  if (pct >= 35) return "#f97316";
   return "#22c55e";
 }
 
@@ -208,7 +212,7 @@ function DataUnavailableBadge() {
   );
 }
 
-/** Single radial gauge for breach probability */
+/** The radial gauge for the breach risk index (0–100). */
 function BreachGauge({
   label,
   pct,
@@ -242,7 +246,7 @@ function BreachGauge({
         </ResponsiveContainer>
       </div>
       <p className="text-2xl font-black leading-none" style={{ color }}>
-        {pct.toFixed(0)}%
+        {pct.toFixed(0)}
       </p>
       <p className="text-xs text-muted-foreground text-center">{label}</p>
     </div>
@@ -443,9 +447,15 @@ export default function SocCommandCenter({ embedded = false }: { embedded?: bool
   // (toFixed(0)%, the >70/>40 threshold colouring, and the gauges) all expect a
   // 0–100 percentage, so scale here. Without this a real 60% risk rendered "1%",
   // anything below 0.5 rendered "0%", and the card/gauges never left green/empty.
-  const breach24h  = (breachData?.probability24h ?? 0) * 100;
-  const breach4h   = (breachData?.probability4h  ?? 0) * 100;
-  const breach1h   = (breachData?.probability1h  ?? 0) * 100;
+  //
+  // ONE number is shown: the 4-hour figure, which is the model's actual output.
+  // The screen used to show three gauges — 1 Hour, 4 Hours, 24 Hours — and a
+  // "Breach Risk 24h" tile, as percentages. The 1-hour and 24-hour figures are
+  // 0.4× and 2.2× the 4-hour one, not separate estimates, and none of them is a
+  // calibrated probability: it is a weighted index of ten indicators. It is
+  // labelled as that.
+  const breachIndex = (breachData?.probability4h ?? 0) * 100;
+  const noSignals   = breachData?.signalsPresent === 0;
   const factors    = breachData?.drivingFactors?.slice(0, 3) ?? [];
 
   // A manual refresh REFETCHES every query this page owns; the stamp then
@@ -551,17 +561,17 @@ export default function SocCommandCenter({ embedded = false }: { embedded?: bool
             error={offensesError}
           />
 
-          {/* Breach Risk 24h */}
+          {/* Breach risk index (thresholds are the server's: high from 60, medium from 35) */}
           <MetricCard
             loading={breachLoading && !breachData}
-            title="Breach Risk 24h"
-            value={`${breach24h.toFixed(0)}%`}
+            title="Breach Risk Index"
+            value={`${breachIndex.toFixed(0)} / 100`}
             icon={<Shield className="h-5 w-5" />}
             colorClass={
-              breach24h > 70 ? "text-red-400" : breach24h > 40 ? "text-orange-400" : "text-green-400"
+              breachIndex >= 60 ? "text-red-400" : breachIndex >= 35 ? "text-orange-400" : "text-green-400"
             }
-            trend={breach24h > 70 ? "up" : breach24h < 30 ? "down" : "neutral"}
-            subtitle={breachData?.riskLevel ?? "—"}
+            trend={breachIndex >= 60 ? "up" : breachIndex < 15 ? "down" : "neutral"}
+            subtitle={noSignals ? "no indicators present" : (breachData?.riskLevel ?? "—")}
             error={breachError}
           />
 
@@ -773,7 +783,8 @@ export default function SocCommandCenter({ embedded = false }: { embedded?: bool
                     <div className="text-[11px] text-muted-foreground">Contained (24h)</div>
                   </div>
                   <div>
-                    <div className="text-2xl font-bold" data-testid="posture-success-rate">{soarMetrics?.successRate ?? 0}%</div>
+                    {/* A dash until a playbook has run: the server sends 0 for "none ran", and "0%" read as "every run failed". */}
+                    <div className="text-2xl font-bold" data-testid="posture-success-rate">{(soarMetrics?.totalExecutions ?? 0) > 0 ? `${soarMetrics?.successRate ?? 0}%` : "—"}</div>
                     <div className="text-[11px] text-muted-foreground">Success rate</div>
                   </div>
                 </div>
@@ -810,7 +821,7 @@ export default function SocCommandCenter({ embedded = false }: { embedded?: bool
                 <div className="flex items-center justify-between">
                   <CardTitle className="text-sm font-semibold flex items-center gap-2">
                     <Shield className="h-4 w-4 text-red-400" />
-                    Breach Likelihood
+                    Breach Risk Index
                   </CardTitle>
                   {breachError && <DataUnavailableBadge />}
                 </div>
@@ -821,14 +832,18 @@ export default function SocCommandCenter({ embedded = false }: { embedded?: bool
                 ) : breachError && !breachData ? (
                   <div className="flex flex-col items-center py-8 text-center text-muted-foreground">
                     <AlertCircle className="h-8 w-8 mb-2 text-muted-foreground" />
-                    <p className="text-sm">Breach likelihood data unavailable</p>
+                    <p className="text-sm">Breach risk index unavailable</p>
                   </div>
                 ) : (
                   <>
-                    <div className="flex justify-around items-end py-2">
-                      <BreachGauge label="1 Hour"   pct={breach1h}  />
-                      <BreachGauge label="4 Hours"  pct={breach4h}  />
-                      <BreachGauge label="24 Hours" pct={breach24h} />
+                    <div className="flex items-center gap-4 py-2">
+                      <BreachGauge label="of 100" pct={breachIndex} />
+                      <p className="text-xs leading-relaxed text-muted-foreground" data-testid="breach-index-explained">
+                        {noSignals
+                          ? "None of the ten indicators is present, so there is nothing to score."
+                          : "A weighted score of ten indicators: open critical offenses, active attack chains, dwell time, lateral movement, IOC hits and others."}
+                        {" "}It is an index, not a calibrated probability of a breach.
+                      </p>
                     </div>
                     {factors.length > 0 && (
                       <div className="mt-4 border-t border-border pt-3 space-y-2">

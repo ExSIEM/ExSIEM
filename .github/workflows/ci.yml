@@ -3179,6 +3179,9 @@ jobs:
       - name: An analyst who has resolved nothing is not shown a response time
         run: npx tsx tests/no-response-time-without-a-resolution.test.ts
 
+      - name: With no indicator present the breach risk index is zero
+        run: npx tsx tests/breach-index-is-zero-without-evidence.test.ts
+
       # Response: an approval says what started the run, what it will do and who
       # may approve it; a run reads step by step. Real playbooks queued by the
       # real execute route, the real engine resuming an approval, two tenants.

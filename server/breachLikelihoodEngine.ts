@@ -26,12 +26,24 @@ export interface RiskFactor {
   description: string;
 }
 
+/**
+ * WHAT THESE NUMBERS ARE. `probability4h` is a weighted INDEX of ten indicators
+ * (buildFeatureVector), 0.0–1.0. It has never been calibrated against breach
+ * outcomes, so it is not a probability in the sense that "0.3" means three
+ * breaches in ten; the field names predate that being said plainly, and are kept
+ * because the API, the history table and the WebSocket event carry them.
+ * `probability1h` and `probability24h` are not separate estimates: they are
+ * 0.4× and 2.2× the 4-hour figure (capped at 1). The screen shows the one index
+ * and says what it is (client/src/pages/soc-command-center.tsx).
+ */
 export interface BreachLikelihoodScore {
   tenantId: string;
   computedAt: string;
-  probability1h: number;    // 0.0–1.0
-  probability4h: number;
-  probability24h: number;
+  probability1h: number;    // 0.4 × probability4h
+  probability4h: number;    // the index, 0.0–1.0; 0 when no indicator is present
+  probability24h: number;   // 2.2 × probability4h, capped at 1
+  /** How many of the ten indicators are present at all (0–10). 0 means there is nothing to score. */
+  signalsPresent: number;
   riskLevel: "critical" | "high" | "medium" | "low" | "minimal";
   confidenceScore: number;  // 0.0–1.0 — how much data we have to base this on
   drivingFactors: RiskFactor[];
@@ -529,6 +541,21 @@ function applyTimeDecay(features: WeightedFeature[], f: RawFeatures): number {
   return ceiling > 0 ? rawScore / ceiling : 0;
 }
 
+/** The scores for a set of features — exported for the test that pins "no indicator scores zero". */
+export function _breachScoresForTest(f: Partial<RawFeatures>): { probability1h: number; probability4h: number; probability24h: number; signalsPresent: number } {
+  const full = { ...ZERO_FEATURES, ...f };
+  return { ...computeScores(full), signalsPresent: countSignals(full) };
+}
+const ZERO_FEATURES: RawFeatures = {
+  criticalOffenseCount: 0, chainKillChainScore: 0, chainCount: 0, dwellTimeHours: 0, lateralMovementTargets: 0,
+  iocMatchRate: 0, aiConfidenceAvg: 0, escalationRate: 0, defenseEvasionCount: 0, dataStagingCount: 0, c2Count: 0,
+  totalAlerts1h: 0, extractorErrors: 0,
+};
+/** How many of the ten indicators are present at all. */
+function countSignals(f: RawFeatures): number {
+  return buildFeatureVector(f).filter((feat) => feat.normValue > 0).length;
+}
+
 function computeScores(f: RawFeatures): {
   probability1h: number;
   probability4h: number;
@@ -543,9 +570,17 @@ function computeScores(f: RawFeatures): {
 
   const scaledRaw = normalisedRaw * cascadeMultiplier;
 
-  // Sigmoid centred so that "halfway saturated" maps to ~50% probability
-  // sigmoid(x × 6 − 3): x=0 → 4.7%, x=0.5 → 50%, x=1 → 95.3%
-  const probability4h  = sigmoid(scaledRaw * 6 - 3);
+  // An S-curve over the weighted indicators, anchored at both ends: no
+  // indicator → 0, half saturated → 0.5, fully saturated → 1.
+  //
+  // It used to be the bare sigmoid(6x − 3), whose value at x = 0 is 4.7% — so
+  // with NOT ONE indicator present the 4-hour figure was 4.7% and the 24-hour
+  // figure (2.2×) 10.4%. An install with no logs, no alerts and no offenses
+  // showed "Breach Risk 24h: 10%" on the SOC command center. That floor was the
+  // curve's offset, not a finding. Subtracting it and rescaling keeps the shape
+  // and the midpoint and makes "nothing observed" read as nothing.
+  const lo = sigmoid(-3), hi = sigmoid(3);
+  const probability4h  = clamp((sigmoid(clamp(scaledRaw, 0, 1) * 6 - 3) - lo) / (hi - lo), 0, 1);
   const probability1h  = clamp(probability4h * 0.4, 0, 1);
   const probability24h = clamp(probability4h * 2.2, 0, 1);
 
@@ -697,6 +732,7 @@ export async function computeBreachLikelihood(
     probability1h:         Math.round(probability1h  * 1000) / 1000,
     probability4h:         Math.round(probability4h  * 1000) / 1000,
     probability24h:        Math.round(probability24h * 1000) / 1000,
+    signalsPresent:        countSignals(features),
     riskLevel,
     confidenceScore:       Math.round(confidenceScore * 100) / 100,
     drivingFactors,

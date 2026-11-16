@@ -3474,6 +3474,13 @@ recommendations list only what the period's alerts call for — two risks and th
 recommendations used to appear on every tenant with unsourced percentages — and
 the weekly chart plots alerts per day, not a per-day score that was never computed.
 
+The SOC command center's breach figure is treated the same way. It is a weighted
+index of ten indicators, shown as one **Breach Risk Index** out of 100 and labelled
+as an index, not a probability. With none of the ten present it is **0** — it used
+to read "Breach Risk 24h: 10%" on an empty install, because the curve it is drawn
+from started at 4.7% — and the three "1 hour / 4 hours / 24 hours" gauges are gone:
+two of them were fixed multiples of the third.
+
 A **scheduled** executive report that is withheld for the same reason now says so
 on the schedule itself. The run is claimed by stamping `last_run_at` *before*
 generation — that claim is what stops two replicas firing the same schedule — so
