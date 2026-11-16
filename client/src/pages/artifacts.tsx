@@ -34,7 +34,7 @@ import {
   XCircle
 } from "lucide-react";
 import { Link } from "wouter";
-import SIEMNavigation from "@/components/SIEMNavigation";
+import { EmbeddableHeader } from "@/components/layout/Embeddable";
 import { formatDate, formatDateTime, formatNumber } from "@/lib/clock";
 
 interface OffenseArtifact {
@@ -107,7 +107,7 @@ const ARTIFACT_TYPES = [
   { value: "malware_sample", label: "Malware Sample", icon: AlertTriangle },
 ];
 
-export default function ArtifactsPage() {
+export default function ArtifactsPage({ embedded = false }: { embedded?: boolean }) {
   const [searchQuery, setSearchQuery] = useState("");
   const [filterType, setFilterType] = useState<string>("all");
   const [filterMalicious, setFilterMalicious] = useState<string>("all");
@@ -354,17 +354,17 @@ export default function ArtifactsPage() {
   return (
     <RoleGuard minimum="analyst" fallback="page">
       <div>
-        <SIEMNavigation title="Artifact Management" />
+        <EmbeddableHeader embedded={embedded} title="Artifact Management" />
       
         <div className="container mx-auto p-6">
           <div className="flex items-center justify-between mb-6">
             <div className="flex items-center gap-4">
-              <Button variant="outline" size="sm" data-testid="button-back-home" onClick={() => window.history.back()}>
+              {!embedded && (<Button variant="outline" size="sm" data-testid="button-back-home" onClick={() => window.history.back()}>
                 <ArrowLeft className="h-4 w-4 mr-2" />
                 Back
-              </Button>
+              </Button>)}
               <div>
-                <h1 className="text-3xl font-bold">Artifact Management</h1>
+                {!embedded && (<h1 className="text-3xl font-bold">Artifact Management</h1>)}
                 <p className="text-muted-foreground">View, edit, and manage digital artifacts across all offenses</p>
               </div>
             </div>

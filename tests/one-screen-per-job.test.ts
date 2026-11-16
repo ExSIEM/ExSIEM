@@ -139,7 +139,7 @@ console.log("\n── 5. Log Search and Detections: several sidebar entries each
     "a screen whose first tab its lowest role cannot use has an address of its own, open to that role");
   {
     const visibleEntries = [...nav.matchAll(/label: "[^"]+", href: "[^"]+"[^\n]*/g)].filter((m) => !/hidden: true/.test(m[0])).length;
-    ok(visibleEntries <= 40, `the sidebar lists ${visibleEntries} entries (it was 97 before screens were combined, 56 before the dashboards and nine other pairs were)`);
+    ok(visibleEntries <= 34, `the sidebar lists ${visibleEntries} entries (it was 97 before screens were combined, 56 before the dashboards and nine other pairs were)`);
   }
   ok(/<Route path="\/detections" component=\{DetectionsHub\} \/>/.test(app) && /"detections"/.test(read("server/deceptionEngine.ts")), "/detections is routed, and reserved on the server");
   const det = read("client/src/pages/detections-hub.tsx");

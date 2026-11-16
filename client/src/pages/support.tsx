@@ -8,7 +8,7 @@ import { Label } from "@/components/ui/label";
 import { useToast } from "@/hooks/use-toast";
 import { apiRequest } from "@/lib/queryClient";
 import { copyText } from "@/lib/copyText";
-import SIEMNavigation from "@/components/SIEMNavigation";
+import { EmbeddableHeader } from "@/components/layout/Embeddable";
 import {
   LifeBuoy,
   CheckCircle,
@@ -30,7 +30,7 @@ interface SupportStatus {
   phoneHomeEnabled: boolean;
 }
 
-export default function SupportPage() {
+export default function SupportPage({ embedded = false }: { embedded?: boolean }) {
   const { toast } = useToast();
   const queryClient = useQueryClient();
   const [companyName, setCompanyName] = useState("");
@@ -80,12 +80,12 @@ export default function SupportPage() {
 
   return (
     <div>
-    <SIEMNavigation title="Support" icon={LifeBuoy} />
+    <EmbeddableHeader embedded={embedded} title="Support" icon={LifeBuoy} />
     <div className="container mx-auto max-w-3xl py-8 px-4 space-y-6">
       <div className="flex items-center gap-3">
         <LifeBuoy className="h-8 w-8 text-primary" />
         <div>
-          <h1 className="text-2xl font-bold">Support</h1>
+          {!embedded && (<h1 className="text-2xl font-bold">Support</h1>)}
           <p className="text-muted-foreground text-sm">
             Registration status and support resources for your ExSIEM installation.
           </p>

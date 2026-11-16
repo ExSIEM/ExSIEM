@@ -12,7 +12,7 @@ import { Progress } from "@/components/ui/progress";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { Tooltip, TooltipContent, TooltipProvider, TooltipTrigger } from "@/components/ui/tooltip";
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
-import SIEMNavigation from "@/components/SIEMNavigation";
+import { EmbeddableHeader } from "@/components/layout/Embeddable";
 import {
   Shield,
   AlertTriangle,
@@ -909,7 +909,7 @@ interface AiCoverageResponse {
   caveat: string | null;
 }
 
-export default function MitreCoverage() {
+export default function MitreCoverage({ embedded = false }: { embedded?: boolean }) {
   const { toast } = useToast();
   const [view, setView] = useState<"rules" | "agent">("rules");
   const [activeTab, setActiveTab] = useState<"heatmap" | "gaps" | "strong">("heatmap");
@@ -1006,7 +1006,7 @@ export default function MitreCoverage() {
   return (
     <RoleGuard minimum="analyst" fallback="page">
       <div className="bg-background text-foreground">
-        <SIEMNavigation
+        <EmbeddableHeader embedded={embedded}
           title="MITRE ATT&CK Coverage"
           icon={Shield}
           showRefresh={true}
@@ -1041,7 +1041,7 @@ export default function MitreCoverage() {
               </Button>
             </div>
           )}
-        </SIEMNavigation>
+        </EmbeddableHeader>
 
         <div className="px-6 py-6 space-y-6">
           {/* View switcher: manager detection-rule coverage vs endpoint-agent coverage */}

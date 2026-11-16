@@ -81,6 +81,12 @@ interface AlertTrends {
 }
 
 
+/** Where a count card leads: the screen that lists what it counts. A card with no entry is not a link. */
+const CARD_HREF: Record<string, string> = {
+  "total-alerts": "/siem-alerts", "open-alerts": "/siem-alerts", "alerts-today": "/siem-alerts",
+  "log-sources": "/log-sources", "rules-active": "/correlation-rules",
+};
+
 export default function OperationsDashboard({ embedded = false }: { embedded?: boolean }) {
   const [refreshInterval, setRefreshInterval] = useState(30000);
 
@@ -191,15 +197,6 @@ export default function OperationsDashboard({ embedded = false }: { embedded?: b
             </div>
             <Skeleton className="h-10 w-28" />
           </div>
-          <div className="grid grid-cols-3 gap-4 mb-6">
-            {[1, 2, 3].map((i) => (
-              <Card key={i}>
-                <CardContent className="pt-6">
-                  <Skeleton className="h-16 w-full" />
-                </CardContent>
-              </Card>
-            ))}
-          </div>
           <div className="grid grid-cols-6 gap-4 mb-6">
             {[1, 2, 3, 4, 5, 6].map((i) => (
               <Card key={i}>
@@ -273,56 +270,16 @@ export default function OperationsDashboard({ embedded = false }: { embedded?: b
               </div>
             </div>
 
-            <div className="grid grid-cols-3 gap-4 mb-6">
-              <Link href="/siem-alerts">
-                <Card className="cursor-pointer hover:border-orange-400/40 transition-colors">
-                  <CardContent className="pt-6">
-                    <div className="flex items-center justify-between">
-                      <div>
-                        <p className="text-xs font-medium text-gray-500 dark:text-gray-400">Total Alerts</p>
-                        <p className="text-2xl font-bold text-orange-500">{summary?.alerts?.total || 0}</p>
-                      </div>
-                      <AlertTriangle className="h-6 w-6 text-orange-500" />
-                    </div>
-                    <p className="text-xs text-gray-500 dark:text-gray-400 mt-2">Click to view all alerts</p>
-                  </CardContent>
-                </Card>
-              </Link>
-              <Link href="/correlation-rules">
-                <Card className="cursor-pointer hover:border-purple-400/40 transition-colors">
-                  <CardContent className="pt-6">
-                    <div className="flex items-center justify-between">
-                      <div>
-                        <p className="text-xs font-medium text-gray-500 dark:text-gray-400">Correlation Rules</p>
-                        <p className="text-2xl font-bold text-purple-500">{summary?.infrastructure?.correlationRules || 0}</p>
-                      </div>
-                      <Target className="h-6 w-6 text-purple-500" />
-                    </div>
-                    <p className="text-xs text-gray-500 dark:text-gray-400 mt-2">Click to manage rules</p>
-                  </CardContent>
-                </Card>
-              </Link>
-              <Link href="/log-sources">
-                <Card className="cursor-pointer hover:border-blue-400/40 transition-colors">
-                  <CardContent className="pt-6">
-                    <div className="flex items-center justify-between">
-                      <div>
-                        <p className="text-xs font-medium text-gray-500 dark:text-gray-400">Log Sources</p>
-                        <p className="text-2xl font-bold text-blue-500">{summary?.infrastructure?.logSources || 0}</p>
-                      </div>
-                      <Server className="h-6 w-6 text-blue-500" />
-                    </div>
-                    <p className="text-xs text-gray-500 dark:text-gray-400 mt-2">Click to manage sources</p>
-                  </CardContent>
-                </Card>
-              </Link>
-            </div>
-
+            {/* One row of counts. There used to be a second row above this one —
+                Total Alerts, Correlation Rules, Log Sources — repeating three of
+                these six with a link on each. The links moved onto the cards
+                (CARD_HREF); the repeated numbers are gone. */}
             <div className="grid grid-cols-6 gap-4 mb-6">
               {(summary?.cards ?? []).map((card) => {
                 const Icon = getCardIcon(card.icon);
-                return (
-                  <Card key={card.id} data-testid={`card-${card.id}`}>
+                const href = CARD_HREF[card.id];
+                const tile = (
+                  <Card key={card.id} data-testid={`card-${card.id}`} className={href ? "cursor-pointer transition-colors hover:border-primary/40" : undefined}>
                     <CardContent className="pt-6">
                       <div className="flex items-center justify-between">
                         <div>
@@ -334,6 +291,7 @@ export default function OperationsDashboard({ embedded = false }: { embedded?: b
                     </CardContent>
                   </Card>
                 );
+                return href ? <Link key={card.id} href={href} aria-label={`${card.title}: ${card.value} — open`}>{tile}</Link> : tile;
               })}
             </div>
 

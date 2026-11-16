@@ -7,7 +7,7 @@ import { Button } from "@/components/ui/button";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { ScrollArea } from "@/components/ui/scroll-area";
 import { Separator } from "@/components/ui/separator";
-import SIEMNavigation from "@/components/SIEMNavigation";
+import { EmbeddableHeader } from "@/components/layout/Embeddable";
 import { copyText } from "@/lib/copyText";
 import { 
   FileText, 
@@ -223,7 +223,7 @@ interface ApiDocsMeta {
   reference: { path: string; bytes: number | null; modified: string | null };
 }
 
-export default function APIDocumentation() {
+export default function APIDocumentation({ embedded = false }: { embedded?: boolean }) {
   const [selectedSection, setSelectedSection] = useState<string>("overview");
   // Which build the artifacts below actually describe (B54-DOC-005). Build 54
   // served a spec stamped 2.1011.0 from an instance running 2.1062.0 and said
@@ -252,7 +252,7 @@ export default function APIDocumentation() {
   return (
     <RoleGuard minimum="analyst" fallback="page">
       <div>
-        <SIEMNavigation
+        <EmbeddableHeader embedded={embedded}
           title="API Documentation"
           icon={FileText}
           showBack={true}
@@ -281,7 +281,7 @@ export default function APIDocumentation() {
               <span>Download Docs</span>
             </Button>
           </div>
-        </SIEMNavigation>
+        </EmbeddableHeader>
 
         <main className="container mx-auto px-4 py-8">
           {docsMeta && (

@@ -35,7 +35,7 @@ import {
   Keyboard,
   ExternalLink as ExternalLinkIcon,
 } from "lucide-react";
-import SIEMNavigation from "@/components/SIEMNavigation";
+import { EmbeddableHeader } from "@/components/layout/Embeddable";
 import { CaseSearchBar } from "@/components/CaseSearchBar";
 import { ShortcutsDialog, type Shortcut } from "@/components/ShortcutsDialog";
 import { useAuth } from "@/hooks/useAuth";
@@ -774,7 +774,7 @@ const SHORTCUTS: ReadonlyArray<Shortcut> = [
 
 // ─── Main Cases Page ──────────────────────────────────────────────────────────
 
-export default function Cases() {
+export default function Cases({ embedded = false }: { embedded?: boolean }) {
   const [, setLocation] = useLocation();
   const { toast } = useToast();
   const queryClient = useQueryClient();
@@ -1124,7 +1124,7 @@ export default function Cases() {
   return (
     <RoleGuard minimum="analyst" fallback="page">
       <div>
-        <SIEMNavigation title="Case Management" icon={FolderOpen} backTo="/" />
+        <EmbeddableHeader embedded={embedded} title="Case Management" icon={FolderOpen} backTo="/" />
 
         <main className="container mx-auto px-4 py-6 space-y-6">
           {/* Stats bar */}

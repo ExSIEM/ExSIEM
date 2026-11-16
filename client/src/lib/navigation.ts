@@ -124,7 +124,7 @@ export const NAV_SECTIONS: NavSection[] = [
         keywords: ["case", "ticket", "investigation", "evidence", "timeline", "notes", "collaborate", "assign"],
       },
       {
-        icon: FileBox, label: "Artifacts", href: "/artifacts", requires: "analyst",
+        icon: FileBox, label: "Artifacts", href: "/artifacts", requires: "analyst", hidden: true,
         description: "Collected files, memory captures and evidence artifacts",
         keywords: ["artifact", "evidence", "file", "memory dump", "pcap", "forensics", "collection"],
       },
@@ -198,8 +198,16 @@ export const NAV_SECTIONS: NavSection[] = [
         keywords: ["federated", "cross cluster", "remote", "multi site", "distributed search"],
       },
       {
-        icon: UserSearch, label: "Entities & UEBA", href: "/entity-profiling", requires: "analyst",
-        description: "Everything known about a user, host or IP — and who is behaving unlike themselves",
+        // One screen for the six views an analyst pivots through (pages/investigate-hub.tsx).
+        // Its tabs — entity, behavior, attack chains and paths, network flows and
+        // baseline — are search-only entries below.
+        icon: UserSearch, label: "Investigate", href: "/investigate", requires: "analyst",
+        description: "Dig into a user, host or IP: what is known, how it is behaving, where an attack is heading, what the network shows",
+        keywords: ["investigate", "pivot", "dig", "look into"],
+      },
+      {
+        icon: UserSearch, label: "Entity Profiling", href: "/entity-profiling", requires: "analyst", hidden: true,
+        description: "Everything known about a user, host or IP",
         keywords: ["entity profiling", "entity", "profile", "user", "host", "ip address", "identity", "360", "lookup", "who is"],
       },
       {
@@ -208,8 +216,8 @@ export const NAV_SECTIONS: NavSection[] = [
         keywords: ["ueba", "uba", "behaviour", "behavior", "anomaly", "insider threat", "baseline", "user risk"],
       },
       {
-        icon: GitBranch, label: "Attack Analysis", href: "/attack-chains", requires: "analyst",
-        description: "Where an intrusion is heading (chains) and how it could reach what matters (paths)",
+        icon: GitBranch, label: "Attack Chains", href: "/attack-chains", requires: "analyst", hidden: true,
+        description: "Linked activity forming a multi-stage attack",
         keywords: ["attack chains", "kill chain", "chain", "sequence", "campaign", "multi stage", "lateral movement"],
       },
       {
@@ -218,8 +226,8 @@ export const NAV_SECTIONS: NavSection[] = [
         keywords: ["attack path", "graph", "blast radius", "privilege escalation", "reachability", "exposure"],
       },
       {
-        icon: Network, label: "Network Activity", href: "/network-flow", requires: "analyst",
-        description: "What is flowing on the network, and the baseline to compare it with",
+        icon: Network, label: "Network Flow", href: "/network-flow", requires: "analyst", hidden: true,
+        description: "NetFlow / IPFIX conversations and volumes",
         keywords: ["network flow", "netflow", "flow", "ipfix", "sflow", "conversation", "bandwidth", "traffic", "packet"],
       },
       {
@@ -249,7 +257,7 @@ export const NAV_SECTIONS: NavSection[] = [
         keywords: ["enrichment", "virustotal", "abuseipdb", "whois", "geoip", "reputation", "lookup", "context"],
       },
       {
-        icon: MapIcon, label: "MITRE Coverage", href: "/mitre-coverage", requires: "analyst",
+        icon: MapIcon, label: "MITRE Coverage", href: "/mitre-coverage", requires: "analyst", hidden: true,
         description: "ATT&CK technique coverage and detection gaps",
         keywords: ["mitre", "attack", "att&ck", "technique", "tactic", "t1059", "coverage", "gap", "matrix", "navigator"],
       },
@@ -446,7 +454,7 @@ export const NAV_SECTIONS: NavSection[] = [
         // (pages/detections-hub.tsx). The rule pages below are its tabs and are
         // search-only here, so "sigma" or "suppression" still lands on the tab.
         icon: Zap, label: "Detections", href: "/detections", requires: "analyst",
-        description: "Live rules, suppression, drafts, Sigma, endpoint scan rules and rule feeds",
+        description: "Live rules, suppression, ATT&CK coverage, drafts, Sigma, endpoint scan rules and rule feeds",
         keywords: ["detection", "rule", "correlation", "suppression", "sigma", "threshold", "tuning", "false positive", "create rule"],
       },
       {
@@ -714,7 +722,14 @@ export const NAV_SECTIONS: NavSection[] = [
     label: "GENERAL",
     items: [
       {
-        icon: BookOpen, label: "API Docs", href: "/api-documentation", requires: "analyst",
+        // Where to look things up (pages/help-hub.tsx). Support and the API reference
+        // are its tabs and search-only entries below.
+        icon: LifeBuoy, label: "Help & Support", href: "/help",
+        description: "How to get help, and the API reference",
+        keywords: ["help", "how do i", "documentation", "docs"],
+      },
+      {
+        icon: BookOpen, label: "API Docs", href: "/api-documentation", requires: "analyst", hidden: true,
         description: "REST API reference and examples",
         keywords: ["api", "rest", "documentation", "docs", "endpoint", "swagger", "openapi", "curl", "reference"],
       },
@@ -724,7 +739,7 @@ export const NAV_SECTIONS: NavSection[] = [
         keywords: ["mobile", "phone", "ios", "android", "app"],
       },
       {
-        icon: LifeBuoy, label: "Support", href: "/support",
+        icon: LifeBuoy, label: "Support", href: "/support", hidden: true,
         description: "Diagnostics, logs bundle and how to get help",
         keywords: ["support", "help", "ticket", "contact", "diagnostic", "bundle", "troubleshoot"],
       },
@@ -922,7 +937,9 @@ const TAB_HOME: Record<string, string> = {
   "ai-models": "/ai-settings",
   "ai-task-assignments": "/ai-settings",
   "api-keys": "/access",
-  "attack-path": "/attack-chains",
+  "api-documentation": "/help", "support": "/help",
+  "artifacts": "/cases",
+  "attack-chains": "/investigate", "attack-path": "/investigate", "entity-profiling": "/investigate",
   "backup-dashboard": "/operations",
   "billing": "/tenants",
   "branding": "/tenants",
@@ -940,7 +957,8 @@ const TAB_HOME: Record<string, string> = {
   "ioc-enrichment": "/threat-intel",
   "ioc-management": "/threat-intel",
   "ip-access-rules": "/access",
-  "network-baseline": "/network-flow", "network-hierarchy": "/assets",
+  "mitre-coverage": "/detections",
+  "network-baseline": "/investigate", "network-flow": "/investigate", "network-hierarchy": "/assets",
   "license": "/system-health",
   "roi-dashboard": "/executive-dashboard", "soc-metrics": "/executive-dashboard",
   "scheduled-reports": "/notifications",
@@ -948,7 +966,7 @@ const TAB_HOME: Record<string, string> = {
   "sla-config": "/tenants",
   "sso-config": "/access",
   "storage-settings": "/retention-settings",
-  "ueba": "/entity-profiling",
+  "ueba": "/investigate",
   "update-center": "/system-health",
   "vulnerability-overview": "/vulnerabilities",
   "zero-trust": "/compliance",

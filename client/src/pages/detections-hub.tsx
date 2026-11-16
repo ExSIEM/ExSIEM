@@ -11,7 +11,7 @@
  * and Log Pipeline is about shaping events in flight, not detecting.
  */
 import { lazyWithReload } from "@/lib/lazyWithReload";
-import { BookOpen, FileCode2, Filter, Fingerprint, ShieldAlert, Zap } from "lucide-react";
+import { BookOpen, FileCode2, Filter, Fingerprint, Map as MapIcon, ShieldAlert, Zap } from "lucide-react";
 import { TabbedScreen, type ScreenTab } from "@/components/layout/TabbedScreen";
 
 export const DETECTION_TABS: readonly ScreenTab[] = [
@@ -21,6 +21,9 @@ export const DETECTION_TABS: readonly ScreenTab[] = [
   { id: "suppression", label: "Suppression", path: "/suppression-rules", icon: Filter, minRole: "analyst",
     hint: "Mute known-benign matches without losing the data.",
     screen: lazyWithReload(() => import("@/pages/suppression-rules")) },
+  { id: "coverage", label: "ATT&CK coverage", path: "/mitre-coverage", icon: MapIcon, minRole: "analyst",
+    hint: "Which techniques the live rules cover, and where the gaps are.",
+    screen: lazyWithReload(() => import("@/pages/mitre-coverage")) },
   { id: "drafts", label: "Drafts & templates", path: "/detection-rules", icon: ShieldAlert, minRole: "content_developer",
     hint: "Not evaluated by the pipeline. Open one in the rule builder to make it a live rule.",
     screen: lazyWithReload(() => import("@/pages/detection-rules")) },

@@ -451,7 +451,7 @@ async function main() {
       ok((await activeTab()) === "Live" && /Live Log Stream/.test(await page.evaluate(() => document.body.innerText)), "the old /live-logs address opens the Live tab");
       await page.goto(`${BASE}/sigma-rules`, { waitUntil: "domcontentloaded", timeout: 40_000 });
       await page.waitForSelector(tid("screen-tab-sigma"), { timeout: 40_000 });
-      ok((await tabLabels()).join(" | ") === "Live rules | Suppression | Drafts & templates | Sigma | Endpoint scan | Rule feeds" && (await activeTab()) === "Sigma",
+      ok((await tabLabels()).join(" | ") === "Live rules | Suppression | ATT&CK coverage | Drafts & templates | Sigma | Endpoint scan | Rule feeds" && (await activeTab()) === "Sigma",
         `the old /sigma-rules address opens Detections on its Sigma tab  [${(await tabLabels()).join(" | ")}]`);
       await page.goto(`${BASE}/detections`, { waitUntil: "domcontentloaded", timeout: 40_000 });
       await page.waitForSelector(tid("page-title"), { timeout: 40_000 });
@@ -486,16 +486,19 @@ async function main() {
         "the sidebar lists each combined screen once and none of its tabs");
 
       // ── The dashboards and nine other pairs: every old address is a tab ──
-      console.log("\n=== dashboards, vulnerabilities, attack, network, entities, assets, risk: one screen each ===");
+      console.log("\n=== dashboards, vulnerabilities, investigate, cases, assets, risk, help: one screen each ===");
       const opens2: Array<[string, string, string]> = [
         ["/custom-dashboards", "Dashboard Hub", "My dashboards"], ["/dashboards", "Dashboard Hub", "My dashboards"], ["/dashboard", "Dashboard Hub", "Threat analytics"],
         ["/soc-command-center", "Dashboard Hub", "SOC command center"], ["/security-dashboard", "Dashboard Hub", "Platform security"],
         ["/executive-dashboard", "Executive & Metrics", "Executive"], ["/soc-metrics", "Executive & Metrics", "SOC metrics"], ["/roi-dashboard", "Executive & Metrics", "ROI"],
         ["/operations", "Operations", "Pipeline"], ["/observability", "Operations", "Observability"], ["/fleet-dashboard", "Operations", "Fleet"], ["/backup-dashboard", "Operations", "Backup"],
         ["/vulnerabilities", "Vulnerabilities", "Findings"], ["/vulnerability-overview", "Vulnerabilities", "Overview"],
-        ["/attack-chains", "Attack Analysis", "Attack chains"], ["/attack-path", "Attack Analysis", "Attack paths"],
-        ["/network-flow", "Network Activity", "Flows"], ["/network-baseline", "Network Activity", "Baseline"],
-        ["/entity-profiling", "Entities & UEBA", "Entity profiles"], ["/ueba", "Entities & UEBA", "Behavior (UEBA)"],
+        ["/investigate", "Investigate", "Entity"], ["/entity-profiling", "Investigate", "Entity"], ["/ueba", "Investigate", "Behavior"],
+        ["/attack-chains", "Investigate", "Attack chains"], ["/attack-path", "Investigate", "Attack paths"],
+        ["/network-flow", "Investigate", "Network flows"], ["/network-baseline", "Investigate", "Network baseline"],
+        ["/cases", "Case Management", "Cases"], ["/artifacts", "Case Management", "Evidence"],
+        ["/mitre-coverage", "Detections", "ATT&CK coverage"],
+        ["/help", "Help & Support", "Support"], ["/support", "Help & Support", "Support"], ["/api-documentation", "Help & Support", "API reference"],
         ["/assets", "Assets & Network", "Assets"], ["/network-hierarchy", "Assets & Network", "Network hierarchy"],
         ["/compliance", "Risk & Compliance", "Compliance"], ["/zero-trust", "Risk & Compliance", "Zero trust"], ["/breach-calculator", "Risk & Compliance", "Breach calculator"],
         ["/dark-web-monitoring", "Threat Intel", "Dark web"], ["/supply-chain", "Threat Intel", "Supply chain"],
@@ -523,9 +526,22 @@ async function main() {
         ok(seen.title === screen && seen.h1 <= 1 && seen.back === 0, `…as a tab of ${screen}, with at most one heading and no Back button of its own  [screen "${seen.title}", ${seen.h1} h1, ${seen.back} back]`);
       }
       const sidebar4 = await page.$$eval("nav a, aside a", (els) => els.map((e) => (e.textContent ?? "").trim()).filter(Boolean));
-      ok(["Dashboard Hub", "Executive & Metrics", "Operations", "Vulnerabilities", "Attack Analysis", "Network Activity", "Entities & UEBA", "Assets & Network", "Risk & Compliance"].every((l) => sidebar4.includes(l))
-        && !["SOC Command Center", "Security Dashboard", "ROI Dashboard", "SOC Metrics", "Observability", "Fleet", "Backup", "Vulnerability Overview", "Attack Path", "Network Baseline", "UEBA", "Network Hierarchy", "Zero Trust", "Breach Calculator", "Dark Web Monitor", "Supply Chain"].some((l) => sidebar4.includes(l)),
-        "the sidebar lists each of the nine once and none of their tabs");
+      ok(["Dashboard Hub", "Executive & Metrics", "Operations", "Vulnerabilities", "Investigate", "Case Management", "Assets & Network", "Risk & Compliance", "Help & Support"].every((l) => sidebar4.includes(l))
+        && !["SOC Command Center", "Security Dashboard", "ROI Dashboard", "SOC Metrics", "Observability", "Fleet", "Backup", "Vulnerability Overview", "Attack Chains", "Attack Path", "Network Flow", "Network Baseline", "Entity Profiling", "UEBA",
+             "Network Hierarchy", "Zero Trust", "Breach Calculator", "Dark Web Monitor", "Supply Chain", "Artifacts", "MITRE Coverage", "API Docs", "Support"].some((l) => sidebar4.includes(l)),
+        "the sidebar lists each combined screen once and none of their tabs");
+      {
+        // Operations showed Total Alerts and Log Sources twice: a row of three link cards above the row of six counts.
+        await page.goto(`${BASE}/operations`, { waitUntil: "domcontentloaded", timeout: 40_000 });
+        await page.waitForSelector(tid("card-total-alerts"), { timeout: 40_000 });
+        // (The Infrastructure Summary at the foot of the page is an inventory of what is configured and is left as it is.)
+        const text = await page.$eval('[role="tabpanel"]', (e) => e.textContent ?? "");
+        const top = text.slice(0, text.indexOf("Infrastructure Summary") > 0 ? text.indexOf("Infrastructure Summary") : undefined);
+        const count = (t: string) => top.split(t).length - 1;
+        ok(count("Total Alerts") === 1 && count("Log Sources") === 1 && !/Click to view all alerts/.test(text), `Operations shows each count once  [Total Alerts ×${count("Total Alerts")}, Log Sources ×${count("Log Sources")}]`);
+        const linked = await page.$$eval('[role="tabpanel"] a[href]', (els) => els.filter((a) => a.querySelector('[data-testid^="card-"]')).map((a) => a.getAttribute("href")));
+        ok(linked.includes("/siem-alerts") && linked.includes("/log-sources") && linked.includes("/correlation-rules"), `…and the cards that count something you can open are links to it  [${linked.join(", ")}]`);
+      }
 
       // ── Getting logs in: is it working, add a source, try a line ──
       console.log("\n=== log sources: is it working, add a source, try a line ===");
@@ -538,7 +554,8 @@ async function main() {
       await page.waitForSelector(tid("card-add-source"), { timeout: 40_000 });
       ok(await page.$eval(tid("tab-add-source"), (e) => e.getAttribute("data-state") === "active"), "?tab=add opens the Add a source tab — a fix link lands where it means");
       await page.click(tid("button-add-source-kind-linux"));
-      const cmd = await waitText(page, tid("panel-add-source-instructions"), /rsyslog/, 20_000);
+      // Wait for the real address: the panel shows "<this-server>" until the listeners arrive, and reading it then failed one run in four.
+      const cmd = await waitText(page, tid("panel-add-source-instructions"), /rsyslog[\s\S]*@@(?!<this-server>)/, 20_000);
       const host = (await fetch(`${BASE}/api/log-sources/listeners`, { headers: { cookie } }).then((r) => r.json()) as any).host as string;
       ok(cmd.includes(`@@${host}:`) && /logger -n/.test(cmd), `the Linux command names this server and its port  ["${cmd.replace(/\s+/g, " ").slice(0, 150)}"]`);
       ok(/watching for the first event/.test(await waitText(page, tid("panel-arrivals"), /watching|Working/, 20_000)), "…and the page starts watching for the first event");

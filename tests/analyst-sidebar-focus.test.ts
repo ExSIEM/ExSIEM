@@ -84,7 +84,10 @@ console.log("\n=== 2. a first visit is folded to the role's own work — folded,
   const open = openSections.reduce((n, s) => n + s.items.length, 0);
   // Was >= 40 while each tab of a combined screen was its own entry; combining
   // them is what brought it down. Still far more than the open sections show.
-  ok(visible >= 25, `an analyst's full menu is still much larger than what is open  [${visible} destinations]`);
+  // (25 then; the menu is 20 now that Cases, Investigate, Detections and Help
+  // each took in the screens beside them. The property is the comparison, so it
+  // is stated as one: the whole menu is at least twice what a first visit opens.)
+  ok(visible >= 18 && visible >= open * 2, `an analyst's full menu is still much larger than what is open  [${visible} destinations, ${open} open]`);
   ok(open <= 20 && open < visible / 2,
     `…but a first visit opens fewer than half of them  [${open} of ${visible} open]`);
   ok(openSections.every((s) => s.label === "ANALYST · TRIAGE" || s.label === "ANALYST · HUNT & SEARCH"),

@@ -24,12 +24,12 @@ const LogManagement       = lazyWithReload(() => import("@/pages/log-management"
 const TriageHub           = lazyWithReload(() => import("@/pages/triage-hub"));
 const HuntingHub          = lazyWithReload(() => import("@/pages/hunting-hub"));
 const DashboardsHub       = lazyWithReload(() => import("@/pages/dashboards-hub"));
+const CasesHub            = lazyWithReload(() => import("@/pages/cases-hub"));
+const InvestigateHub      = lazyWithReload(() => import("@/pages/investigate-hub"));
+const HelpHub             = lazyWithReload(() => import("@/pages/help-hub"));
 const MetricsHub          = lazyWithReload(() => import("@/pages/metrics-hub"));
 const OperationsHub       = lazyWithReload(() => import("@/pages/operations-hub"));
 const VulnerabilitiesHub  = lazyWithReload(() => import("@/pages/vulnerabilities-hub"));
-const AttackHub           = lazyWithReload(() => import("@/pages/attack-hub"));
-const NetworkHub          = lazyWithReload(() => import("@/pages/network-hub"));
-const EntitiesHub         = lazyWithReload(() => import("@/pages/entities-hub"));
 const AssetsHub           = lazyWithReload(() => import("@/pages/assets-hub"));
 const RiskHub             = lazyWithReload(() => import("@/pages/risk-hub"));
 const IntelHub            = lazyWithReload(() => import("@/pages/intel-hub"));
@@ -46,24 +46,19 @@ const Roles               = lazyWithReload(() => import("@/pages/roles"));
 const MFASetup            = lazyWithReload(() => import("@/pages/mfa-setup"));
 const MFAStepUp           = lazyWithReload(() => import("@/pages/mfa-step-up"));
 const OffenseDetail       = lazyWithReload(() => import("@/pages/offense-detail"));
-const Artifacts           = lazyWithReload(() => import("@/pages/artifacts"));
 const LogPipelineRules    = lazyWithReload(() => import("@/pages/log-pipeline-rules"));
 const OnboardingWizard    = lazyWithReload(() => import("@/pages/onboarding"));
 const AIAnalyst           = lazyWithReload(() => import("@/pages/ai-analyst"));
-const APIDocumentation    = lazyWithReload(() => import("@/pages/api-documentation"));
 const DataFields          = lazyWithReload(() => import("@/pages/data-fields"));
 const LogSources          = lazyWithReload(() => import("@/pages/log-sources"));
 const SoarPlaybooks       = lazyWithReload(() => import("@/pages/soar-playbooks"));
 const ResponseCenter      = lazyWithReload(() => import("@/pages/response-center"));
 const ResponseRun         = lazyWithReload(() => import("@/pages/response-run"));
-const Cases               = lazyWithReload(() => import("@/pages/cases"));
 const CaseDetail          = lazyWithReload(() => import("@/pages/case-detail"));
 const Deception           = lazyWithReload(() => import("@/pages/deception"));
 const MobileDashboard     = lazyWithReload(() => import("@/pages/mobile-dashboard"));
 const MobileInstall       = lazyWithReload(() => import("@/pages/mobile-install"));
 const MobileApp           = lazyWithReload(() => import("@/pages/mobile-app"));
-const MitreCoverage       = lazyWithReload(() => import("@/pages/mitre-coverage"));
-const SupportPage         = lazyWithReload(() => import("@/pages/support"));
 const PurpleTeam          = lazyWithReload(() => import("@/pages/purple-team"));
 const EdrIntegrations     = lazyWithReload(() => import("@/pages/edr-integrations"));
 const FileWatchSources    = lazyWithReload(() => import("@/pages/file-watch-sources"));
@@ -206,7 +201,7 @@ function Router() {
           `t` (take next), and so did the comment draft and the info-request
           form. A new key is a new page. */}
       <Route path="/offenses/:id">{(params) => <OffenseDetail key={params.id} />}</Route>
-      <Route path="/artifacts" component={Artifacts} />
+      <Route path="/artifacts" component={CasesHub} />
       <Route path="/ioc-management" component={IntelHub} />
       <Route path="/threat-rules" component={DetectionsHub} />
       <Route path="/agent-detection-rules" component={AgentsHub} />
@@ -215,7 +210,7 @@ function Router() {
       <Route path="/onboarding" component={OnboardingWizard} />
       <Route path="/ai-analyst" component={AIAnalyst} />
       <Route path="/ai-harness" component={AiSettingsHub} />
-      <Route path="/api-documentation" component={APIDocumentation} />
+      <Route path="/api-documentation" component={HelpHub} />
       <Route path="/storage-settings" component={StorageHub} />
       <Route path="/retention-settings" component={StorageHub} />
       <Route path="/siem-alerts" component={TriageHub} />
@@ -235,35 +230,37 @@ function Router() {
       <Route path="/soar-playbooks" component={SoarPlaybooks} />
       <Route path="/response" component={ResponseCenter} />
       <Route path="/response/runs/:id">{(params) => <ResponseRun key={params.id} />}</Route>
-      <Route path="/attack-path" component={AttackHub} />
+      <Route path="/attack-path" component={InvestigateHub} />
       <Route path="/roi-dashboard" component={MetricsHub} />
       <Route path="/dark-web-monitoring" component={IntelHub} />
-      <Route path="/ueba" component={EntitiesHub} />
+      <Route path="/ueba" component={InvestigateHub} />
       <Route path="/billing" component={TenantsHub} />
       <Route path="/security-audit-logs" component={Roles} />
       <Route path="/api-keys" component={AccessHub} />
       <Route path="/ip-access-rules" component={AccessHub} />
       <Route path="/backup-dashboard" component={OperationsHub} />
-      <Route path="/entity-profiling" component={EntitiesHub} />
-      <Route path="/cases" component={Cases} />
+      <Route path="/entity-profiling" component={InvestigateHub} />
+      <Route path="/cases" component={CasesHub} />
+      <Route path="/investigate" component={InvestigateHub} />
+      <Route path="/help" component={HelpHub} />
       <Route path="/cases/:id">{(params) => <CaseDetail key={params.id} />}</Route>
-      <Route path="/network-flow" component={NetworkHub} />
-      <Route path="/network-baseline" component={NetworkHub} />
+      <Route path="/network-flow" component={InvestigateHub} />
+      <Route path="/network-baseline" component={InvestigateHub} />
       <Route path="/deception" component={Deception} />
       <Route path="/federated-search" component={SearchHub} />
-      <Route path="/support" component={SupportPage} />
+      <Route path="/support" component={HelpHub} />
       <Route path="/mobile" component={MobileDashboard} />
       <Route path="/mobile-install" component={MobileInstall} />
       <Route path="/mobile-app" component={MobileApp} />
       <Route path="/soc-command-center" component={DashboardsHub} />
-      <Route path="/attack-chains" component={AttackHub} />
+      <Route path="/attack-chains" component={InvestigateHub} />
       <Route path="/purple-team" component={PurpleTeam} />
       <Route path="/threat-hunting" component={HuntingHub} />
       <Route path="/hunt-workbench" component={HuntingHub} />
       <Route path="/breach-calculator" component={RiskHub} />
       <Route path="/soc-metrics" component={MetricsHub} />
       <Route path="/community-intel" component={IntelHub} />
-      <Route path="/mitre-coverage" component={MitreCoverage} />
+      <Route path="/mitre-coverage" component={DetectionsHub} />
       <Route path="/agent-identity" component={AgentsHub} />
       <Route path="/executive-dashboard" component={MetricsHub} />
       <Route path="/supply-chain" component={IntelHub} />
