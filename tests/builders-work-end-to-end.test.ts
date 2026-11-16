@@ -292,7 +292,16 @@ try {
     const b = await ingest({ message: ACME(5, "jdoe", "denied") });
     ok(b.accepted === 1, `the next real line is accepted  [${JSON.stringify(b).slice(0, 100)}]`);
     ok((await waitAlert(rr.json?.id)) >= 1, "…it is parsed by the new parser and the rule built on it fires");
-    const row = (await pool.query(`SELECT action, "user", source_ip, message, raw_payload->>'parserUsed' pu, raw_payload->>'parsedSource' ps FROM security_logs WHERE tenant_id=$1 AND message = 'wire transfer denied' LIMIT 1`, [tenantId])).rows[0];
+    // Waited for rather than read once. CI run 43911872724 (2026-11-16) saw the
+    // alert and then found no row; the same check passed on the next commit and
+    // three times locally. The likely cause — not proven — is the alert being
+    // written before the batch holding the event itself is flushed.
+    let row: any;
+    for (const until = Date.now() + 15_000; ;) {
+      row = (await pool.query(`SELECT action, "user", source_ip, message, raw_payload->>'parserUsed' pu, raw_payload->>'parsedSource' ps FROM security_logs WHERE tenant_id=$1 AND message = 'wire transfer denied' LIMIT 1`, [tenantId])).rows[0];
+      if (row || Date.now() > until) break;
+      await sleep(300);
+    }
     ok(row?.user === "jdoe" && row?.source_ip === "198.51.100.77" && row?.action === tr[0]?.action && /^custom/.test(String(row?.pu)) && row?.ps === "acme-pay",
       `the stored row carries what the parser extracted  [${JSON.stringify(row ?? {})}]`);
 
