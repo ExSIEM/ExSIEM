@@ -1035,6 +1035,8 @@ jobs:
         run: npx tsx tests/text-chain-is-cut-into-parts.test.ts
       - name: Key lookups compile each pattern once (no RegExp built per line)
         run: npx tsx tests/key-lookup-patterns-compile-once.test.ts
+      - name: Normalize indexes the record's keys once (same output with the index on and off, over the corpus)
+        run: npx tsx tests/normalize-indexes-record-keys-once.test.ts
       - name: 'Parser universe (all ~3,838 parsers: crash-free + bounded on adversarial input, shape-valid output for everything claimed, claim-coverage ratchet + gap list)'
         run: npx tsx tests/parser-universe.test.ts
       - name: Parser discriminator fidelity (the field that DECIDES the event survives parsing)

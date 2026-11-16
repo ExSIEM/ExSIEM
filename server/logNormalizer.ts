@@ -299,20 +299,74 @@ function pickEndpointIp(obj: Record<string, unknown>, keys: readonly string[] | 
   return undefined;
 }
 
+// ── The record's keys, indexed once per normalize ────────────────────────────
+// One normalize asks ~750 times "does the record have this key?" — every
+// spelling of every field, in order — of a record that typically has ten to
+// thirty keys. Nearly every answer is no, and each no was a property lookup
+// (and, for the ~150 dotted spellings, a split() into a fresh array). That was
+// half of normalize's cost, and normalize costs more than parsing the line.
+//
+// doNormalize stamps each of the record's keys into a 256-slot table, by the
+// part of the key before its first dot (so the literal key `host.name` and the
+// nested `host: { name }` land in the same slot as the spelling `host.name`).
+// A spelling whose slot is empty cannot be on the record, and is answered
+// without touching it. A stamped slot only means "possibly": the real lookup
+// below still decides, so a collision costs time and never changes an answer.
+//
+// The index describes ONE object at ONE moment. doNormalize sets it after the
+// record is in its final shape and clears it on the way out; any other object,
+// and any call outside a normalize, takes the plain lookup.
+const _keySlots = new Uint32Array(256);
+let _keyGen = 0;
+let _indexedRecord: Record<string, unknown> | null = null;
+let _keyIndexOn = true;
+let _lookupsSkipped = 0;
+let _lookupsMade = 0;
+function _slotOf(key: string, end: number): number {
+  return (end * 31 + key.charCodeAt(0) * 7 + key.charCodeAt(end - 1)) & 255;
+}
+function _indexRecordKeys(obj: Record<string, unknown>): void {
+  if (!_keyIndexOn) { _indexedRecord = null; return; }
+  _keyGen = (_keyGen + 1) >>> 0;
+  if (_keyGen === 0) { _keySlots.fill(0); _keyGen = 1; }
+  for (const k in obj) {
+    const dot = k.indexOf(".");
+    _keySlots[_slotOf(k, dot === -1 ? k.length : dot)] = _keyGen;
+  }
+  _indexedRecord = obj;
+}
+/** Test hooks: turn the key index off (the plain lookup answers everything), and count. */
+export function _setRecordKeyIndexForTest(on: boolean): void { _keyIndexOn = on; _indexedRecord = null; }
+export function _recordKeyLookupsForTest(reset = false): { skipped: number; made: number } {
+  const r = { skipped: _lookupsSkipped, made: _lookupsMade };
+  if (reset) { _lookupsSkipped = 0; _lookupsMade = 0; }
+  return r;
+}
+// A dotted spelling, split once.
+const _pathParts = new Map<string, string[]>();
+
 function getNestedValue(obj: Record<string, unknown>, path: string): unknown {
-  // Fast path: most alias keys are undotted — a direct property read avoids the
-  // split() array allocation (~500 alias probes run per normalize call; this is
-  // the difference between ~60µs and ~10µs per line on the ingest hot path).
-  if (path.indexOf(".") === -1) return obj[path];
+  const dot = path.indexOf(".");
+  if (obj === _indexedRecord && _keySlots[_slotOf(path, dot === -1 ? path.length : dot)] !== _keyGen) {
+    _lookupsSkipped++;
+    return undefined;
+  }
+  _lookupsMade++;
+  // Most spellings are undotted — a direct property read.
+  if (dot === -1) return obj[path];
   // A literal dotted key (e.g. an ECS-style flat record {"host.name": …}) wins
   // over nested traversal — flat producers outnumber nested ones at ingest.
   const literal = obj[path];
   if (literal !== undefined) return literal;
-  const parts = path.split(".");
+  let parts = _pathParts.get(path);
+  if (parts === undefined) {
+    parts = path.split(".");
+    if (_pathParts.size < 8192) _pathParts.set(path, parts);
+  }
   let cur: unknown = obj;
-  for (const p of parts) {
+  for (let i = 0; i < parts.length; i++) {
     if (cur === null || cur === undefined || typeof cur !== "object") return undefined;
-    cur = (cur as Record<string, unknown>)[p];
+    cur = (cur as Record<string, unknown>)[parts[i]];
   }
   return cur;
 }
@@ -1362,8 +1416,12 @@ export function normalizeParsedLine(
 const USER_NAME_EXPLICIT_KEYS: readonly string[] = (I["user.name"] ?? []).filter((k) => k !== "SubjectUserName" && k !== "TargetUserName");
 
 function doNormalize(rawIn: Record<string, unknown>, opts?: { skipIocScan?: boolean; parser?: string; houseCategory?: string }): NormalizedLogResult {
+  try { return doNormalizeIndexed(rawIn, opts); } finally { _indexedRecord = null; }
+}
+function doNormalizeIndexed(rawIn: Record<string, unknown>, opts?: { skipIocScan?: boolean; parser?: string; houseCategory?: string }): NormalizedLogResult {
   // The record as the readers see it; `rawIn` is what is stored as raw_payload.
   const raw = hoistWindowsEventData(rawIn);
+  _indexRecordKeys(raw);
   // pick() is CASE-SENSITIVE — getNestedValue does a plain `obj[path]` — so every
   // spelling a producer might send has to appear here literally. The source list
   // carried camelCase `sourceIp`; the destination list did not, and neither
