@@ -70,6 +70,7 @@ const FIRST_USE: Record<string, string> = {
   firewall_connectors: "read and written only by firewallConnectors.ts, which creates it before use",
   ingest_queue: "the only outside consumer, ingestQueueDrain.ts, calls ensureIngestQueueTable() first; created when queue mode is enabled",
   ingest_queue_dead: "read and written only by ingestQueueDrain.ts, which creates it before use",
+  security_logs_staging: "exists only in SYSLOG_STAGING_TABLE mode: the writer asks stagingWritesAllowed() (lib/stagingDurability.ts), which creates it, before any COPY; the leftover drain and the search-consistency count both check to_regclass before reading it",
   // The correlation outbox (2.1313.0 audit, M-11) lives beside the queue it
   // records debt for: written in the drain's own CTE and swept by the same
   // module, which creates both tables before its first statement; a

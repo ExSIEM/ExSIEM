@@ -95,6 +95,10 @@ const NOT_DRAINED: Record<string, string> = {
   drainForwardSpool:
     "ingestForwarder replays the ON-DISK spool with this; the shutdown direction is the opposite one, " +
     "and stopIngestForwarder() already calls flushBufferToSpool()",
+  drainLeftoverStaging:
+    "nothing in memory: the staging table is in Postgres and write-ahead logged, and each drain batch is an atomic CTE, " +
+    "so rows still there at shutdown stay there; this export is the START-UP direction — it carries them into " +
+    "security_logs when the mode has been turned off",
   drainLaneWith:
     "the ingest queue lives in Postgres and the drain move is an atomic CTE, so an interrupted lane leaves " +
     "its rows queued for the next drainer; this export is the per-lane test seam",
