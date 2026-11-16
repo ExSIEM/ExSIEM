@@ -1003,6 +1003,7 @@ function parseLogLineInternal(line: string, tenantId?: string, sourceKey?: strin
   const NG = trimmed.charCodeAt(0) === 123 /* { */
     ? _ng3Json(trimmed)
     : _ng3(trimmed.toLowerCase());
+    const _tp01 = (): NormalizedLog | undefined => {
 
   // 6b. Windows Event Log (text or XML). Match the EVTX XML body, the
   // KV form (EventID= / EventID:), the Security-Auditing provider, and
@@ -1510,6 +1511,10 @@ function parseLogLineInternal(line: string, tenantId?: string, sourceKey?: strin
     const parsed = parseAuthLog(trimmed);
     if (parsed) return _memoHit(parseAuthLog, parsed);
   }
+      return undefined;
+    };
+    { const r = _tp01(); if (r !== undefined) return r; }
+    const _tp02 = (): NormalizedLog | undefined => {
 
   // 46. Fail2ban — kept as a fallback for legacy ordering
   if ((NG.has(6709609)) && /*lit:fail2ban*/ /fail2ban/i.test(trimmed)) {
@@ -1907,6 +1912,10 @@ function parseLogLineInternal(line: string, tenantId?: string, sourceKey?: strin
     const parsed = parseTeleport(trimmed);
     if (parsed) return _memoHit(parseTeleport, parsed);
   }
+      return undefined;
+    };
+    { const r = _tp02(); if (r !== undefined) return r; }
+    const _tp03 = (): NormalizedLog | undefined => {
 
   // 98. Osquery (text log lines)
   if ((NG.has(7304049)) && /*lit:osquery,osqueryd,osqueryi*/ /osquery|osqueryd|osqueryi/i.test(trimmed)) {
@@ -2283,6 +2292,10 @@ function parseLogLineInternal(line: string, tenantId?: string, sourceKey?: strin
     const parsed = parseHadoop(trimmed);
     if (parsed) return _memoHit(parseHadoop, parsed);
   }
+      return undefined;
+    };
+    { const r = _tp03(); if (r !== undefined) return r; }
+    const _tp04 = (): NormalizedLog | undefined => {
 
   // 158. Apache Spark
   if ((NG.has(7565409)||NG.has(6385761)) && /*lit:sparkcontext,sparksession,apache*/ /SparkContext|SparkSession|org\.apache\.spark/i.test(trimmed)) {
@@ -2657,6 +2670,10 @@ function parseLogLineInternal(line: string, tenantId?: string, sourceKey?: strin
     const parsed = parseJFrogXray(trimmed);
     if (parsed) return _memoHit(parseJFrogXray, parsed);
   }
+      return undefined;
+    };
+    { const r = _tp04(); if (r !== undefined) return r; }
+    const _tp05 = (): NormalizedLog | undefined => {
 
   // 217. Venafi Trust Protection Platform
   if ((NG.has(7759214)||NG.has(7631477)) && /*lit:venafi,trustauthority,trustprotect*/ /venafi|Venafi|TrustAuthority|TrustProtect/i.test(trimmed) && /CertDN=|CertExpiry=|PolicyDN=|Revoke|Renew/i.test(trimmed)) {
@@ -3030,6 +3047,10 @@ function parseLogLineInternal(line: string, tenantId?: string, sourceKey?: strin
   if ((NG.has(6648425)) && /*lit:ericom*/ /ericom/i.test(trimmed) && /shield|browser|isolation/i.test(trimmed)) {
     const parsed = parseEricomSyslog(trimmed); if (parsed) return _memoHit(parseEricomSyslog, parsed);
   }
+      return undefined;
+    };
+    { const r = _tp05(); if (r !== undefined) return r; }
+    const _tp06 = (): NormalizedLog | undefined => {
   // 1035. Symantec RBI rbi/isolation/browser/proxy event
   if ((NG.has(7567725)) && /*lit:symantec*/ /symantec/i.test(trimmed) && /rbi|isolation|browser|proxy/i.test(trimmed)) {
     const parsed = parseSymantecRbiSyslog(trimmed); if (parsed) return _memoHit(parseSymantecRbiSyslog, parsed);
@@ -3310,6 +3331,10 @@ function parseLogLineInternal(line: string, tenantId?: string, sourceKey?: strin
   if ((NG.has(7497057)) && /*lit:reaqta*/ /reaqta/i.test(trimmed) && /event|process|alert|threat/i.test(trimmed)) {
     const parsed = parseReaQtaExtSyslog(trimmed); if (parsed) return _memoHit(parseReaQtaExtSyslog, parsed);
   }
+      return undefined;
+    };
+    { const r = _tp06(); if (r !== undefined) return r; }
+    const _tp07 = (): NormalizedLog | undefined => {
   // 1115b. Morphisec extended morphisec event/threat/process/memory event
   if ((NG.has(7171954)) && /*lit:morphisec*/ /morphisec/i.test(trimmed) && /event|threat|process|memory/i.test(trimmed)) {
     const parsed = parseMorphisecExtSyslog(trimmed); if (parsed) return _memoHit(parseMorphisecExtSyslog, parsed);
@@ -3592,6 +3617,10 @@ function parseLogLineInternal(line: string, tenantId?: string, sourceKey?: strin
   if ((NG.has(6449511)) && /*lit:bigid*/ /bigid/i.test(trimmed) && /scan|risk|data|consent/i.test(trimmed)) {
     const parsed = parseBigIdExtSyslog(trimmed); if (parsed) return _memoHit(parseBigIdExtSyslog, parsed);
   }
+      return undefined;
+    };
+    { const r = _tp07(); if (r !== undefined) return r; }
+    const _tp08 = (): NormalizedLog | undefined => {
   // 1125. Securiti.ai extended securiti consent/dsar/risk/privacy event
   if ((NG.has(7562595)) && /*lit:securiti*/ /securiti/i.test(trimmed) && /consent|dsar|risk|privacy/i.test(trimmed)) {
     const parsed = parseSecuritiAiSyslog(trimmed); if (parsed) return _memoHit(parseSecuritiAiSyslog, parsed);
@@ -3871,6 +3900,10 @@ function parseLogLineInternal(line: string, tenantId?: string, sourceKey?: strin
   if (/iot-core/i.test(trimmed) || (/aws/i.test(trimmed) && /iot|thing|shadow|mqtt/i.test(trimmed))) {
     const parsed = parseAwsIotSyslog(trimmed); if (parsed) return _memoHit(parseAwsIotSyslog, parsed);
   }
+      return undefined;
+    };
+    { const r = _tp08(); if (r !== undefined) return r; }
+    const _tp09 = (): NormalizedLog | undefined => {
   // 1080. Azure IoT Hub iothub or azure iot/device/telemetry/twin event
   if (/iothub/i.test(trimmed) || (/azure/i.test(trimmed) && /iot|device|telemetry|twin/i.test(trimmed))) {
     const parsed = parseAzureIotSyslog(trimmed); if (parsed) return _memoHit(parseAzureIotSyslog, parsed);
@@ -4152,6 +4185,10 @@ function parseLogLineInternal(line: string, tenantId?: string, sourceKey?: strin
   if ((NG.has(6909296)) && /*lit:imprivata*/ /\bimprivata\b/i.test(trimmed) && /sso|access|clinical|auth/i.test(trimmed)) {
     const parsed = parseImprivataSyslog(trimmed); if (parsed) return _memoHit(parseImprivataSyslog, parsed);
   }
+      return undefined;
+    };
+    { const r = _tp09(); if (r !== undefined) return r; }
+    const _tp10 = (): NormalizedLog | undefined => {
   // 900. Nuance Dragon clinical voice/transcription event
   if ((NG.has(7239009)) && /*lit:nuance*/ /\bnuance\b/i.test(trimmed) && /dragon|clinical|voice|transcription/i.test(trimmed)) {
     const parsed = parseNuanceSyslog(trimmed); if (parsed) return _memoHit(parseNuanceSyslog, parsed);
@@ -4428,6 +4465,10 @@ function parseLogLineInternal(line: string, tenantId?: string, sourceKey?: strin
   if ((NG.has(6777204)||NG.has(6780257)) && /*lit:gitguardian,guardian*/ /gitguardian|GIT-GUARDIAN/i.test(trimmed)) {
     const parsed = parseGitGuardianSyslog(trimmed); if (parsed) return _memoHit(parseGitGuardianSyslog, parsed);
   }
+      return undefined;
+    };
+    { const r = _tp10(); if (r !== undefined) return r; }
+    const _tp11 = (): NormalizedLog | undefined => {
   // 880. Snyk SAST code vulnerability event
   if ((NG.has(7564921)) && /*lit:snyk*/ /\bsnyk\b/i.test(trimmed) && /\b(?:sast|code|vulnerability)\b/i.test(trimmed)) {
     const parsed = parseSnykSastSyslog(trimmed); if (parsed) return _memoHit(parseSnykSastSyslog, parsed);
@@ -4714,6 +4755,10 @@ function parseLogLineInternal(line: string, tenantId?: string, sourceKey?: strin
   if ((NG.has(7367777)||NG.has(6514030)||NG.has(6383461)) && /*lit:platform,centrix,agentless*/ /\b(?:armis[.\-]platform|armis[.\-]centrix|armis[.\-]agentless)\b/i.test(trimmed) && /\b(?:armis_version=|device_id=|alert_id=|risk_score=|activity_uuid=)\b/i.test(trimmed)) {
     const parsed = parseArmisPlatformSyslog(trimmed); if (parsed) return _memoHit(parseArmisPlatformSyslog, parsed);
   }
+      return undefined;
+    };
+    { const r = _tp11(); if (r !== undefined) return r; }
+    const _tp12 = (): NormalizedLog | undefined => {
   // 811. Medigate (Claroty Health) medical IoT security event
   if ((NG.has(7169380)||NG.has(6515809)) && /*lit:medigate,claroty*/ /\b(?:medigate[.\-]health|medigate[.\-]platform|claroty[.\-]health)\b/i.test(trimmed) && /\b(?:medigate_version=|device_id=|alert_id=|phi_risk=|medical_device_type=)\b/i.test(trimmed)) {
     const parsed = parseMedigateHealthSyslog(trimmed); if (parsed) return _memoHit(parseMedigateHealthSyslog, parsed);
@@ -5044,6 +5089,10 @@ function parseLogLineInternal(line: string, tenantId?: string, sourceKey?: strin
     const parsed = parseObserviumSyslog(trimmed);
     if (parsed) return _memoHit(parseObserviumSyslog, parsed);
   }
+      return undefined;
+    };
+    { const r = _tp12(); if (r !== undefined) return r; }
+    const _tp13 = (): NormalizedLog | undefined => {
 
   // ── Batch 113 — SwimLane SOAR, Shuffle SOAR, D3 SOAR, AlertLogic MDR, LogPoint SIEM ─────────────
 
@@ -5428,6 +5477,10 @@ function parseLogLineInternal(line: string, tenantId?: string, sourceKey?: strin
     const parsed = parseApacheDruidSyslog(trimmed);
     if (parsed) return _memoHit(parseApacheDruidSyslog, parsed);
   }
+      return undefined;
+    };
+    { const r = _tp13(); if (r !== undefined) return r; }
+    const _tp14 = (): NormalizedLog | undefined => {
 
   // ── Batch 101 — AWS Bedrock, Azure OpenAI, Google Vertex AI, Hugging Face, Cohere ───────────────
 
@@ -5812,6 +5865,10 @@ function parseLogLineInternal(line: string, tenantId?: string, sourceKey?: strin
     const parsed = parseFugueCloudSyslog(trimmed);
     if (parsed) return _memoHit(parseFugueCloudSyslog, parsed);
   }
+      return undefined;
+    };
+    { const r = _tp14(); if (r !== undefined) return r; }
+    const _tp15 = (): NormalizedLog | undefined => {
 
   // ── Batch 89 — D3 Security SOAR, Cyware SOAR, LogPoint SIEM, Randori ASM, RiskRecon ─────────────
 
@@ -6199,6 +6256,10 @@ function parseLogLineInternal(line: string, tenantId?: string, sourceKey?: strin
     const parsed = parseKubeScoreSyslog(trimmed);
     if (parsed) return _memoHit(parseKubeScoreSyslog, parsed);
   }
+      return undefined;
+    };
+    { const r = _tp15(); if (r !== undefined) return r; }
+    const _tp16 = (): NormalizedLog | undefined => {
 
   // ── Batch 77 — Fluentd, Fluent Bit, Logstash, Telegraf, Apache NiFi ──────────────────────────────
 
@@ -6585,6 +6646,10 @@ function parseLogLineInternal(line: string, tenantId?: string, sourceKey?: strin
     const parsed = parseTenableOTSyslog(trimmed);
     if (parsed) return _memoHit(parseTenableOTSyslog, parsed);
   }
+      return undefined;
+    };
+    { const r = _tp16(); if (r !== undefined) return r; }
+    const _tp17 = (): NormalizedLog | undefined => {
 
   // 474. Nozomi Networks OT/IoT security
   if ((NG.has(7237498)) && /*lit:nozomi*/ /\bnozomi\b/i.test(trimmed) && /\b(?:alert_type=|src_zone=|dst_zone=|function_code=|protocol=Modbus|VantageAlert)\b/i.test(trimmed)) {
@@ -6971,6 +7036,10 @@ function parseLogLineInternal(line: string, tenantId?: string, sourceKey?: strin
     const parsed = parseFortiNACSyslog(trimmed);
     if (parsed) return _memoHit(parseFortiNACSyslog, parsed);
   }
+      return undefined;
+    };
+    { const r = _tp17(); if (r !== undefined) return r; }
+    const _tp18 = (): NormalizedLog | undefined => {
 
   // 415. Varonis DatAdvantage syslog
   if ((NG.has(7758194)) && /*lit:varonis*/ /\bvaronis\b/i.test(trimmed) && /\b(?:resource=|access_type=|alert_name=)\b/i.test(trimmed)) {
@@ -7363,6 +7432,10 @@ function parseLogLineInternal(line: string, tenantId?: string, sourceKey?: strin
     const parsed = parseNucleiSyslog(trimmed);
     if (parsed) return _memoHit(parseNucleiSyslog, parsed);
   }
+      return undefined;
+    };
+    { const r = _tp18(); if (r !== undefined) return r; }
+    const _tp19 = (): NormalizedLog | undefined => {
 
   // 352. Bandit Python SAST syslog
   if ((NG.has(6447470)) && /*lit:bandit*/ /\bbandit\b/i.test(trimmed) && /\b(?:test_id|severity|filename|issue_text)=/i.test(trimmed)) {
@@ -7779,6 +7852,10 @@ function parseLogLineInternal(line: string, tenantId?: string, sourceKey?: strin
     const parsed = parseSCCM(trimmed);
     if (parsed) return _memoHit(parseSCCM, parsed);
   }
+      return undefined;
+    };
+    { const r = _tp19(); if (r !== undefined) return r; }
+    const _tp20 = (): NormalizedLog | undefined => {
 
   // 292. WSUS / Windows Update log
   if ((NG.has(7828341)||NG.has(7565158)||NG.has(7828833)||NG.has(7825774)) && /*lit:wsus,softwaredistribution,wuauserv,windows*/ /wsus|WSUS|SoftwareDistribution|wuauserv|Windows Update/i.test(trimmed) && /ApprovedUpdates=|UpdateID=|ClientId=|TargetGroupId=/i.test(trimmed)) {
@@ -8016,6 +8093,10 @@ function parseLogLineInternal(line: string, tenantId?: string, sourceKey?: strin
   if ((NG.has(7106407))) { /*lit:logicgate*/ const parsed = parseLogicGateB204Syslog(trimmed); if (parsed) return _memoHit(parseLogicGateB204Syslog, parsed); }
   if ((NG.has(7827314)||NG.has(6713202))) { /*lit:workflow_id,form_id*/ const parsed = parseLogicGateB204Json(trimmed); if (parsed) return _memoHit(parseLogicGateB204Json, parsed); }
   if ((NG.has(7498099))) { /*lit:riskonnect*/ const parsed = parseRiskonnectSyslog(trimmed); if (parsed) return _memoHit(parseRiskonnectSyslog, parsed); }
+      return undefined;
+    };
+    { const r = _tp20(); if (r !== undefined) return r; }
+    const _tp21 = (): NormalizedLog | undefined => {
   if ((NG.has(6515809)||NG.has(7498099))) { /*lit:claim_id,risk_event*/ const parsed = parseRiskonnectJson(trimmed); if (parsed) return _memoHit(parseRiskonnectJson, parsed); }
   if ((NG.has(6386274)||NG.has(7234932)||NG.has(6385779))) { /*lit:arbor,netscout,aps*/ const parsed = parseArborDDoSB205Syslog(trimmed); if (parsed) return _memoHit(parseArborDDoSB205Syslog, parsed); }
   if ((NG.has(6384741)||NG.has(7170420))) { /*lit:alert_id,mitigation_id*/ const parsed = parseArborDDoSB205Json(trimmed); if (parsed) return _memoHit(parseArborDDoSB205Json, parsed); }
@@ -8076,6 +8157,10 @@ function parseLogLineInternal(line: string, tenantId?: string, sourceKey?: strin
   if ((NG.has(7234933))) { /*lit:neuvector*/ const parsed = parseNeuVectorB210Syslog(trimmed); if (parsed) return _memoHit(parseNeuVectorB210Syslog, parsed); }
   if ((NG.has(7234932)||NG.has(6581360)||NG.has(7234933))) { /*lit:network_policy,dlp_sensor,neuvector_enforcer*/ const parsed = parseNeuVectorB210Json(trimmed); if (parsed) return _memoHit(parseNeuVectorB210Json, parsed); }
   if ((NG.has(7566433)||NG.has(7497825))) { /*lit:stackrox,rhacs*/ const parsed = parseStackRoxB210Syslog(trimmed); if (parsed) return _memoHit(parseStackRoxB210Syslog, parsed); }
+      return undefined;
+    };
+    { const r = _tp21(); if (r !== undefined) return r; }
+    const _tp22 = (): NormalizedLog | undefined => {
   if ((NG.has(6579568)||NG.has(7368556)||NG.has(7566433))) { /*lit:deployment_id,policy_id,stackrox_cluster*/ const parsed = parseStackRoxB210Json(trimmed); if (parsed) return _memoHit(parseStackRoxB210Json, parsed); }
   if ((NG.has(6448505)||NG.has(6647917))) { /*lit:beyondtrust,epm_agent*/ const parsed = parseBeyondTrustEPMB211Syslog(trimmed); if (parsed) return _memoHit(parseBeyondTrustEPMB211Syslog, parsed); }
   if ((NG.has(6647917)||NG.has(7368556)||NG.has(6448505))) { /*lit:epm_agent_id,policy_name,beyondtrust_epm*/ const parsed = parseBeyondTrustEPMB211Json(trimmed); if (parsed) return _memoHit(parseBeyondTrustEPMB211Json, parsed); }
@@ -8136,6 +8221,10 @@ function parseLogLineInternal(line: string, tenantId?: string, sourceKey?: strin
   if ((NG.has(7763039)||NG.has(7760242))) { /*lit:vt_hunt_id,vt_indicator,virustotal_match_id*/ const parsed = parseVirusTotalEnterpriseJson(trimmed); if (parsed) return _memoHit(parseVirusTotalEnterpriseJson, parsed); }
   if ((NG.has(7563375))) { /*lit:shodan*/ const parsed = parseShodanMonitorSyslog(trimmed); if (parsed) return _memoHit(parseShodanMonitorSyslog, parsed); }
   if ((NG.has(7563375))) { /*lit:shodan_monitor_id,shodan_alert_id,shodan_query*/ const parsed = parseShodanMonitorJson(trimmed); if (parsed) return _memoHit(parseShodanMonitorJson, parsed); }
+      return undefined;
+    };
+    { const r = _tp22(); if (r !== undefined) return r; }
+    const _tp23 = (): NormalizedLog | undefined => {
   if ((NG.has(6514030))) { /*lit:censys*/ const parsed = parseCensysSyslog(trimmed); if (parsed) return _memoHit(parseCensysSyslog, parsed); }
   if ((NG.has(6514030))) { /*lit:censys_ip,censys_host_id,censys_certificate_id*/ const parsed = parseCensysJson(trimmed); if (parsed) return _memoHit(parseCensysJson, parsed); }
   if ((NG.has(6449518))) { /*lit:binaryedge*/ const parsed = parseBinaryEdgeSyslog(trimmed); if (parsed) return _memoHit(parseBinaryEdgeSyslog, parsed); }
@@ -8196,6 +8285,10 @@ function parseLogLineInternal(line: string, tenantId?: string, sourceKey?: strin
   if ((NG.has(6516831)||NG.has(7564641))) { /*lit:cp_analytics_uuid,smartevent_id*/ const parsed = parseCheckPointExtJson(trimmed); if (parsed) return _memoHit(parseCheckPointExtJson, parsed); }
   if ((NG.has(6711666)||NG.has(6714468)||NG.has(6515059))) { /*lit:firepower-ext,ftd-ext,cisco-fmc-analytics*/ const parsed = parseCiscoFirepowerExtSyslog(trimmed); if (parsed) return _memoHit(parseCiscoFirepowerExtSyslog, parsed); }
   if ((NG.has(6712675)||NG.has(6711666))) { /*lit:fmc_event_id,firepower_policy*/ const parsed = parseCiscoFirepowerExtJson(trimmed); if (parsed) return _memoHit(parseCiscoFirepowerExtJson, parsed); }
+      return undefined;
+    };
+    { const r = _tp23(); if (r !== undefined) return r; }
+    const _tp24 = (): NormalizedLog | undefined => {
   if ((NG.has(6976878)||NG.has(6976370)||NG.has(7565944))) { /*lit:juniper-srx-ext,jsrx-ext,srx-analytics*/ const parsed = parseJuniperSrxExtSyslog(trimmed); if (parsed) return _memoHit(parseJuniperSrxExtSyslog, parsed); }
   if ((NG.has(7565944)||NG.has(6976878))) { /*lit:srx_session_id,juniper_policy_id*/ const parsed = parseJuniperSrxExtJson(trimmed); if (parsed) return _memoHit(parseJuniperSrxExtJson, parsed); }
   if ((NG.has(7893871)||NG.has(6516594))) { /*lit:xsoar-ext,xsoar_ext,cortex-xsoar-analytics*/ const parsed = parseCortexXsoarExtSyslog(trimmed); if (parsed) return _memoHit(parseCortexXsoarExtSyslog, parsed); }
@@ -8256,6 +8349,10 @@ function parseLogLineInternal(line: string, tenantId?: string, sourceKey?: strin
   if ((NG.has(6382704)||NG.has(7827314))) { /*lit:adp_company_code,workforce_now_event,adp_event_id*/ const parsed = parseAdpWorkforceNowJson(trimmed); if (parsed) return _memoHit(parseAdpWorkforceNowJson, parsed); }
   if ((NG.has(7695207)||NG.has(7041647))) { /*lit:ukg_pro,ukgpro,ukg.*pro,kronos.*workforce*/ const parsed = parseUkgProSyslog(trimmed); if (parsed) return _memoHit(parseUkgProSyslog, parsed); }
   if ((NG.has(7695207)||NG.has(7041647))) { /*lit:ukg_tenant_id,ukg_pro_event,kronos_event_id*/ const parsed = parseUkgProJson(trimmed); if (parsed) return _memoHit(parseUkgProJson, parsed); }
+      return undefined;
+    };
+    { const r = _tp24(); if (r !== undefined) return r; }
+    const _tp25 = (): NormalizedLog | undefined => {
   if ((NG.has(7435617))) { /*lit:qualys*/ const parsed = parseQualysPolicyComplianceSyslog(trimmed); if (parsed) return _memoHit(parseQualysPolicyComplianceSyslog, parsed); }
   if ((NG.has(7435617)||NG.has(7368556)||NG.has(6516589))) { /*lit:qualys_control_id,policy_id,compliance_status*/ const parsed = parseQualysPolicyComplianceJson(trimmed); if (parsed) return _memoHit(parseQualysPolicyComplianceJson, parsed); }
   if ((NG.has(7628142)||NG.has(7562595))) { /*lit:tenable,securitycenter*/ const parsed = parseTenableSCB230Syslog(trimmed); if (parsed) return _memoHit(parseTenableSCB230Syslog, parsed); }
@@ -8319,6 +8416,10 @@ function parseLogLineInternal(line: string, tenantId?: string, sourceKey?: strin
   if ((NG.has(6519138)||NG.has(6845806)||NG.has(7369327))) { /*lit:cyborg_security,huntpack,product*/ const parsed = parseCyborgSecurityB236Json(trimmed); if (parsed) return _memoHit(parseCyborgSecurityB236Json, parsed); }
   if ((NG.has(6644588)||NG.has(7367777))) { /*lit:eclecticiq,platform*/ const parsed = parseEclecticIqB236Syslog(trimmed); if (parsed) return _memoHit(parseEclecticIqB236Syslog, parsed); }
   if ((NG.has(6644588)||NG.has(6646129))) { /*lit:eclecticiq,eiq_platform*/ const parsed = parseEclecticIqB236Json(trimmed); if (parsed) return _memoHit(parseEclecticIqB236Json, parsed); }
+      return undefined;
+    };
+    { const r = _tp25(); if (r !== undefined) return r; }
+    const _tp26 = (): NormalizedLog | undefined => {
   if ((NG.has(7628914)||NG.has(7367777))) { /*lit:threatconnect,platform*/ const parsed = parseThreatConnectB236Syslog(trimmed); if (parsed) return _memoHit(parseThreatConnectB236Syslog, parsed); }
   if ((NG.has(7628914)||NG.has(7627615))) { /*lit:threatconnect,tc_platform*/ const parsed = parseThreatConnectB236Json(trimmed); if (parsed) return _memoHit(parseThreatConnectB236Json, parsed); }
   if ((NG.has(7170419))) { /*lit:misp,misp_extended,misp_feed*/ const parsed = parseMispB236Syslog(trimmed); if (parsed) return _memoHit(parseMispB236Syslog, parsed); }
@@ -8379,6 +8480,10 @@ function parseLogLineInternal(line: string, tenantId?: string, sourceKey?: strin
   if ((NG.has(7566701))) { /*lit:sumologiccloudsiemforensics,sumo_cloud_siem_forensics,sumologic_siem_forensics*/ const parsed = parseSumoLogicCloudSiemForensicsSyslog(trimmed); if (parsed) return _memoHit(parseSumoLogicCloudSiemForensicsSyslog, parsed); }
   if ((NG.has(7566701)||NG.has(7369327))) { /*lit:sumo_cloud_siem_forensics,product,sumologic_siem_forensics*/ const parsed = parseSumoLogicCloudSiemForensicsJson(trimmed); if (parsed) return _memoHit(parseSumoLogicCloudSiemForensicsJson, parsed); }
   if ((NG.has(7564921))) { /*lit:snykcontainerext,snyk_container_ext,snyk_ext*/ const parsed = parseSnykContainerExtSyslog(trimmed); if (parsed) return _memoHit(parseSnykContainerExtSyslog, parsed); }
+      return undefined;
+    };
+    { const r = _tp26(); if (r !== undefined) return r; }
+    const _tp27 = (): NormalizedLog | undefined => {
   if ((NG.has(7564921)||NG.has(7369327))) { /*lit:snyk_container_ext,product,snyk_ext*/ const parsed = parseSnykContainerExtJson(trimmed); if (parsed) return _memoHit(parseSnykContainerExtJson, parsed); }
   if ((NG.has(6386037)||NG.has(7631465))) { /*lit:aquatrivyext,aqua_trivy_ext,trivy_ext*/ const parsed = parseAquaTrivyExtSyslog(trimmed); if (parsed) return _memoHit(parseAquaTrivyExtSyslog, parsed); }
   if ((NG.has(6385251))) { /*lit:anchoreenterpriseext,anchore_enterprise_ext,anchore_ext*/ const parsed = parseAnchoreEnterpriseExtSyslog(trimmed); if (parsed) return _memoHit(parseAnchoreEnterpriseExtSyslog, parsed); }
@@ -8439,6 +8544,10 @@ function parseLogLineInternal(line: string, tenantId?: string, sourceKey?: strin
   if ((NG.has(6513004))) { /*lit:calypsoai,calypso-ai*/ const parsed = parseCalypsoAISyslog(trimmed); if (parsed) return _memoHit(parseCalypsoAISyslog, parsed); }
   if ((NG.has(7171187)||NG.has(7171117))) { /*lit:mlsecurity,ml-security-inc,mlsecinc*/ const parsed = parseMLSecuritySyslog(trimmed); if (parsed) return _memoHit(parseMLSecuritySyslog, parsed); }
   if ((NG.has(6450287))) { /*lit:blobai,blob-ai*/ const parsed = parseBlobAISyslog(trimmed); if (parsed) return _memoHit(parseBlobAISyslog, parsed); }
+      return undefined;
+    };
+    { const r = _tp27(); if (r !== undefined) return r; }
+    const _tp28 = (): NormalizedLog | undefined => {
   if ((NG.has(6382710))) { /*lit:adversaai,adversa-ai*/ const parsed = parseAdversaAISyslog(trimmed); if (parsed) return _memoHit(parseAdversaAISyslog, parsed); }
   if ((NG.has(7759203)||NG.has(6516583))) { /*lit:vectracognito,vectra-cognito,cognitondr*/ const parsed = parseVectraCognitoSyslog(trimmed); if (parsed) return _memoHit(parseVectraCognitoSyslog, parsed); }
   if ((NG.has(7759203)||NG.has(7369327)||NG.has(6516583))) { /*lit:vectra_cognito_event,product,cognito_alert*/ const parsed = parseVectraCognitoJson(trimmed); if (parsed) return _memoHit(parseVectraCognitoJson, parsed); }
@@ -8499,6 +8608,10 @@ function parseLogLineInternal(line: string, tenantId?: string, sourceKey?: strin
   if ((NG.has(6775664))) { /*lit:gcp_audit_ext*/ const parsed = parseGcpCloudAuditLogsSyslog(trimmed); if (parsed) return _memoHit(parseGcpCloudAuditLogsSyslog, parsed); }
   if ((NG.has(6775664))) { /*lit:gcp_audit_ext,gcpauditextevent*/ const parsed = parseGcpCloudAuditLogsJson(trimmed); if (parsed) return _memoHit(parseGcpCloudAuditLogsJson, parsed); }
   if ((NG.has(7303777))) { /*lit:oracle_cloud_audit*/ const parsed = parseOracleCloudAuditSyslog(trimmed); if (parsed) return _memoHit(parseOracleCloudAuditSyslog, parsed); }
+      return undefined;
+    };
+    { const r = _tp28(); if (r !== undefined) return r; }
+    const _tp29 = (): NormalizedLog | undefined => {
   if ((NG.has(7303777))) { /*lit:oracle_cloud_audit,oraclecloudauditevent*/ const parsed = parseOracleCloudAuditJson(trimmed); if (parsed) return _memoHit(parseOracleCloudAuditJson, parsed); }
   if ((NG.has(6906477))) { /*lit:ibm_activity_tracker*/ const parsed = parseIbmCloudActivityTrackerSyslog(trimmed); if (parsed) return _memoHit(parseIbmCloudActivityTrackerSyslog, parsed); }
   if ((NG.has(6906477))) { /*lit:ibm_activity_tracker,ibmactivitytrackerevent*/ const parsed = parseIbmCloudActivityTrackerJson(trimmed); if (parsed) return _memoHit(parseIbmCloudActivityTrackerJson, parsed); }
@@ -8559,6 +8672,10 @@ function parseLogLineInternal(line: string, tenantId?: string, sourceKey?: strin
   if ((NG.has(6515823)||NG.has(6385776))) { /*lit:cloudability,cloudabilityevent,apptiorecord*/ const parsed = parseCloudabilityJson(trimmed); if (parsed) return _memoHit(parseCloudabilityJson, parsed); }
   if ((NG.has(7565423))) { /*lit:spot.io,spotinst*/ const parsed = parseSpotIoSyslog(trimmed); if (parsed) return _memoHit(parseSpotIoSyslog, parsed); }
   if ((NG.has(7369327)||NG.has(7565423)||NG.has(6646881))) { /*lit:product,spotevent,elastigroupid*/ const parsed = parseSpotIoJson(trimmed); if (parsed) return _memoHit(parseSpotIoJson, parsed); }
+      return undefined;
+    };
+    { const r = _tp29(); if (r !== undefined) return r; }
+    const _tp30 = (): NormalizedLog | undefined => {
   if ((NG.has(6579566))) { /*lit:densify*/ const parsed = parseDensifySyslog(trimmed); if (parsed) return _memoHit(parseDensifySyslog, parsed); }
   if ((NG.has(6579566)||NG.has(7303284))) { /*lit:densify,densifyevent,optimizationrecommendation*/ const parsed = parseDensifyJson(trimmed); if (parsed) return _memoHit(parseDensifyJson, parsed); }
   if ((NG.has(7369327))) { /*lit:prosperops*/ const parsed = parseProsperOpsSyslog(trimmed); if (parsed) return _memoHit(parseProsperOpsSyslog, parsed); }
@@ -8619,6 +8736,10 @@ function parseLogLineInternal(line: string, tenantId?: string, sourceKey?: strin
   if ((NG.has(7823732))) { /*lit:watson_iot,watsoniot,watsoniotevent*/ const parsed = parseIbmWatsonIotJson(trimmed); if (parsed) return _memoHit(parseIbmWatsonIotJson, parsed); }
   if ((NG.has(6387571))) { /*lit:awsbackup,aws-backup*/ const parsed = parseAwsBackupSyslog(trimmed); if (parsed) return _memoHit(parseAwsBackupSyslog, parsed); }
   if ((NG.has(6447459)||NG.has(6387571))) { /*lit:backup,awsbackup,backupvaultarn*/ const parsed = parseAwsBackupJson(trimmed); if (parsed) return _memoHit(parseAwsBackupJson, parsed); }
+      return undefined;
+    };
+    { const r = _tp30(); if (r !== undefined) return r; }
+    const _tp31 = (): NormalizedLog | undefined => {
   if ((NG.has(6388341)||NG.has(7497059))) { /*lit:azurebackup,azure backup,recoveryservices*/ const parsed = parseAzureBackupSyslog(trimmed); if (parsed) return _memoHit(parseAzureBackupSyslog, parsed); }
   if ((NG.has(6388341)||NG.has(7497059))) { /*lit:azure_backup,azurebackup,recoveryservicesvault*/ const parsed = parseAzureBackupJson(trimmed); if (parsed) return _memoHit(parseAzureBackupJson, parsed); }
   if ((NG.has(6775664)||NG.has(6447459))) { /*lit:gcpbackupdr,gcp backup and dr,backupdr*/ const parsed = parseGcpBackupDrSyslog(trimmed); if (parsed) return _memoHit(parseGcpBackupDrSyslog, parsed); }
@@ -8679,6 +8800,10 @@ function parseLogLineInternal(line: string, tenantId?: string, sourceKey?: strin
   if ((NG.has(7761772)||NG.has(7562595))) { /*lit:voltage,securedata*/ const parsed = parseVoltageSyslog(trimmed); if (parsed) return _memoHit(parseVoltageSyslog, parsed); }
   if ((NG.has(7761772)||NG.has(7369327)||NG.has(6713445))) { /*lit:voltage_event,product,fpe_operation*/ const parsed = parseVoltageJson(trimmed); if (parsed) return _memoHit(parseVoltageJson, parsed); }
   if ((NG.has(6780257))) { /*lit:guardium*/ const parsed = parseGuardiumDpeSyslog(trimmed); if (parsed) return _memoHit(parseGuardiumDpeSyslog, parsed); }
+      return undefined;
+    };
+    { const r = _tp31(); if (r !== undefined) return r; }
+    const _tp32 = (): NormalizedLog | undefined => {
   if ((NG.has(6780257)||NG.has(7369327)||NG.has(6582373))) { /*lit:guardium_dpe_event,product,dpe_policy_id*/ const parsed = parseGuardiumDpeJson(trimmed); if (parsed) return _memoHit(parseGuardiumDpeJson, parsed); }
   if ((NG.has(7369327))) { /*lit:protegrity*/ const parsed = parseProtegritySyslog(trimmed); if (parsed) return _memoHit(parseProtegritySyslog, parsed); }
   if ((NG.has(6516589)||NG.has(7562595))) { /*lit:comforte,securdps*/ const parsed = parseComforteSyslog(trimmed); if (parsed) return _memoHit(parseComforteSyslog, parsed); }
@@ -8739,6 +8864,10 @@ function parseLogLineInternal(line: string, tenantId?: string, sourceKey?: strin
   if ((NG.has(6906981))) { /*lit:identitynow,identitynowevent*/ const parsed = parseSailPointIdentityNowJson(trimmed); if (parsed) return _memoHit(parseSailPointIdentityNowJson, parsed); }
   if ((NG.has(6906981))) { /*lit:identityiq*/ const parsed = parseSailPointIdentityIQSyslog(trimmed); if (parsed) return _memoHit(parseSailPointIdentityIQSyslog, parsed); }
   if ((NG.has(6906981)||NG.has(6908273))) { /*lit:identityiq,iiqevent*/ const parsed = parseSailPointIdentityIQJson(trimmed); if (parsed) return _memoHit(parseSailPointIdentityIQJson, parsed); }
+      return undefined;
+    };
+    { const r = _tp32(); if (r !== undefined) return r; }
+    const _tp33 = (): NormalizedLog | undefined => {
   if ((NG.has(7561590)||NG.has(6646115))) { /*lit:saviynt,eic*/ const parsed = parseSaviyntEICSyslog(trimmed); if (parsed) return _memoHit(parseSaviyntEICSyslog, parsed); }
   if ((NG.has(7302497))) { /*lit:omada*/ const parsed = parseOmadaIdentitySuiteSyslog(trimmed); if (parsed) return _memoHit(parseOmadaIdentitySuiteSyslog, parsed); }
   if ((NG.has(6910838)||NG.has(7759218))) { /*lit:isvg,verify governance*/ const parsed = parseIBMSecurityVerifyGovernanceSyslog(trimmed); if (parsed) return _memoHit(parseIBMSecurityVerifyGovernanceSyslog, parsed); }
@@ -8799,6 +8928,10 @@ function parseLogLineInternal(line: string, tenantId?: string, sourceKey?: strin
   if ((NG.has(7628142)||NG.has(7107949))) { /*lit:tenablelumin,tenable lumin,lumin*/ const parsed = parseTenableLuminSyslog(trimmed); if (parsed) return _memoHit(parseTenableLuminSyslog, parsed); }
   if ((NG.has(7628142)||NG.has(7107949)||NG.has(6519138))) { /*lit:tenablelumin,lumin,luminevent,cyber_exposure_score*/ const parsed = parseTenableLuminJson(trimmed); if (parsed) return _memoHit(parseTenableLuminJson, parsed); }
   if ((NG.has(7435617))) { /*lit:qualysvmdr,qualys vmdr,qualys_vmdr*/ const parsed = parseQualysVMDRB298Syslog(trimmed); if (parsed) return _memoHit(parseQualysVMDRB298Syslog, parsed); }
+      return undefined;
+    };
+    { const r = _tp33(); if (r !== undefined) return r; }
+    const _tp34 = (): NormalizedLog | undefined => {
   if ((NG.has(7435617)||NG.has(7432548))) { /*lit:qualysvmdr,qualysvmdrevent,qid*/ const parsed = parseQualysVMDRB298Json(trimmed); if (parsed) return _memoHit(parseQualysVMDRB298Json, parsed); }
   if ((NG.has(6909555)||NG.has(7496048))) { /*lit:insightvm,rapid7vm,rapid7 insightvm*/ const parsed = parseRapid7InsightVMB298Syslog(trimmed); if (parsed) return _memoHit(parseRapid7InsightVMB298Syslog, parsed); }
   if ((NG.has(6909555)||NG.has(7496048)||NG.has(7763308))) { /*lit:insightvm,rapid7insightvm,insightvmevent,vulnerabilityid*/ const parsed = parseRapid7InsightVMB298Json(trimmed); if (parsed) return _memoHit(parseRapid7InsightVMB298Json, parsed); }
@@ -8859,6 +8992,10 @@ function parseLogLineInternal(line: string, tenantId?: string, sourceKey?: strin
   if ((NG.has(7497075)||NG.has(6388341))) { /*lit:resourcetype,azure_expressroute*/ const parsed = parseAzureExpressRouteLogsJson(trimmed); if (parsed) return _memoHit(parseAzureExpressRouteLogsJson, parsed); }
   if ((NG.has(7366002))) { /*lit:permission-boundary,permissions-boundary*/ const parsed = parseAWSPermissionBoundariesAuditSyslog(trimmed); if (parsed) return _memoHit(parseAWSPermissionBoundariesAuditSyslog, parsed); }
   if ((NG.has(7366002)||NG.has(7370100))) { /*lit:permissionsboundary,permission_boundary,putrolepermissionsboundary*/ const parsed = parseAWSPermissionBoundariesAuditJson(trimmed); if (parsed) return _memoHit(parseAWSPermissionBoundariesAuditJson, parsed); }
+      return undefined;
+    };
+    { const r = _tp34(); if (r !== undefined) return r; }
+    const _tp35 = (): NormalizedLog | undefined => {
   if ((NG.has(6388341)||NG.has(7496289))) { /*lit:azure-rbac,rbac-audit*/ const parsed = parseAzureRBACAuditSyslog(trimmed); if (parsed) return _memoHit(parseAzureRBACAuditSyslog, parsed); }
   if ((NG.has(6906221)||NG.has(6775664))) { /*lit:iam-conditions,gcp-iam-cond*/ const parsed = parseGCPIAMConditionsAuditSyslog(trimmed); if (parsed) return _memoHit(parseGCPIAMConditionsAuditSyslog, parsed); }
   if ((NG.has(6519139))) { /*lit:cyclops,cyclops-identity*/ const parsed = parseCyclopsIdentityVerificationSyslog(trimmed); if (parsed) return _memoHit(parseCyclopsIdentityVerificationSyslog, parsed); }
@@ -8924,6 +9061,10 @@ function parseLogLineInternal(line: string, tenantId?: string, sourceKey?: strin
   if ((NG.has(6451064))) { /*lit:box_governance_ext,box-governance-extended*/ const parsed = parseBoxGovernanceSyslog(trimmed); if (parsed) return _memoHit(parseBoxGovernanceSyslog, parsed); }
   if ((NG.has(7563361))) { /*lit:sharepoint_online_audit_ext,sharepoint-extended*/ const parsed = parseSharepointOnlineSyslog(trimmed); if (parsed) return _memoHit(parseSharepointOnlineSyslog, parsed); }
   if ((NG.has(7564921))) { /*lit:snykcode,snyk-code*/ const parsed = parseSnykCodeB316Syslog(trimmed); if (parsed) return _memoHit(parseSnykCodeB316Syslog, parsed); }
+      return undefined;
+    };
+    { const r = _tp35(); if (r !== undefined) return r; }
+    const _tp36 = (): NormalizedLog | undefined => {
   if ((NG.has(6518899)||NG.has(6514789))) { /*lit:cxsast,checkmarx*/ const parsed = parseCheckmarxCxSASTB316Syslog(trimmed); if (parsed) return _memoHit(parseCheckmarxCxSASTB316Syslog, parsed); }
   if ((NG.has(6518899)||NG.has(6514789))) { /*lit:cxsast_event,checkmarx_scan,cxsast*/ const parsed = parseCheckmarxCxSASTB316Json(trimmed); if (parsed) return _memoHit(parseCheckmarxCxSASTB316Json, parsed); }
   if ((NG.has(7759218))) { /*lit:veracodesast,veracode-sast*/ const parsed = parseVeracodeSASTB316Syslog(trimmed); if (parsed) return _memoHit(parseVeracodeSASTB316Syslog, parsed); }
@@ -8984,6 +9125,10 @@ function parseLogLineInternal(line: string, tenantId?: string, sourceKey?: strin
   if ((NG.has(6382452)||NG.has(7435621))) { /*lit:activerolespolicy,questactiveroles*/ const parsed = parseQuestActiveRolesJson(trimmed); if (parsed) return _memoHit(parseQuestActiveRolesJson, parsed); }
   if ((NG.has(7628142))) { /*lit:tenablead,tenable.ad*/ const parsed = parseTenableADSyslog(trimmed); if (parsed) return _memoHit(parseTenableADSyslog, parsed); }
   if ((NG.has(7562605))) { /*lit:semperisadfr,semperis_adfr*/ const parsed = parseSemperisADFRSyslog(trimmed); if (parsed) return _memoHit(parseSemperisADFRSyslog, parsed); }
+      return undefined;
+    };
+    { const r = _tp36(); if (r !== undefined) return r; }
+    const _tp37 = (): NormalizedLog | undefined => {
   if ((NG.has(7234932))) { /*lit:netwrixauditorad,netwrix_ad*/ const parsed = parseNetwrixADSyslog(trimmed); if (parsed) return _memoHit(parseNetwrixADSyslog, parsed); }
   if ((NG.has(6780257)||NG.has(6387571))) { /*lit:guarddutyext,aws_guardduty_ext*/ const parsed = parseGuardDutyB324Syslog(trimmed); if (parsed) return _memoHit(parseGuardDutyB324Syslog, parsed); }
   if ((NG.has(6388341))) { /*lit:azuredefenderext,azure_defender_ext*/ const parsed = parseAzureDefenderSyslog(trimmed); if (parsed) return _memoHit(parseAzureDefenderSyslog, parsed); }
@@ -9044,6 +9189,10 @@ function parseLogLineInternal(line: string, tenantId?: string, sourceKey?: strin
   if ((NG.has(7370098))) { /*lit:purestorage*/ const parsed = parsePureStorageAuditSyslog(trimmed); if (parsed) return _memoHit(parsePureStorageAuditSyslog, parsed); }
   if ((NG.has(7302772))) { /*lit:ontapaudit*/ const parsed = parseNetAppONTAPAuditSyslog(trimmed); if (parsed) return _memoHit(parseNetAppONTAPAuditSyslog, parsed); }
   if ((NG.has(7302772))) { /*lit:ontap_audit_event,ontapaudit*/ const parsed = parseNetAppONTAPAuditJson(trimmed); if (parsed) return _memoHit(parseNetAppONTAPAuditJson, parsed); }
+      return undefined;
+    };
+    { const r = _tp37(); if (r !== undefined) return r; }
+    const _tp38 = (): NormalizedLog | undefined => {
   if ((NG.has(6579564))) { /*lit:dellemcaudit*/ const parsed = parseDellEMCAuditSyslog(trimmed); if (parsed) return _memoHit(parseDellEMCAuditSyslog, parsed); }
   if ((NG.has(6844517))) { /*lit:hpe3par*/ const parsed = parseHPE3PARAuditSyslog(trimmed); if (parsed) return _memoHit(parseHPE3PARAuditSyslog, parsed); }
   if ((NG.has(6842740))) { /*lit:hitachivantara*/ const parsed = parseHitachiVantaraAuditSyslog(trimmed); if (parsed) return _memoHit(parseHitachiVantaraAuditSyslog, parsed); }
@@ -9104,6 +9253,10 @@ function parseLogLineInternal(line: string, tenantId?: string, sourceKey?: strin
   if ((NG.has(6906224))) { /*lit:iappprivacytemplates,iapp privacy templates*/ const parsed = parseIAPPPrivacyTemplatesSyslog(trimmed); if (parsed) return _memoHit(parseIAPPPrivacyTemplatesSyslog, parsed); }
   if ((NG.has(7628142))) { /*lit:tenableotassetmgmt,tenable ot asset*/ const parsed = parseTenableOTAssetMgmtSyslog(trimmed); if (parsed) return _memoHit(parseTenableOTAssetMgmtSyslog, parsed); }
   if ((NG.has(6515809))) { /*lit:clarotyxdomeasset,claroty xdome asset*/ const parsed = parseClarotyXDomeAssetSyslog(trimmed); if (parsed) return _memoHit(parseClarotyXDomeAssetSyslog, parsed); }
+      return undefined;
+    };
+    { const r = _tp38(); if (r !== undefined) return r; }
+    const _tp39 = (): NormalizedLog | undefined => {
   if ((NG.has(6515809) || NG.has(6386547))) { /*lit:claroty_xdome_asset,asset_id — vendor shape requires asset_id (ledger parseClarotyXDomeAssetSyslog/Json)*/ const parsed = parseClarotyXDomeAssetJson(trimmed); if (parsed) return _memoHit(parseClarotyXDomeAssetJson, parsed); }
   if ((NG.has(7237498))) { /*lit:nozomiassetintel,nozomi asset intelligence*/ const parsed = parseNozomiAssetIntelSyslog(trimmed); if (parsed) return _memoHit(parseNozomiAssetIntelSyslog, parsed); }
   if ((NG.has(6713202))) { /*lit:forescoutotasset,forescout ot asset*/ const parsed = parseForescoutOTAssetSyslog(trimmed); if (parsed) return _memoHit(parseForescoutOTAssetSyslog, parsed); }
@@ -9164,6 +9317,10 @@ function parseLogLineInternal(line: string, tenantId?: string, sourceKey?: strin
   if ((NG.has(6384996)||NG.has(7562614))) { /*lit:amdsevsnp,amd-sev-snp,sev-snp-audit*/ const parsed = parseAmdSevSnpSyslog(trimmed); if (parsed) return _memoHit(parseAmdSevSnpSyslog, parsed); }
   if ((NG.has(6384996)||NG.has(7562614)||NG.has(7564912))) { /*lit:amd_sev_snp,amdsevsnp,sev_guest_id,snp_attestation*/ const parsed = parseAmdSevSnpJson(trimmed); if (parsed) return _memoHit(parseAmdSevSnpJson, parsed); }
   if ((NG.has(6388341)||NG.has(6388323))) { /*lit:azureconfidentialvm,azure-confidential-vm,azcvmaudit*/ const parsed = parseAzureConfidentialVmSyslog(trimmed); if (parsed) return _memoHit(parseAzureConfidentialVmSyslog, parsed); }
+      return undefined;
+    };
+    { const r = _tp39(); if (r !== undefined) return r; }
+    const _tp40 = (): NormalizedLog | undefined => {
   if ((NG.has(6388341)||NG.has(6518381)||NG.has(7168353))) { /*lit:azure_confidential_vm,azureconfidentialvm,cvm_id,maa_attestation*/ const parsed = parseAzureConfidentialVmJson(trimmed); if (parsed) return _memoHit(parseAzureConfidentialVmJson, parsed); }
   if ((NG.has(6387571)||NG.has(7235956))) { /*lit:awsnitroenclaves,aws-nitro-enclaves,nitroenclaveaudit*/ const parsed = parseAwsNitroEnclavesSyslog(trimmed); if (parsed) return _memoHit(parseAwsNitroEnclavesSyslog, parsed); }
   if ((NG.has(6387571)||NG.has(6647395)||NG.has(7235956))) { /*lit:aws_nitro_enclaves,awsnitroenclaves,enclave_cid,nitro_attestation*/ const parsed = parseAwsNitroEnclavesJson(trimmed); if (parsed) return _memoHit(parseAwsNitroEnclavesJson, parsed); }
@@ -9224,6 +9381,10 @@ function parseLogLineInternal(line: string, tenantId?: string, sourceKey?: strin
   if ((NG.has(6516590)||NG.has(6385251))) { /*lit:container,anchore*/ const parsed = parseAnchoreContainerImageSyslog(trimmed); if (parsed) return _memoHit(parseAnchoreContainerImageSyslog, parsed); }
   if ((NG.has(6385251)||NG.has(7369327))) { /*lit:anchore_container,product,anchore*/ const parsed = parseAnchoreContainerImageJson(trimmed); if (parsed) return _memoHit(parseAnchoreContainerImageJson, parsed); }
   if ((NG.has(7632745)||NG.has(7369321))) { /*lit:twistlock,prisma*/ const parsed = parseTwistlockImagePrismaSyslog(trimmed); if (parsed) return _memoHit(parseTwistlockImagePrismaSyslog, parsed); }
+      return undefined;
+    };
+    { const r = _tp40(); if (r !== undefined) return r; }
+    const _tp41 = (): NormalizedLog | undefined => {
   if ((NG.has(7632745)||NG.has(7369327))) { /*lit:twistlock_image,product,twistlock*/ const parsed = parseTwistlockImagePrismaJson(trimmed); if (parsed) return _memoHit(parseTwistlockImagePrismaJson, parsed); }
   if ((NG.has(7562595))) { /*lit:security,securityhub*/ const parsed = parseAwsSecurityHubFindingsSyslog(trimmed); if (parsed) return _memoHit(parseAwsSecurityHubFindingsSyslog, parsed); }
   if ((NG.has(7497059))) { /*lit:recommendation*/ const parsed = parseAzureDefenderRecommendationsSyslog(trimmed); if (parsed) return _memoHit(parseAzureDefenderRecommendationsSyslog, parsed); }
@@ -9448,6 +9609,9 @@ function parseLogLineInternal(line: string, tenantId?: string, sourceKey?: strin
       if (authHand) return authHand;
     }
   }
+      return undefined;
+    };
+    { const r = _tp41(); if (r !== undefined) return r; }
 
   // 31. Fallback — raw line with best-effort level detection.
   // Best-effort leading-timestamp extraction: ISO 8601 (with optional millis

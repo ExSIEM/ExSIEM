@@ -156,11 +156,13 @@ export function extractIPs(line: string): string[] {
     if (tok.includes(":::")) continue;
     // Reject things that are clearly NOT IPv6: only digits+colons but
     // forms like 12:34:56 (clock), 1:1:1 (ratio) won't be valid IPv6.
-    // Quick validate: try URL constructor with bracketed form.
-    try {
-      new URL(`http://[${tok}]`);
-      v6.push(tok);
-    } catch { /* not a valid IPv6 */ }
+    // The URL parser decides, in its bracketed form — asked with canParse, which
+    // answers false where `new URL()` THROWS. Same parser, same verdict; but
+    // nearly every log line carries a clock time, a clock time is a
+    // colon-separated token, and so nearly every line that reached here raised
+    // and caught an exception. Building that exception was HALF the cost of
+    // parsing a line no vendor parser claims: 516 of 1,043 µs (2026-11-16).
+    if (URL.canParse(`http://[${tok}]`)) v6.push(tok);
   }
   return [...v4, ...v6];
 }
