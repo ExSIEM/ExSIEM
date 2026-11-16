@@ -94,7 +94,7 @@ console.log("\n── 5. Log Search and Detections: several sidebar entries each
   // Every combined screen is discovered from its file — a new one is held to
   // the same rules without being listed here.
   const hubFiles = fs.readdirSync(path.join(ROOT, "client/src/pages")).filter((f) => /-hub\.tsx$/.test(f) && f !== "agent-hub.tsx");
-  ok(hubFiles.length >= 12, `${hubFiles.length} combined screens found`);
+  ok(hubFiles.length >= 21, `${hubFiles.length} combined screens found`);
   const tabAddresses: string[] = [];
   for (const file of hubFiles) {
     const hub = read(`client/src/pages/${file}`);
@@ -139,7 +139,7 @@ console.log("\n── 5. Log Search and Detections: several sidebar entries each
     "a screen whose first tab its lowest role cannot use has an address of its own, open to that role");
   {
     const visibleEntries = [...nav.matchAll(/label: "[^"]+", href: "[^"]+"[^\n]*/g)].filter((m) => !/hidden: true/.test(m[0])).length;
-    ok(visibleEntries <= 60, `the sidebar lists ${visibleEntries} entries (it was 97 before screens were combined)`);
+    ok(visibleEntries <= 40, `the sidebar lists ${visibleEntries} entries (it was 97 before screens were combined, 56 before the dashboards and nine other pairs were)`);
   }
   ok(/<Route path="\/detections" component=\{DetectionsHub\} \/>/.test(app) && /"detections"/.test(read("server/deceptionEngine.ts")), "/detections is routed, and reserved on the server");
   const det = read("client/src/pages/detections-hub.tsx");

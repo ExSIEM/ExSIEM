@@ -4,7 +4,7 @@ import { useRole } from "@/hooks/useRole";
 import { useQuery, useMutation } from "@tanstack/react-query";
 import { apiJson, queryClient, apiRequest } from "@/lib/queryClient";
 import { useToast } from "@/hooks/use-toast";
-import SIEMNavigation from "@/components/SIEMNavigation";
+import { EmbeddableHeader } from "@/components/layout/Embeddable";
 import { PageContainer } from "@/components/layout/PageContainer";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Button } from "@/components/ui/button";
@@ -644,7 +644,7 @@ function ConfigCard({ config, Icon }: { config: EntityProfilingConfig; Icon: typ
   );
 }
 
-export default function EntityProfilingPage() {
+export default function EntityProfilingPage({ embedded = false }: { embedded?: boolean }) {
   // The Configuration tab creates/updates profiling configs via POST/PATCH
   // /api/entity-profiling-configs, both requireAdmin. The page admits analysts, so
   // show the config tab only to admins — otherwise an analyst opens it and every
@@ -653,7 +653,7 @@ export default function EntityProfilingPage() {
   return (
     <RoleGuard minimum="analyst" fallback="page">
       <div>
-        <SIEMNavigation title="ML Entity Profiling" icon={Brain} backTo="/" />
+        <EmbeddableHeader embedded={embedded} title="ML Entity Profiling" icon={Brain} backTo="/" />
 
         <PageContainer wide>
           <Tabs defaultValue="profiles" className="space-y-4">

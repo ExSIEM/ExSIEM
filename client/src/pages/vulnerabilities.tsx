@@ -114,7 +114,7 @@ function relativeTime(value: string | null | undefined): string {
   return formatDistanceToNow(d, { addSuffix: true });
 }
 
-export default function VulnerabilitiesPage() {
+export default function VulnerabilitiesPage({ embedded = false }: { embedded?: boolean }) {
   const { toast } = useToast();
   // Deep-link support: /vulnerabilities?hostname=X (and optionally
   // ?severity= / ?status=) — e.g. from the Assets page "View CVEs" action.
@@ -200,15 +200,15 @@ export default function VulnerabilitiesPage() {
         <div className="space-y-6">
           <div className="flex items-center justify-between">
             <div className="flex items-center space-x-4">
-              <Button variant="ghost" size="sm" onClick={() => window.history.back()}>
+              {!embedded && (<Button variant="ghost" size="sm" onClick={() => window.history.back()}>
                 <ArrowLeft className="h-4 w-4 mr-2" />
                 Back
-              </Button>
+              </Button>)}
               <div>
-                <h1 className="text-3xl font-bold flex items-center gap-2">
+                {!embedded && (<h1 className="text-3xl font-bold flex items-center gap-2">
                   <Bug className="h-7 w-7" />
                   Vulnerabilities
-                </h1>
+                </h1>)}
                 <p className="text-muted-foreground">
                   CVE findings from OS packages and application dependencies (npm, PyPI, Maven, and more), plus missing Windows security updates
                 </p>

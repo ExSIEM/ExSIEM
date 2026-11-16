@@ -18,7 +18,7 @@ import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Progress } from "@/components/ui/progress";
 import { Skeleton } from "@/components/ui/skeleton";
-import SIEMNavigation from "@/components/SIEMNavigation";
+import { EmbeddableHeader } from "@/components/layout/Embeddable";
 import { PageContainer } from "@/components/layout/PageContainer";
 import { useToast } from "@/hooks/use-toast";
 import { apiJson, apiRequest } from "@/lib/queryClient";
@@ -739,7 +739,7 @@ function StatsBar({ overview }: { overview: FleetOverview | undefined }) {
 
 // ─── Main Page ────────────────────────────────────────────────────────────────
 
-export default function FleetDashboard() {
+export default function FleetDashboard({ embedded = false }: { embedded?: boolean }) {
   // The RoleGuard below decides what to RENDER. It does not decide what to
   // FETCH — these hooks run on mount, before the guard is ever consulted, so a
   // non-superadmin who reaches this URL (bookmark, shared link, typed path)
@@ -794,7 +794,7 @@ export default function FleetDashboard() {
     // permanently broken page. Match the API requirement.
     <RoleGuard minimum="superadmin" fallback="page">
       <div className="flex h-screen">
-        <SIEMNavigation title="Fleet Management" icon={Globe} />
+        <EmbeddableHeader embedded={embedded} title="Fleet Management" icon={Globe} />
         <div className="flex-1 overflow-auto">
           <PageContainer className="max-w-screen-2xl">
 

@@ -10,7 +10,7 @@ import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { useToast } from "@/hooks/use-toast";
 import { useLocation, useSearch } from "wouter";
 import { apiJson } from "@/lib/queryClient";
-import SIEMNavigation from "@/components/SIEMNavigation";
+import { EmbeddableHeader } from "@/components/layout/Embeddable";
 import { PageContainer } from "@/components/layout/PageContainer";
 import {
   Shield,
@@ -531,7 +531,7 @@ interface ChainStats {
   critical: number; avgProgress: number; totalPredictions: number;
 }
 
-export default function AttackChains() {
+export default function AttackChains({ embedded = false }: { embedded?: boolean }) {
   const [selectedChain, setSelectedChain] = useState<AttackChain | null>(null);
   const [showResolved, setShowResolved] = useState(false);
   const { toast } = useToast();
@@ -597,7 +597,7 @@ export default function AttackChains() {
   return (
     <RoleGuard minimum="analyst" fallback="page">
       <div className="flex h-screen overflow-hidden">
-        <SIEMNavigation title="Attack Chain Predictor" />
+        <EmbeddableHeader embedded={embedded} title="Attack Chain Predictor" />
 
         <div className="flex-1 flex flex-col overflow-hidden">
           {/* Header */}

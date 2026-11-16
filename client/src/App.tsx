@@ -21,10 +21,17 @@ import { isPhoneRoute, isPhoneWidth, isStandaloneDisplay, shouldOpenPhoneDashboa
 // All other pages are lazy-loaded — downloaded only when navigated to
 const ExQLExplorer        = lazyWithReload(() => import("@/pages/exql-explorer"));
 const LogManagement       = lazyWithReload(() => import("@/pages/log-management"));
-const Assets              = lazyWithReload(() => import("@/pages/assets"));
-const Vulnerabilities     = lazyWithReload(() => import("@/pages/vulnerabilities"));
 const TriageHub           = lazyWithReload(() => import("@/pages/triage-hub"));
 const HuntingHub          = lazyWithReload(() => import("@/pages/hunting-hub"));
+const DashboardsHub       = lazyWithReload(() => import("@/pages/dashboards-hub"));
+const MetricsHub          = lazyWithReload(() => import("@/pages/metrics-hub"));
+const OperationsHub       = lazyWithReload(() => import("@/pages/operations-hub"));
+const VulnerabilitiesHub  = lazyWithReload(() => import("@/pages/vulnerabilities-hub"));
+const AttackHub           = lazyWithReload(() => import("@/pages/attack-hub"));
+const NetworkHub          = lazyWithReload(() => import("@/pages/network-hub"));
+const EntitiesHub         = lazyWithReload(() => import("@/pages/entities-hub"));
+const AssetsHub           = lazyWithReload(() => import("@/pages/assets-hub"));
+const RiskHub             = lazyWithReload(() => import("@/pages/risk-hub"));
 const IntelHub            = lazyWithReload(() => import("@/pages/intel-hub"));
 const AgentsHub           = lazyWithReload(() => import("@/pages/agents-hub"));
 const AccessHub           = lazyWithReload(() => import("@/pages/access-hub"));
@@ -36,7 +43,6 @@ const SystemHub           = lazyWithReload(() => import("@/pages/system-hub"));
 const SearchHub           = lazyWithReload(() => import("@/pages/search-hub"));
 const DetectionsHub       = lazyWithReload(() => import("@/pages/detections-hub"));
 const Roles               = lazyWithReload(() => import("@/pages/roles"));
-const NetworkHierarchy    = lazyWithReload(() => import("@/pages/network-hierarchy"));
 const MFASetup            = lazyWithReload(() => import("@/pages/mfa-setup"));
 const MFAStepUp           = lazyWithReload(() => import("@/pages/mfa-step-up"));
 const OffenseDetail       = lazyWithReload(() => import("@/pages/offense-detail"));
@@ -47,41 +53,18 @@ const AIAnalyst           = lazyWithReload(() => import("@/pages/ai-analyst"));
 const APIDocumentation    = lazyWithReload(() => import("@/pages/api-documentation"));
 const DataFields          = lazyWithReload(() => import("@/pages/data-fields"));
 const LogSources          = lazyWithReload(() => import("@/pages/log-sources"));
-const Compliance          = lazyWithReload(() => import("@/pages/compliance"));
 const SoarPlaybooks       = lazyWithReload(() => import("@/pages/soar-playbooks"));
 const ResponseCenter      = lazyWithReload(() => import("@/pages/response-center"));
 const ResponseRun         = lazyWithReload(() => import("@/pages/response-run"));
-const AttackPath          = lazyWithReload(() => import("@/pages/attack-path"));
-const DarkWebMonitoring   = lazyWithReload(() => import("@/pages/dark-web-monitoring"));
-const Ueba                = lazyWithReload(() => import("@/pages/ueba"));
-const Observability       = lazyWithReload(() => import("@/pages/observability"));
-const SecurityDashboard   = lazyWithReload(() => import("@/pages/security-dashboard"));
-const BackupDashboard     = lazyWithReload(() => import("./pages/backup-dashboard"));
-const EntityProfiling     = lazyWithReload(() => import("./pages/entity-profiling"));
 const Cases               = lazyWithReload(() => import("@/pages/cases"));
 const CaseDetail          = lazyWithReload(() => import("@/pages/case-detail"));
-const NetworkFlow         = lazyWithReload(() => import("@/pages/network-flow"));
-const NetworkBaseline     = lazyWithReload(() => import("@/pages/network-baseline"));
 const Deception           = lazyWithReload(() => import("@/pages/deception"));
 const MobileDashboard     = lazyWithReload(() => import("@/pages/mobile-dashboard"));
 const MobileInstall       = lazyWithReload(() => import("@/pages/mobile-install"));
 const MobileApp           = lazyWithReload(() => import("@/pages/mobile-app"));
-const AttackChains        = lazyWithReload(() => import("@/pages/attack-chains"));
-const BreachCalculator    = lazyWithReload(() => import("@/pages/breach-calculator"));
-const SOCMetrics          = lazyWithReload(() => import("@/pages/soc-metrics"));
 const MitreCoverage       = lazyWithReload(() => import("@/pages/mitre-coverage"));
-const ExecutiveDashboard  = lazyWithReload(() => import("@/pages/executive-dashboard"));
-const SupplyChain         = lazyWithReload(() => import("@/pages/supply-chain"));
-const ZeroTrust           = lazyWithReload(() => import("@/pages/zero-trust"));
-const FleetDashboard      = lazyWithReload(() => import("@/pages/fleet-dashboard"));
-const VulnerabilityOverview = lazyWithReload(() => import("@/pages/vulnerability-overview"));
 const SupportPage         = lazyWithReload(() => import("@/pages/support"));
 const PurpleTeam          = lazyWithReload(() => import("@/pages/purple-team"));
-const SocCommandCenter    = lazyWithReload(() => import("@/pages/soc-command-center"));
-const Dashboard           = lazyWithReload(() => import("@/pages/dashboard"));
-const OperationsDashboard = lazyWithReload(() => import("@/pages/operations-dashboard"));
-const RoiDashboard        = lazyWithReload(() => import("@/pages/roi-dashboard"));
-const CustomDashboards    = lazyWithReload(() => import("@/pages/custom-dashboards"));
 const EdrIntegrations     = lazyWithReload(() => import("@/pages/edr-integrations"));
 const FileWatchSources    = lazyWithReload(() => import("@/pages/file-watch-sources"));
 
@@ -188,14 +171,14 @@ function Router() {
     <Suspense fallback={<PageLoader />}>
     <Switch>
       <Route path="/" component={Home} />
-      <Route path="/dashboard" component={Dashboard} />
+      <Route path="/dashboard" component={DashboardsHub} />
       <Route path="/tenants" component={TenantsHub} />
       <Route path="/tenants/overview" component={TenantsHub} />
       <Route path="/ai-models" component={AiSettingsHub} />
       <Route path="/ai-task-assignments" component={AiSettingsHub} />
       <Route path="/system-health" component={SystemHub} />
-      <Route path="/observability" component={Observability} />
-      <Route path="/security-dashboard" component={SecurityDashboard} />
+      <Route path="/observability" component={OperationsHub} />
+      <Route path="/security-dashboard" component={DashboardsHub} />
       <Route path="/log-search" component={SearchHub} />
       <Route path="/live-logs" component={SearchHub} />
       <Route path="/exql" component={ExQLExplorer} />
@@ -203,15 +186,15 @@ function Router() {
       <Route path="/threat-intel" component={IntelHub} />
       <Route path="/log-management" component={LogManagement} />
       <Route path="/users" component={Roles} />
-      <Route path="/assets" component={Assets} />
-      <Route path="/vulnerabilities" component={Vulnerabilities} />
+      <Route path="/assets" component={AssetsHub} />
+      <Route path="/vulnerabilities" component={VulnerabilitiesHub} />
       <Route path="/agents" component={AgentsHub} />
       <Route path="/agent-groups" component={AgentsHub} />
       <Route path="/fleet-query" component={AgentsHub} />
       <Route path="/fleet-health" component={AgentsHub} />
       <Route path="/roles" component={Roles} />
       <Route path="/notifications" component={NotifyHub} />
-      <Route path="/network-hierarchy" component={NetworkHierarchy} />
+      <Route path="/network-hierarchy" component={AssetsHub} />
       <Route path="/mfa-setup" component={MFASetup} />
       {/* Same root as /mfa-setup on purpose: SPA roots are reserved against honeypot paths by first segment. */}
       <Route path="/mfa-setup/step-up" component={MFAStepUp} />
@@ -246,57 +229,57 @@ function Router() {
       <Route path="/data-fields" component={DataFields} />
       <Route path="/log-sources" component={LogSources} />
       <Route path="/integrations" component={NotifyHub} />
-      <Route path="/compliance" component={Compliance} />
+      <Route path="/compliance" component={RiskHub} />
       <Route path="/sla-config" component={TenantsHub} />
-      <Route path="/operations" component={OperationsDashboard} />
+      <Route path="/operations" component={OperationsHub} />
       <Route path="/soar-playbooks" component={SoarPlaybooks} />
       <Route path="/response" component={ResponseCenter} />
       <Route path="/response/runs/:id">{(params) => <ResponseRun key={params.id} />}</Route>
-      <Route path="/attack-path" component={AttackPath} />
-      <Route path="/roi-dashboard" component={RoiDashboard} />
-      <Route path="/dark-web-monitoring" component={DarkWebMonitoring} />
-      <Route path="/ueba" component={Ueba} />
+      <Route path="/attack-path" component={AttackHub} />
+      <Route path="/roi-dashboard" component={MetricsHub} />
+      <Route path="/dark-web-monitoring" component={IntelHub} />
+      <Route path="/ueba" component={EntitiesHub} />
       <Route path="/billing" component={TenantsHub} />
       <Route path="/security-audit-logs" component={Roles} />
       <Route path="/api-keys" component={AccessHub} />
       <Route path="/ip-access-rules" component={AccessHub} />
-      <Route path="/backup-dashboard" component={BackupDashboard} />
-      <Route path="/entity-profiling" component={EntityProfiling} />
+      <Route path="/backup-dashboard" component={OperationsHub} />
+      <Route path="/entity-profiling" component={EntitiesHub} />
       <Route path="/cases" component={Cases} />
       <Route path="/cases/:id">{(params) => <CaseDetail key={params.id} />}</Route>
-      <Route path="/network-flow" component={NetworkFlow} />
-      <Route path="/network-baseline" component={NetworkBaseline} />
+      <Route path="/network-flow" component={NetworkHub} />
+      <Route path="/network-baseline" component={NetworkHub} />
       <Route path="/deception" component={Deception} />
       <Route path="/federated-search" component={SearchHub} />
       <Route path="/support" component={SupportPage} />
       <Route path="/mobile" component={MobileDashboard} />
       <Route path="/mobile-install" component={MobileInstall} />
       <Route path="/mobile-app" component={MobileApp} />
-      <Route path="/soc-command-center" component={SocCommandCenter} />
-      <Route path="/attack-chains" component={AttackChains} />
+      <Route path="/soc-command-center" component={DashboardsHub} />
+      <Route path="/attack-chains" component={AttackHub} />
       <Route path="/purple-team" component={PurpleTeam} />
       <Route path="/threat-hunting" component={HuntingHub} />
       <Route path="/hunt-workbench" component={HuntingHub} />
-      <Route path="/breach-calculator" component={BreachCalculator} />
-      <Route path="/soc-metrics" component={SOCMetrics} />
+      <Route path="/breach-calculator" component={RiskHub} />
+      <Route path="/soc-metrics" component={MetricsHub} />
       <Route path="/community-intel" component={IntelHub} />
       <Route path="/mitre-coverage" component={MitreCoverage} />
       <Route path="/agent-identity" component={AgentsHub} />
-      <Route path="/executive-dashboard" component={ExecutiveDashboard} />
-      <Route path="/supply-chain" component={SupplyChain} />
-      <Route path="/zero-trust" component={ZeroTrust} />
+      <Route path="/executive-dashboard" component={MetricsHub} />
+      <Route path="/supply-chain" component={IntelHub} />
+      <Route path="/zero-trust" component={RiskHub} />
       <Route path="/cluster-management" component={StorageHub} />
-      <Route path="/fleet-dashboard" component={FleetDashboard} />
+      <Route path="/fleet-dashboard" component={OperationsHub} />
       <Route path="/agent-hub" component={AgentsHub} />
-      <Route path="/vulnerability-overview" component={VulnerabilityOverview} />
+      <Route path="/vulnerability-overview" component={VulnerabilitiesHub} />
       <Route path="/sigma-rules" component={DetectionsHub} />
       <Route path="/suppression-rules" component={DetectionsHub} />
       <Route path="/sso-config" component={AccessHub} />
       <Route path="/scheduled-reports" component={NotifyHub} />
-      <Route path="/custom-dashboards/:id" component={CustomDashboards} />
-      <Route path="/custom-dashboards" component={CustomDashboards} />
+      <Route path="/custom-dashboards/:id" component={DashboardsHub} />
+      <Route path="/custom-dashboards" component={DashboardsHub} />
       {/* The Dashboard Hub landing zone — same page, memorable address. */}
-      <Route path="/dashboards" component={CustomDashboards} />
+      <Route path="/dashboards" component={DashboardsHub} />
       <Route path="/data-export" component={StorageHub} />
       <Route path="/edr-integrations" component={EdrIntegrations} />
       <Route path="/file-watch-sources" component={FileWatchSources} />

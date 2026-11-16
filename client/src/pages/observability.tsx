@@ -7,7 +7,7 @@ import { Progress } from "@/components/ui/progress";
 import { Button } from "@/components/ui/button";
 import { useToast } from "@/hooks/use-toast";
 import { apiJson, apiRequest } from "@/lib/queryClient";
-import SIEMNavigation from "@/components/SIEMNavigation";
+import { EmbeddableHeader } from "@/components/layout/Embeddable";
 import { PageContainer } from "@/components/layout/PageContainer";
 import {
   Activity,
@@ -158,7 +158,7 @@ const TIER_COLOR_CLASSES: Record<string, { box: string; dot: string; text: strin
   orange: { box: "border-orange-500 bg-orange-50 dark:bg-orange-950/40", dot: "bg-orange-500", text: "text-orange-700 dark:text-orange-300" },
 };
 
-export default function ObservabilityPage() {
+export default function ObservabilityPage({ embedded = false }: { embedded?: boolean }) {
   const { toast } = useToast();
   const queryClient = useQueryClient();
   // The AI resource-mode override is a process-global control the server gates at
@@ -242,7 +242,7 @@ export default function ObservabilityPage() {
   return (
     <RoleGuard minimum="admin" fallback="page">
     <div>
-      <SIEMNavigation title="System Observability" icon={Gauge} backTo="/">
+      <EmbeddableHeader embedded={embedded} title="System Observability" icon={Gauge} backTo="/">
         <Button 
           variant="outline" 
           size="sm" 
@@ -252,7 +252,7 @@ export default function ObservabilityPage() {
           <RefreshCw className={`h-4 w-4 mr-2 ${isFetching ? 'animate-spin' : ''}`} />
           Refresh
         </Button>
-      </SIEMNavigation>
+      </EmbeddableHeader>
 
       <PageContainer wide>
         {/* AI Resource Manager Alert Banner */}

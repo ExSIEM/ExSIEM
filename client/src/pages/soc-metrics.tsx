@@ -9,7 +9,7 @@ import { Progress } from "@/components/ui/progress";
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
 import { useToast } from "@/hooks/use-toast";
 import { apiJson, apiRequest } from "@/lib/queryClient";
-import SIEMNavigation from "@/components/SIEMNavigation";
+import { EmbeddableHeader } from "@/components/layout/Embeddable";
 import { PageContainer } from "@/components/layout/PageContainer";
 import { chartColor } from "@/lib/chartTheme";
 import {
@@ -845,7 +845,7 @@ function TeamPerformanceTab({ teamSummary }: { teamSummary: TeamSummary }) {
 
 // ─── Main Page ────────────────────────────────────────────────────────────────
 
-export default function SOCMetrics() {
+export default function SOCMetrics({ embedded = false }: { embedded?: boolean }) {
   const [activeTab, setActiveTab] = useState("leaderboard");
 
   const { data: myStats, isLoading: meLoading, isError: myStatsError } = useQuery<MyStats>({
@@ -905,7 +905,7 @@ export default function SOCMetrics() {
   return (
     <RoleGuard minimum="analyst" fallback="page">
       <div>
-        <SIEMNavigation title="SOC Analyst Metrics & Gamification" />
+        <EmbeddableHeader embedded={embedded} title="SOC Analyst Metrics & Gamification" />
         <PageContainer className="max-w-[1400px]">
           {/* Header */}
           <div className="mb-6">

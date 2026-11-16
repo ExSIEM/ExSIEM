@@ -132,7 +132,12 @@ console.log("\n── 1c. ENGINEERING · DATA pages: a \"Back to X\" button goes
     const mod = comp && new RegExp(`const ${comp}\\s*=\\s*lazyWithReload\\(\\(\\) => import\\("(?:@/pages/|\\./pages/)([\\w-]+)"\\)\\)`).exec(app)?.[1];
     ok(!!mod, `${item.href} resolves to a page module through App.tsx`);
     if (!mod) continue;
-    const src = read(`client/src/pages/${mod}.tsx`);
+    // A combined screen (pages/*-hub.tsx) holds no buttons of its own: its
+    // tabs are the pages, so read those.
+    const own = read(`client/src/pages/${mod}.tsx`);
+    const src = /-hub$/.test(mod)
+      ? [...own.matchAll(/import\("@\/pages\/([\w-]+)"\)/g)].map((t) => read(`client/src/pages/${t[1]}.tsx`)).join("\n")
+      : own;
     // Each "Back to <Place>" label, and the <Button …> it is the text of: the
     // stretch from that Button's opening tag to the label (an onClick holds
     // `=>`, so the tag cannot be cut at its first ">").

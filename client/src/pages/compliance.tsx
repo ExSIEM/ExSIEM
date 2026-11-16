@@ -12,7 +12,7 @@ import { formatDateTime, parseDate } from "@/lib/clock";
 import {
   ClipboardCheck, Loader2, Download, CheckCircle, XCircle, AlertCircle, RefreshCw, FileSearch, ShieldCheck,
 } from "lucide-react";
-import SIEMNavigation from "@/components/SIEMNavigation";
+import { EmbeddableHeader } from "@/components/layout/Embeddable";
 import { PageContainer } from "@/components/layout/PageContainer";
 import { RoleGuard } from "@/components/RoleGuard";
 import { toCsv } from "@/lib/csv";
@@ -134,7 +134,7 @@ function downloadCsv(report: ReportResult) {
   URL.revokeObjectURL(url);
 }
 
-export default function Compliance() {
+export default function Compliance({ embedded = false }: { embedded?: boolean }) {
   const [selectedFramework, setSelectedFramework] = useState<Framework | null>(null);
   const [report, setReport] = useState<ReportResult | null>(null);
   const { toast } = useToast();
@@ -212,7 +212,7 @@ export default function Compliance() {
   return (
     <RoleGuard minimum="analyst" fallback="page">
       <div>
-        <SIEMNavigation title="Compliance Reports" icon={ClipboardCheck} />
+        <EmbeddableHeader embedded={embedded} title="Compliance Reports" icon={ClipboardCheck} />
 
         <PageContainer wide>
           <div>

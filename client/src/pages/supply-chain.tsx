@@ -33,7 +33,7 @@ import {
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { useToast } from "@/hooks/use-toast";
 import { apiJson } from "@/lib/queryClient";
-import SIEMNavigation from "@/components/SIEMNavigation";
+import { EmbeddableHeader } from "@/components/layout/Embeddable";
 import { PageContainer } from "@/components/layout/PageContainer";
 import { PieChart, Pie, Cell, Tooltip, ResponsiveContainer, Legend } from "recharts";
 import {
@@ -214,7 +214,7 @@ function EvidenceExpander({ evidence }: { evidence: Record<string, any> }) {
 
 // ── Main Page ─────────────────────────────────────────────────────────────────
 
-export default function SupplyChainPage() {
+export default function SupplyChainPage({ embedded = false }: { embedded?: boolean }) {
   const { toast } = useToast();
   const queryClient = useQueryClient();
 
@@ -336,7 +336,7 @@ export default function SupplyChainPage() {
   return (
     <RoleGuard minimum="analyst" fallback="page">
       <div className="flex h-screen">
-        <SIEMNavigation title="Supply Chain Risk Monitor" />
+        <EmbeddableHeader embedded={embedded} title="Supply Chain Risk Monitor" />
 
         <div className="flex-1 flex flex-col overflow-hidden">
           {/* Critical Risk Banner */}

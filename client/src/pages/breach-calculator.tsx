@@ -15,7 +15,7 @@ import { Checkbox } from "@/components/ui/checkbox";
 import { Progress } from "@/components/ui/progress";
 import { useToast } from "@/hooks/use-toast";
 import { apiJson } from "@/lib/queryClient";
-import SIEMNavigation from "@/components/SIEMNavigation";
+import { EmbeddableHeader } from "@/components/layout/Embeddable";
 import { PageContainer } from "@/components/layout/PageContainer";
 import { csvCell } from "@/lib/csv";
 import { localInputToIso } from "@/lib/dates";
@@ -777,7 +777,7 @@ const EMPTY_FORM: Partial<BreachAssessment> = {
   breachDiscoveredAt: new Date().toISOString(),
 };
 
-export default function BreachCalculator() {
+export default function BreachCalculator({ embedded = false }: { embedded?: boolean }) {
   const { toast } = useToast();
   const queryClient = useQueryClient();
   const [currentStep, setCurrentStep] = useState(1);
@@ -882,7 +882,7 @@ export default function BreachCalculator() {
   return (
     <RoleGuard minimum="analyst" fallback="page">
       <div>
-        <SIEMNavigation title="Regulatory Breach Impact Calculator" />
+        <EmbeddableHeader embedded={embedded} title="Regulatory Breach Impact Calculator" />
         <PageContainer className="max-w-[1600px]">
           {/* Header */}
           <div className="mb-6">

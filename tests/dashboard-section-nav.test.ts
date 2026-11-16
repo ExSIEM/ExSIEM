@@ -46,7 +46,7 @@
 import { existsSync, readFileSync } from "fs";
 import { fileURLToPath } from "url";
 import { dirname, join } from "path";
-import { NAV_SECTIONS, CATALOG } from "../client/src/lib/navigation";
+import { NAV_SECTIONS, CATALOG, navHomeFor } from "../client/src/lib/navigation";
 
 // The dashboard family, straight from the catalog flag.
 const DASHBOARD_CATALOG = CATALOG.filter((e) => e.dashboard);
@@ -84,11 +84,17 @@ console.log("\n1. Every dashboard lives under the single DASHBOARD HUB section, 
   ok(intruders.length === 0,
     `the section holds only the hub and dashboards${intruders.length ? ` — intruders: ${intruders.map((i) => i.href).join(", ")}` : ""}`);
 
-  // The section shows exactly the flagged family — the one list of it.
-  const inSection = new Set(visible.filter((i) => i.dashboard).map((i) => i.href));
+  // The section reaches exactly the flagged family. It used to LIST all of it —
+  // eleven entries; at the owner's request the dashboards are now three screens
+  // (Dashboard Hub, Executive & Metrics, Operations) whose tabs are the rest. So
+  // every flagged dashboard is either an entry of the section or a tab of one
+  // (navHomeFor: the entry the sidebar highlights for that address). Each is
+  // still offered once per screen: tests/hub-buttons-appear-once.test.ts.
+  const entries = new Set(visible.map((i) => i.href));
   const inCatalog = new Set(DASHBOARD_CATALOG.map((e) => e.href));
-  ok(inSection.size === inCatalog.size && [...inCatalog].every((h) => inSection.has(h)),
-    `the section and the dashboard flag agree (${inSection.size} dashboards)`);
+  const unreachable = [...inCatalog].filter((h) => !entries.has(h) && !entries.has(navHomeFor(h)));
+  ok(unreachable.length === 0 && visible.length === 3,
+    `every flagged dashboard is one of the section's ${visible.length} screens or a tab of one${unreachable.length ? `  [not reachable: ${unreachable.join(", ")}]` : ""}`);
   ok(inCatalog.size >= 10, `the family is complete — ${inCatalog.size} dashboards carried over`);
 }
 

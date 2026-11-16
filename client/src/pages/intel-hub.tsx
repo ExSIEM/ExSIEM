@@ -5,7 +5,7 @@
  * (components/layout/TabbedScreen.tsx) — never a second implementation of it
  * (tests/one-screen-per-job.test.ts).
  */
-import { FileSearch, Globe, Handshake, Target } from "lucide-react";
+import { Boxes, Eye, FileSearch, Globe, Handshake, Target } from "lucide-react";
 import { lazyWithReload } from "@/lib/lazyWithReload";
 import { TabbedScreen, type ScreenTab } from "@/components/layout/TabbedScreen";
 
@@ -18,6 +18,10 @@ export const TABS: readonly ScreenTab[] = [
     screen: lazyWithReload(() => import("@/pages/ioc-enrichment")) },
   { id: "community", label: "Community", path: "/community-intel", icon: Handshake, minRole: "analyst",
     screen: lazyWithReload(() => import("@/pages/community-intel")) },
+  { id: "dark-web", label: "Dark web", path: "/dark-web-monitoring", icon: Eye, minRole: "analyst",
+    screen: lazyWithReload(() => import("@/pages/dark-web-monitoring")) },
+  { id: "supply-chain", label: "Supply chain", path: "/supply-chain", icon: Boxes, minRole: "analyst",
+    screen: lazyWithReload(() => import("@/pages/supply-chain")) },
 ];
 
 export default function IntelHub() {

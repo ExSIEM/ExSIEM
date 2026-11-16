@@ -151,7 +151,7 @@ type CreateAssetFormInput = Omit<z.input<CreateAssetSchema>, "assetType" | "crit
 };
 type CreateSegmentForm = z.infer<Awaited<ReturnType<typeof loadCreateSegmentSchema>>>;
 
-export default function AssetsPage() {
+export default function AssetsPage({ embedded = false }: { embedded?: boolean }) {
   const [, navigate] = useLocation();
   // POST /api/network-segments requires admin; the "Add Segment" button is
   // visible to all analysts on this page (the page itself is analyst-min)
@@ -510,7 +510,7 @@ export default function AssetsPage() {
       <div className="space-y-6">
         <div className="flex items-center justify-between">
           <div>
-            <h1 className="text-3xl font-bold">Asset Management</h1>
+            {!embedded && (<h1 className="text-3xl font-bold">Asset Management</h1>)}
             <p className="text-muted-foreground">Network assets and inventory</p>
           </div>
         </div>
@@ -535,12 +535,12 @@ export default function AssetsPage() {
             {/* Goes where it says. It was window.history.back(): arriving from
                 Log Management it went back to Log Management, and opened in a
                 fresh tab it left the app. */}
-            <Button variant="ghost" size="sm" onClick={() => navigate("/dashboard")} data-testid="button-back-to-dashboard">
+            {!embedded && (<Button variant="ghost" size="sm" onClick={() => navigate("/dashboard")} data-testid="button-back-to-dashboard">
               <ArrowLeft className="h-4 w-4 mr-2" />
               Back to Dashboard
-            </Button>
+            </Button>)}
             <div>
-              <h1 className="text-3xl font-bold">Asset Management</h1>
+              {!embedded && (<h1 className="text-3xl font-bold">Asset Management</h1>)}
               <p className="text-muted-foreground">Manage network assets, inventory, and topology</p>
             </div>
           </div>

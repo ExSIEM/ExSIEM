@@ -12,7 +12,7 @@ import { Progress } from "@/components/ui/progress";
 import { useToast } from "@/hooks/use-toast";
 import { useWebSocket } from "@/hooks/use-websocket";
 import { apiJson, apiRequest, tenantHeaders } from "@/lib/queryClient";
-import SIEMNavigation from "@/components/SIEMNavigation";
+import { EmbeddableHeader } from "@/components/layout/Embeddable";
 import { PageContainer } from "@/components/layout/PageContainer";
 import {
   AreaChart,
@@ -517,7 +517,7 @@ function EntityTimelineTab() {
   );
 }
 
-export default function UebaPage() {
+export default function UebaPage({ embedded = false }: { embedded?: boolean }) {
   const [selectedUser, setSelectedUser] = useState<UserProfile | null>(null);
   const [riskLevelFilter, setRiskLevelFilter] = useState<string>("");
   const [searchQuery, setSearchQuery] = useState("");
@@ -720,7 +720,7 @@ export default function UebaPage() {
 
   return (
     <div>
-      <SIEMNavigation
+      <EmbeddableHeader embedded={embedded}
         title="User Behavior Analytics"
         icon={User}
         backTo="/"

@@ -11,7 +11,7 @@ import { Label } from "@/components/ui/label";
 import { useToast } from "@/hooks/use-toast";
 import { apiJson } from "@/lib/queryClient";
 import { cn } from "@/lib/utils";
-import SIEMNavigation from "@/components/SIEMNavigation";
+import { EmbeddableHeader } from "@/components/layout/Embeddable";
 import { 
   Eye, 
   Plus,
@@ -79,7 +79,7 @@ interface DarkWebMention {
   resolvedAt: string;
 }
 
-export default function DarkWebMonitoringPage() {
+export default function DarkWebMonitoringPage({ embedded = false }: { embedded?: boolean }) {
   const [isAddDomainOpen, setIsAddDomainOpen] = useState(false);
   const [newDomain, setNewDomain] = useState("");
   const { toast } = useToast();
@@ -201,7 +201,7 @@ export default function DarkWebMonitoringPage() {
   return (
     <RoleGuard minimum="analyst" fallback="page">
       <div className="min-h-screen bg-background">
-        <SIEMNavigation 
+        <EmbeddableHeader embedded={embedded} 
           title="Dark Web Monitoring" 
           icon={Eye}
           backTo="/"

@@ -73,9 +73,12 @@ ok(!/from "@\/lib\/navigation"/.test(hubCode),
   "the hub takes no list of pages from the navigation catalog — the sidebar lists them");
 ok(!/Built-in dashboards/.test(hubCode) && !/card-builtin/.test(hubCode),
   "no built-in gallery on the hub (it repeated the sidebar section a second time, the tab strip a third)");
-ok(/built-in views are listed under\s+Dashboard Hub in the sidebar/.test(hub),
+// The built-in views are now the hub screen's other tabs and two more sidebar
+// screens (pages/dashboards-hub.tsx, metrics-hub.tsx, operations-hub.tsx); the
+// hub still says where they are, and still does not list them itself.
+ok(/built-in views are the other tabs here,\s+and under Executive &amp; Metrics and Operations in the sidebar/.test(hub),
   "…and the hub says where the built-in views are, so nothing is hidden by the change");
-ok(/<Route path="\/dashboards" component=\{CustomDashboards\}/.test(app),
+ok(/<Route path="\/dashboards" component=\{DashboardsHub\}/.test(app) && /alsoAt: \["\/dashboards"\]/.test(readFileSync(join(ROOT, "client/src/pages/dashboards-hub.tsx"), "utf8")),
   "/dashboards is routed to the hub");
 
 console.log("\n=== AI generation is model-first and honest ===");

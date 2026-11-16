@@ -7,7 +7,7 @@ import { Badge } from "@/components/ui/badge";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { useToast } from "@/hooks/use-toast";
 import { apiJson, apiRequest } from "@/lib/queryClient";
-import SIEMNavigation from "@/components/SIEMNavigation";
+import { EmbeddableHeader } from "@/components/layout/Embeddable";
 import AttackPathGraph from "@/components/AttackPathGraph";
 import { SoarActionsPanel } from "@/components/SoarActionsPanel";
 import { 
@@ -129,7 +129,7 @@ const killChainPhases = [
   "Impact",
 ];
 
-export default function AttackPathPage() {
+export default function AttackPathPage({ embedded = false }: { embedded?: boolean }) {
   const [selectedOffense, setSelectedOffense] = useState<string>("");
   const [selectedPath, setSelectedPath] = useState<AttackPath | null>(null);
   const { toast } = useToast();
@@ -307,7 +307,7 @@ export default function AttackPathPage() {
   return (
     <RoleGuard minimum="analyst" fallback="page">
       <div>
-        <SIEMNavigation 
+        <EmbeddableHeader embedded={embedded} 
           title="Attack Path Visualization" 
           icon={GitBranch}
           backTo="/"

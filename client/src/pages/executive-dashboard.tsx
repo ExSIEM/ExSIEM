@@ -24,7 +24,7 @@ import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Progress } from "@/components/ui/progress";
 import { Dialog, DialogContent, DialogHeader, DialogTitle } from "@/components/ui/dialog";
-import SIEMNavigation from "@/components/SIEMNavigation";
+import { EmbeddableHeader } from "@/components/layout/Embeddable";
 import { PageContainer } from "@/components/layout/PageContainer";
 import { SEVERITY_COLORS, chartColor } from "@/lib/chartTheme";
 import {
@@ -433,7 +433,7 @@ function BoardReportModal({
 
 // ─── Main Page ────────────────────────────────────────────────────────────────
 
-export default function ExecutiveDashboard() {
+export default function ExecutiveDashboard({ embedded = false }: { embedded?: boolean }) {
   // `?report=1` is the SOC dashboard's Generate Report: open the report, not just this page.
   const [showReport, setShowReport] = useState(() => quickActionParam(window.location.search, "report") === "1");
   const [, setLocation] = useLocation();
@@ -515,7 +515,7 @@ export default function ExecutiveDashboard() {
   return (
     <RoleGuard minimum="analyst" fallback="page">
       <div>
-        <SIEMNavigation
+        <EmbeddableHeader embedded={embedded}
           title="Executive Risk Dashboard"
           icon={Shield}
           showRefresh={true}
@@ -539,7 +539,7 @@ export default function ExecutiveDashboard() {
             </Button>
             <ExecutiveReportButton className="ml-auto" />
           </div>
-        </SIEMNavigation>
+        </EmbeddableHeader>
 
         <PageContainer wide>
 

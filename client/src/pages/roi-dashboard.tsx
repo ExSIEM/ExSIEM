@@ -4,7 +4,7 @@ import { useQuery } from "@tanstack/react-query";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
 import { Badge } from "@/components/ui/badge";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
-import SIEMNavigation from "@/components/SIEMNavigation";
+import { EmbeddableHeader } from "@/components/layout/Embeddable";
 import { safeNumber } from "@/lib/safeDate";
 import { apiRequest } from "@/lib/queryClient";
 import {
@@ -88,7 +88,7 @@ const defaultThreatValues: ThreatValueEstimate[] = [
   { id: "6", threatCategory: "insider_threat", displayName: "Insider Threat", averageCostUsd: 15380000, minimumCostUsd: 500000, maximumCostUsd: 50000000, recoveryTimeHours: 480, dataSource: "Ponemon Institute" },
 ];
 
-export default function RoiDashboardPage() {
+export default function RoiDashboardPage({ embedded = false }: { embedded?: boolean }) {
   const [periodType, setPeriodType] = useState("monthly");
 
   const { data: calculatedMetrics, isLoading: metricsLoading, isError: metricsError } = useQuery<CostMetric>({
@@ -161,7 +161,7 @@ export default function RoiDashboardPage() {
   return (
     <RoleGuard minimum="analyst" fallback="page">
       <div>
-        <SIEMNavigation 
+        <EmbeddableHeader embedded={embedded} 
           title="ROI Dashboard" 
           icon={DollarSign}
           backTo="/"

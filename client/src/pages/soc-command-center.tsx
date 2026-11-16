@@ -29,7 +29,7 @@ import { LiveEpsWidget } from "@/components/LiveEpsWidget";
 import { Button } from "@/components/ui/button";
 import { Progress } from "@/components/ui/progress";
 import { Skeleton } from "@/components/ui/skeleton";
-import SIEMNavigation from "@/components/SIEMNavigation";
+import { EmbeddableHeader } from "@/components/layout/Embeddable";
 import { PageContainer } from "@/components/layout/PageContainer";
 import {
   AlertTriangle,
@@ -277,7 +277,7 @@ const SOC_QUERY_PREFIXES = [
   "/api/breach-likelihood",
 ];
 
-export default function SocCommandCenter() {
+export default function SocCommandCenter({ embedded = false }: { embedded?: boolean }) {
   const [, setLocation] = useLocation();
   const queryClient = useQueryClient();
   const [autoRefresh, setAutoRefresh] = useState(true);
@@ -464,7 +464,7 @@ export default function SocCommandCenter() {
   return (
     <div>
       {/* ── Navigation ── */}
-      <SIEMNavigation title="SOC Command Center" showRefresh={false}>
+      <EmbeddableHeader embedded={embedded} title="SOC Command Center" showRefresh={false}>
         <div className="flex items-center gap-3">
           {/* Freshness badge — LIVE only while the page is actually polling;
               it used to read LIVE unconditionally, paused or not. */}
@@ -514,7 +514,7 @@ export default function SocCommandCenter() {
           {/* Executive report download */}
           <ExecutiveReportButton className="h-8 text-xs" />
         </div>
-      </SIEMNavigation>
+      </EmbeddableHeader>
 
       <PageContainer className="max-w-[1600px]">
 

@@ -18,7 +18,7 @@ import {
 } from "@/components/ui/table";
 import { useToast } from "@/hooks/use-toast";
 import { apiJson } from "@/lib/queryClient";
-import SIEMNavigation from "@/components/SIEMNavigation";
+import { EmbeddableHeader } from "@/components/layout/Embeddable";
 import { PageContainer } from "@/components/layout/PageContainer";
 import {
   RadialBarChart,
@@ -250,7 +250,7 @@ function ScoreGauge({ score }: { score: number }) {
 
 // ── Main Page ──────────────────────────────────────────────────────────────────
 
-export default function ZeroTrustPage() {
+export default function ZeroTrustPage({ embedded = false }: { embedded?: boolean }) {
   const { toast } = useToast();
   const queryClient = useQueryClient();
 
@@ -304,7 +304,7 @@ export default function ZeroTrustPage() {
   if (isLoading) {
     return (
       <div className="flex h-screen">
-        <SIEMNavigation title="Zero Trust Posture Score" />
+        <EmbeddableHeader embedded={embedded} title="Zero Trust Posture Score" />
         <div className="flex-1 flex items-center justify-center gap-3 text-muted-foreground">
           <Loader2 className="h-6 w-6 animate-spin" />
           <span>Running Zero Trust assessment…</span>
@@ -316,7 +316,7 @@ export default function ZeroTrustPage() {
   if (isError || !assessment) {
     return (
       <div className="flex h-screen">
-        <SIEMNavigation title="Zero Trust Posture Score" />
+        <EmbeddableHeader embedded={embedded} title="Zero Trust Posture Score" />
         <div className="flex-1 flex flex-col items-center justify-center gap-4 text-muted-foreground">
           <AlertTriangle className="h-10 w-10 text-red-400" />
           <p>Failed to load Zero Trust assessment.</p>
@@ -331,7 +331,7 @@ export default function ZeroTrustPage() {
   return (
     <RoleGuard minimum="analyst" fallback="page">
       <div className="flex h-screen">
-        <SIEMNavigation title="Zero Trust Posture Score" />
+        <EmbeddableHeader embedded={embedded} title="Zero Trust Posture Score" />
 
         <div className="flex-1 overflow-auto">
           <PageContainer>

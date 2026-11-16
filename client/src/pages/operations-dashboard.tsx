@@ -28,7 +28,7 @@ import {
   Target
 } from "lucide-react";
 import { LineChart, Line, XAxis, YAxis, CartesianGrid, Tooltip, ResponsiveContainer, BarChart, Bar, PieChart, Pie, Cell } from "recharts";
-import SIEMNavigation from "@/components/SIEMNavigation";
+import { EmbeddableHeader } from "@/components/layout/Embeddable";
 import { formatNumber } from "@/lib/clock";
 
 interface DashboardSummary {
@@ -81,7 +81,7 @@ interface AlertTrends {
 }
 
 
-export default function OperationsDashboard() {
+export default function OperationsDashboard({ embedded = false }: { embedded?: boolean }) {
   const [refreshInterval, setRefreshInterval] = useState(30000);
 
   const { data: summary, isLoading: summaryLoading, isError: summaryError, refetch: refetchSummary, dataUpdatedAt: summaryUpdatedAt } = useQuery<DashboardSummary>({
@@ -182,7 +182,7 @@ export default function OperationsDashboard() {
   if (isLoading) {
     return (
       <div>
-        <SIEMNavigation title="Operations Dashboard" />
+        <EmbeddableHeader embedded={embedded} title="Operations Dashboard" />
         <div className="container mx-auto py-6 px-4">
           <div className="flex items-center justify-between mb-6">
             <div>
@@ -235,7 +235,7 @@ export default function OperationsDashboard() {
   return (
     <RoleGuard minimum="analyst" fallback="page">
       <div>
-        <SIEMNavigation title="Operations Dashboard" />
+        <EmbeddableHeader embedded={embedded} title="Operations Dashboard" />
       
         <div className="container mx-auto py-6 px-4">
             <div className="flex items-center justify-between mb-6">

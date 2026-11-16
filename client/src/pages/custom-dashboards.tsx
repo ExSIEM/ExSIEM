@@ -39,7 +39,7 @@ import { formatDate, formatTime } from "@/lib/clock";
 
 // ─── Dashboard List View ─────────────────────────────────────────────────────
 
-function DashboardListView() {
+function DashboardListView({ embedded = false }: { embedded?: boolean }) {
   // A shared dashboard link is opened by someone else, on another machine, so
   // it needs the address THEY reach ExSIEM at — not the one this browser is
   // pointed at. See client/src/hooks/useExternalAddress.ts.
@@ -91,13 +91,13 @@ function DashboardListView() {
       {/* Page Header */}
       <div className="flex items-center justify-between">
         <div>
-          <h1 className="text-2xl font-bold text-foreground flex items-center gap-2">
+          {!embedded && (<h1 className="text-2xl font-bold text-foreground flex items-center gap-2">
             <LayoutDashboard className="h-6 w-6 text-blue-600" />
             Dashboard Hub
-          </h1>
+          </h1>)}
           <p className="text-sm text-gray-500 dark:text-gray-400 mt-1">
-            Build your own dashboards by hand or with AI. The built-in views are listed under
-            Dashboard Hub in the sidebar.
+            Build your own dashboards by hand or with AI. The built-in views are the other tabs here,
+            and under Executive &amp; Metrics and Operations in the sidebar.
           </p>
         </div>
         <Button onClick={() => setShowCreateModal(true)} data-testid="button-create-dashboard">
@@ -571,7 +571,7 @@ function DashboardDetailView({ dashboardId }: { dashboardId: string }) {
 
 // ─── Page Router ─────────────────────────────────────────────────────────────
 
-export default function CustomDashboardsPage() {
+export default function CustomDashboardsPage({ embedded = false }: { embedded?: boolean }) {
   const [matchDetail, paramsDetail] = useRoute("/custom-dashboards/:id");
 
   if (matchDetail && paramsDetail?.id) {
@@ -584,7 +584,7 @@ export default function CustomDashboardsPage() {
 
   return (
     <RoleGuard minimum="analyst" fallback="page">
-      <DashboardListView />
+      <DashboardListView embedded={embedded} />
     </RoleGuard>
   );
 }

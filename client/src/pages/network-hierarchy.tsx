@@ -80,7 +80,7 @@ function isHighRiskAsset(a: NetworkAsset): boolean {
   return a.riskCategory === "critical" || a.riskCategory === "high";
 }
 
-export default function NetworkHierarchy() {
+export default function NetworkHierarchy({ embedded = false }: { embedded?: boolean }) {
   const [, navigate] = useLocation();
   const { user } = useAuth();
   const { toast } = useToast();
@@ -539,7 +539,7 @@ export default function NetworkHierarchy() {
       {/* Header */}
       <header className="border-b border-border bg-background/80 backdrop-blur shadow-sm">
         <div className="container mx-auto px-4 py-4 flex justify-between items-center">
-          <div className="flex items-center space-x-4">
+          {!embedded && (<div className="flex items-center space-x-4">
             {/* Goes where it says (it was window.history.back() — the previous
                 page, whatever that was, or out of the app in a fresh tab). */}
             <Button variant="ghost" size="sm" onClick={() => navigate("/")} data-testid="button-back-to-home">
@@ -552,7 +552,7 @@ export default function NetworkHierarchy() {
                 Network Hierarchy
               </h1>
             </div>
-          </div>
+          </div>)}
           <div className="flex space-x-2">
             <Button 
               onClick={() => {

@@ -170,7 +170,7 @@ const SURFACE_ROUTE: Record<QuickActionSurface, string> = { home: "/", dashboard
 console.log("\n=== 1. every navigation quick action: a registered route, a page that admits whoever sees it ===");
 for (const surface of Object.keys(QUICK_ACTIONS) as QuickActionSurface[]) {
   const surfaceMin = routeMinimum(SURFACE_ROUTE[surface]);
-  ok(surfaceMin !== "unparsed" && routeFile.get(SURFACE_ROUTE[surface]) === SURFACE_FILE[surface], `${surface}: the surface is ${SURFACE_ROUTE[surface]} (${SURFACE_FILE[surface]}), guard ${surfaceMin}`);
+  ok(surfaceMin !== "unparsed" && pageFileFor(SURFACE_ROUTE[surface]) === SURFACE_FILE[surface], `${surface}: the surface is ${SURFACE_ROUTE[surface]} (${SURFACE_FILE[surface]}), guard ${surfaceMin}`);
   for (const a of QUICK_ACTIONS[surface]) {
     const [path, query = ""] = a.href.split("?");
     ok(routeFile.has(path), `${surface} · ${a.label}: ${path} is a route App.tsx registers`);

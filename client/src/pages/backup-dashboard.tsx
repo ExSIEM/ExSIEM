@@ -135,7 +135,7 @@ const handleDownload = (url: string, filename: string) => {
   }
 };
 
-export default function BackupDashboard() {
+export default function BackupDashboard({ embedded = false }: { embedded?: boolean }) {
   const { toast } = useToast();
   const [, navigate] = useLocation();
 
@@ -239,7 +239,7 @@ export default function BackupDashboard() {
     <div>
       <div className="border-b border-border bg-background/80 backdrop-blur">
         <div className="container mx-auto px-6 py-4 flex items-center justify-between">
-          <div className="flex items-center gap-3">
+          {!embedded && (<div className="flex items-center gap-3">
             <Button
               variant="ghost"
               size="sm"
@@ -253,7 +253,7 @@ export default function BackupDashboard() {
             <h1 className="text-xl font-bold text-foreground">
               Backup & Recovery Dashboard
             </h1>
-          </div>
+          </div>)}
           <Button
             onClick={() => createBackupMutation.mutate()}
             // Blocked destinations disable the action rather than letting the

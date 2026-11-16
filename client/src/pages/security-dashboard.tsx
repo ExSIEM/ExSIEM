@@ -95,7 +95,7 @@ function timeAgo(timestamp?: string): string {
   return `${Math.floor(hours / 24)}d ago`;
 }
 
-export default function SecurityDashboard() {
+export default function SecurityDashboard({ embedded = false }: { embedded?: boolean }) {
   const { toast } = useToast();
 
   const {
@@ -206,12 +206,12 @@ export default function SecurityDashboard() {
       <div>
         <div className="border-b border-border bg-background/80 backdrop-blur">
           <div className="container mx-auto px-6 py-4 flex items-center justify-between">
-            <div className="flex items-center gap-3">
+            {!embedded && (<div className="flex items-center gap-3">
               <Shield className="h-6 w-6 text-cyan-400" />
               <h1 className="text-xl font-bold bg-gradient-to-r from-cyan-400 to-blue-400 bg-clip-text text-transparent">
                 Security Dashboard
               </h1>
-            </div>
+            </div>)}
             <Button
               variant="outline"
               size="sm"

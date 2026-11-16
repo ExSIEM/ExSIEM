@@ -485,6 +485,48 @@ async function main() {
         && !["SIEM Alerts", "Hunt Workbench", "IOC Management", "Fleet Health", "API Keys", "Billing", "AI Models", "Retention", "Scheduled Reports", "Update Center"].some((l) => sidebar3.includes(l)),
         "the sidebar lists each combined screen once and none of its tabs");
 
+      // ── The dashboards and nine other pairs: every old address is a tab ──
+      console.log("\n=== dashboards, vulnerabilities, attack, network, entities, assets, risk: one screen each ===");
+      const opens2: Array<[string, string, string]> = [
+        ["/custom-dashboards", "Dashboard Hub", "My dashboards"], ["/dashboards", "Dashboard Hub", "My dashboards"], ["/dashboard", "Dashboard Hub", "Threat analytics"],
+        ["/soc-command-center", "Dashboard Hub", "SOC command center"], ["/security-dashboard", "Dashboard Hub", "Platform security"],
+        ["/executive-dashboard", "Executive & Metrics", "Executive"], ["/soc-metrics", "Executive & Metrics", "SOC metrics"], ["/roi-dashboard", "Executive & Metrics", "ROI"],
+        ["/operations", "Operations", "Pipeline"], ["/observability", "Operations", "Observability"], ["/fleet-dashboard", "Operations", "Fleet"], ["/backup-dashboard", "Operations", "Backup"],
+        ["/vulnerabilities", "Vulnerabilities", "Findings"], ["/vulnerability-overview", "Vulnerabilities", "Overview"],
+        ["/attack-chains", "Attack Analysis", "Attack chains"], ["/attack-path", "Attack Analysis", "Attack paths"],
+        ["/network-flow", "Network Activity", "Flows"], ["/network-baseline", "Network Activity", "Baseline"],
+        ["/entity-profiling", "Entities & UEBA", "Entity profiles"], ["/ueba", "Entities & UEBA", "Behavior (UEBA)"],
+        ["/assets", "Assets & Network", "Assets"], ["/network-hierarchy", "Assets & Network", "Network hierarchy"],
+        ["/compliance", "Risk & Compliance", "Compliance"], ["/zero-trust", "Risk & Compliance", "Zero trust"], ["/breach-calculator", "Risk & Compliance", "Breach calculator"],
+        ["/dark-web-monitoring", "Threat Intel", "Dark web"], ["/supply-chain", "Threat Intel", "Supply chain"],
+      ];
+      for (const [addr, screen, tab] of opens2) {
+        await page.goto(`${BASE}${addr}`, { waitUntil: "domcontentloaded", timeout: 40_000 });
+        await page.waitForSelector('[data-testid="screen-tabs"] [role="tab"][aria-selected="true"]', { timeout: 40_000 });
+        // Drawn: past the "Loading…" of the tab's code, and past a skeleton that has no text yet.
+        await page.waitForFunction(() => { const t = (document.querySelector('[role="tabpanel"]')?.textContent ?? "").trim(); return t.length > 40 && t !== "Loading…"; }, { timeout: 40_000 }).catch(() => undefined);
+        const got = await activeTab();
+        const seen = await page.evaluate(() => {
+          // (No named helper in here: the test runner wraps one in a call the page does not have.)
+          const panel = document.querySelector('[role="tabpanel"]');
+          return {
+            title: (document.querySelector('[data-testid="screen-tabs"] [role="tablist"]')?.getAttribute("aria-label") ?? "").replace(/ sections$/, ""),
+            h1: [...document.querySelectorAll("h1")].filter((e) => e.getBoundingClientRect().width > 0 && e.getBoundingClientRect().height > 0).length,
+            chars: (panel?.textContent ?? "").trim().length,
+            back: [...(panel?.querySelectorAll("button") ?? [])].filter((b) => b.getBoundingClientRect().width > 0 && /^\s*Back( to \w+)?\s*$/.test(b.textContent ?? "")).length,
+            crashed: /Something went wrong|Access Restricted/.test(panel?.textContent ?? ""),
+          };
+        });
+        // UI_SHOTS=<dir> keeps a picture of each, for a person to look at.
+        if (process.env.UI_SHOTS) await page.screenshot({ path: `${process.env.UI_SHOTS}/${addr.slice(1)}.png` }).catch(() => undefined);
+        ok(got === tab && seen.chars > 40 && !seen.crashed, `${addr} opens ${screen} on ${tab}, with the screen drawn  [tab "${got}", ${seen.chars} chars]`);
+        ok(seen.title === screen && seen.h1 <= 1 && seen.back === 0, `…as a tab of ${screen}, with at most one heading and no Back button of its own  [screen "${seen.title}", ${seen.h1} h1, ${seen.back} back]`);
+      }
+      const sidebar4 = await page.$$eval("nav a, aside a", (els) => els.map((e) => (e.textContent ?? "").trim()).filter(Boolean));
+      ok(["Dashboard Hub", "Executive & Metrics", "Operations", "Vulnerabilities", "Attack Analysis", "Network Activity", "Entities & UEBA", "Assets & Network", "Risk & Compliance"].every((l) => sidebar4.includes(l))
+        && !["SOC Command Center", "Security Dashboard", "ROI Dashboard", "SOC Metrics", "Observability", "Fleet", "Backup", "Vulnerability Overview", "Attack Path", "Network Baseline", "UEBA", "Network Hierarchy", "Zero Trust", "Breach Calculator", "Dark Web Monitor", "Supply Chain"].some((l) => sidebar4.includes(l)),
+        "the sidebar lists each of the nine once and none of their tabs");
+
       // ── Getting logs in: is it working, add a source, try a line ──
       console.log("\n=== log sources: is it working, add a source, try a line ===");
       await page.goto(`${BASE}/log-sources`, { waitUntil: "domcontentloaded", timeout: 40_000 });

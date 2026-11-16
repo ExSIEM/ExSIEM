@@ -14,7 +14,7 @@ import {
   TableRow,
 } from "@/components/ui/table";
 import { useToast } from "@/hooks/use-toast";
-import SIEMNavigation from "@/components/SIEMNavigation";
+import { EmbeddableHeader } from "@/components/layout/Embeddable";
 import { PageContainer } from "@/components/layout/PageContainer";
 import {
   Activity,
@@ -236,7 +236,7 @@ function BaselinePanel({ ip }: { ip: string }) {
   );
 }
 
-export default function NetworkBaselinePage() {
+export default function NetworkBaselinePage({ embedded = false }: { embedded?: boolean }) {
   const { toast } = useToast();
   const [selectedIp, setSelectedIp] = useState<string | null>(null);
 
@@ -275,7 +275,7 @@ export default function NetworkBaselinePage() {
   return (
     <RoleGuard minimum="analyst" fallback="page">
       <div>
-        <SIEMNavigation title="Network Baseline" />
+        <EmbeddableHeader embedded={embedded} title="Network Baseline" />
         <PageContainer wide>
           {/* Header */}
           <div className="flex items-center justify-between">

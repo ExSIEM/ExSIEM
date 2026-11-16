@@ -939,7 +939,7 @@ const HEALTH_DOT_CLASS: Record<HealthTone, string> = {
 
 const DASHBOARD_QUICK_ACTION_ICON: Record<string, string> = { report: "📄", export: "📥", models: "⚙️" };
 
-export default function Dashboard() {
+export default function Dashboard({ embedded = false }: { embedded?: boolean }) {
   const { user } = useAuth();
   const [, navigate] = useLocation();
   // Only the shortcuts this role's pages admit: Export Data and Configure
@@ -1145,7 +1145,7 @@ export default function Dashboard() {
     <RoleGuard minimum="analyst" fallback="page">
     <div className="bg-background">
       {/* Header Navigation */}
-      <header className="bg-card shadow-sm border-b border-border">
+      {!embedded && (<header className="bg-card shadow-sm border-b border-border">
         <div className="mx-auto px-6 py-4">
           <div className="flex flex-wrap items-center justify-between gap-y-2">
             <div className="flex items-center space-x-4 min-w-0">
@@ -1179,7 +1179,7 @@ export default function Dashboard() {
             </div>
           </div>
         </div>
-      </header>
+      </header>)}
 
       <div className="flex flex-col lg:flex-row">
         {/* Sidebar — stacks above the main content below lg so it doesn't force

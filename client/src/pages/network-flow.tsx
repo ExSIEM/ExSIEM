@@ -26,7 +26,7 @@ import { Switch } from "@/components/ui/switch";
 import { Label } from "@/components/ui/label";
 import { useToast } from "@/hooks/use-toast";
 import { apiJson } from "@/lib/queryClient";
-import SIEMNavigation from "@/components/SIEMNavigation";
+import { EmbeddableHeader } from "@/components/layout/Embeddable";
 import {
   Activity,
   AlertTriangle,
@@ -183,7 +183,7 @@ function threatColor(score: number): string {
 
 // ── Main Page ─────────────────────────────────────────────────────────────────
 
-export default function NetworkFlowPage() {
+export default function NetworkFlowPage({ embedded = false }: { embedded?: boolean }) {
   const { toast } = useToast();
   const queryClient = useQueryClient();
 
@@ -319,7 +319,7 @@ export default function NetworkFlowPage() {
   return (
     <RoleGuard minimum="analyst" fallback="page">
       <div>
-        <SIEMNavigation title="Network Flow Analysis" icon={Network} backTo="/" />
+        <EmbeddableHeader embedded={embedded} title="Network Flow Analysis" icon={Network} backTo="/" />
 
         <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 py-8">
 
