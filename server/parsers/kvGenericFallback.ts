@@ -17,7 +17,7 @@
  * its pins follow the code here. Underscore-prefixed on purpose: the
  * parser-count consistency gate counts `function parse[A-Z]` definitions.
  */
-import { NormalizedLog, USER_PROSE_STOPWORDS, normalizeAction, safeIp, safePort, safeProto, safeUser } from "./common";
+import { NormalizedLog, USER_PROSE_STOPWORDS, _keyRe, normalizeAction, safeIp, safePort, safeProto, safeUser } from "./common";
 import { KV_LANE_DST_IP_KEYS, KV_LANE_DST_PORT_KEYS, KV_LANE_PROTO_KEYS, KV_LANE_SRC_IP_KEYS, KV_LANE_USER_KEYS } from "./jsonFallbackFields";
 
 export function _parseKvGenericFallback(text: string, raw?: string): NormalizedLog | null {
@@ -122,6 +122,10 @@ export function _parseKvGenericFallback(text: string, raw?: string): NormalizedL
 /** Parsers that mean "nobody claimed this" — reaching one is a fallthrough, not
  *  a vendor identification. */
 
+// The backfill's lookup pattern for one key, compiled once (see _keyRe).
+const _backfillReCache = new Map<string, RegExp>();
+const _backfillSrc = (k: string): string => `(?:^|[\\s,;(\\[])${k}\\s*[=:]\\s*(?:"([^"\\n]{1,128})"|([^\\s",;)\\]]+))`;
+
 /**
  * The key=value backfill parseLogLine runs on every non-JSON record after the
  * vendor parser: it fills ONLY the fields the parser left empty, from the
@@ -145,7 +149,7 @@ export function harvestKvBackfill(line: string, result: NormalizedLog): void {
   // untouched by construction.
   const kv = (keys: string[]): string | undefined => {
     for (const k of keys) {
-      const m = new RegExp(`(?:^|[\\s,;(\\[])${k}\\s*[=:]\\s*(?:"([^"\\n]{1,128})"|([^\\s",;)\\]]+))`, "i").exec(line);
+      const m = _keyRe(_backfillReCache, k, _backfillSrc).exec(line);
       const v = m?.[1] ?? m?.[2];
       if (v) return v;
     }

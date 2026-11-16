@@ -3115,6 +3115,43 @@ export function _unescapeJsonString(v: string): string {
  *  name the same field. */
 const _KEY_BOUNDARY = "(?:(?<![\\w.-])|(?<=_))";
 
+// ── Key-lookup patterns are compiled once ────────────────────────────────────
+// _kvq, _kvqLoose, _kvMatch and the key=value backfill each look a KEY up in
+// the record text with a pattern built from that key. They built it — template
+// string, escape, `new RegExp` — on EVERY call, and the enrichment pass makes
+// dozens of such calls per line, so compiling was a quarter to a half of the
+// whole cost of a claimed line (2026-11-16, bundled server: _kvMatch and the
+// backfill's lookup together 57% of an Apache access line's 34 µs).
+//
+// The keys are constants written in the parsers, so the set of patterns is
+// small and fixed. None carries the g or y flag, so a compiled pattern holds no
+// state between calls and is safe to share. The cap is only there so that a
+// caller passing keys taken from the DATA could not grow the table without
+// bound: past it, the pattern is compiled and not kept.
+const _KEY_RE_CACHE_MAX = 4096;
+export function _keyRe(cache: Map<string, RegExp>, key: string, build: (key: string) => string): RegExp {
+  let re = cache.get(key);
+  if (re === undefined) {
+    re = new RegExp(build(key), "i");
+    if (cache.size < _KEY_RE_CACHE_MAX) cache.set(key, re);
+  }
+  return re;
+}
+const _escKey = (k: string): string => k.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+const _kvqReCache = new Map<string, RegExp>();
+const _kvqSrc = (k: string): string => `${_KEY_BOUNDARY}${_escKey(k)}\\s*=\\s*(?:"([^"]*)"|'([^']*)'|([^\\s,;|]+))`;
+const _kvqLooseReCache = new Map<string, RegExp>();
+const _kvqLooseSrc = (k: string): string => `${_KEY_BOUNDARY}${_escKey(k)}(?:\\s*[=:]\\s*|(\\s+))(?:"([^"]*)"|'([^']*)'|([^\\s,;<>|]+))`;
+const _kvMatchReCache = new Map<string, RegExp>();
+const _kvMatchSrc = (key: string): string => {
+  const cut = key.indexOf("\u0000");
+  return `(?:\\b|")(?:${key.slice(0, cut)})(?:"\\s*:|\\s*[=:])\\s*(?![\\[{])(")?(${key.slice(cut + 1)})"?`;
+};
+/** Test hook: how many compiled patterns each lookup keeps. */
+export function _keyReCacheSizesForTest(): { kvq: number; kvqLoose: number; kvMatch: number; max: number } {
+  return { kvq: _kvqReCache.size, kvqLoose: _kvqLooseReCache.size, kvMatch: _kvMatchReCache.size, max: _KEY_RE_CACHE_MAX };
+}
+
 /**
  * `key=value` out of a TEXT record, honouring the vendor's own quotes.
  *
@@ -3139,8 +3176,7 @@ const _KEY_BOUNDARY = "(?:(?<![\\w.-])|(?<=_))";
  */
 export function _kvq(text: string, ...keys: string[]): string | undefined {
   for (const k of keys) {
-    const esc = k.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
-    const m = new RegExp(`${_KEY_BOUNDARY}${esc}\\s*=\\s*(?:"([^"]*)"|'([^']*)'|([^\\s,;|]+))`, "i").exec(text);
+    const m = _keyRe(_kvqReCache, k, _kvqSrc).exec(text);
     if (!m) continue;
     const v = m[1] ?? m[2] ?? m[3];
     if (v !== undefined && v !== "") return v;
@@ -3167,7 +3203,6 @@ export function _kvq(text: string, ...keys: string[]): string | undefined {
  */
 export function _kvqLoose(text: string, ...keys: string[]): string | undefined {
   for (const k of keys) {
-    const esc = k.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
     // Two guards, both of which this family needs and a `=`-only lookup does
     // not. A bare space is a separator here, so the key can be found inside
     // ordinary prose and then "read" whatever word follows it. The Trellix ETP
@@ -3184,7 +3219,7 @@ export function _kvqLoose(text: string, ...keys: string[]): string | undefined {
     //  2. A value captured across a BARE SPACE may not itself contain `=`:
     //     that means the scan walked past the key and landed on the next
     //     key/value pair, which is never the value being asked for.
-    const m = new RegExp(`${_KEY_BOUNDARY}${esc}(?:\\s*[=:]\\s*|(\\s+))(?:"([^"]*)"|'([^']*)'|([^\\s,;<>|]+))`, "i").exec(text);
+    const m = _keyRe(_kvqLooseReCache, k, _kvqLooseSrc).exec(text);
     if (!m) continue;
     const bareSpace = m[1] !== undefined;
     const v = m[2] ?? m[3] ?? m[4];
@@ -3196,7 +3231,6 @@ export function _kvqLoose(text: string, ...keys: string[]): string | undefined {
 }
 
 export function _kvMatch(text: string, keys: string[], valuePattern: string): string | undefined {
-  const keyAlt = keys.join("|");
   // Form 1: KV — `key="val"` or `key=val` or `key: val`.
   // Form 2: JSON — `"key":"val"` or `"key":val`.
   // The leading `(?:\b|")` and trailing `(?:"\s*[:=]|\s*[:=])` handle both.
@@ -3215,7 +3249,7 @@ export function _kvMatch(text: string, keys: string[], valuePattern: string): st
   // The opening quote is captured (group 1) so the code below can tell a
   // QUOTED value from a bare one. That distinction decides where a bare value
   // is allowed to end.
-  const re = new RegExp(`(?:\\b|")(?:${keyAlt})(?:"\\s*:|\\s*[=:])\\s*(?![\\[{])(")?(${valuePattern})"?`, "i");
+  const re = _keyRe(_kvMatchReCache, keys.join("|") + "\u0000" + valuePattern, _kvMatchSrc);
   const m = text.match(re);
   if (!m) return undefined;
   const quoted = m[1] !== undefined;

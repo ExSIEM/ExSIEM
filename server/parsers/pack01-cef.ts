@@ -55,6 +55,10 @@ function _cefProgram(v: string | undefined): string | undefined {
 //    CEF:Version|Device Vendor|Device Product|Device Version|Signature ID|Name|Severity|Extension
 // ══════════════════════════════════════════════════════════════════════════════
 
+// The header pattern, compiled once — it was rebuilt for every CEF line.
+const _CEF_H = "((?:[^|\\\\]|\\\\.)*)";
+const _CEF_HEADER_RE = new RegExp(`CEF:(\\d+)\\|${_CEF_H}\\|${_CEF_H}\\|${_CEF_H}\\|${_CEF_H}\\|${_CEF_H}\\|${_CEF_H}\\|(.*)`);
+
 export function parseCEF(line: string): NormalizedLog | null {
   if (_isJsonDoc(line)) return null;
   // Header fields may contain an ESCAPED pipe (`\|`) and backslash (`\\`) per
@@ -62,8 +66,7 @@ export function parseCEF(line: string): NormalizedLog | null {
   // with pipes there. Matching `[^|]*` per field split on the escaped pipe, so
   // every following header field shifted by one and the extension block became
   // `5|src=…` — no sourceIp, severity lost, action wrong.
-  const H = "((?:[^|\\\\]|\\\\.)*)";
-  const m = line.match(new RegExp(`CEF:(\\d+)\\|${H}\\|${H}\\|${H}\\|${H}\\|${H}\\|${H}\\|(.*)`));
+  const m = line.match(_CEF_HEADER_RE);
   if (!m) return null;
   const unescapeHeader = (s: string) => s.replace(/\\([|\\])/g, "$1");
   for (let hi = 2; hi <= 7; hi++) m[hi] = unescapeHeader(m[hi]);
