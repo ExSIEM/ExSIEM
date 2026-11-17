@@ -592,7 +592,7 @@ async function main() {
       console.error("[db:push] FAILED: drizzle-kit hit a database error (printed above) and still exited 0. It runs its statements in order and stops at the first failure: what came before it is in place, the failing statement and everything after it are NOT.");
       console.error("[db:push] The push fingerprint is NOT recorded, so the next run pushes again, and the indexes this push dropped were restored above. Fix the cause the error names, then re-run:");
       console.error("[db:push]   cd <install dir> && npm run db:migrate");
-      console.error("[db:push] A DROP CONSTRAINT on a primary key that a foreign key depends on means a composite key in shared/schema.ts is declared out of table order — see tests/composite-key-columns-in-table-order.test.ts.");
+      console.error("[db:push] A DROP CONSTRAINT on a primary key that a foreign key depends on means drizzle-kit read a composite key back in a different column order than shared/schema.ts declares — see tools/lib/drizzle-kit-readback.cjs and tests/composite-keys-survive-a-repeat-push.test.ts.");
       process.exit(1);
     }
     if (interactive) {

@@ -1,4 +1,16 @@
 import { defineConfig } from "drizzle-kit";
+import pg from "pg";
+// Two of the statements drizzle-kit uses to read the live schema back give it
+// a wrong picture, and each wrong picture ends in a statement PostgreSQL
+// refuses — which drizzle-kit prints, skips past and exits 0 on:
+//   - a composite key's columns, read with no ORDER BY, so in whatever order
+//     the plan gives (table order on PostgreSQL 16, the reverse on 18): the key
+//     looks changed and is dropped and re-added on every push;
+//   - every sequence in the schema, including the ones SERIAL columns of
+//     boot-created tables own: they look like stray sequences to drop.
+// tools/lib/drizzle-kit-readback.cjs corrects both for the drizzle-kit process.
+import drizzleKitReadback from "./tools/lib/drizzle-kit-readback.cjs";
+drizzleKitReadback.patchDrizzleReadback(pg);
 
 if (!process.env.DATABASE_URL) {
   throw new Error("DATABASE_URL, ensure the database is provisioned");
@@ -124,6 +136,16 @@ const BOOT_CREATED_TABLES = [
   "zero_trust_assessments",
 ];
 
+// Views that belong to an EXTENSION, not to ExSIEM. drizzle-kit push sees a
+// view shared/schema.ts does not declare and issues DROP VIEW; PostgreSQL
+// refuses ("cannot drop view pg_stat_statements_info because extension
+// pg_stat_statements requires it"), and drizzle-kit prints that, skips every
+// statement after it and exits 0. server/dbOptimize.ts creates this extension
+// at boot wherever the role may, so on those installs every push stopped there
+// — silently until 2.1405.0 taught db:migrate to see the swallowed error, and
+// as a failed upgrade after it.
+const EXTENSION_OWNED_VIEWS = ["pg_stat_statements", "pg_stat_statements_info"];
+
 export default defineConfig({
   out: "./migrations",
   schema: "./shared/schema.ts",
@@ -131,5 +153,5 @@ export default defineConfig({
   dbCredentials: {
     url: process.env.DATABASE_URL,
   },
-  tablesFilter: BOOT_CREATED_TABLES.map((t) => `!${t}`),
+  tablesFilter: BOOT_CREATED_TABLES.map((t) => `!${t}`).concat(EXTENSION_OWNED_VIEWS.map((v) => `!${v}`)),
 });

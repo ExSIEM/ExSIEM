@@ -438,17 +438,17 @@ export const osvMirrorAdvisories = pgTable("osv_mirror_advisories", {
 }, (table) => [
   // (archive, id), not id: OSV's SUSE and openSUSE buckets publish the same records.
   //
-  // The columns are listed in TABLE order (id, archive), not key order. drizzle-kit
-  // push reads a composite key's columns back from the live database in table
-  // order (its catalogue query has no ORDER BY), so a declaration in any other
-  // order reads as a changed key on EVERY push: DROP CONSTRAINT, then ADD
-  // CONSTRAINT. The DROP fails — osv_mirror_affected_advisory_fk depends on this
-  // key's index — and drizzle-kit prints the error, skips what follows and exits
-  // 0, so every upgrade after the mirror shipped stopped at the schema step
-  // (2.1405.0). The SQL creators keep PRIMARY KEY (archive, id): same name, same
-  // columns, and db:push cannot see the order. Held for every composite key in
-  // this file by tests/composite-key-columns-in-table-order.test.ts.
-  primaryKey({ name: "osv_mirror_advisories_archive_id_pk", columns: [table.id, table.archive] }),
+  // Declared the way the database has it: (archive, id), the order the SQL
+  // creators (migrations/0038 and ensureOsvMirrorSchema) give the key. drizzle-kit
+  // push reads a composite key's columns back with a query that has no ORDER BY,
+  // so the order is whatever the plan gives — table order on PostgreSQL 16, the
+  // reverse on 18 with the full schema — and whichever order was written here
+  // read as a changed key on one of them: DROP CONSTRAINT (refused —
+  // osv_mirror_affected_advisory_fk depends on the index), error printed, the
+  // rest of the push skipped. drizzle.config.ts now orders that read-back by key
+  // position (tools/lib/drizzle-kit-readback.cjs), so the truth is what matches.
+  // Held by tests/composite-keys-survive-a-repeat-push.test.ts.
+  primaryKey({ name: "osv_mirror_advisories_archive_id_pk", columns: [table.archive, table.id] }),
   index("osv_mirror_advisories_archive_modified_idx").on(table.archive, table.modified),
   index("osv_mirror_advisories_id_idx").on(table.id),
 ]);
