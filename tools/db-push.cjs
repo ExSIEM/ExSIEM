@@ -11,6 +11,10 @@
  *
  * This wrapper creates the required extension(s) FIRST, then runs drizzle-kit,
  * and propagates a non-zero exit on any failure so automation can trust it.
+ * drizzle-kit's own exit code cannot be: it exits 0 after a TTY abort, after a
+ * lock timeout and after a database error mid-push (each case below), so the
+ * push is judged on its OUTPUT, and indexes it dropped are restored before any
+ * verdict is reached.
  *
  * Usage: `node tools/db-push.cjs [--force]` (wired to `npm run db:push`).
  */
@@ -36,6 +40,25 @@ const ROOT = path.join(__dirname, "..");
  * must lose, because the alternative is taking ingest down with it.
  */
 const LOCK_TIMEOUT = process.env.MIGRATION_LOCK_TIMEOUT || "3s";
+
+/** An index rebuild that has run this long says so, once, so silence is not read as a hang. */
+const SLOW_BUILD_NOTICE_MS = 15_000;
+
+/**
+ * A database error drizzle-kit swallowed.
+ *
+ * pgPush wraps its whole statement loop in `try { … } catch (e) { console.error(e) }`
+ * and returns normally: a statement that fails mid-push is printed to stderr,
+ * every statement after it is skipped, and the process EXITS 0. Observed on a
+ * 2.1405.0 upgrade: `ALTER TABLE osv_mirror_advisories DROP CONSTRAINT …_pk` was
+ * refused because a foreign key depended on it (SQLSTATE 2BP01) — printed, exit 0,
+ * and this wrapper went on to rebuild indexes and record the push as applied.
+ *
+ * node-postgres prints its errors as `error: <message>`, a stack, then the fields
+ * `severity: 'ERROR'`, `code: '…'`; a thrown Error prints `Error: <message>` and a
+ * stack. Node's own warnings ("DeprecationWarning: …") have neither shape.
+ */
+const DRIZZLE_DB_ERROR_RE = /severity: 'ERROR'|^\s*(?:[A-Za-z]*Error|error): [^\n]*\n\s+at /m;
 
 /** Ingest keeps running during an upgrade, so every DDL session is bounded. */
 function urlWithLockTimeout(url) {
@@ -164,12 +187,20 @@ async function rebuildIndexes(url, entries, label) {
       // (tools/apply-sql-migrations.cjs and server/dbOptimize.ts both already
       // do this; this path was the one that did not.)
       let error = null;
+      // A large table's index prints nothing while it builds, and an operator
+      // watching the log read fifty quick lines and then silence as "stuck".
+      // Say what is happening once a build runs long. Cancelling here would
+      // lose every index not yet reached: nothing records them until a build
+      // fails, and the snapshot that knows them dies with this process.
+      const slow = setTimeout(() => console.log(`[db:push]   still building ${name} — a large table's index can take minutes with no output; nothing is stuck. Progress: SELECT phase, blocks_done, blocks_total FROM pg_stat_progress_create_index;`), SLOW_BUILD_NOTICE_MS);
       try {
         await sweepInvalidIndex(client, name);
         await client.query(stmt);
         if (!(await indexIsValid(client, name))) error = "index is missing or INVALID after the build";
       } catch (err) {
         error = err && err.message ? err.message : String(err);
+      } finally {
+        clearTimeout(slow);
       }
       if (error) {
         failed.push({ name, def, error });
@@ -339,7 +370,7 @@ async function acquireMigrationChainLock(url) {
 }
 
 module.exports = { snapshotIndexes, restoreDroppedIndexes, reconcileIndexDebt, sweepInvalidIndex, pushFingerprint, urlWithLockTimeout,
-  acquireMigrationChainLock, MIGRATION_CHAIN_LOCK_KEY };
+  acquireMigrationChainLock, MIGRATION_CHAIN_LOCK_KEY, DRIZZLE_DB_ERROR_RE };
 
 async function main() {
   const url = process.env.DATABASE_URL;
@@ -469,9 +500,14 @@ async function main() {
     // thing this function had made impossible. Reported from a live install:
     // three attempts, all by hand, all refused for want of a TTY that was there.
     //
-    // So: inherit when there IS a terminal, and let the human answer. The
-    // detection is not lost — it is unnecessary in that mode, because the abort
-    // it detects happens only when no TTY is attached.
+    // So: inherit stdin and stdout when there IS a terminal, and let the human
+    // answer. stderr is captured in BOTH modes — the prompt checks only stdin
+    // and stdout (bin.cjs render10), and stderr is where drizzle-kit prints the
+    // database error it swallows (DRIZZLE_DB_ERROR_RE). The capture is written
+    // through after the run, so nothing is hidden from the operator, only read.
+    // An interactive run used to be the one mode in which that error could not
+    // be seen at all: it reached the terminal, the wrapper scanned nothing, and
+    // the push was recorded as applied.
     const interactive = Boolean(process.stdin.isTTY && process.stdout.isTTY);
     // drizzle-kit's own DROP/ALTER are the statements that can park ingest, so
     // the child gets the bounded URL, not the raw one. node-postgres (which
@@ -489,7 +525,7 @@ async function main() {
     let res;
     for (let attempt = 1; attempt <= ATTEMPTS; attempt++) {
       res = spawnSync("npx", args, {
-        stdio: interactive ? "inherit" : ["inherit", "pipe", "pipe"],
+        stdio: interactive ? ["inherit", "inherit", "pipe"] : ["inherit", "pipe", "pipe"],
         encoding: "utf8",
         env: { ...process.env, DATABASE_URL: urlWithLockTimeout(url) },
       });
@@ -513,10 +549,18 @@ async function main() {
       console.error(`[db:push] failed to launch drizzle-kit: ${res.error.message}`);
       process.exit(1);
     }
+    // Whatever the push finished, the indexes it dropped come back FIRST. Its
+    // DROP INDEX statements run early in drizzle-kit's statement order — before
+    // every ALTER and CREATE — so a push that errors, loses a lock or crashes
+    // partway through has already removed them, and the snapshot that knows
+    // which ones dies with this process. Every exit below comes after this; a
+    // failed push must not also cost the estate its indexes.
+    const restoreResult = await restoreDroppedIndexes(url, before);
+
     const finalOut = `${res.stdout ?? ""}${res.stderr ?? ""}`;
     if (/canceling statement due to lock timeout/i.test(finalOut)) {
-      console.error(`[db:push] ABORTED: the schema push could not get its locks within ${LOCK_TIMEOUT}, ${ATTEMPTS} attempt(s) running. It applied NOTHING — and it still exited ${res.status}, which is why this is decided on its output, not its exit code.`);
-      console.error("[db:push] Ingest was never blocked, and the schema is unchanged. Re-run when the estate is quieter, or raise MIGRATION_LOCK_TIMEOUT (e.g. 30s) accepting that ingest waits that long per statement.");
+      console.error(`[db:push] ABORTED: the schema push could not get its locks within ${LOCK_TIMEOUT}, ${ATTEMPTS} attempt(s) running — and it still exited ${res.status}, which is why this is decided on its output, not its exit code.`);
+      console.error("[db:push] Ingest was never blocked. Statements before the one that lost its lock are in place, it and everything after it are NOT, and the indexes the push dropped were restored above. The push fingerprint is not recorded, so the next run pushes again. Re-run when the estate is quieter, or raise MIGRATION_LOCK_TIMEOUT (e.g. 30s) accepting that ingest waits that long per statement.");
       process.exit(1);
     }
     if (res.status !== 0) {
@@ -542,13 +586,20 @@ async function main() {
       console.error("[db:push] A destructive proposal on a column the SERVER creates at boot is a bug, not a decision for you: answering 'no' is safe and keeps your data. Report the column named above.");
       process.exit(1);
     }
-    if (interactive) {
-      // Output went straight to the terminal, so there is nothing to scan. Say
-      // that rather than implying the absence of a detected abort is a pass.
-      console.log("[db:push] ran interactively — drizzle-kit's own output above is the record of what was applied.");
+    // The error drizzle-kit swallows: printed, every later statement skipped,
+    // exit 0. Judged on stderr in both modes (see the stdio note above).
+    if (DRIZZLE_DB_ERROR_RE.test(drizzleOut)) {
+      console.error("[db:push] FAILED: drizzle-kit hit a database error (printed above) and still exited 0. It runs its statements in order and stops at the first failure: what came before it is in place, the failing statement and everything after it are NOT.");
+      console.error("[db:push] The push fingerprint is NOT recorded, so the next run pushes again, and the indexes this push dropped were restored above. Fix the cause the error names, then re-run:");
+      console.error("[db:push]   cd <install dir> && npm run db:migrate");
+      console.error("[db:push] A DROP CONSTRAINT on a primary key that a foreign key depends on means a composite key in shared/schema.ts is declared out of table order — see tests/composite-key-columns-in-table-order.test.ts.");
+      process.exit(1);
     }
-
-    const restoreResult = await restoreDroppedIndexes(url, before);
+    if (interactive) {
+      // stdout went straight to the terminal; stderr was captured, written
+      // through, and scanned — either signature above would have failed here.
+      console.log("[db:push] ran interactively — drizzle-kit's own output above is the record of what was applied; its stderr was scanned and carried no error.");
+    }
 
     // Only NOW — a push that applied but whose indexes did not come back must
     // not be recorded as done, or the next upgrade skips the repair (OPS-02:

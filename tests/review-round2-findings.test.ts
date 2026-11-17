@@ -193,7 +193,14 @@ async function main() {
   {
     const src = read("tools/db-push.cjs");
     ok(/const before = await snapshotIndexes\(url\);/.test(src) && src.indexOf("const before = await snapshotIndexes") < src.indexOf('["drizzle-kit", "push"'), "indexes are snapshotted BEFORE the push");
-    ok(/await restoreDroppedIndexes\(url, before\);/.test(src) && src.indexOf("await restoreDroppedIndexes") > src.indexOf("prompts require a TTY terminal"), "…and re-created after it (past the TTY-abort check)");
+    // After the push, BEFORE any verdict on it: drizzle-kit's DROP INDEX statements
+    // run early in its statement order, so a push that errors, loses a lock or
+    // aborts partway has already dropped them — and the snapshot that knows which
+    // dies with the process. (Until 2.1405.0 the restore sat past the TTY-abort
+    // check, so every early exit cost the estate the indexes the push had dropped.)
+    const iRestore = src.indexOf("const restoreResult = await restoreDroppedIndexes(url, before);");
+    ok(iRestore > src.indexOf('["drizzle-kit", "push"') && iRestore < src.indexOf("prompts require a TTY terminal/i.test(drizzleOut)") && iRestore < src.indexOf("canceling statement due to lock timeout/i.test(finalOut)"),
+      "…and re-created after it, ahead of every verdict that can exit (TTY abort, lock timeout, swallowed error)");
     // CONCURRENTLY was added so a restore cannot hold a write lock on a large table.
     ok(/CREATE \$\{u \|\| ""\}INDEX CONCURRENTLY IF NOT EXISTS /.test(src), "re-creation is idempotent (IF NOT EXISTS) and concurrent");
     ok(/if \(require\.main === module\)/.test(src), "the tool does not run on import");

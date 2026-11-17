@@ -256,8 +256,8 @@ console.log("db-push.cjs lets a terminal answer drizzle-kit's prompt");
 
   ok(/const interactive = Boolean\(process\.stdin\.isTTY && process\.stdout\.isTTY\)/.test(push),
     "it checks whether BOTH streams are terminals, which is drizzle-kit's own condition");
-  ok(/stdio: interactive \? "inherit" : \["inherit", "pipe", "pipe"\]/.test(push),
-    "…and inherits stdout when they are, so the prompt can render and be answered");
+  ok(/stdio: interactive \? \["inherit", "inherit", "pipe"\] : \["inherit", "pipe", "pipe"\]/.test(push),
+    "…and inherits stdin and stdout when they are, so the prompt can render and be answered — stderr is captured in both modes, because the prompt does not need it and the database error drizzle-kit swallows is printed there");
   ok(!push.includes('stdio: ["inherit", "pipe", "pipe"],'),
     "…rather than piping it unconditionally, which is what made the prompt unreachable");
 

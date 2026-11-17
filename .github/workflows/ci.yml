@@ -2481,6 +2481,16 @@ jobs:
       # a second copy waits, says so, and applies nothing.
       - name: One migration at a time — the whole chain, not one statement
         run: npx tsx tests/one-migration-at-a-time.test.ts
+      # A composite primary key declared out of TABLE order reads as a changed key
+      # on every push (drizzle-kit reads it back in table order): DROP CONSTRAINT,
+      # refused because a foreign key depends on it, printed, skipped past, exit 0.
+      # Seen on a 2.1405.0 upgrade; reproduced on a clean database by pushing twice.
+      - name: Composite keys are declared in table order, and a repeat push applies without error (real drizzle-kit, twice)
+        run: npx tsx tests/composite-key-columns-in-table-order.test.ts
+      # drizzle-kit prints a mid-push database error and exits 0 with every later
+      # statement skipped; the wrapper used to record that push as applied.
+      - name: db:migrate fails when drizzle-kit swallowed a database error, restores what the push dropped, and records no fingerprint
+        run: npx tsx tests/db-push-database-error-not-silent-success.test.ts
       - name: The published API reference matches the live route table (every registered endpoint documented, every documented endpoint real, and the collector replays every registrar boot calls)
         run: npx tsx tests/api-reference-matches-routes.test.ts
       - name: Full install simulation (enterprise GPU scenario)

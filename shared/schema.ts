@@ -437,7 +437,18 @@ export const osvMirrorAdvisories = pgTable("osv_mirror_advisories", {
   dbSeverity: text("db_severity"),
 }, (table) => [
   // (archive, id), not id: OSV's SUSE and openSUSE buckets publish the same records.
-  primaryKey({ name: "osv_mirror_advisories_archive_id_pk", columns: [table.archive, table.id] }),
+  //
+  // The columns are listed in TABLE order (id, archive), not key order. drizzle-kit
+  // push reads a composite key's columns back from the live database in table
+  // order (its catalogue query has no ORDER BY), so a declaration in any other
+  // order reads as a changed key on EVERY push: DROP CONSTRAINT, then ADD
+  // CONSTRAINT. The DROP fails — osv_mirror_affected_advisory_fk depends on this
+  // key's index — and drizzle-kit prints the error, skips what follows and exits
+  // 0, so every upgrade after the mirror shipped stopped at the schema step
+  // (2.1405.0). The SQL creators keep PRIMARY KEY (archive, id): same name, same
+  // columns, and db:push cannot see the order. Held for every composite key in
+  // this file by tests/composite-key-columns-in-table-order.test.ts.
+  primaryKey({ name: "osv_mirror_advisories_archive_id_pk", columns: [table.id, table.archive] }),
   index("osv_mirror_advisories_archive_modified_idx").on(table.archive, table.modified),
   index("osv_mirror_advisories_id_idx").on(table.id),
 ]);

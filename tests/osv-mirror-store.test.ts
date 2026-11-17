@@ -273,7 +273,10 @@ async function main(): Promise<void> {
     }
     ok(migration.includes(names.fk[0]) && ensure.includes(names.fk[0]) && schema.includes(names.fk[0]), "the foreign key (archive, advisory_id) carries one explicit constraint name in all three places");
     ok(migration.includes(names.pk[0]) && ensure.includes(names.pk[0]) && schema.includes(names.pk[0]), "the advisories' primary key is (archive, id) under one explicit name in all three places");
-    ok(/PRIMARY KEY \(archive, id\)/.test(migration) && /PRIMARY KEY \(archive, id\)/.test(ensure) && /columns: \[table\.archive, table\.id\]/.test(schema), "…and it is (archive, id) in each, never id alone");
+    // schema.ts lists the two columns in TABLE order (id, archive): drizzle-kit
+    // reads a composite key back in table order, and any other order is a key it
+    // drops and re-adds on every push — tests/composite-key-columns-in-table-order.test.ts.
+    ok(/PRIMARY KEY \(archive, id\)/.test(migration) && /PRIMARY KEY \(archive, id\)/.test(ensure) && /columns: \[table\.id, table\.archive\]/.test(schema), "…and it is (archive, id) in each, never id alone");
     ok(/FOREIGN KEY \(archive, advisory_id\) REFERENCES osv_mirror_advisories\(archive, id\)/.test(migration) && /FOREIGN KEY \(archive, advisory_id\) REFERENCES osv_mirror_advisories\(archive, id\)/.test(ensure), "the entries reference the advisory by (archive, id)");
     ok(/pgTable\("osv_mirror_advisories"/.test(schema) && /pgTable\("osv_mirror_affected"/.test(schema) && /pgTable\("osv_mirror_state"/.test(schema), "schema.ts declares all three tables");
   }
