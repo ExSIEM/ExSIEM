@@ -1,0 +1,96 @@
+name: AI live model
+
+# The AI harness against a REAL model, with no key and no account: Ollama on the
+# runner, a small open model, and the real server booted with no AI
+# configuration. Every other AI test scripts the model; this is the one place
+# a real endpoint is discovered, spoken to, and has to answer.
+#
+# Not on every push: it pulls a ~1 GB model and runs it on CPU. On demand, and
+# nightly.
+on:
+  workflow_dispatch:
+    inputs:
+      model:
+        description: "Ollama model to pull and test"
+        required: false
+        default: "qwen2.5:1.5b"
+  schedule:
+    - cron: "17 7 * * *"
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ai-live-model
+  cancel-in-progress: false
+
+jobs:
+  local-model-out-of-the-box:
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    env:
+      EXSIEM_LIVE_AI_MODEL: ${{ github.event.inputs.model || 'qwen2.5:1.5b' }}
+      DATABASE_URL: postgresql://exsiem_ai:exsiem_ai_pw@localhost:5432/exsiem_ai
+      SESSION_SECRET: ci-session-secret-for-the-live-ai-lane-only
+      FIELD_ENCRYPTION_KEY: ci-field-encryption-key-for-the-live-ai-lane-0000000
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version: 22
+          cache: npm
+      - name: The runner
+        run: |
+          nproc; free -g | sed -n 2p
+      - name: Start Ollama (public image, pinned) and pull the model
+        run: |
+          set -e
+          docker run -d --name ollama -p 127.0.0.1:11434:11434 ollama/ollama:0.40.16
+          for i in $(seq 1 30); do curl -sf -o /dev/null http://127.0.0.1:11434/api/tags && break; sleep 2; done
+          curl -sf http://127.0.0.1:11434/api/version
+          docker exec ollama ollama pull "$EXSIEM_LIVE_AI_MODEL"
+          curl -sf http://127.0.0.1:11434/api/tags | head -c 600; echo
+      - name: Warm the model (first load is the slow part) and time one answer
+        run: |
+          set -e
+          time curl -sf http://127.0.0.1:11434/v1/chat/completions -H 'content-type: application/json' \
+            -d "{\"model\":\"$EXSIEM_LIVE_AI_MODEL\",\"messages\":[{\"role\":\"user\",\"content\":\"Say ok\"}],\"max_tokens\":8}" | head -c 600; echo
+      - name: Start the runner's preinstalled PostgreSQL and create a fresh DB
+        run: |
+          if ! command -v psql >/dev/null; then
+            sudo apt-get update -qq && sudo apt-get install -y postgresql -qq
+          fi
+          sudo systemctl start postgresql || sudo pg_ctlcluster "$(ls /etc/postgresql | head -1)" main start
+          for i in $(seq 1 15); do sudo -u postgres pg_isready -q && break; sleep 2; done
+          sudo -u postgres psql -v ON_ERROR_STOP=1 \
+            -c "CREATE ROLE exsiem_ai LOGIN PASSWORD 'exsiem_ai_pw';" \
+            -c "CREATE DATABASE exsiem_ai OWNER exsiem_ai;"
+          sudo -u postgres psql -v ON_ERROR_STOP=1 -d exsiem_ai -c "CREATE EXTENSION IF NOT EXISTS pg_trgm;"
+      - run: npm ci
+      - run: npm run build
+      - name: Apply schema (same path the installer uses)
+        run: npx drizzle-kit push --force
+      - name: Boot the real server with NO AI configuration and see whether it finds the model by itself
+        run: |
+          set +e
+          NODE_ENV=production COOKIE_SECURE=false CLUSTER_WORKERS=1 WEB_CONCURRENCY=1 PORT=5231 node dist/index.js > live-ai-server.log 2>&1 &
+          SRV=$!
+          for i in $(seq 1 90); do curl -sf -o /dev/null http://127.0.0.1:5231/api/health && break; sleep 2; done
+          FOUND=false
+          for i in $(seq 1 60); do
+            N=$(psql "$DATABASE_URL" -Atc "SELECT count(*) FROM ai_models WHERE name = '$EXSIEM_LIVE_AI_MODEL' AND is_enabled" 2>/dev/null)
+            if [ "$N" = "1" ]; then FOUND=true; break; fi
+            sleep 2
+          done
+          echo "registered at boot: $FOUND"
+          psql "$DATABASE_URL" -c "SELECT name, display_name, model_type, endpoint, is_enabled, tier, priority FROM ai_models" || true
+          grep -i -E "local ai|ollama|hardware" live-ai-server.log | head -20 || true
+          kill $SRV 2>/dev/null; wait $SRV 2>/dev/null
+          echo "EXSIEM_LIVE_AI_BOOT_REGISTERED=$FOUND" >> "$GITHUB_ENV"
+      - name: The harness on the real model — discovery, a plain call, self-healing past a dead endpoint, an agent run
+        env:
+          EXSIEM_LIVE_AI_REQUIRED: "true"
+        run: npx tsx tests/ai-local-model-works-out-of-the-box.test.ts
+      - name: Server log (on failure)
+        if: failure()
+        run: tail -150 live-ai-server.log || true

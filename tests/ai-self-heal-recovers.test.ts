@@ -7,10 +7,11 @@
  * Until 2026-11-16 its tests read the source; nothing drove a failure through
  * it. Driving it found three things:
  *
- *   1. TWO ENDPOINTS SERVING THE SAME MODEL WERE ONE CANDIDATE. The chain was
- *      de-duplicated by model NAME, so a task assigned "llama3.1" on a primary
- *      GPU box and "llama3.1" on a standby — the textbook failover — had a
- *      chain of one, and the standby was never tried.
+ *   1. THE CHAIN WAS DE-DUPLICATED BY MODEL NAME. Two rows cannot share a
+ *      name today (ai_models.name is unique), so no operator could hit this —
+ *      a standby box has to serve its copy under its own name. The chain is
+ *      now one candidate per model row, so it no longer leans on that
+ *      constraint. Stated here as what it is: a latent defect, not an outage.
  *   2. A LONE ASSIGNMENT HAD NO SECOND CHANCE. With one model assigned (the
  *      usual setup) self-heal had nothing to escalate to, so a single timeout —
  *      a local model still loading — or one empty answer lost the call, and an
@@ -24,8 +25,8 @@
  * WHAT IT HOLDS — each by making the first model fail and watching what answers:
  *   A. an error, a timeout or an empty answer on the first assigned model is
  *      answered by the second, in priority order;
- *   B. two assignments of the same model name on different endpoints are two
- *      candidates;
+ *   B. two model rows are two candidates even if they carry the same model name
+ *      (not configurable today: names are unique — see 1);
  *   C. a lone assignment is retried once after a timeout or an empty answer,
  *      and NOT after an error that a retry cannot fix (a rejected key);
  *   D. escalation never leaves the task's assignments: an enabled model that
@@ -100,7 +101,7 @@ for (const [label, first] of [["an error", new Error("ECONNREFUSED")], ["a timeo
   check("a healthy first model answers and the second is never called", got === "fine via gpu-a" && calls.join() === "gpu-a", `${got} [${calls.join()}]`);
 }
 
-console.log("\nB. the same model on two endpoints is two candidates");
+console.log("\nB. two model rows are two candidates, whatever they are named");
 {
   const sameName: Row[] = [
     { id: "m1", name: "llama3.1", endpoint: "gpu-a", priority: 1, assigned: true },
@@ -108,7 +109,7 @@ console.log("\nB. the same model on two endpoints is two candidates");
   ];
   const calls = world(sameName, { "gpu-a": [new Error("ECONNREFUSED")], standby: ["answer"] });
   const got = await outcome(ask());
-  check("the standby box serving the same model name is tried", got === "answer via standby" && calls.join() === "gpu-a,standby", `${got} [${calls.join()}]`);
+  check("a second row with the same model name is still tried (latent: names are unique today)", got === "answer via standby" && calls.join() === "gpu-a,standby", `${got} [${calls.join()}]`);
 }
 
 console.log("\nC. a lone assignment gets one more try — when a retry can help");
@@ -194,6 +195,7 @@ console.log("\nH. the README says what the code does");
   const readme = fs.readFileSync(path.join(ROOT, "README.md"), "utf8");
   check("it no longer promises escalation to 'the next enabled model' for an agent turn", !/escalates the turn to the next enabled model/.test(readme));
   check("it says escalation stays inside the task's assignments, and to assign a second model", /assign a second model/i.test(readme) && /tried once more/i.test(readme));
+  check("it does not claim a same-named standby can be assigned — a model name is registered once", !/standby box serving the same\s+model counts/.test(readme) && /name can be registered\s+only once/.test(readme));
 }
 
 console.log(`\n${failed === 0 ? "✅" : "❌"} ai-self-heal-recovers: ${passed} passed, ${failed} failed`);

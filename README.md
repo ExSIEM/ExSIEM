@@ -876,8 +876,9 @@ point for AI:
   assignment to stop traffic to a model, and self-healing must not route around
   that — so a task with one assignment has nothing to escalate to: it is tried
   once more on the same model after a timeout or an empty answer, and to
-  survive an outage you assign a second model. Two assignments of the same model
-  on different endpoints are two candidates. Only a task with no assignment at
+  survive an outage you assign a second model (a model name can be registered
+  only once, so a standby endpoint serves its copy under its own name). Only a
+  task with no assignment at
   all escalates across the tenant's enabled, credentialed models (local-first,
   then by priority). The per-user model allowlist applies throughout.
 - **Governed end to end.** Every attempt still passes the same per-user task
@@ -3326,8 +3327,9 @@ in `LOCAL_AI_ENDPOINTS` so discovery finds it, then assign that model to
 out or comes back empty — a local model still loading — it is tried once more on
 the same model. If the box is down, the turn escalates to the next model
 **assigned to `agent_run`**, in priority order, and no further: to keep runs
-alive through an outage, assign a second model (a standby box serving the same
-model counts as a second one). Because the protocol is plain JSON, any instruct
+alive through an outage, assign a second model. A model name can be registered
+only once, so a standby box must serve its copy under a name of its own
+(`ollama cp llama3.1 llama3.1-standby`). Because the protocol is plain JSON, any instruct
 model that holds a schema across many turns works; the harness's task policy for
 `agent_run` prefers a `gpu_medium` tier and treats `cpu_small` as below the
 floor, because a run is many tool-protocol turns over a growing context and a

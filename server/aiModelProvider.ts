@@ -1023,9 +1023,10 @@ export class AIModelProvider {
         ? (await this.assignedConfigsForTask(options.tenantId, options.taskType, { threatScore: options.threatScore, userId: options.userId })) ?? []
         : [];
       const extra = assigned.length > 0 ? assigned : await this.listEnabledConfigs(options.tenantId, options.userId);
-      // One candidate per MODEL ROW, not per model name. Comparing names made a
-      // task assigned "llama3.1" on a primary box and "llama3.1" on a standby —
-      // the textbook failover — a chain of one, and the standby was never tried.
+      // One candidate per MODEL ROW, not per model name. Two rows cannot share a
+      // name today (ai_models.name is unique), so this changes nothing an
+      // operator can configure yet; it stops the chain depending on that
+      // constraint, and covers the environment-fallback entry, which has no row.
       const seen = new Set([candidateIdentity(primary)]);
       for (const c of extra) {
         const id = candidateIdentity(c);
