@@ -2487,6 +2487,11 @@ jobs:
       # by key position now (tools/lib/drizzle-kit-readback.cjs).
       - name: A composite key is read back in key order on this server, and a repeat push drops none (real drizzle-kit, twice)
         run: npx tsx tests/composite-keys-survive-a-repeat-push.test.ts
+      # tools/schema-push-plan.ts prints what a push would run; the one thing it
+      # must never do is run it. A probe index the schema does not declare has to
+      # survive the planning.
+      - name: The schema-push plan tool lists the push and executes none of it
+        run: npx tsx tests/schema-push-plan-executes-nothing.test.ts
       # drizzle-kit prints a mid-push database error and exits 0 with every later
       # statement skipped; the wrapper used to record that push as applied.
       - name: db:migrate fails when drizzle-kit swallowed a database error, restores what the push dropped, and records no fingerprint

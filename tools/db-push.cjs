@@ -484,6 +484,11 @@ async function main() {
 
     // Hand off to drizzle-kit. Forward extra args (e.g. --force) verbatim.
     const args = ["drizzle-kit", "push", ...process.argv.slice(2)];
+    // --verbose makes drizzle-kit print every statement BEFORE it executes them,
+    // so the log carries the record of what a push did — or was about to do when
+    // it stopped — instead of the operator reconstructing it from the error.
+    // tools/schema-push-plan.ts prints the same list without running anything.
+    if (!args.includes("--verbose")) args.push("--verbose");
 
     // STDIO MODE DECIDES WHETHER A HUMAN CAN ANSWER THE PROMPT AT ALL.
     //
@@ -592,7 +597,13 @@ async function main() {
       console.error("[db:push] FAILED: drizzle-kit hit a database error (printed above) and still exited 0. It runs its statements in order and stops at the first failure: what came before it is in place, the failing statement and everything after it are NOT.");
       console.error("[db:push] The push fingerprint is NOT recorded, so the next run pushes again, and the indexes this push dropped were restored above. Fix the cause the error names, then re-run:");
       console.error("[db:push]   cd <install dir> && npm run db:migrate");
-      console.error("[db:push] A DROP CONSTRAINT on a primary key that a foreign key depends on means drizzle-kit read a composite key back in a different column order than shared/schema.ts declares — see tools/lib/drizzle-kit-readback.cjs and tests/composite-keys-survive-a-repeat-push.test.ts.");
+      if (/cannot drop constraint \S+_pk\b/i.test(drizzleOut)) {
+        console.error("[db:push] A DROP CONSTRAINT on a primary key that a foreign key depends on means drizzle-kit read a composite key back in a different column order than shared/schema.ts declares — see tools/lib/drizzle-kit-readback.cjs and tests/composite-keys-survive-a-repeat-push.test.ts.");
+      }
+      if (/cannot drop sequence/i.test(drizzleOut)) {
+        console.error("[db:push] A DROP SEQUENCE that a column default depends on means drizzle-kit listed a sequence a boot-created table's SERIAL column owns — tools/lib/drizzle-kit-readback.cjs leaves those out; if this drizzle-kit changed the statement it rewrites, tests/composite-keys-survive-a-repeat-push.test.ts says so.");
+      }
+      console.error("[db:push] To see what a push would run before paying for its index rebuild: npx tsx tools/schema-push-plan.ts");
       process.exit(1);
     }
     if (interactive) {

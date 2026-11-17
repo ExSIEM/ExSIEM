@@ -233,6 +233,25 @@ version it prints at the end is the one it installed, read from `VERSION` once
 the new process is up — the public health endpoint no longer discloses a version,
 so that is the honest claim.
 
+**See the schema push before it runs.** On a large estate the index rebuild that
+follows a schema push takes an hour, so read the push first:
+
+```bash
+cd /opt/exsiem && npx tsx tools/schema-push-plan.ts
+```
+
+It prints every statement `drizzle-kit push` would run, in order, with removals
+flagged, and executes none of them. `DROP INDEX` lines are expected — the
+migration rebuilds every index `shared/schema.ts` does not declare — but a
+`DROP CONSTRAINT` on a primary key, a `DROP SEQUENCE` or a `DROP TABLE` is a
+defect to report before upgrading: the first two stop the push with a database
+error, and the 2.1405.0 upgrade stopped on each in turn. Run it from the source
+you are about to install (the clone after `git pull`, with `npm ci` done there,
+and `DATABASE_URL` from `/opt/exsiem/.env`) to see what *that* version would do.
+The migration step prints the same list before it executes, and when drizzle-kit
+swallows a database error (it prints the error and exits 0) the step fails and
+records nothing, so the next run pushes again.
+
 **Start it from the install directory.** The helper runs its npm steps as the
 service user in the current directory. A helper generated before October 2026
 never changed into the install tree, so started from `~/Downloads` it ran
