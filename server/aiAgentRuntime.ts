@@ -279,16 +279,51 @@ export function parseAgentTurn(raw: string): AgentTurn {
   let parsed: any;
   try { parsed = JSON.parse(json); } catch (e: any) { return { kind: "invalid", error: `not valid JSON: ${e?.message ?? String(e)}` }; }
   if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) return { kind: "invalid", error: "the answer is not a JSON object" };
-  const thought = String(parsed.thought ?? "").trim().slice(0, 500);
+  const thought = String(parsed.thought ?? parsed.reasoning ?? "").trim().slice(0, 500);
   if (parsed.finish !== undefined) {
-    const finish = normalizeFinish(parsed.finish);
+    // `"finish": "<text>"` is the summary said plainly.
+    const finish = normalizeFinish(typeof parsed.finish === "string" ? { summary: parsed.finish } : parsed.finish);
     if (!finish) return { kind: "invalid", error: "finish has no summary" };
     return { kind: "finish", thought, finish };
   }
-  const tool = String(parsed.tool ?? parsed.action ?? "").trim();
-  if (!tool) return { kind: "invalid", error: "neither a tool call nor a finish" };
-  const params = parsed.params && typeof parsed.params === "object" && !Array.isArray(parsed.params) ? parsed.params : {};
-  return { kind: "tool", thought, tool: tool.slice(0, 200), params };
+  const call = readToolCall(parsed);
+  if (call) return { kind: "tool", thought, tool: call.tool.slice(0, 200), params: call.params };
+  // A closing answer under another name, with no tool named anywhere.
+  const closing = [parsed.final_answer, parsed.final, parsed.answer, parsed.summary].find((v) => typeof v === "string" && v.trim());
+  if (closing) {
+    const finish = normalizeFinish({ ...parsed, summary: closing });
+    if (finish) return { kind: "finish", thought, finish };
+  }
+  return { kind: "invalid", error: `neither a tool call nor a finish (keys: ${Object.keys(parsed).slice(0, 8).join(", ") || "none"})` };
+}
+
+const asParams = (v: unknown): Record<string, unknown> | null => {
+  if (v && typeof v === "object" && !Array.isArray(v)) return v as Record<string, unknown>;
+  if (typeof v === "string" && v.trim().startsWith("{")) { try { const o = JSON.parse(v); return o && typeof o === "object" && !Array.isArray(o) ? o : null; } catch { return null; } }
+  return null;
+};
+
+/**
+ * A tool call in the protocol's own shape, or in one of the shapes models fall
+ * into from habit. The protocol asks for {"tool", "params"}; a small local
+ * model run for real (2026-11-17, qwen2.5:1.5b) answered both its turns in
+ * valid JSON that was "neither a tool call nor a finish", and the run died on
+ * a naming difference. These are spellings of the same statement — which tool,
+ * with what — so they are read as it:
+ *   {"tool"|"action"|"tool_name"|"name": "<tool>", "params"|"parameters"|"arguments"|"args"|"input": {…}}
+ *   {"tool": {"name": "<tool>", "params": {…}}}   {"function": {"name": "<tool>", "arguments": {…} | "<json>"}}
+ * What the tool is allowed to do is decided afterwards, exactly as before.
+ */
+function readToolCall(parsed: Record<string, any>): { tool: string; params: Record<string, unknown> } | null {
+  const nested = [parsed.tool, parsed.function, parsed.tool_call, parsed.action].find((v) => v && typeof v === "object" && !Array.isArray(v) && typeof v.name === "string");
+  const name = nested ? nested.name
+    : [parsed.tool, parsed.action, parsed.tool_name, parsed.function, parsed.name].find((v) => typeof v === "string" && v.trim());
+  if (typeof name !== "string" || !name.trim()) return null;
+  const from = nested ?? parsed;
+  const params = [from.params, from.parameters, from.arguments, from.args, from.input].map(asParams).find((v) => v !== null)
+    ?? (nested ? [parsed.params, parsed.parameters, parsed.arguments, parsed.args, parsed.input].map(asParams).find((v) => v !== null) : null)
+    ?? {};
+  return { tool: name.trim(), params };
 }
 
 /** JSON with object keys in a fixed order, so the same parameters always spell the same. */
@@ -630,7 +665,10 @@ export async function runAgentTask(
 
       const turn = parseAgentTurn(reply.content);
       if (turn.kind === "invalid") {
-        if (nudged) { status = "failed"; stoppedBecause = `the model stopped answering in the protocol (${turn.error})`; break; }
+        // Say what the model actually sent: "stopped answering in the protocol"
+        // alone left whoever reads the run nothing to tell a weak model from a
+        // harness that misread a good answer.
+        if (nudged) { status = "failed"; stoppedBecause = `the model stopped answering in the protocol (${turn.error}); its last answer began: ${JSON.stringify(String(reply.content).trim().slice(0, 240))}`; break; }
         nudged = true;
         messages.push({ role: "assistant", content: String(reply.content).slice(0, 4000) }, { role: "user", content: AGENT_PROTOCOL_NUDGE });
         continue;

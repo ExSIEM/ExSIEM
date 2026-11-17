@@ -163,5 +163,36 @@ console.log("\n3. a good turn followed by anything is still read");
   check("in a run, such a turn is executed without spending the protocol nudge", out.status === "completed" && out.steps.length === 1 && out.turns === 2, `${out.status} steps=${out.steps.length} turns=${out.turns}`);
 }
 
+// ── 4. the same statement in another spelling is still a turn ──────────────
+console.log("\n4. a tool call spelled the way models spell it from habit is read");
+{
+  const shapes: Array<[string, string]> = [
+    ['{"tool","params"} — the protocol', '{"thought":"t","tool":"query_logs","params":{"keyword":"ssh"}}'],
+    ['{"action","parameters"}', '{"action":"query_logs","parameters":{"keyword":"ssh"}}'],
+    ['{"name","arguments"} — function-call habit', '{"name":"query_logs","arguments":{"keyword":"ssh"}}'],
+    ['{"tool_name","args"}', '{"tool_name":"query_logs","args":{"keyword":"ssh"}}'],
+    ['{"function":{"name","arguments": "<json string>"}}', '{"function":{"name":"query_logs","arguments":"{\\"keyword\\":\\"ssh\\"}"}}'],
+    ['{"tool":{"name","params"}}', '{"tool":{"name":"query_logs","params":{"keyword":"ssh"}}}'],
+    ['{"tool","input"}', '{"tool":"query_logs","input":{"keyword":"ssh"}}'],
+  ];
+  for (const [label, raw] of shapes) {
+    const t = rt.parseAgentTurn(raw);
+    check(label, t.kind === "tool" && t.tool === "query_logs" && (t as any).params.keyword === "ssh", JSON.stringify(t));
+  }
+  const asText = rt.parseAgentTurn('{"thought":"done","finish":"Found 3 events."}');
+  check('"finish": "<text>" is a finish', asText.kind === "finish" && (asText as any).finish.summary === "Found 3 events.", JSON.stringify(asText));
+  const finalAnswer = rt.parseAgentTurn('{"final_answer":"Found 3 events.","verdict":"needs_human"}');
+  check('"final_answer" with no tool is a finish', finalAnswer.kind === "finish" && (finalAnswer as any).finish.summary === "Found 3 events." && (finalAnswer as any).finish.verdict === "needs_human", JSON.stringify(finalAnswer));
+  const both = rt.parseAgentTurn('{"name":"query_logs","arguments":{"keyword":"x"},"summary":"I will search"}');
+  check("a tool call that also carries a summary is still the tool call", both.kind === "tool", JSON.stringify(both));
+  const none = rt.parseAgentTurn('{"thought":"I should look at the logs","plan":["search"]}');
+  check("an object that names no tool and closes nothing is still a protocol miss — and says which keys it had", none.kind === "invalid" && /keys: thought, plan/.test((none as any).error), JSON.stringify(none));
+}
+{
+  const { deps } = fakeDeps(['{"thought":"hmm"}', '{"plan":"search the logs"}']);
+  const out = await rt.runAgentTask({ goal: "g" }, analyst, deps);
+  check("a run that dies on the protocol says what the model last sent", out.status === "failed" && /its last answer began: "\{\\"plan\\":\\"search the logs\\"\}"/.test(String(out.stoppedBecause)), String(out.stoppedBecause));
+}
+
 console.log(`\n${failed === 0 ? "✅" : "❌"} agent-run-keeps-its-own-record: ${passed} passed, ${failed} failed`);
 process.exit(failed === 0 ? 0 : 1);

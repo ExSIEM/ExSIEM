@@ -106,6 +106,15 @@ try {
   await pool.query(`DELETE FROM ai_models WHERE id = $1`, [dead.id]);
 
   console.log("\n4. an agent run on the real model");
+  // Every real answer is printed: what a small model actually says is the evidence.
+  const defaults = rt.defaultAgentRuntimeDeps();
+  const said: string[] = [];
+  const loggingChat = (async (messages: any, o: any) => {
+    const t = Date.now();
+    const r = await defaults.chat(messages, o);
+    said.push(`${Date.now() - t} ms: ${JSON.stringify(String(r?.content ?? null).slice(0, 400))}`);
+    return r;
+  }) as typeof defaults.chat;
   const [run, runMs, runErr] = await timed(() => rt.runAgentTask(
     {
       goal: "Use the query_logs tool once to search the logs for the keyword \"ssh\", then finish and say how many events it returned.",
@@ -113,7 +122,9 @@ try {
       limits: { maxSteps: 4, maxSeconds: 420, maxTokens: 60_000 },
     },
     { tenantId: TENANT, userId: null, role: "analyst", source: "api" },
+    { chat: loggingChat },
   ));
+  said.forEach((line, i) => console.log(`     turn ${i + 1}: ${line}`));
   console.log(`     run: ${JSON.stringify(run ? { status: run.status, because: run.stoppedBecause, turns: run.turns, steps: run.steps.map((s) => `${s.tool}:${s.outcome}`), model: run.model, tokens: run.tokensApprox, ms: runMs, finish: run.result?.summary?.slice(0, 200) } : { error: runErr })}`);
   check("the run reached the model (not no_model, not a failed call)", !!run && run.status !== "no_model" && !/model call failed/.test(String(run.stoppedBecause)), runErr ?? `${run?.status}: ${run?.stoppedBecause ?? ""}`);
   check("the model spoke the tool protocol: at least one tool call was made and ran", !!run && run.steps.some((s) => s.outcome === "ran"), run?.steps.map((s) => `${s.tool}:${s.outcome}`).join(",") ?? "");
