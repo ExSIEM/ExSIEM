@@ -77,7 +77,8 @@ function run(opts: { env?: string | null; flag: boolean; marker?: string[]; ufw?
   writeFileSync(script, [
     "set -e",
     'print_step(){ :; }; print_status(){ echo "[..] $*"; }; print_success(){ :; }; print_warning(){ echo "[WARN] $*"; }; print_error(){ echo "[ERR] $*"; }; log(){ :; }',
-    "_apt_install_or_die(){ :; }; svc_start(){ :; }; svc_enable(){ :; }",
+    "_apt_install_or_die(){ :; }; is_rhel(){ return 1; }; svc_start(){ :; }; svc_enable(){ :; }",
+    'NGINX_AVAILABLE="$PWD/ngx-available"; NGINX_ENABLED="$PWD/ngx-enabled"',
     lift("beats_enabled_value"), lift("effective_beats_enabled"), lift("beats_env_block"), lift("install_nginx"),
     "install_nginx",
     // The .env decision create_env_config makes from the same file:

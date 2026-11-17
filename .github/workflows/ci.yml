@@ -4925,6 +4925,11 @@ jobs:
         run: npx tsx tests/uninstall-pm2-teardown.test.ts
       - name: 'uninstall.sh removes what install.sh creates (EXSIEM-109-002: the final backup is written where the service account cannot steer it; --keep-data keeps the keys to its data; a database node''s client rules, pg_hba lines and tuning go; nginx''s site log goes; every path install.sh writes is classified)'
         run: npx tsx tests/uninstall-removes-what-install-creates.test.ts
+      # The install itself is proved by booting those systems — the "Installer on
+      # RHEL" workflow, which runs when install.sh, uninstall.sh or pg-tune.sh
+      # changes. This holds, on every push, the rules that lane found and depends on.
+      - name: 'install.sh supports Red Hat Enterprise Linux, Rocky Linux and AlmaLinux 9 and 10 (loopback ident becomes password auth; firewalld records only what the installer added and uninstall closes exactly that; SELinux stays enforcing and files are relabelled before systemd reads them; the unit''s writable directories exist before its first start; no third-party repository)'
+        run: npx tsx tests/installer-supports-the-rhel-family.test.ts
 
   # ── ClickHouse: shipped docker configs + schema must actually work ─────────
   # Guards the exact failure class found in the 2.2.0 hardening pass: the

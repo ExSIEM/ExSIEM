@@ -17,6 +17,14 @@
 set -e
 
 PG_CONF=$(find /etc/postgresql -name "postgresql.conf" 2>/dev/null | head -1)
+# Red Hat Enterprise Linux, Rocky Linux and AlmaLinux keep the configuration
+# inside the data directory and have one cluster, not a tree per version.
+PG_DATA_RHEL="${EXSIEM_PG_DATA_DIR:-/var/lib/pgsql/data}"
+PG_LAYOUT="debian"
+if [[ -z "$PG_CONF" && -f "$PG_DATA_RHEL/postgresql.conf" ]]; then
+  PG_CONF="$PG_DATA_RHEL/postgresql.conf"
+  PG_LAYOUT="rhel"
+fi
 if [[ -z "$PG_CONF" ]]; then
   echo "ERROR: postgresql.conf not found"
   exit 1
@@ -32,8 +40,20 @@ echo "Detected RAM: ${RAM_GB}GB (${RAM_MB}MB)"
 # setting is boolean (pglz), and an unknown value makes the server refuse to start
 # — a tuning script must never be able to do that.
 PG_MAJOR=$(echo "$PG_CONF" | grep -oE '/etc/postgresql/([0-9]+)/' | grep -oE '[0-9]+' | head -1)
+if [[ -z "$PG_MAJOR" && -f "$(dirname "$PG_CONF")/PG_VERSION" ]]; then
+  PG_MAJOR=$(head -n1 "$(dirname "$PG_CONF")/PG_VERSION" | grep -oE '^[0-9]+')
+fi
 PG_MAJOR=${PG_MAJOR:-0}
 if [[ "$PG_MAJOR" -ge 15 ]]; then WAL_COMPRESSION="zstd"; else WAL_COMPRESSION="on"; fi
+# The version says which names the setting CAN take; whether zstd was compiled
+# in is the build's choice, and a distribution may leave it out. The running
+# server lists exactly the values it accepts, so ask it rather than assume.
+if [[ "$PG_MAJOR" -ge 15 ]]; then
+  _wal_vals=$(sudo -u postgres psql -tAc "SELECT array_to_string(enumvals, ',') FROM pg_settings WHERE name = 'wal_compression';" 2>/dev/null || true)
+  if [[ -n "$_wal_vals" && ",$_wal_vals," != *",zstd,"* ]]; then
+    if [[ ",$_wal_vals," == *",lz4,"* ]]; then WAL_COMPRESSION="lz4"; else WAL_COMPRESSION="on"; fi
+  fi
+fi
 echo "Detected PostgreSQL major version: ${PG_MAJOR:-unknown} → wal_compression = ${WAL_COMPRESSION}"
 
 # Calculate tuning values
@@ -99,7 +119,9 @@ ls -1t "${PG_CONF}".bak.* 2>/dev/null | tail -n +6 | xargs -r rm -f 2>/dev/null 
 # lines from a config we cannot prove we authored) and are overridden by the
 # fresh block appended after them.
 sed -i '/^# >>> ExSIEM tuning (managed) >>>$/,/^# <<< ExSIEM tuning (managed) <<<$/d' "$PG_CONF" 2>/dev/null || true
-LEGACY_BLOCKS=$(grep -c '^# ExSIEM SIEM Performance Tuning\|^# ── ExSIEM Database Node tuning' "$PG_CONF" 2>/dev/null || echo 0)
+# `grep -c` prints 0 AND exits 1 when nothing matches, so `|| echo 0` made the
+# value "0<newline>0" and the test below a syntax error on every clean config.
+LEGACY_BLOCKS=$(grep -c '^# ExSIEM SIEM Performance Tuning\|^# ── ExSIEM Database Node tuning' "$PG_CONF" 2>/dev/null) || LEGACY_BLOCKS=0
 if [[ "${LEGACY_BLOCKS:-0}" -gt 0 ]]; then
   echo ""
   echo "  NOTE: $PG_CONF carries ${LEGACY_BLOCKS} tuning block(s) from older ExSIEM versions."
@@ -244,8 +266,11 @@ echo "Configuration written to $PG_CONF"
 #     systemd then kills PostgreSQL MID-RECOVERY, which restarts the replay
 #     from scratch, forever. TimeoutStartSec=600 gives recovery room to finish.
 if command -v systemctl &>/dev/null && systemctl is-system-running 2>/dev/null | grep -qE "running|degraded|starting"; then
-  mkdir -p /etc/systemd/system/postgresql@.service.d
-  cat > /etc/systemd/system/postgresql@.service.d/exsiem-resilience.conf <<'UNIT'
+  # Debian's unit is a template (postgresql@<ver>-<cluster>); RHEL's is plain.
+  PG_UNIT_DROPIN=/etc/systemd/system/postgresql@.service.d
+  [[ "$PG_LAYOUT" == "rhel" ]] && PG_UNIT_DROPIN=/etc/systemd/system/postgresql.service.d
+  mkdir -p "$PG_UNIT_DROPIN"
+  cat > "$PG_UNIT_DROPIN/exsiem-resilience.conf" <<'UNIT'
 [Service]
 Restart=always
 RestartSec=5
@@ -266,6 +291,8 @@ _pg_restart() {
     pg_ver=$(pg_lsclusters -h 2>/dev/null | awk '{print $1; exit}')
     if command -v pg_ctlcluster &>/dev/null && [[ -n "$pg_ver" ]]; then
       pg_ctlcluster "$pg_ver" main restart 2>/dev/null || service postgresql restart 2>/dev/null || true
+    elif [[ "$PG_LAYOUT" == "rhel" ]] && command -v pg_ctl &>/dev/null; then
+      ( cd / && sudo -u postgres pg_ctl -D "$PG_DATA_RHEL" -l "$PG_DATA_RHEL/startup.log" -w restart >/dev/null 2>&1 ) || true
     else
       service postgresql restart 2>/dev/null || true
     fi

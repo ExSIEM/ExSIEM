@@ -1,6 +1,6 @@
 #!/bin/bash
 # ExSIEM Production Installer
-# Ubuntu 22.04 LTS, 24.04 LTS or 26.04 LTS (the only supported releases)
+# Ubuntu 22.04 LTS, 24.04 LTS or 26.04 LTS, or Red Hat Enterprise Linux / Rocky Linux / AlmaLinux 9 or 10
 # Usage: sudo bash install.sh [--dir /custom/path] [--port 5000] [--mode standalone|manager|ingest|database]
 #   Or set env vars before running:
 #     EXSIEM_INSTALL_DIR=/srv/exsiem sudo bash install.sh
@@ -46,6 +46,25 @@ DB_USER="${EXSIEM_DB_USER:-exsiem_user}"
 DB_PASSWORD=""
 NGINX_AVAILABLE="/etc/nginx/sites-available"
 NGINX_ENABLED="/etc/nginx/sites-enabled"
+# ── Which operating-system family this is ───────────────────────────────────
+# Set by check_os from /etc/os-release, before anything else touches the host.
+#   debian — Ubuntu LTS: apt, ufw, /etc/postgresql/<major>/main, sites-enabled
+#   rhel   — Red Hat Enterprise Linux, Rocky Linux, AlmaLinux: dnf, firewalld,
+#            /var/lib/pgsql/data, /etc/nginx/conf.d, SELinux
+# Everything that differs between the two is behind is_rhel or one of the
+# variables _apply_os_layout sets; a step with no such branch is the same on both.
+OS_FAMILY=""            # debian | rhel
+OS_ID=""                # ubuntu | rhel | rocky | almalinux
+OS_VERSION=""           # VERSION_ID as the host reports it (24.04, 9.6, 10.0)
+OS_MAJOR=""             # 24, 9, 10
+NGINX_SITE_LINK="exsiem" # name of the link in NGINX_ENABLED (conf.d only reads *.conf)
+CRON_SERVICE="cron"     # the systemd unit that runs /etc/cron.d (crond on RHEL)
+PG_DATA_RHEL="${EXSIEM_PG_DATA_DIR:-/var/lib/pgsql/data}"   # RHEL's one cluster
+FIREWALLD_RULES_MARKER="${EXSIEM_FIREWALLD_RULES_MARKER:-/etc/exsiem/installer-firewalld-rules}"
+                        # what this installer opened in firewalld, one
+                        # `firewall-cmd` argument per line, so uninstall.sh
+                        # closes exactly that and nothing else.
+is_rhel() { [[ "$OS_FAMILY" == "rhel" ]]; }
 # The canonical repository, in ONE place. It is cloned from here, the generated
 # exsiem-update and exsiem-rollback scripts are handed the same value through
 # their install-time preambles (the same way APP_PORT is), and the issue link in
@@ -95,22 +114,66 @@ readonly EXSIEM_BASE_TOOLS=(
                          # to the PowerShell script and says so
 )
 
+# The list above is written in Ubuntu's names. On the RHEL family three entries
+# differ, and one is not a prerequisite there:
+#   cron      the daemon is `crond`, from the `cronie` package
+#   iproute2  the package is `iproute`
+#   fuser     only ever waits for the apt lock; dnf does its own waiting
+#   msibuild  msitools is not in RHEL's own repositories (it is in EPEL, which
+#             this installer does not enable for you) — so it is installed when
+#             a configured repository offers it and reported when none does,
+#             never a reason to refuse the install. Without it the Agents page
+#             hands Windows users the PowerShell script and says so.
+# Prints "command:package" for this host's family, or nothing for an entry that
+# does not apply to it.
+_base_tool_for_os() {  # $1 = "command:package" as listed above
+    local cmd=${1%%:*} pkg=${1#*:}
+    if is_rhel; then
+        case "$cmd" in
+            cron)     cmd=crond; pkg=cronie ;;
+            ss)       pkg=iproute ;;
+            fuser|msibuild) return 0 ;;
+        esac
+    fi
+    printf '%s:%s\n' "$cmd" "$pkg"
+}
+
+# Commands Ubuntu's smallest image already has and a minimal RHEL, Rocky or
+# AlmaLinux image does not. Only consulted on that family.
+readonly EXSIEM_RHEL_EXTRA_TOOLS=(
+    "tar:tar"            # unpacks the Node.js tarball fallback and backups
+    "xz:xz"              # that tarball is .tar.xz
+    "gzip:gzip"          # backups and log rotation
+    "find:findutils"     # locates config files and prunes old backups
+    "pgrep:procps-ng"    # checks for a running nginx / app process
+    "hostname:hostname"  # the node's name and address for certificates
+)
+
+# Every "command:package" pair that applies to this host's family.
+_base_tool_pairs() {
+    local pair
+    for pair in "${EXSIEM_BASE_TOOLS[@]}"; do
+        pair=$(_base_tool_for_os "$pair"); [[ -n "$pair" ]] && printf '%s\n' "$pair"
+    done
+    if is_rhel; then printf '%s\n' "${EXSIEM_RHEL_EXTRA_TOOLS[@]}"; fi
+}
+
 # The PACKAGE for every base tool whose command is not on PATH, one per line.
 _missing_base_tools() {
     local pair cmd pkg
-    for pair in "${EXSIEM_BASE_TOOLS[@]}"; do
+    while IFS= read -r pair; do
         cmd=${pair%%:*}; pkg=${pair#*:}
         command -v "$cmd" &>/dev/null || printf '%s\n' "$pkg"
-    done
+    done < <(_base_tool_pairs)
 }
 
 # …and the same thing phrased for a human who has to install them by hand.
 _missing_base_tools_labelled() {
     local pair cmd pkg
-    for pair in "${EXSIEM_BASE_TOOLS[@]}"; do
+    while IFS= read -r pair; do
         cmd=${pair%%:*}; pkg=${pair#*:}
         command -v "$cmd" &>/dev/null || printf '%s\n' "$cmd ($pkg)"
-    done
+    done < <(_base_tool_pairs)
 }
 
 # Directory this script lives in. BASH_SOURCE is reliable for a file invocation;
@@ -468,6 +531,9 @@ svc_start() {
     elif [[ "$1" == "postgresql" ]] && command -v pg_ctlcluster &>/dev/null; then
         local pg_ver; pg_ver=$(_pg_major || true)
         { [[ -n $pg_ver ]] && pg_ctlcluster "$pg_ver" main start 2>/dev/null; } || service postgresql start 2>/dev/null || true
+    elif [[ "$1" == "postgresql" ]] && is_rhel && command -v pg_ctl &>/dev/null; then
+        # RHEL has one cluster and no pg_ctlcluster: start it the way its unit does.
+        ( cd / && sudo -u postgres pg_ctl -D "$PG_DATA_RHEL" -l "$PG_DATA_RHEL/startup.log" -w start >/dev/null 2>&1 ) || true
     else
         service "$1" start 2>/dev/null || true
     fi
@@ -548,6 +614,9 @@ _pg_restart() {
     if [[ -n $v ]] && command -v pg_ctlcluster &>/dev/null; then
         pg_ctlcluster "$v" main restart 2>/dev/null && return 0
     fi
+    if is_rhel && command -v pg_ctl &>/dev/null; then
+        ( cd / && sudo -u postgres pg_ctl -D "$PG_DATA_RHEL" -l "$PG_DATA_RHEL/startup.log" -w restart >/dev/null 2>&1 ) && return 0
+    fi
     service postgresql restart 2>/dev/null
 }
 
@@ -591,21 +660,60 @@ _ubuntu_codename() {
 }
 
 # ── OS check ───────────────────────────────────────────────────────────────────
-check_ubuntu() {
+# Which family an ID / ID_LIKE pair belongs to. Prints debian, rhel or nothing.
+_os_family_of() {  # $1 = ID, $2 = ID_LIKE
+    case " $1 $2 " in
+        *" ubuntu "*|*" debian "*) echo debian ;;
+        *" rhel "*|*" rocky "*|*" almalinux "*|*" centos "*|*" fedora "*) echo rhel ;;
+    esac
+}
+
+# Everything that is a different NAME or PATH on the RHEL family, set once.
+_apply_os_layout() {
+    if is_rhel; then
+        # RHEL's nginx reads /etc/nginx/conf.d/*.conf and has no sites-enabled.
+        # The site file still lives where it does on Ubuntu (a directory this
+        # installer creates), and is linked into conf.d under a .conf name.
+        NGINX_ENABLED="/etc/nginx/conf.d"
+        NGINX_SITE_LINK="exsiem.conf"
+        CRON_SERVICE="crond"
+    fi
+}
+
+check_os() {
+    local id="" ver="" like="" rel
+    id=$(_os_release_field ID || true)
+    ver=$(_os_release_field VERSION_ID || true)
+    like=$(_os_release_field ID_LIKE || true)
+    if [[ -z $ver ]] && command -v lsb_release &>/dev/null; then
+        id=$(lsb_release -is 2>/dev/null | tr '[:upper:]' '[:lower:]')
+        ver=$(lsb_release -rs 2>/dev/null)
+    fi
+    OS_ID="$id"; OS_VERSION="$ver"; OS_MAJOR="${ver%%.*}"
+    # The family decides which package manager, firewall and paths every later
+    # step uses, so it is settled before the support check — the override below
+    # still has to know whether this is an apt host or a dnf one.
+    OS_FAMILY=$(_os_family_of "$id" "$like")
+    [[ -n "$OS_FAMILY" ]] || OS_FAMILY="debian"
+    _apply_os_layout
+
     # Escape hatch for CI / non-production images (e.g. testing the rest of the
-    # installer on a base image that is not a supported Ubuntu LTS). Prints a
+    # installer on a base image that is not a supported release). Prints a
     # loud warning and proceeds.
     # NOT for production — documented only in CONTRIBUTING, not the install docs.
     if [[ "${EXSIEM_ALLOW_UNSUPPORTED_OS:-}" == "1" ]]; then
-        print_warning "EXSIEM_ALLOW_UNSUPPORTED_OS=1 — skipping the Ubuntu LTS release check."
+        print_warning "EXSIEM_ALLOW_UNSUPPORTED_OS=1 — skipping the supported-release check."
         print_warning "This is UNSUPPORTED: TimescaleDB/glibc/Node mismatches may break the install."
         return 0
     fi
 
     # ExSIEM supports exactly these host releases, each opted in on purpose:
-    #   22.04 LTS (jammy)    — ships PostgreSQL 14
-    #   24.04 LTS (noble)    — ships PostgreSQL 16
-    #   26.04 LTS (resolute) — ships PostgreSQL 18
+    #   Ubuntu 22.04 LTS (jammy)    — ships PostgreSQL 14
+    #   Ubuntu 24.04 LTS (noble)    — ships PostgreSQL 16
+    #   Ubuntu 26.04 LTS (resolute) — ships PostgreSQL 18
+    #   Red Hat Enterprise Linux 9 and 10, and the two rebuilds of them this is
+    #   exercised on, Rocky Linux and AlmaLinux — PostgreSQL 16 on both (the
+    #   postgresql:16 module stream on 9, the default on 10)
     #
     # This is deliberately a LIST, not a ">= 22.04" floor. A floor silently
     # opts every future release into a support claim nobody has tested — the
@@ -632,16 +740,11 @@ check_ubuntu() {
     #
     # Point releases are the SAME release: VERSION_ID is "24.04" on 24.04.1
     # through 24.04.4 and "26.04" on every 26.04.x, so a whole LTS line matches.
+    # The RHEL family numbers its point releases in VERSION_ID (9.4, 9.6, 10.0);
+    # the MAJOR is the release line, and it is the major that is listed.
     local -a supported=("22.04" "24.04" "26.04")
-    local supported_text="Ubuntu 22.04 LTS, 24.04 LTS or 26.04 LTS"
-
-    local id="" ver="" rel
-    id=$(_os_release_field ID || true)
-    ver=$(_os_release_field VERSION_ID || true)
-    if [[ -z $ver ]] && command -v lsb_release &>/dev/null; then
-        id=$(lsb_release -is 2>/dev/null | tr '[:upper:]' '[:lower:]')
-        ver=$(lsb_release -rs 2>/dev/null)
-    fi
+    local -a supported_el=("9" "10")
+    local supported_text="Ubuntu 22.04 LTS, 24.04 LTS or 26.04 LTS, or Red Hat Enterprise Linux / Rocky Linux / AlmaLinux 9 or 10"
 
     # Say what is actually wrong. The old message blamed the Ubuntu version even
     # when the real problem was that nothing could report a version at all.
@@ -651,18 +754,35 @@ check_ubuntu() {
         exit 1
     fi
 
-    # The ID must be ubuntu: Fedora 41 also parses to a major >= 24.
-    if [[ -n $id && $id != "ubuntu" ]]; then
-        print_error "${supported_text} required. This host reports: ${id} ${ver}  (set EXSIEM_ALLOW_UNSUPPORTED_OS=1 to override for CI)"
-        exit 1
-    fi
-    for rel in "${supported[@]}"; do
-        if [[ $ver == "$rel" ]]; then
-            print_success "Ubuntu $ver LTS"
-            return 0
-        fi
-    done
-    print_error "${supported_text} required — these are the only releases ExSIEM supports. This host reports: ${ver}  (set EXSIEM_ALLOW_UNSUPPORTED_OS=1 to override for CI)"
+    # The ID is matched by name: Fedora 41 also parses to a major >= 24, and
+    # CentOS Stream 9 and Oracle Linux 9 parse to major 9 without being a
+    # release this is exercised on.
+    case "$id" in
+        ubuntu)
+            for rel in "${supported[@]}"; do
+                if [[ $ver == "$rel" ]]; then
+                    print_success "Ubuntu $ver LTS"
+                    return 0
+                fi
+            done
+            print_error "${supported_text} required — these are the only releases ExSIEM supports. This host reports: Ubuntu ${ver}  (set EXSIEM_ALLOW_UNSUPPORTED_OS=1 to override for CI)"
+            exit 1
+            ;;
+        rhel|rocky|almalinux)
+            local el_name="Red Hat Enterprise Linux"
+            [[ $id == rocky ]] && el_name="Rocky Linux"
+            [[ $id == almalinux ]] && el_name="AlmaLinux"
+            for rel in "${supported_el[@]}"; do
+                if [[ $OS_MAJOR == "$rel" ]]; then
+                    print_success "${el_name} ${ver}"
+                    return 0
+                fi
+            done
+            print_error "${supported_text} required — these are the only releases ExSIEM supports. This host reports: ${el_name} ${ver}  (set EXSIEM_ALLOW_UNSUPPORTED_OS=1 to override for CI)"
+            exit 1
+            ;;
+    esac
+    print_error "${supported_text} required. This host reports: ${id:-unknown} ${ver}  (set EXSIEM_ALLOW_UNSUPPORTED_OS=1 to override for CI)"
     exit 1
 }
 
@@ -677,6 +797,7 @@ check_ubuntu() {
 # module ourselves, since on some hosts (a hypervisor, a GPU box with out-of-
 # tree drivers) it is load-bearing software only the operator may remove.
 _warn_stale_dkms_modules() {
+    is_rhel && return 0   # a wedged dpkg is what this detects; dnf has no such state
     command -v dkms &>/dev/null || return 0
     local _dkms_out _newest_kernel _m _stale=""
     _dkms_out=$(dkms status 2>/dev/null || true)
@@ -808,6 +929,9 @@ preflight_checks() {
             print_warning "Offline mode: missing base tools (${missing[*]}) will be reported by the offline preflight — not installing."
         else
             print_status "Installing: ${missing[*]}"
+            if is_rhel; then
+                _dnf_install_or_die "${missing[@]}"
+            else
             # Non-fatal refresh, but self-heal stale installer-managed repos
             # (leftover TimescaleDB/NodeSource entries from a previous run)
             # so the tool install below isn't gambling on a poisoned index.
@@ -818,7 +942,11 @@ preflight_checks() {
                 fi
             fi
             apt-get install -y "${missing[@]}" -qq
+            fi
         fi
+    fi
+    if is_rhel && [[ "$NETWORK_OFFLINE" != "true" ]]; then
+        _rhel_optional_msitools
     fi
 
     # Port collision check. If something else is already bound on $APP_PORT
@@ -1440,6 +1568,67 @@ _apt_install_or_die() {
     fi
 }
 
+# ── The RHEL family's package manager ──────────────────────────────────────
+# dnf waits for its own lock, so there is no counterpart to _wait_for_dpkg_lock.
+_dnf_install_or_die() {
+    command -v dnf &>/dev/null || { print_error "dnf not found — this installer needs it on Red Hat Enterprise Linux, Rocky Linux and AlmaLinux."; exit 1; }
+    if ! dnf install -y -q "$@"; then
+        print_error "Package install failed on ${OS_ID:-this host} ${OS_VERSION}: $* (see the dnf errors above)."
+        if [[ "$OS_ID" == "rhel" ]]; then
+            print_error "These come from the BaseOS and AppStream repositories. A host that is not registered has neither: run 'subscription-manager register', then re-run this installer."
+        fi
+        exit 1
+    fi
+}
+
+# msitools builds the per-agent Windows MSI. RHEL's own repositories do not
+# carry it (EPEL does); it is installed when a repository this host already
+# trusts offers it and reported when none does. The install goes on either way.
+_rhel_optional_msitools() {
+    command -v msibuild &>/dev/null && return 0
+    command -v dnf &>/dev/null || return 0
+    if dnf install -y -q msitools >/dev/null 2>&1 && command -v msibuild &>/dev/null; then
+        print_success "msitools installed (per-agent Windows MSI)"
+        return 0
+    fi
+    print_warning "msitools is not available from this host's repositories (it is in EPEL, which is not enabled here)."
+    echo "     The Agents page will hand Windows users the PowerShell installer instead of a ready-made MSI."
+    echo "     To get the MSI: enable EPEL, 'dnf install msitools', then restart the exsiem service."
+}
+
+# Refresh the package index and apply updates on the RHEL family. The same two
+# rules as the apt path: a refresh that fails is fatal unless the operator said
+# the cached index is good, and "up to date" is only printed when both steps
+# really succeeded.
+_update_system_rhel() {
+    command -v dnf &>/dev/null || { print_error "dnf not found — cannot manage packages on this host."; exit 1; }
+    local _mrc=0 _mk_err=""
+    _mk_err=$(dnf -q makecache 2>&1 >/dev/null) || _mrc=$?
+    if [[ $_mrc -ne 0 ]]; then
+        [[ -n "$_mk_err" ]] && printf '%s\n' "$_mk_err" >&2
+        if [[ "$ALLOW_STALE_INDEX" == "true" ]]; then
+            print_warning "dnf makecache failed (exit $_mrc) — continuing with the package metadata already on disk because --allow-stale-package-index was given. Packages may be outdated and may be missing security updates."
+        else
+            print_error "dnf makecache failed (exit $_mrc): the package metadata could not be refreshed."
+            echo "  On Red Hat Enterprise Linux the usual cause is a host that is not registered" >&2
+            echo "  (subscription-manager register) or a repository that cannot be reached." >&2
+            echo "  Fix that, or re-run with:" >&2
+            echo "    --offline                     air-gapped install, skips dnf entirely" >&2
+            echo "    --allow-stale-package-index   proceed with the cached metadata anyway" >&2
+            exit 1
+        fi
+    fi
+    local _rc=0
+    dnf -y -q upgrade || _rc=$?
+    if [[ $_rc -eq 0 && $_mrc -eq 0 ]]; then
+        print_success "System up to date"
+    elif [[ $_rc -ne 0 ]]; then
+        print_warning "dnf upgrade exited with code $_rc (interrupted or partial) — continuing, but the base system may not be fully up to date."
+    else
+        print_warning "Upgrade completed against STALE package metadata (refresh failed earlier) — the base system is not verified up to date."
+    fi
+}
+
 # Quarantine installer-managed third-party apt repos whose entries break
 # `apt-get update`. A previous (possibly interrupted or since-uninstalled) run
 # can leave /etc/apt/sources.list.d/{timescaledb,nodesource}.list behind with a
@@ -1474,9 +1663,11 @@ update_system() {
     # network, so skip them entirely and rely on the already-installed base system. (This was
     # the audit's core complaint: --offline still ran apt update/upgrade.)
     if [[ "$NETWORK_OFFLINE" == "true" ]]; then
-        print_warning "Offline mode: skipping apt update/upgrade (no network). Ensure base packages are pre-installed."
+        if ! is_rhel; then print_warning "Offline mode: skipping apt update/upgrade (no network). Ensure base packages are pre-installed."
+        else print_warning "Offline mode: skipping dnf makecache/upgrade (no network). Ensure base packages are pre-installed."; fi
         return 0
     fi
+    if is_rhel; then _update_system_rhel; return 0; fi
     _wait_for_dpkg_lock
     # Recover from any half-configured dpkg state (e.g. an earlier interrupted
     # tzdata/localtime config on minimal/container images — audit F4) so apt
@@ -1557,6 +1748,15 @@ _record_node_artifact() {
 }
 _link_node_bin() {  # $1 = target, $2 = link path
     local target="$1" link="$2"
+    # RHEL's sudo secure_path has no /usr/local/bin, and every build and
+    # migration step runs `sudo -u <service user> npm …`. Where the distribution
+    # has not put the command in /usr/bin itself, a recorded link goes there too.
+    if is_rhel && [[ "$link" == /usr/local/bin/* ]]; then
+        local _sys="/usr/bin/${link##*/}"
+        if [[ ! -e "$_sys" && ! -L "$_sys" ]] && ln -sfn -- "$target" "$_sys" 2>/dev/null; then
+            _record_node_artifact "link $_sys $target"
+        fi
+    fi
     if [[ -L "$link" && "$link" -ef "$target" ]]; then
         return 0                                   # already resolves to it: ours, or the operator's own identical link
     fi
@@ -1565,6 +1765,30 @@ _link_node_bin() {  # $1 = target, $2 = link path
     fi
     ln -sfn -- "$target" "$link" 2>/dev/null || return 0
     _record_node_artifact "link $link $target"
+}
+
+# Node.js 22 from the distribution itself: Red Hat builds, signs and patches it,
+# so no third-party repository is added. RHEL 9 offers 22 as a module stream
+# beside an older default; RHEL 10 ships 22 as the default. Returns non-zero
+# when what was installed is older than 22, and the caller falls through to the
+# checksummed nodejs.org tarball.
+_install_nodejs_rhel() {
+    command -v dnf &>/dev/null || return 1
+    if [[ "${OS_MAJOR:-0}" -lt 10 ]]; then
+        dnf -y -q module reset nodejs >/dev/null 2>&1 || true
+        dnf -y -q module enable nodejs:22 >/dev/null 2>&1 \
+            || print_warning "The nodejs:22 module stream is not offered by this host's repositories — trying the default nodejs package."
+    fi
+    dnf install -y -q nodejs npm || return 1
+    local _mj
+    _mj=$(node --version 2>/dev/null | sed 's/v//' | cut -d. -f1)
+    if [[ "${_mj:-0}" -lt 22 ]]; then
+        print_warning "The distribution's Node.js is $(node --version 2>/dev/null || echo unknown), older than 22 — removing it and using the nodejs.org build instead."
+        dnf remove -y -q nodejs npm >/dev/null 2>&1 || true
+        hash -r 2>/dev/null || true
+        return 1
+    fi
+    return 0
 }
 
 install_nodejs() {
@@ -1625,9 +1849,11 @@ install_nodejs() {
         exit 1
     fi
 
-    apt-get remove -y nodejs npm 2>/dev/null || true
-
     local installed=false
+    if is_rhel; then
+        _install_nodejs_rhel && installed=true
+    else
+    apt-get remove -y nodejs npm 2>/dev/null || true
 
     # Method 1: NodeSource via a SIGNED apt keyring (verifiable — no curl|bash).
     # Fetch NodeSource's GPG key to a file, dearmor it into a keyring, pin the repo
@@ -1647,6 +1873,7 @@ install_nodejs() {
         DEBIAN_FRONTEND=noninteractive apt-get install -y nodejs -qq && installed=true
     fi
     rm -f "${_ns_key:-}" 2>/dev/null || true
+    fi
 
     # Method 2: snap fallback
     if [[ "$installed" = false ]] && command -v snap &>/dev/null; then
@@ -1657,6 +1884,8 @@ install_nodejs() {
     # Method 3: direct binary download fallback (with SHA256 integrity check)
     if [[ "$installed" = false ]]; then
         print_warning "Package managers failed — trying direct binary download..."
+        # The tarball is .tar.xz; a minimal RHEL image has no xz.
+        if is_rhel && ! command -v xz &>/dev/null; then dnf install -y -q xz >/dev/null 2>&1 || true; fi
         local node_url="https://nodejs.org/dist/v22.12.0/node-v22.12.0-linux-x64.tar.xz"
         local node_sha256="22982235e1b71fa8850f82edd09cdae7e3f32df1764a9ec298c72d25ef2c164f"
         local node_tar="$EXSIEM_TMPDIR/node22.tar.xz"
@@ -1673,6 +1902,9 @@ install_nodejs() {
                 tar -xJf "$node_tar" -C /opt/ 2>/dev/null && \
                 mv /opt/node-v22.12.0-linux-x64 /opt/node22 2>/dev/null || true
                 rm -f "$node_tar"
+                # Unpacked by root, the tree takes /opt's SELinux label, not an
+                # executable's; systemd is then refused when it starts the service.
+                if command -v restorecon &>/dev/null; then restorecon -R /opt/node22 2>/dev/null || true; fi
                 if [[ -x /opt/node22/bin/node ]]; then
                     # Recorded only when THIS run created it: uninstall.sh
                     # removes nothing under /opt it has no record of (INS-30).
@@ -1754,6 +1986,65 @@ offline_preflight() {
     print_success "Offline preflight passed — all prerequisites present; proceeding with configuration."
 }
 
+# ── PostgreSQL on the RHEL family ──────────────────────────────────────────────
+# From AppStream, never a third-party repository. RHEL 9's default is 13, with
+# 16 offered as a module stream; RHEL 10 ships 16 as the default. A host that
+# already has a PostgreSQL server keeps the one it has — switching the stream
+# under an existing cluster would leave data the new binaries cannot open.
+#
+# Unlike Debian's packaging, the RPM creates no cluster. This does, once:
+#   - UTF8, because an event's raw text is stored as it arrived and a
+#     SQL_ASCII database would accept bytes that later fail to read back;
+#   - password (scram) authentication for TCP on the loopback, because RHEL's
+#     own default there is `ident`, which refuses every password login — the
+#     application connects to 127.0.0.1 with a password and would never get in.
+# An existing cluster is not re-initialised; only its loopback `ident` lines are
+# switched, and the original pg_hba.conf is kept beside it.
+_install_postgresql_rhel() {
+    if ! command -v postgres &>/dev/null && ! [[ -x /usr/bin/postgres ]]; then
+        if [[ "${OS_MAJOR:-0}" -lt 10 ]]; then
+            dnf -y -q module reset postgresql >/dev/null 2>&1 || true
+            dnf -y -q module enable postgresql:16 >/dev/null 2>&1 \
+                || print_warning "The postgresql:16 module stream is not offered by this host's repositories — installing the default PostgreSQL instead."
+        fi
+    fi
+    _dnf_install_or_die postgresql-server postgresql-contrib postgresql
+    _rhel_pg_prepare
+}
+
+_rhel_pg_prepare() {
+    local data="$PG_DATA_RHEL"
+    if [[ ! -s "$data/PG_VERSION" ]]; then
+        command -v initdb &>/dev/null || { print_error "initdb not found after installing postgresql-server — cannot create the database cluster."; exit 1; }
+        print_status "Creating the PostgreSQL cluster in $data"
+        install -d -o postgres -g postgres -m 0700 "$data"
+        local _initdb_out=""
+        if ! _initdb_out=$(cd / && sudo -u postgres initdb -D "$data" --encoding=UTF8 --locale=C.UTF-8 \
+                --auth-local=peer --auth-host=scram-sha-256 2>&1); then
+            print_error "initdb failed — the PostgreSQL cluster could not be created in $data:"
+            printf '%s\n' "$_initdb_out" | tail -n 20 >&2
+            exit 1
+        fi
+    else
+        _rhel_pg_hba_password_auth "$data/pg_hba.conf"
+    fi
+    # Files created by a root shell do not always get the database's SELinux
+    # label; the service is confined and cannot read a mislabelled data dir.
+    if command -v restorecon &>/dev/null; then restorecon -R "$data" 2>/dev/null || true; fi
+}
+
+# Switch loopback TCP lines from `ident` to scram in an existing pg_hba.conf.
+# Only `host` lines for 127.0.0.1/32 and ::1/128 are touched; `local` (peer)
+# lines, replication lines and anything an operator added are left alone.
+_rhel_pg_hba_password_auth() {
+    local hba="$1"
+    [[ -f "$hba" ]] || return 0
+    grep -Eq '^host[[:space:]]+all[[:space:]]+all[[:space:]]+(127\.0\.0\.1/32|::1/128)[[:space:]]+ident' "$hba" || return 0
+    [[ -e "${hba}.exsiem-orig" ]] || cp -p "$hba" "${hba}.exsiem-orig"
+    sed -i -E 's#^(host[[:space:]]+all[[:space:]]+all[[:space:]]+(127\.0\.0\.1/32|::1/128)[[:space:]]+)ident.*$#\1scram-sha-256#' "$hba"
+    print_status "pg_hba.conf: loopback TCP logins switched from ident to scram-sha-256 (original kept as ${hba}.exsiem-orig)"
+}
+
 # ── PostgreSQL ─────────────────────────────────────────────────────────────────
 install_postgresql() {
     print_step "PostgreSQL"
@@ -1776,7 +2067,11 @@ install_postgresql() {
         print_error "Pre-install these before re-running with --offline: postgresql postgresql-contrib postgresql-client"
         exit 1
     fi
-    _apt_install_or_die postgresql postgresql-contrib postgresql-client
+    if is_rhel; then
+        _install_postgresql_rhel
+    else
+        _apt_install_or_die postgresql postgresql-contrib postgresql-client
+    fi
     svc_start postgresql
     svc_enable postgresql
     if ! wait_for_postgres; then
@@ -1856,6 +2151,12 @@ install_timescaledb() {
     fi
     if [[ "${NETWORK_OFFLINE:-false}" == "true" ]]; then
         print_warning "Offline mode: skipping TimescaleDB download (install the matching timescaledb package from your offline mirror if desired)."
+        return 0
+    fi
+    if is_rhel; then
+        # Timescale's RPM channel is a third-party repository built against the
+        # PGDG packages, not the AppStream PostgreSQL this installer uses.
+        print_warning "TimescaleDB is not installed on Red Hat Enterprise Linux, Rocky Linux or AlmaLinux — ExSIEM runs on standard PostgreSQL here."
         return 0
     fi
     log "Installing TimescaleDB extension (optional)..."
@@ -1998,7 +2299,11 @@ setup_database_node() {
         fi
     else
     # Install PostgreSQL + contrib (TimescaleDB is handled below, once the cluster is up)
+    if is_rhel; then
+        _install_postgresql_rhel
+    else
     _apt_install_or_die postgresql postgresql-contrib postgresql-client
+    fi
 
     fi  # end online-only apt block (F-005)
 
@@ -2111,6 +2416,11 @@ SQL
                     print_status "ufw: allowed ${client_ip} → :${_db_port}"
                     _db_ufw_rules+=("from ${client_ip} to any port ${_db_port} proto tcp")
                 fi
+            fi
+            # firewalld (RHEL family): the same scoped opening, recorded the same way.
+            if is_rhel && _fwd_active; then
+                _fwd_allow_db_client "${client_ip}" "${_db_port}" \
+                    && print_status "firewalld: allowed ${client_ip} → :${_db_port}"
             fi
         done
         # Recorded in the same marker install_nginx writes on an app node, so
@@ -2225,6 +2535,177 @@ EOF
 }
 
 # ── Nginx ──────────────────────────────────────────────────────────────────────
+# ── firewalld and SELinux (RHEL family) ───────────────────────────────────────
+# The same contract as the ufw path: open only what this install answers on,
+# record exactly what THIS installer added, and never claim a rule that was
+# already there — uninstall.sh closes what is recorded and nothing else.
+# Marker lines are "service <name>", "port <port>/<proto>" or "rich-rule <rule>".
+_fwd_record() {
+    [[ -d "$(dirname "$FIREWALLD_RULES_MARKER")" ]] || install -d -o root -g root -m 0755 "$(dirname "$FIREWALLD_RULES_MARKER")"
+    { [[ -f "$FIREWALLD_RULES_MARKER" ]] && grep -vxF -- "$1" "$FIREWALLD_RULES_MARKER"; printf '%s\n' "$1"; } \
+        > "${FIREWALLD_RULES_MARKER}.tmp" && mv -f "${FIREWALLD_RULES_MARKER}.tmp" "$FIREWALLD_RULES_MARKER"
+    chmod 0644 "$FIREWALLD_RULES_MARKER" 2>/dev/null || true
+}
+_fwd_forget() {
+    [[ -f "$FIREWALLD_RULES_MARKER" ]] || return 0
+    grep -vxF -- "$1" "$FIREWALLD_RULES_MARKER" > "${FIREWALLD_RULES_MARKER}.tmp" || true
+    mv -f "${FIREWALLD_RULES_MARKER}.tmp" "$FIREWALLD_RULES_MARKER"
+}
+_fwd_is_ours() { [[ -f "$FIREWALLD_RULES_MARKER" ]] && grep -qxF -- "$1" "$FIREWALLD_RULES_MARKER"; }
+_fwd_active() { command -v firewall-cmd &>/dev/null && firewall-cmd --state &>/dev/null; }
+
+# $1 = service | port | rich-rule   $2 = its value. Applied to the permanent
+# configuration and to the running firewall; a reload is deliberately avoided
+# because it would drop an operator's own runtime-only rules.
+_fwd_allow() {
+    local kind="$1" val="$2"
+    if firewall-cmd --permanent --query-"$kind"="$val" &>/dev/null; then
+        firewall-cmd --add-"$kind"="$val" &>/dev/null || true
+        return 0                      # already permitted: the operator's rule, or ours from an earlier run
+    fi
+    if firewall-cmd --permanent --add-"$kind"="$val" &>/dev/null; then
+        firewall-cmd --add-"$kind"="$val" &>/dev/null || true
+        _fwd_record "$kind $val"
+        return 0
+    fi
+    print_warning "firewalld refused to add $kind $val — open it by hand: firewall-cmd --permanent --add-$kind='$val' && firewall-cmd --reload"
+    return 1
+}
+_fwd_close_if_ours() {
+    local kind="$1" val="$2"
+    _fwd_is_ours "$kind $val" || return 1
+    firewall-cmd --permanent --remove-"$kind"="$val" &>/dev/null || true
+    firewall-cmd --remove-"$kind"="$val" &>/dev/null || true
+    _fwd_forget "$kind $val"
+    return 0
+}
+
+_rhel_open_firewall() {
+    if ! _fwd_active; then
+        print_status "firewalld is not running — no firewall rules were changed"
+        return 0
+    fi
+    local _web="80, 443"
+    _fwd_allow service http || true
+    if [[ "$TRANSPORT_MODE" == "plaintext" ]]; then
+        _web="80"
+    else
+        _fwd_allow service https || true
+    fi
+    _fwd_allow port 5514/udp || true
+    _fwd_allow port 5514/tcp || true
+    # Beats 5044: the rule the ufw path follows, unchanged. Opened only on
+    # --enable-beats; kept when it is on and was ours; closed when Beats ends up
+    # off and the rule is one this installer recorded.
+    local _beats_open="" _beats_on
+    _beats_on=$(effective_beats_enabled)
+    if [[ "$ENABLE_BEATS" == "true" ]]; then
+        _fwd_allow port 5044/tcp && _beats_open=1
+    elif [[ "$_beats_on" == "true" ]] && _fwd_is_ours "port 5044/tcp"; then
+        _beats_open=1
+    elif _fwd_close_if_ours port 5044/tcp; then
+        print_status "Firewall: closed 5044/tcp — Beats is off in ${INSTALL_DIR}/.env and this installer had opened it"
+    elif [[ "$_beats_on" == "true" ]] && ! firewall-cmd --permanent --query-port=5044/tcp &>/dev/null; then
+        print_warning "Beats is on in ${INSTALL_DIR}/.env (BEATS_ENABLED=true, kept by this upgrade) but no firewall rule admits 5044."
+        echo "     Open it to your shippers only — firewall-cmd --permanent --add-rich-rule='rule family=ipv4 source address=<cidr> port port=5044 protocol=tcp accept' && firewall-cmd --reload — or re-run with --enable-beats."
+    fi
+    print_status "Firewall (firewalld): ${_web} and 5514${_beats_open:+ and 5044} open (what this installer added is recorded in ${FIREWALLD_RULES_MARKER})"
+    print_warning "Syslog 5514 is open to every network this host reaches."
+    echo "     Unmatched senders (no Log Sources row) are accepted only from private/reserved"
+    echo "     ranges. To admit a collector on a public address, add a Log Source for it or set"
+    echo "     SYSLOG_TRUSTED_NETWORKS=<cidr,...>. To refuse every unmatched sender everywhere,"
+    echo "     set SYSLOG_REQUIRE_SOURCE_MATCH=1. If this host faces the internet, restrict 5514"
+    echo "     to your collectors with a firewalld rich rule in place of the open port."
+    if [[ -n "$_beats_open" ]]; then
+        print_warning "Beats 5044 is open too (--enable-beats) and accepts events from ANY sender that can reach it"
+        echo "     until BEATS_SHARED_TOKEN, BEATS_TLS_CLIENT_CA or BEATS_REQUIRE_SOURCE_MATCH is set in"
+        echo "     ${INSTALL_DIR}/.env (docs/CONFIGURATION.md → Beats). BEATS_ENABLED=false turns it off."
+    fi
+}
+
+# Admit one database client (address or CIDR) to the PostgreSQL port.
+_fwd_allow_db_client() {  # $1 = client address, $2 = port
+    local fam=ipv4
+    [[ "$1" == *:* ]] && fam=ipv6
+    _fwd_allow rich-rule "rule family=\"$fam\" source address=\"$1\" port port=\"$2\" protocol=\"tcp\" accept"
+}
+
+# RHEL's sudo resets PATH to /sbin:/bin:/usr/sbin:/usr/bin — no /usr/local/bin —
+# so `sudo exsiem-update`, the command every upgrade document gives, answered
+# "sudo: exsiem-update: command not found" on a freshly installed host. Each
+# helper gets a link in /usr/bin. Never over a real file of that name, and only
+# a link to our own helper is ever replaced; uninstall.sh removes the link only
+# while it still points there.
+_rhel_link_helpers_for_sudo() {
+    is_rhel || return 0
+    [[ "$HELPER_BIN_DIR" == /usr/local/bin ]] || return 0
+    local h target link
+    for h in exsiem-update exsiem-rollback exsiem-recovery; do
+        target="${HELPER_BIN_DIR}/$h"; link="/usr/bin/$h"
+        [[ -x "$target" ]] || continue
+        if [[ -L "$link" && "$(readlink -- "$link")" == "$target" ]]; then continue; fi
+        if [[ -e "$link" || -L "$link" ]]; then
+            print_warning "$link exists and is not ExSIEM's — leaving it. Run the helper by its full path: sudo $target"
+            continue
+        fi
+        ln -s -- "$target" "$link" 2>/dev/null \
+            || print_warning "Could not link $link — run the helper by its full path: sudo $target"
+    done
+}
+
+# A file keeps the SELinux label of the place it was CREATED, and `mv` carries
+# that label with it. The .env is built in the installer's scratch directory
+# and moved into place, so it arrived labelled as a temporary file — which
+# systemd is not allowed to read: "exsiem.service: Failed to load environment
+# files: Permission denied", with the file mode and owner both correct. The
+# same goes for anything else that is staged and moved (the update script, the
+# cert helper). restorecon gives each path the label its location calls for.
+# A no-op where SELinux tooling is absent.
+_selinux_relabel() {
+    command -v restorecon &>/dev/null || return 0
+    local p
+    for p in "$@"; do
+        if [[ -e "$p" || -L "$p" ]]; then restorecon -R "$p" 2>/dev/null || true; fi
+    done
+}
+_selinux_relabel_install() {
+    command -v restorecon &>/dev/null || return 0
+    _selinux_relabel "$INSTALL_DIR" "${INSTALL_DIR%/}-backup" /etc/exsiem /var/lib/exsiem /var/log/exsiem \
+        /var/log/exsiem-installer /var/lib/exsiem-cert-helper \
+        /etc/systemd/system/exsiem.service /etc/systemd/system/exsiem-mock-ai.service \
+        /etc/systemd/system/exsiem-update.path /etc/systemd/system/exsiem-update.service \
+        /etc/systemd/system/exsiem-apply-cert.path /etc/systemd/system/exsiem-apply-cert.service \
+        /usr/local/bin/exsiem-update /usr/local/bin/exsiem-rollback /usr/local/sbin/exsiem-apply-cert \
+        /etc/cron.d/exsiem-backup /etc/cron.hourly/exsiem-logrotate /etc/logrotate.d/exsiem \
+        /etc/sysctl.d/99-exsiem.conf /etc/sudoers.d/exsiem-cert "$NGINX_AVAILABLE" "$NGINX_ENABLED"
+}
+
+# SELinux stays enforcing. Out of the box it refuses to let nginx open a
+# connection to anything but the web ports, so the reverse proxy would answer
+# 502 for every request. One boolean permits it; it is recorded only when this
+# installer is the one that turned it on, so uninstall.sh can turn it back off
+# without undoing an operator's own choice.
+SELINUX_BOOLS_MARKER="${EXSIEM_SELINUX_BOOLS_MARKER:-/etc/exsiem/installer-selinux-booleans}"
+_rhel_selinux_for_proxy() {
+    command -v getenforce &>/dev/null || return 0
+    [[ "$(getenforce 2>/dev/null)" == "Disabled" ]] && return 0
+    if ! command -v setsebool &>/dev/null || ! command -v getsebool &>/dev/null; then
+        print_warning "SELinux is on but setsebool is not installed — nginx cannot reach the app until you run: dnf install policycoreutils && setsebool -P httpd_can_network_connect 1"
+        return 0
+    fi
+    if getsebool httpd_can_network_connect 2>/dev/null | grep -q -- '--> on'; then
+        return 0
+    fi
+    if setsebool -P httpd_can_network_connect 1 2>/dev/null; then
+        [[ -d "$(dirname "$SELINUX_BOOLS_MARKER")" ]] || install -d -o root -g root -m 0755 "$(dirname "$SELINUX_BOOLS_MARKER")"
+        printf '%s\n' httpd_can_network_connect > "$SELINUX_BOOLS_MARKER"
+        chmod 0644 "$SELINUX_BOOLS_MARKER" 2>/dev/null || true
+        print_status "SELinux: httpd_can_network_connect turned on so nginx can proxy to the app (SELinux stays $(getenforce 2>/dev/null))"
+    else
+        print_warning "Could not set the SELinux boolean httpd_can_network_connect — nginx will answer 502 until you run: setsebool -P httpd_can_network_connect 1"
+    fi
+}
+
 install_nginx() {
     print_step "Nginx"
     # --offline makes no apt call (INS-08): nginx must already be installed.
@@ -2232,10 +2713,15 @@ install_nginx() {
         command -v nginx &>/dev/null || { print_error "Offline mode: nginx is not installed and cannot be fetched (--offline). Pre-install nginx and re-run."; exit 1; }
         print_success "Offline mode: using pre-installed nginx"
     else
-        _apt_install_or_die nginx
+        if is_rhel; then _dnf_install_or_die nginx; else _apt_install_or_die nginx; fi
     fi
+    # RHEL's nginx package has no sites-available; the site file is kept there
+    # all the same (one path for both families) and linked into conf.d.
+    mkdir -p "$NGINX_AVAILABLE" "$NGINX_ENABLED"
+    if is_rhel; then _rhel_selinux_for_proxy; fi
     svc_start nginx
     svc_enable nginx
+    if is_rhel; then _rhel_open_firewall; fi
 
     if command -v ufw &>/dev/null && ufw status 2>/dev/null | grep -q "Status: active"; then
         # Open only what this install will answer on. A plaintext install has
@@ -2409,7 +2895,7 @@ install_postgresql_client() {
     if [[ "$NETWORK_OFFLINE" == "true" ]]; then
         print_error "Offline mode: psql (postgresql-client) is not installed and cannot be fetched (--offline)."; exit 1
     fi
-    _apt_install_or_die postgresql-client
+    if is_rhel; then _dnf_install_or_die postgresql; else _apt_install_or_die postgresql-client; fi
 }
 
 # Point this node at the remote database and PROVE the exact credentials work
@@ -4136,6 +4622,20 @@ create_systemd_service() {
     chown -R "$SERVICE_USER":"$SERVICE_USER" /var/lib/exsiem 2>/dev/null || true
     chmod 750 /var/lib/exsiem /var/lib/exsiem/cold 2>/dev/null || true
 
+    # Every directory the unit names in ReadWritePaths has to exist BEFORE the
+    # first start: systemd builds the service's mount namespace from that list
+    # and refuses to start it when one is missing ("Failed to set up mount
+    # namespacing: …/exsiem-backups: No such file or directory", status
+    # 226/NAMESPACE). This one used to be created by setup_backup, several
+    # steps AFTER the service was started — so a fresh install crash-looped
+    # until that step ran, the installer's own health check timed out, and on a
+    # host slow enough to use up StartLimitBurst the service stayed down.
+    # Same owner and mode setup_backup gives it.
+    local _svc_backups_dir="${INSTALL_DIR%/}-backups"
+    mkdir -p "$_svc_backups_dir"
+    chown "$SERVICE_USER":"$SERVICE_USER" "$_svc_backups_dir" 2>/dev/null || true
+    chmod 750 "$_svc_backups_dir" 2>/dev/null || true
+
     local node_bin
     node_bin=$(command -v node)
 
@@ -4730,8 +5230,11 @@ server {
 NGINX
     fi
 
-    rm -f "$NGINX_ENABLED/exsiem" "$NGINX_ENABLED/default"
-    ln -sf "$NGINX_AVAILABLE/exsiem" "$NGINX_ENABLED/exsiem"
+    rm -f "$NGINX_ENABLED/$NGINX_SITE_LINK" "$NGINX_ENABLED/default"
+    ln -sf "$NGINX_AVAILABLE/exsiem" "$NGINX_ENABLED/$NGINX_SITE_LINK"
+    if is_rhel && command -v restorecon &>/dev/null; then
+        restorecon -R "$NGINX_AVAILABLE" "$NGINX_ENABLED" /etc/exsiem 2>/dev/null || true
+    fi
     # Validate before reloading — a bad config (e.g. a TLS cert/key mismatch
     # only warned about earlier) makes nginx keep the old config on reload,
     # so don't hide the error behind `|| true`. Surface it and skip the reload.
@@ -4920,8 +5423,12 @@ EOF
     # be enabled (INS-20 — cron is a base tool now; a minimal image may still
     # have it installed but disabled).
     if _has_systemd; then
-        systemctl enable --now cron >/dev/null 2>&1 \
+        # shellcheck disable=SC2015
+        if ! is_rhel; then systemctl enable --now cron >/dev/null 2>&1 \
             || print_warning "Could not enable the cron service — the nightly backup and hourly log rotation will not run until it is: systemctl enable --now cron"
+        else systemctl enable --now "$CRON_SERVICE" >/dev/null 2>&1 \
+            || print_warning "Could not enable the $CRON_SERVICE service — the nightly backup and hourly log rotation will not run until it is: systemctl enable --now $CRON_SERVICE"
+        fi
     fi
 }
 
@@ -5542,7 +6049,16 @@ if [[ "$_STRICT_OFFLINE" == true ]]; then
     command -v msibuild >/dev/null 2>&1 || log "Strict offline: msitools is not installed and apt is not used offline."
 elif ! command -v msibuild >/dev/null 2>&1; then
     log "Installing msitools (lets the Agents page bake per-agent Windows MSIs)..."
-    if DEBIAN_FRONTEND=noninteractive apt-get install -y -qq msitools >/dev/null 2>&1 \
+    if ! command -v apt-get >/dev/null 2>&1; then
+        # Red Hat Enterprise Linux, Rocky Linux, AlmaLinux: msitools is in EPEL,
+        # not the distribution's own repositories. Installed when a repository
+        # this host already trusts has it; never a reason to stop an update.
+        if command -v dnf >/dev/null 2>&1 && dnf install -y -q msitools >/dev/null 2>&1; then
+            log "msitools installed"
+        else
+            warn "msitools is not available from this host's repositories — Windows downloads use the PowerShell installer until EPEL is enabled and: dnf install msitools"
+        fi
+    elif DEBIAN_FRONTEND=noninteractive apt-get install -y -qq msitools >/dev/null 2>&1 \
        || { apt-get update -qq >/dev/null 2>&1; DEBIAN_FRONTEND=noninteractive apt-get install -y -qq msitools >/dev/null 2>&1; }; then
         log "msitools installed"
     else
@@ -5597,6 +6113,14 @@ log "Restarting ExSIEM service..."
 # returns non-zero on 'degraded' state (a single failed unrelated unit),
 # which made the update fall back to /etc/init.d on perfectly functional
 # systemd hosts. The directory check is reliable across all states.
+# SELinux hosts (Red Hat Enterprise Linux, Rocky Linux, AlmaLinux): a file
+# staged elsewhere and moved into place keeps the label of where it was made,
+# and systemd may not read the .env through a temporary file's label. Give the
+# install tree the labels its location calls for before the service starts.
+if command -v restorecon >/dev/null 2>&1; then
+    restorecon -R "$INSTALL_DIR" 2>/dev/null || true
+fi
+
 _HAS_SYSTEMD=false
 _OLD_MAIN_PID=""
 if command -v systemctl &>/dev/null && [[ -d /run/systemd/system ]]; then
@@ -6895,7 +7419,11 @@ display_summary() {
     echo -e "  Web UI    →  ${BOLD}${ui_url}${NC}${plaintext_label}${nginx_note}"
     if [[ "$DEPLOY_MODE" == "manager" ]]; then
         echo "  App port  →  :${APP_PORT} on every interface, for ingest nodes only (bypasses nginx —"
+        if is_rhel; then
+        echo "               admit each ingest node: firewall-cmd --permanent --add-rich-rule='rule family=ipv4 source address=<ingest-ip> port port=${APP_PORT} protocol=tcp accept' && firewall-cmd --reload)"
+        else
         echo "               restrict it: ufw allow from <ingest-ip> to any port ${APP_PORT} proto tcp)"
+        fi
     else
         echo "  App port  →  http://127.0.0.1:${APP_PORT} (loopback only — nginx is its one client)"
     fi
@@ -7044,12 +7572,26 @@ display_summary() {
     if [[ "$TRANSPORT_MODE" == "plaintext" ]]; then
         echo "  THIS INSTALL SERVES LOGINS AND EVIDENCE OVER HTTP — lab only (--allow-plaintext)."
         echo "  Move to HTTPS:       sudo bash install.sh --mode ${DEPLOY_MODE} --tls-self-signed   (or --tls-cert/--tls-key)"
+        if is_rhel; then
+        echo "  Enable firewall:     systemctl enable --now firewalld && firewall-cmd --permanent --add-service=ssh --add-service=http --add-port=5514/udp --add-port=5514/tcp && firewall-cmd --reload"
+        else
         echo "  Enable firewall:     ufw allow 22/tcp && ufw allow 'Nginx HTTP' && ufw allow 5514 && ufw enable"
+        fi
     else
+        if is_rhel; then
+        echo "  Enable firewall:     systemctl enable --now firewalld && firewall-cmd --permanent --add-service=ssh --add-service=http --add-service=https --add-port=5514/udp --add-port=5514/tcp && firewall-cmd --reload"
+        else
         echo "  Enable firewall:     ufw allow 22/tcp && ufw allow 'Nginx Full' && ufw allow 5514 && ufw enable"
+        fi
         [[ "$TRANSPORT_MODE" == "self-signed" ]] && echo "  Self-signed cert:    replace it from System Health → TLS Certificate; pin it on agents until then (step 4)"
     fi
-    [[ "$DEPLOY_MODE" == "manager" ]] && echo "  Manager app port:    ufw allow from <ingest-ip> to any port ${APP_PORT} proto tcp   (it bypasses nginx)"
+    if [[ "$DEPLOY_MODE" == "manager" ]]; then
+        if is_rhel; then
+            echo "  Manager app port:    firewall-cmd --permanent --add-rich-rule='rule family=ipv4 source address=<ingest-ip> port port=${APP_PORT} protocol=tcp accept' && firewall-cmd --reload   (it bypasses nginx)"
+        else
+            echo "  Manager app port:    ufw allow from <ingest-ip> to any port ${APP_PORT} proto tcp   (it bypasses nginx)"
+        fi
+    fi
     echo "  Review .env secrets: chmod 600 ${INSTALL_DIR}/.env  (already set)"
     echo ""
     echo "  Install log saved to: $INSTALL_LOG"
@@ -7121,6 +7663,7 @@ tune_os() {
     # sysctl -p is itself idempotent. The previous "skip if file exists"
     # path left long-running installs stuck on old tuning across upgrades.
 
+    mkdir -p /etc/sysctl.d   # absent on a minimal RHEL-family image
     cat > /etc/sysctl.d/99-exsiem.conf <<'SYSCTL'
 # ExSIEM — kernel tuning for high-throughput SIEM (500K+ EPS)
 net.core.somaxconn          = 32768
@@ -7199,11 +7742,12 @@ main() {
     echo "╔═══════════════════════════════════════════════════╗"
     echo "║     ExSIEM — Production Installer                 ║"
     echo "║     Ubuntu 22.04 / 24.04 / 26.04 LTS              ║"
+    echo "║     RHEL / Rocky Linux / AlmaLinux 9 and 10       ║"
     echo "╚═══════════════════════════════════════════════════╝"
     echo -e "${NC}"
 
     check_root
-    check_ubuntu
+    check_os
     preflight_checks
 
     # Deployment mode must be selected before installing packages so that
@@ -7272,12 +7816,15 @@ main() {
     create_env_config
     init_database
     setup_mock_ai
+    _selinux_relabel_install
     create_systemd_service
     configure_nginx
     setup_cert_ui
     setup_log_rotation
     setup_backup
     create_update_script
+    _rhel_link_helpers_for_sudo
+    _selinux_relabel_install
 
     display_summary
 }

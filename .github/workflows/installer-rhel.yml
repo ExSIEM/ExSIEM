@@ -1,0 +1,349 @@
+name: Installer on RHEL
+
+# install.sh, run for real on the RHEL family it claims to support.
+#
+# Every other installer test reads install.sh or drives one function out of it.
+# None of them can say that a host ends up with a working ExSIEM, and on this
+# family that is exactly what a port gets wrong: a PostgreSQL the RPM does not
+# initialise and whose default refuses password logins, an nginx that reads a
+# different directory, SELinux refusing the proxy's connection, firewalld
+# instead of ufw. So this boots the systems and runs the installer on them.
+#
+#   vm          AlmaLinux and Rocky Linux 9 and 10 cloud images under KVM:
+#               a real kernel, real systemd, SELinux ENFORCING, firewalld
+#               running. Install, verify, reboot, verify again, re-run the
+#               installer, verify, uninstall, verify that too.
+#   red-hat-ubi Red Hat's own builds (Universal Base Image 9 and 10) under
+#               systemd in a container: the `ID=rhel` path and Red Hat's
+#               packages, as far as an UNREGISTERED Red Hat host can go. UBI
+#               carries Node.js but not postgresql-server, so the installer is
+#               required to take Node.js from Red Hat's package and then stop
+#               at PostgreSQL, saying the host is not registered.
+#
+# What this does not cover: a complete install on a registered Red Hat
+# Enterprise Linux host. That needs a subscription this repository does not
+# have. AlmaLinux and Rocky Linux are rebuilt from the same sources.
+#
+# Not on every push: each job installs a whole server. On demand, weekly, and
+# whenever the installer, the uninstaller or the tuning script changes.
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths:
+      - install.sh
+      - uninstall.sh
+      - scripts/pg-tune.sh
+      - tests/rhel-installed-host.test.sh
+      - .github/workflows/installer-rhel.yml
+  schedule:
+    - cron: "41 5 * * 2"
+
+permissions:
+  contents: read
+
+concurrency:
+  group: installer-rhel-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  vm:
+    name: ${{ matrix.name }} (VM, SELinux enforcing, firewalld)
+    runs-on: ubuntu-latest
+    timeout-minutes: 75
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: AlmaLinux 9
+            id: almalinux
+            major: "9"
+            image: https://repo.almalinux.org/almalinux/9/cloud/x86_64/images/AlmaLinux-9-GenericCloud-latest.x86_64.qcow2
+            checksum: https://repo.almalinux.org/almalinux/9/cloud/x86_64/images/CHECKSUM
+          - name: AlmaLinux 10
+            id: almalinux
+            major: "10"
+            image: https://repo.almalinux.org/almalinux/10/cloud/x86_64/images/AlmaLinux-10-GenericCloud-latest.x86_64.qcow2
+            checksum: https://repo.almalinux.org/almalinux/10/cloud/x86_64/images/CHECKSUM
+          - name: Rocky Linux 9
+            id: rocky
+            major: "9"
+            image: https://dl.rockylinux.org/pub/rocky/9/images/x86_64/Rocky-9-GenericCloud-Base.latest.x86_64.qcow2
+            checksum: https://dl.rockylinux.org/pub/rocky/9/images/x86_64/Rocky-9-GenericCloud-Base.latest.x86_64.qcow2.CHECKSUM
+          - name: Rocky Linux 10
+            id: rocky
+            major: "10"
+            image: https://dl.rockylinux.org/pub/rocky/10/images/x86_64/Rocky-10-GenericCloud-Base.latest.x86_64.qcow2
+            checksum: https://dl.rockylinux.org/pub/rocky/10/images/x86_64/Rocky-10-GenericCloud-Base.latest.x86_64.qcow2.CHECKSUM
+    env:
+      SSH: ssh -q -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null -o ConnectTimeout=10 -o ServerAliveInterval=30 -i vm/key -p 2222 ci@127.0.0.1
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+
+      - name: The runner can run a virtual machine
+        run: |
+          set -euo pipefail
+          nproc; free -g | sed -n 2p; df -h / | sed -n 2p
+          if [[ ! -e /dev/kvm ]]; then
+            echo "::error::This runner has no /dev/kvm. Without hardware virtualisation the installer cannot be run under SELinux and firewalld here, and this job does not pretend it was."
+            exit 1
+          fi
+          # The runner user is not in the kvm group by default.
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules >/dev/null
+          sudo udevadm control --reload-rules && sudo udevadm trigger --name-match=kvm
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq --no-install-recommends qemu-system-x86 qemu-utils cloud-image-utils >/dev/null
+          qemu-system-x86_64 --version | head -n1
+
+      - name: Fetch the ${{ matrix.name }} cloud image and check it against the distribution's checksum
+        run: |
+          set -euo pipefail
+          mkdir -p vm && cd vm
+          file=$(basename "${{ matrix.image }}")
+          curl -sSfL --retry 3 -o "$file" "${{ matrix.image }}"
+          curl -sSfL --retry 3 -o CHECKSUM "${{ matrix.checksum }}"
+          actual=$(sha256sum "$file" | awk '{print $1}')
+          # Both layouts in use: "<hash>  <file>" and "SHA256 (<file>) = <hash>".
+          expected=$(grep -F "$file" CHECKSUM | grep -oE '\b[0-9a-f]{64}\b' | head -n1 || true)
+          echo "image:    $file"; echo "sha256:   $actual"; echo "expected: ${expected:-<not listed>}"
+          [[ -n "$expected" && "$actual" == "$expected" ]] || { echo "::error::the image does not match the published checksum"; exit 1; }
+          mv "$file" disk.qcow2
+          qemu-img resize disk.qcow2 40G >/dev/null
+          qemu-img info disk.qcow2 | sed -n 1,5p
+
+      - name: Boot it
+        run: |
+          set -euo pipefail
+          cd vm
+          ssh-keygen -q -t ed25519 -N '' -f key
+          cat > user-data <<EOF
+          #cloud-config
+          users:
+            - name: ci
+              sudo: ALL=(ALL) NOPASSWD:ALL
+              shell: /bin/bash
+              ssh_authorized_keys:
+                - $(cat key.pub)
+          ssh_pwauth: false
+          EOF
+          printf 'instance-id: exsiem-installer-%s\nlocal-hostname: exsiem-el%s\n' "${{ github.run_id }}" "${{ matrix.major }}" > meta-data
+          cloud-localds seed.img user-data meta-data
+          mem=5120; (( $(free -m | awk '/^Mem:/{print $2}') > 12000 )) && mem=8192
+          qemu-system-x86_64 -machine accel=kvm -cpu host -smp "$(nproc)" -m "$mem" \
+            -drive file=disk.qcow2,if=virtio,format=qcow2 -drive file=seed.img,if=virtio,format=raw \
+            -nic user,model=virtio-net-pci,hostfwd=tcp:127.0.0.1:2222-:22,hostfwd=tcp:127.0.0.1:8443-:443,hostfwd=tcp:127.0.0.1:8080-:80,hostfwd=tcp:127.0.0.1:8500-:5000 \
+            -display none -serial file:serial.log -daemonize -pidfile qemu.pid
+          cd ..
+          for i in $(seq 1 90); do
+            if $SSH true 2>/dev/null; then echo "ssh is up after ~$((i*5))s"; break; fi
+            sleep 5
+          done
+          $SSH 'cat /etc/os-release | sed -n 1,6p; uname -r; nproc; free -m | sed -n 2p; df -h / | sed -n 2p'
+
+      - name: The host is what this lane is for — SELinux enforcing, firewalld running
+        run: |
+          set -euo pipefail
+          $SSH 'sudo cloud-init status --wait >/dev/null 2>&1 || true
+                sudo dnf -y -q install firewalld audit >/dev/null
+                sudo systemctl enable --now firewalld auditd >/dev/null 2>&1 || sudo systemctl enable --now firewalld
+                echo "SELinux: $(getenforce)"; echo "firewalld: $(sudo firewall-cmd --state)"
+                sudo firewall-cmd --list-all | sed -n 1,12p
+                [[ "$(getenforce)" == Enforcing ]] && sudo firewall-cmd --state >/dev/null'
+          id=$($SSH 'sed -n "s/^ID=//p" /etc/os-release | tr -d "\""')
+          [[ "$id" == "${{ matrix.id }}" ]] || { echo "::error::expected ${{ matrix.id }}, the image reports $id"; exit 1; }
+
+      - name: Before the install nothing answers from outside
+        run: |
+          code=$(curl -ks -o /dev/null -w '%{http_code}' --max-time 8 https://127.0.0.1:8443/ || true)
+          echo "https from the runner before install: ${code:-none}"
+          [[ "$code" == "000" ]]
+
+      - name: Copy this commit's tree to the host
+        run: |
+          set -euo pipefail
+          git archive --format=tar HEAD | $SSH 'mkdir -p exsiem && (command -v tar >/dev/null || sudo dnf -y -q install tar >/dev/null) && tar -xf - -C exsiem'
+          $SSH 'ls exsiem | head -n 5; cat exsiem/VERSION'
+
+      - name: sudo bash install.sh --yes --mode standalone --tls-self-signed
+        run: |
+          set -o pipefail
+          $SSH 'cd exsiem && sudo bash install.sh --yes --mode standalone --tls-self-signed' 2>&1 | tee vm/install.log
+
+      - name: The installed host (SELinux and firewalld required)
+        run: $SSH 'sudo EXSIEM_EXPECT_SELINUX=enforcing EXSIEM_EXPECT_FIREWALLD=1 bash exsiem/tests/rhel-installed-host.test.sh installed'
+
+      - name: It answers from OUTSIDE the host, through firewalld and nginx
+        run: |
+          set -euo pipefail
+          # QEMU's user network delivers these to the guest's interface, not its
+          # loopback, so they pass through firewalld exactly as a client would.
+          code=$(curl -ks -o health.json -w '%{http_code}' --max-time 20 https://127.0.0.1:8443/api/health || true)
+          echo "https /api/health from the runner: $code — $(head -c 200 health.json 2>/dev/null)"
+          [[ "$code" == "200" ]]
+          code=$(curl -s -o /dev/null -w '%{http_code}' --max-time 20 http://127.0.0.1:8080/ || true)
+          echo "http / from the runner: $code"; [[ "$code" == "301" ]]
+          # The app's own port must NOT be reachable from outside: firewalld has
+          # no rule for it and a standalone install binds it to the loopback.
+          code=$(curl -s -o /dev/null -w '%{http_code}' --max-time 8 http://127.0.0.1:8500/api/health || true)
+          echo "app port from the runner: ${code:-none}"; [[ "$code" == "000" ]]
+
+      - name: Reboot — it must come back on its own
+        run: |
+          set -euo pipefail
+          before=$($SSH 'cat /proc/sys/kernel/random/boot_id')
+          $SSH 'sudo systemctl reboot' || true
+          sleep 20
+          for i in $(seq 1 60); do
+            if $SSH true 2>/dev/null; then echo "back after ~$((20+i*5))s"; break; fi
+            sleep 5
+          done
+          # Give the service its start-up time before judging it.
+          for i in $(seq 1 60); do
+            $SSH 'curl -ks -o /dev/null --max-time 5 -w "%{http_code}" https://127.0.0.1/api/health' 2>/dev/null | grep -q 200 && break
+            sleep 5
+          done
+          after=$($SSH 'cat /proc/sys/kernel/random/boot_id')
+          echo "boot id before: $before"; echo "boot id after:  $after"
+          [[ -n "$after" && "$before" != "$after" ]] || { echo "::error::the host did not actually reboot"; exit 1; }
+          $SSH 'sudo EXSIEM_EXPECT_SELINUX=enforcing EXSIEM_EXPECT_FIREWALLD=1 bash exsiem/tests/rhel-installed-host.test.sh installed'
+
+      - name: Run the installer again over the install (the upgrade path)
+        run: |
+          set -o pipefail
+          $SSH 'cd exsiem && sudo bash install.sh --yes --mode standalone --tls-self-signed' 2>&1 | tee vm/reinstall.log
+          $SSH 'sudo EXSIEM_EXPECT_SELINUX=enforcing EXSIEM_EXPECT_FIREWALLD=1 bash exsiem/tests/rhel-installed-host.test.sh installed'
+          $SSH 'echo "firewalld record after the second run:"; sudo cat /etc/exsiem/installer-firewalld-rules'
+
+      # How an installed host is upgraded during the private beta: the new tree is
+      # on the host and exsiem-update is pointed at it. It rebuilds, migrates,
+      # relabels and restarts — the path where a mislabelled .env would stop the
+      # service from coming back.
+      - name: sudo exsiem-update --source <tree> — the day-to-day upgrade
+        run: |
+          set -o pipefail
+          $SSH 'cd /opt/exsiem && sudo exsiem-update --source "$HOME/exsiem"' 2>&1 | tee vm/update.log
+          $SSH 'sudo EXSIEM_EXPECT_SELINUX=enforcing EXSIEM_EXPECT_FIREWALLD=1 bash exsiem/tests/rhel-installed-host.test.sh installed'
+
+      - name: sudo bash uninstall.sh --force — and the host is as it was
+        run: |
+          set -o pipefail
+          $SSH 'cd exsiem && sudo bash uninstall.sh --force --no-interactive' 2>&1 | tee vm/uninstall.log
+          $SSH 'sudo EXSIEM_EXPECT_SELINUX=enforcing EXSIEM_EXPECT_FIREWALLD=1 bash exsiem/tests/rhel-installed-host.test.sh uninstalled'
+
+      - name: Why it failed
+        if: failure()
+        run: |
+          $SSH 'sudo systemctl --no-pager status exsiem nginx postgresql crond 2>&1 | tail -n 60
+                echo "--- exsiem journal"; sudo journalctl -u exsiem --no-pager -n 80
+                echo "--- nginx journal";  sudo journalctl -u nginx --no-pager -n 30
+                echo "--- postgresql journal"; sudo journalctl -u postgresql --no-pager -n 40
+                echo "--- SELinux denials"; sudo ausearch -m avc -ts boot 2>/dev/null | grep denied | tail -n 40
+                echo "--- firewalld"; sudo firewall-cmd --list-all
+                echo "--- nginx conf.d"; ls -l /etc/nginx/conf.d /etc/nginx/sites-available 2>&1
+                echo "--- installer log"; sudo sh -c "tail -n 80 /var/log/exsiem-installer/*.log" 2>/dev/null
+                echo "--- install self-verification"; sudo bash /opt/exsiem/tools/validate-install.sh 2>&1 | tail -n 60' || true
+          tail -n 40 vm/serial.log || true
+
+      - name: Keep the logs
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: installer-rhel-vm-${{ matrix.id }}-${{ matrix.major }}
+          path: |
+            vm/install.log
+            vm/reinstall.log
+            vm/update.log
+            vm/uninstall.log
+            vm/serial.log
+          if-no-files-found: ignore
+          retention-days: 14
+
+  red-hat-ubi:
+    name: Red Hat UBI ${{ matrix.major }} (unregistered Red Hat host, under systemd)
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - major: "9"
+            image: registry.access.redhat.com/ubi9/ubi:latest
+          - major: "10"
+            image: registry.access.redhat.com/ubi10/ubi:latest
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+
+      - name: Start ${{ matrix.image }} with systemd as its init
+        run: |
+          set -euo pipefail
+          mkdir -p ubi
+          cat > ubi/Dockerfile <<'EOF'
+          ARG IMAGE
+          FROM ${IMAGE}
+          RUN dnf -y install systemd && dnf clean all
+          STOPSIGNAL SIGRTMIN+3
+          CMD ["/usr/sbin/init"]
+          EOF
+          docker build -q --build-arg IMAGE="${{ matrix.image }}" -t exsiem-ubi-systemd ubi
+          docker run -d --name el --privileged --cgroupns=host --tmpfs /run --tmpfs /run/lock \
+            -v /sys/fs/cgroup:/sys/fs/cgroup:rw exsiem-ubi-systemd
+          for i in $(seq 1 30); do
+            state=$(docker exec el systemctl is-system-running 2>/dev/null || true)
+            [[ "$state" == running || "$state" == degraded ]] && break
+            sleep 2
+          done
+          echo "systemd: $state"
+          docker exec el sh -c 'sed -n 1,6p /etc/os-release; dnf repolist 2>/dev/null'
+          [[ "$(docker exec el sed -n 's/^ID=//p' /etc/os-release | tr -d '"')" == rhel ]]
+
+      - name: Copy this commit's tree into it
+        run: |
+          set -euo pipefail
+          mkdir -p ubi/src && git archive --format=tar HEAD | tar -xf - -C ubi/src
+          docker cp ubi/src el:/root/exsiem
+          docker exec el sh -c 'ls /root/exsiem | head -n 5; cat /root/exsiem/VERSION'
+
+      # UBI is Red Hat's own build of RHEL's packages, but only a subset of
+      # them: it carries Node.js and nginx and NOT postgresql-server, which a
+      # Red Hat host gets from AppStream once it is registered. So this is what
+      # an UNREGISTERED Red Hat host looks like to the installer, and the claim
+      # checked is the honest one: it is recognised as Red Hat Enterprise
+      # Linux, takes Node.js 22 from Red Hat's packages, and then STOPS at
+      # PostgreSQL saying exactly why — with no service, no database and no
+      # firewall or SELinux change left half-made.
+      - name: install.sh recognises Red Hat Enterprise Linux and stops, cleanly, where an unregistered host must
+        run: |
+          set +e -uo pipefail
+          docker exec -w /root/exsiem el bash install.sh --yes --mode standalone --tls-self-signed > ubi/install.log 2>&1
+          rc=$?
+          cat ubi/install.log
+          fail=0
+          check() { if eval "$1"; then echo "  ✓ $2"; else echo "  ✗ FAIL: $2"; fail=1; fi; }
+          echo; echo "=== what happened ==="
+          check 'grep -Eq "OK\].*Red Hat Enterprise Linux ${{ matrix.major }}\.[0-9]+" ubi/install.log' "the host is accepted as Red Hat Enterprise Linux ${{ matrix.major }}"
+          check 'grep -q "Pre-flight passed" ubi/install.log' "pre-flight passed: the base tools came from the Red Hat repositories with dnf"
+          check 'grep -q "System up to date" ubi/install.log' "the system update ran through dnf"
+          check 'grep -Eq "OK\].*Node\.js v2[2-9]\." ubi/install.log' "Node.js 22 or newer was installed"
+          check '[[ "$(docker exec el rpm -qf /usr/bin/node --qf "%{VENDOR}")" == "Red Hat, Inc." ]]' "…from a package built by Red Hat ($(docker exec el rpm -qf /usr/bin/node 2>/dev/null))"
+          check '! docker exec el sh -c "ls /etc/yum.repos.d | grep -Eiq \"nodesource|pgdg|timescale|epel\""' "no third-party repository was added"
+          if grep -q "Package install failed on rhel .*postgresql-server" ubi/install.log; then
+            check '[[ $rc -ne 0 ]]' "the installer stopped with a failure exit code ($rc) when PostgreSQL could not be installed"
+            check 'grep -q "subscription-manager register" ubi/install.log' "…and told the operator the host is not registered, and how to fix it"
+            check '! docker exec el test -e /etc/systemd/system/exsiem.service' "…leaving no service unit behind"
+            check '! docker exec el test -e /etc/exsiem/installer-firewalld-rules' "…and no firewall record"
+            echo "NOTE: UBI ${{ matrix.major }} does not carry postgresql-server, so the install could not go further here. The complete install is proved on the AlmaLinux and Rocky Linux virtual machines."
+          else
+            # If Red Hat ever adds postgresql-server to UBI, the install must then simply work.
+            check '[[ $rc -eq 0 ]]' "PostgreSQL was available, so the install completed (exit $rc)"
+            check 'docker exec el bash /root/exsiem/tests/rhel-installed-host.test.sh installed' "…and the installed host passes its checks"
+          fi
+          exit $fail
+
+      - name: Keep the log
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: installer-rhel-ubi-${{ matrix.major }}
+          path: ubi/install.log
+          if-no-files-found: ignore
+          retention-days: 14

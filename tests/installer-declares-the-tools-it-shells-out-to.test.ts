@@ -190,7 +190,13 @@ console.log("\n── 3b. the assumed-present fixture only shrinks, and holds no
 console.log("\n── 4. the real helpers, executed ──");
 {
   // Drive the array and both helpers out of install.sh itself — not a copy.
-  const helpers = [arrayBlock, fn("_missing_base_tools"), fn("_missing_base_tools_labelled")].join("\n");
+  // The helpers read the list through _base_tool_pairs, which maps it onto the
+  // host's family; with OS_FAMILY unset that is the Ubuntu list, unchanged.
+  const isRhel = /^is_rhel\(\) \{.*\}$/m.exec(install)?.[0] ?? "";
+  const rhelExtras = /^readonly EXSIEM_RHEL_EXTRA_TOOLS=\([\s\S]*?^\)$/m.exec(install)?.[0] ?? "";
+  const helpers = [arrayBlock, rhelExtras, isRhel, fn("_base_tool_for_os"), fn("_base_tool_pairs"),
+    fn("_missing_base_tools"), fn("_missing_base_tools_labelled")].join("\n");
+  ok(isRhel !== "" && rhelExtras !== "", "the family test and the RHEL-only tool list were extracted too");
   ok(/_missing_base_tools\(\) \{/.test(helpers) && /_missing_base_tools_labelled\(\) \{/.test(helpers),
     "both helpers extracted from install.sh");
 
@@ -228,6 +234,20 @@ console.log("\n── 4. the real helpers, executed ──");
     ok(run("_missing_base_tools", stub) === "sudo",
       "…and removing exactly one reports exactly that one package");
   } finally { rmSync(stub, { recursive: true, force: true }); }
+
+  // The same list on Red Hat Enterprise Linux, Rocky Linux and AlmaLinux: the
+  // names that differ are mapped, the two that do not apply are dropped, and
+  // what a minimal image there lacks is added.
+  const rhel = run("OS_FAMILY=rhel; _missing_base_tools", "/nonexistent").split("\n").filter(Boolean);
+  ok(rhel.includes("cronie") && !rhel.includes("cron"), "on the RHEL family cron is the cronie package");
+  ok(rhel.includes("iproute") && !rhel.includes("iproute2"), "…and ss comes from iproute");
+  ok(!rhel.includes("psmisc"), "…fuser is not asked for: it waits for the apt lock, and dnf has none");
+  ok(!rhel.includes("msitools"), "…msitools is not REQUIRED there (it is not in RHEL's own repositories)");
+  ok(["tar", "xz", "gzip", "findutils", "procps-ng", "hostname"].every((p) => rhel.includes(p)),
+    `…and what a minimal RHEL image lacks is asked for (${rhel.join(", ")})`);
+  const rhelLabelled = run("OS_FAMILY=rhel; _missing_base_tools_labelled", "/nonexistent");
+  ok(/^crond \(cronie\)$/m.test(rhelLabelled), "…the human-facing form names crond, the command that exists there");
+  ok(!none.includes("findutils") && !none.includes("cronie"), "an Ubuntu host is asked for none of the RHEL-only packages");
 }
 
 console.log("\n── 5. the install docs agree with what the installer enforces ──");

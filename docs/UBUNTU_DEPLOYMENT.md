@@ -128,7 +128,7 @@ Do not use spinning HDDs for the PostgreSQL data directory above 5K EPS. SATA SS
 ### Software Prerequisites
 
 > **Single source of truth:** the platform baseline (OS / Node.js / PostgreSQL major versions)
-> is enforced by [`install.sh`](../install.sh) — `check_ubuntu()` accepts **Ubuntu 22.04 LTS, 24.04 LTS or 26.04 LTS** — an
+> is enforced by [`install.sh`](../install.sh) — `check_os()` accepts **Ubuntu 22.04 LTS, 24.04 LTS or 26.04 LTS** — an
 > explicit list, not a floor — and the Node.js APT repo is pinned to **`node_22.x`**. The values below mirror that
 > installer; if they ever diverge, the installer is authoritative.
 

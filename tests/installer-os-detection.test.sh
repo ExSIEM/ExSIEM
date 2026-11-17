@@ -57,6 +57,7 @@ for c in bash sh grep sed cut tr cat echo env printf uname; do
   p="$(command -v "$c" 2>/dev/null)" && ln -sf "$p" "$NOLSB/$c"
 done
 
+refused() { [[ $1 -ne 0 ]]; }   # the check exited non-zero
 write_os_release() { printf '%s\n' "$@" > "$TMP/os-release"; }
 
 # Drive the REAL functions out of install.sh rather than a copy of the logic:
@@ -69,8 +70,14 @@ run_check() {
     echo 'print_success(){ echo "OK: $*"; }'
     sed -n '/^_os_release_field() {/,/^}/p'  "$INSTALLER"
     sed -n '/^_ubuntu_codename() {/,/^}/p'   "$INSTALLER"
-    sed -n '/^check_ubuntu() {/,/^}/p'       "$INSTALLER"
-    echo "${1:-check_ubuntu}"
+    grep -m1 '^is_rhel() {' "$INSTALLER"
+    sed -n '/^_os_family_of() {/,/^}/p'      "$INSTALLER"
+    sed -n '/^_apply_os_layout() {/,/^}/p'   "$INSTALLER"
+    sed -n '/^check_os() {/,/^}/p'           "$INSTALLER"
+    echo "${1:-check_os}"
+    # What the check decided, for the cases that assert on it.
+    # shellcheck disable=SC2016  # written into the harness to expand THERE, not here
+    [[ -n "${1:-}" ]] || echo 'echo "FAMILY=$OS_FAMILY MAJOR=$OS_MAJOR NGINX_ENABLED=$NGINX_ENABLED LINK=$NGINX_SITE_LINK CRON=$CRON_SERVICE"'
   } > "$harness"
   ( export PATH="$NOLSB" EXSIEM_OS_RELEASE_FILE="$TMP/os-release"
     bash "$harness" 2>&1 ) ; return $?
@@ -166,6 +173,55 @@ write_os_release 'ID=linuxmint' 'VERSION_ID="26.04"'
 out=$(run_check); [[ $? -ne 0 ]]; ok $? "a non-Ubuntu ID reporting VERSION_ID 26.04 is refused"
 
 echo
+echo "=== Red Hat Enterprise Linux 9 and 10, Rocky Linux and AlmaLinux are supported ==="
+# The os-release files these images ship (the fields the check reads).
+write_os_release 'NAME="Red Hat Enterprise Linux"' 'VERSION="9.6 (Plow)"' 'ID="rhel"' 'ID_LIKE="fedora"' 'VERSION_ID="9.6"' 'PLATFORM_ID="platform:el9"'
+out=$(run_check); rc=$?
+ok $rc "Red Hat Enterprise Linux 9.6 is ACCEPTED"
+grep -q "OK: Red Hat Enterprise Linux 9.6" <<<"$out"; ok $? "…and named with the point release the host reports"
+grep -q "FAMILY=rhel MAJOR=9 " <<<"$out"; ok $? "…as the rhel family, release line 9 — the point release is not what is matched"
+grep -q "NGINX_ENABLED=/etc/nginx/conf.d LINK=exsiem.conf CRON=crond" <<<"$out"; ok $? "…with nginx's conf.d, a .conf link name and the crond service selected"
+write_os_release 'NAME="Red Hat Enterprise Linux"' 'VERSION="10.0 (Coughlan)"' 'ID="rhel"' 'ID_LIKE="fedora"' 'VERSION_ID="10.0"'
+out=$(run_check); ok $? "Red Hat Enterprise Linux 10.0 is ACCEPTED"
+write_os_release 'NAME="Rocky Linux"' 'VERSION="9.6 (Blue Onyx)"' 'ID="rocky"' 'ID_LIKE="rhel centos fedora"' 'VERSION_ID="9.6"'
+out=$(run_check); rc=$?; ok $rc "Rocky Linux 9.6 is ACCEPTED"
+grep -q "OK: Rocky Linux 9.6" <<<"$out"; ok $? "…and named as Rocky Linux, not as Red Hat's product"
+write_os_release 'NAME="Rocky Linux"' 'ID="rocky"' 'ID_LIKE="rhel centos fedora"' 'VERSION_ID="10.0"'
+out=$(run_check); ok $? "Rocky Linux 10.0 is ACCEPTED"
+write_os_release 'NAME="AlmaLinux"' 'VERSION="9.6 (Sage Margay)"' 'ID="almalinux"' 'ID_LIKE="rhel centos fedora"' 'VERSION_ID="9.6"'
+out=$(run_check); rc=$?; ok $rc "AlmaLinux 9.6 is ACCEPTED"
+grep -q "OK: AlmaLinux 9.6" <<<"$out"; ok $? "…and named as AlmaLinux"
+write_os_release 'NAME="AlmaLinux"' 'ID="almalinux"' 'ID_LIKE="rhel centos fedora"' 'VERSION_ID="10.0"'
+out=$(run_check); ok $? "AlmaLinux 10.0 is ACCEPTED"
+
+# An Ubuntu host must not pick up any of the RHEL layout.
+write_os_release 'ID=ubuntu' 'ID_LIKE=debian' 'VERSION_ID="24.04"' 'VERSION_CODENAME=noble'
+out=$(run_check)
+grep -q "FAMILY=debian .*NGINX_ENABLED= LINK= CRON=$" <<<"$out"; ok $? "an Ubuntu host stays the debian family and no RHEL path is applied"
+
+echo
+echo "=== the RHEL list is a list too — other releases and relatives are refused ==="
+write_os_release 'ID="rhel"' 'ID_LIKE="fedora"' 'VERSION_ID="8.10"'
+out=$(run_check); rc=$?
+refused $rc; ok $? "Red Hat Enterprise Linux 8.10 is refused (never exercised; ships Node 10 and PostgreSQL 10 by default)"
+grep -q "Red Hat Enterprise Linux 8.10" <<<"$out"; ok $? "…and the refusal names what was found"
+grep -q "Rocky Linux / AlmaLinux 9 or 10" <<<"$out"; ok $? "…and names the RHEL-family releases that ARE supported"
+write_os_release 'ID="rhel"' 'ID_LIKE="fedora"' 'VERSION_ID="11.0"'
+out=$(run_check); refused $?; ok $? "Red Hat Enterprise Linux 11 is refused — 10 did not become a floor"
+write_os_release 'ID="rocky"' 'ID_LIKE="rhel centos fedora"' 'VERSION_ID="8.9"'
+out=$(run_check); refused $?; ok $? "Rocky Linux 8.9 is refused"
+write_os_release 'ID="centos"' 'ID_LIKE="rhel fedora"' 'VERSION_ID="9"'
+out=$(run_check); refused $?; ok $? "CentOS Stream 9 is refused — major 9 is not enough, the ID must be one this is exercised on"
+write_os_release 'ID="ol"' 'ID_LIKE="fedora"' 'VERSION_ID="9.5"'
+out=$(run_check); refused $?; ok $? "Oracle Linux 9.5 is refused"
+write_os_release 'ID="amzn"' 'ID_LIKE="fedora"' 'VERSION_ID="2023"'
+out=$(run_check); refused $?; ok $? "Amazon Linux 2023 is refused"
+# The override still has to know which package manager it is on.
+write_os_release 'ID="centos"' 'ID_LIKE="rhel fedora"' 'VERSION_ID="9"'
+out=$(EXSIEM_ALLOW_UNSUPPORTED_OS=1 run_check); rc=$?
+[[ $rc -eq 0 ]] && grep -q "FAMILY=rhel" <<<"$out"; ok $? "EXSIEM_ALLOW_UNSUPPORTED_OS=1 on a RHEL relative proceeds as the rhel family, not as an apt host"
+
+echo
 echo "=== when nothing can name the OS, the error says THAT ==="
 rm -f "$TMP/os-release"
 out=$(run_check); rc=$?
@@ -196,7 +252,7 @@ grep -qE '^\s*(\.|source) .*(os-release|OS_RELEASE_FILE)' "$INSTALLER"; ok $((1-
 
 echo
 echo "=== the install docs match the installer's supported set ==="
-# Two ways the docs have drifted from check_ubuntu, both pinned:
+# Two ways the docs have drifted from check_os, both pinned:
 #
 #  1. A FLOOR the installer will not honour. The docs promised "Ubuntu 24.04
 #     LTS (or newer)" in nine places while the installer accepted exactly 24.04
@@ -253,7 +309,7 @@ for f in README.md GETTING_STARTED.md DEPLOYMENT.md docs/UBUNTU_24_COMPATIBILITY
 done
 # Naming it is not enough — the old position has to be GONE. These documents
 # spent years saying 22.04 was refused, in those words, and a doc that still
-# says so while check_ubuntu accepts it sends an operator to the wrong host
+# says so while check_os accepts it sends an operator to the wrong host
 # just as surely as the reverse did.
 drift=""
 for f in "${INSTALL_DOCS[@]}"; do

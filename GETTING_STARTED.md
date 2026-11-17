@@ -51,6 +51,8 @@ docker compose logs -f exsiem   # watch startup
 
 ---
 
+> **Want the installer to do all of this?** `sudo bash install.sh --tls-self-signed` from a clone sets up Node.js, PostgreSQL, nginx and the service on **Ubuntu 22.04 LTS, 24.04 LTS or 26.04 LTS**, and on **Red Hat Enterprise Linux, Rocky Linux or AlmaLinux 9 or 10** — there with `dnf`, firewalld and SELinux left enforcing. See [README → Install on Ubuntu](README.md#install-on-ubuntu) and [README → Install on Red Hat Enterprise Linux, Rocky Linux and AlmaLinux](README.md#install-on-red-hat-enterprise-linux-rocky-linux-and-almalinux). The manual steps below are the Ubuntu ones.
+
 ## Option 2: Direct Install (Ubuntu 22.04 LTS, 24.04 LTS or 26.04 LTS)
 
 ```bash

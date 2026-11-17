@@ -7,7 +7,7 @@ ExSIEM supports three Ubuntu releases: **22.04 LTS**, re-added after its Postgre
 ## Compatibility Features
 
 ### System Requirements
-> These values mirror the canonical installer, [`install.sh`](../install.sh). Its `check_ubuntu()`
+> These values mirror the canonical installer, [`install.sh`](../install.sh). Its `check_os()`
 > gate **accepts Ubuntu 22.04 LTS, 24.04 LTS and 26.04 LTS, and nothing else** (every LTS older than
 > 22.04, and every interim release, are rejected), and its Node.js APT repo is pinned to **`node_22.x`**. If this table ever
 > disagrees with the installer, the installer wins.
@@ -162,12 +162,12 @@ The PostgreSQL database is fully compatible across Ubuntu versions. No special m
 | 24.10 / 25.04 / 25.10 / 26.10 | **Rejected by the installer** (interim releases) | n/a |
 | 26.04 LTS     | Full Support  | Installer gate + PostgreSQL 18 schema push, migrations, fresh-DB smoke and server boot verified; full `install.sh` run on a booted host pending |
 
-`install.sh`'s `check_ubuntu` is the single source of truth and it accepts
+`install.sh`'s `check_os` is the single source of truth and it accepts
 **22.04 LTS, 24.04 LTS and 26.04 LTS, and nothing else** — an explicit list, not a floor. This table
 once said "Full Support / Tested" for 20.04 and 22.04 while the installer exited
 on both — an operator reading it would have provisioned a host the install
 refuses. It then said "Rejected" for 22.04 for as long as that was true. Both
-directions are the same failure: the table has to say what `check_ubuntu` does.
+directions are the same failure: the table has to say what `check_os` does.
 20.04 remains rejected. `EXSIEM_ALLOW_UNSUPPORTED_OS=1` exists for CI images and
 is not a supported production path.
 
@@ -181,7 +181,7 @@ put back on the list, and the one real difference — PostgreSQL 14 instead of 1
 
 | Item | 22.04 ships | Result |
 |---|---|---|
-| `/etc/os-release` | `ID=ubuntu`, `VERSION_ID="22.04"`, `VERSION_CODENAME=jammy` | `check_ubuntu()` accepts it on the real image; `_ubuntu_codename` resolves `jammy` |
+| `/etc/os-release` | `ID=ubuntu`, `VERSION_ID="22.04"`, `VERSION_CODENAME=jammy` | `check_os()` accepts it on the real image; `_ubuntu_codename` resolves `jammy` |
 | PostgreSQL | **14** (`postgresql` 14+238 in the 22.04 archive) | Against a live PostgreSQL **14.24**: `npm run db:push` created **150 tables** and applied **44** ledgered migrations, an immediate re-run was fully idempotent, and `node dist/index.js` booted to `/api/health` → `{"status":"healthy"}` with **no SQL error anywhere in the boot log** (1,328 correlation rules and 1,068 data fields seeded, 197 tables after boot) |
 | Node.js | NodeSource serves the release-agnostic `nodistro` channel | No per-codename channel to miss; the tarball fallback needs glibc ≥ 2.28 |
 | glibc | **2.35** | Clears Node 22's 2.28 floor with room to spare — this was never the blocker |
@@ -194,14 +194,14 @@ put back on the list, and the one real difference — PostgreSQL 14 instead of 1
 
 ## What was verified on 26.04
 
-Ubuntu 26.04 LTS (Resolute Raccoon) was opted into `check_ubuntu` after the
+Ubuntu 26.04 LTS (Resolute Raccoon) was opted into `check_os` after the
 following were exercised in a minimal 26.04 environment built from the 26.04
 archive itself (`debootstrap resolute`), with the results recorded here so the
 support claim is only as wide as the evidence:
 
 | Item | 26.04 ships | Result |
 |---|---|---|
-| `/etc/os-release` | `ID=ubuntu`, `VERSION_ID="26.04"`, `VERSION_CODENAME=resolute` | `check_ubuntu()` accepts it; `_ubuntu_codename` resolves `resolute` |
+| `/etc/os-release` | `ID=ubuntu`, `VERSION_ID="26.04"`, `VERSION_CODENAME=resolute` | `check_os()` accepts it; `_ubuntu_codename` resolves `resolute` |
 | PostgreSQL | **18.3** (`postgresql-18`, glibc 2.43) | `npm run db:push:force` created all 136 declared tables; `tests/fresh-db-smoke.ts` passed; `tools/apply-sql-migrations.cjs` applied every supplemental migration and was idempotent on re-run |
 | Server boot | — | The built server (`dist/index.js`) booted against that PostgreSQL 18 database: `/api/health` reported `healthy`, `/api/readiness` returned 200, the boot-created tables were added on top of the pushed schema, and the boot log carried no errors. `tests/security-regression.test.ts` also ran against it |
 | Node.js | 22.22 in the 26.04 archive | Satisfies `engines.node >= 22.9.0`; `install.sh` still installs Node 22 from the NodeSource `node_22.x nodistro` repo, which is release-independent |

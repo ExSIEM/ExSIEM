@@ -72,7 +72,7 @@ console.log("\n=== the templates stay inside the nginx the OLDEST supported rele
   ok(supported.length > 0, `install.sh's supported-release list is readable (${supported.join(", ") || "none"})`);
 
   // The nginx each supported release ships. An unlisted release fails here, so
-  // widening check_ubuntu cannot silently skip this check.
+  // widening check_os cannot silently skip this check.
   const NGINX_BY_RELEASE: Record<string, string> = { "22.04": "1.18.0", "24.04": "1.24.0", "26.04": "1.28.0" };
   const unmapped = supported.filter((r) => !(r in NGINX_BY_RELEASE));
   ok(unmapped.length === 0, `every supported release has a known nginx (${unmapped.join(", ") || "all mapped"})`);

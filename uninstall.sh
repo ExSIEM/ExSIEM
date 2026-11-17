@@ -57,6 +57,22 @@ UNINSTALL_ACTION_FAILURES=0
 VERIFY_ISSUES=0
 FIREWALL_CLEANUP_OK=true
 
+# Red Hat Enterprise Linux, Rocky Linux and AlmaLinux (install.sh's "rhel"
+# family): dnf, firewalld, SELinux, nginx's conf.d and a PostgreSQL whose
+# configuration lives in its data directory. Read the same way install.sh reads
+# it — parsed, never sourced.
+_is_rhel() {
+    local f="${EXSIEM_OS_RELEASE_FILE:-/etc/os-release}" id
+    [[ -r "$f" ]] || return 1
+    id=$(sed -n 's/^ID=//p' "$f" | head -n1 | tr -d '"'"'")
+    case "$id" in rhel|rocky|almalinux) return 0 ;; *) return 1 ;; esac
+}
+# What install.sh added to firewalld, and the SELinux boolean it turned on.
+FIREWALLD_RULES_MARKER="${EXSIEM_FIREWALLD_RULES_MARKER:-/etc/exsiem/installer-firewalld-rules}"
+SELINUX_BOOLS_MARKER="${EXSIEM_SELINUX_BOOLS_MARKER:-/etc/exsiem/installer-selinux-booleans}"
+PG_DATA_RHEL="${EXSIEM_PG_DATA_DIR:-/var/lib/pgsql/data}"
+NGINX_CONFD_LINK="${EXSIEM_NGINX_CONFD_LINK:-/etc/nginx/conf.d/exsiem.conf}"
+
 # Uninstall options
 FORCE_REMOVE=false
 KEEP_DATA=false
@@ -1113,6 +1129,14 @@ remove_nginx_config() {
         rm -f /etc/nginx/sites-enabled/exsiem
     fi
     
+    # RHEL family: the site is linked into conf.d as exsiem.conf. Removed only
+    # while it is still the link install.sh made — a real file of that name is
+    # someone's own configuration.
+    if [[ -L "$NGINX_CONFD_LINK" && "$(readlink -- "$NGINX_CONFD_LINK")" == /etc/nginx/sites-available/exsiem ]]; then
+        print_info "Removing enabled Nginx site ($NGINX_CONFD_LINK)..."
+        rm -f -- "$NGINX_CONFD_LINK"
+    fi
+
     # Remove available site
     if [[ -f /etc/nginx/sites-available/exsiem ]]; then
         print_info "Removing Nginx site configuration..."
@@ -1263,6 +1287,16 @@ remove_application() {
     # writes exsiem-update, exsiem-rollback and exsiem-recovery to /usr/local/bin).
     # Recovery ARCHIVES are not here: they live in ${INSTALL_DIR}-backup (or
     # wherever --out put them) and follow --keep-backups below.
+    # RHEL family: install.sh also links each helper into /usr/bin, because sudo's
+    # secure_path there has no /usr/local/bin. Removed only while the link still
+    # points at ExSIEM's helper — and before the helper itself goes.
+    local _hl
+    for _hl in exsiem-update exsiem-rollback exsiem-recovery; do
+        if [[ -L "/usr/bin/$_hl" && "$(readlink -- "/usr/bin/$_hl")" == "/usr/local/bin/$_hl" ]]; then
+            rm -f -- "/usr/bin/$_hl"
+            print_info "Removed /usr/bin/$_hl (link to ExSIEM's helper)"
+        fi
+    done
     for helper in /usr/local/bin/exsiem-update /usr/local/bin/exsiem-rollback /usr/local/bin/exsiem-recovery; do
         if [[ -f "$helper" ]]; then
             rm -f "$helper"
@@ -1317,6 +1351,9 @@ remove_application() {
         if [[ "$FIREWALL_CLEANUP_OK" != true && -f "$UFW_RULES_MARKER" && "$UFW_RULES_MARKER" == /etc/exsiem/* ]]; then
             find /etc/exsiem -mindepth 1 -maxdepth 1 ! -path "$UFW_RULES_MARKER" -exec rm -rf -- {} + 2>/dev/null || true
             print_warning "Kept $UFW_RULES_MARKER: some firewall rules it records are still open"
+        elif [[ "$FIREWALL_CLEANUP_OK" != true && -s "$FIREWALLD_RULES_MARKER" && "$FIREWALLD_RULES_MARKER" == /etc/exsiem/* ]]; then
+            find /etc/exsiem -mindepth 1 -maxdepth 1 ! -path "$FIREWALLD_RULES_MARKER" -exec rm -rf -- {} + 2>/dev/null || true
+            print_warning "Kept $FIREWALLD_RULES_MARKER: some firewall rules it records are still open"
         else
             rm -rf /etc/exsiem
             print_info "Removed /etc/exsiem"
@@ -1604,13 +1641,23 @@ remove_postgres_config() {
         [[ -e "$f" ]] || continue
         if strip_exsiem_pg_hba "$f"; then hba=true; print_info "Removed the client lines install.sh added to $f"; fi
     done
+    # RHEL family: one cluster, configured inside its data directory.
+    if [[ -e "$PG_DATA_RHEL/postgresql.conf" ]] && strip_exsiem_pg_tuning "$PG_DATA_RHEL/postgresql.conf"; then
+        tuned=true; print_info "Removed ExSIEM's tuning block from $PG_DATA_RHEL/postgresql.conf (a copy is at $PG_DATA_RHEL/postgresql.conf.exsiem-uninstall.bak)"
+    fi
+    if [[ -e "$PG_DATA_RHEL/pg_hba.conf" ]] && strip_exsiem_pg_hba "$PG_DATA_RHEL/pg_hba.conf"; then
+        hba=true; print_info "Removed the client lines install.sh added to $PG_DATA_RHEL/pg_hba.conf"
+    fi
     local dropin=/etc/systemd/system/postgresql@.service.d/exsiem-resilience.conf
-    if [[ -f "$dropin" ]]; then
+    # …and the plain unit's, which is what the RHEL family has.
+    local dropin_rhel=/etc/systemd/system/postgresql.service.d/exsiem-resilience.conf
+    for dropin in "$dropin" "$dropin_rhel"; do
+        [[ -f "$dropin" ]] || continue
         rm -f "$dropin"
-        rmdir /etc/systemd/system/postgresql@.service.d 2>/dev/null || true
+        rmdir "$(dirname "$dropin")" 2>/dev/null || true
         systemctl daemon-reload 2>/dev/null || true
         print_info "Removed $dropin"
-    fi
+    done
     if [[ "$hba" == true ]]; then
         sudo -u postgres psql -tAc "SELECT pg_reload_conf();" >/dev/null 2>&1 \
             || print_warning "Could not reload PostgreSQL — run: sudo systemctl reload postgresql"
@@ -1761,8 +1808,98 @@ _ufw_delete() {  # $@ = rule words; records a failure if the rule survives
     return 1
 }
 
+# ── firewalld and SELinux (RHEL family) ───────────────────────────────────────
+# install.sh records each thing it ADDED to firewalld, one per line:
+#   service <name> | port <port>/<proto> | rich-rule <rule>
+# Exactly those are removed, from the permanent configuration and the running
+# firewall. A line that cannot be removed stays in the record, and the record
+# stays on disk, so a later run can finish the job. The web services are kept
+# while another nginx site still needs them, and a database client's rule is
+# kept under --keep-data, as on the ufw path.
+remove_firewalld_rules() {
+    [[ -s "$FIREWALLD_RULES_MARKER" ]] || return 0
+    if ! command -v firewall-cmd &>/dev/null; then
+        print_warning "firewall-cmd not found — the rules recorded in $FIREWALLD_RULES_MARKER were not removed"
+        FIREWALL_CLEANUP_OK=false; UNINSTALL_ACTION_FAILURES=$((UNINSTALL_ACTION_FAILURES + 1))
+        return 0
+    fi
+    local _running=false _other_sites="" _site _line _kind _val _left=""
+    firewall-cmd --state &>/dev/null && _running=true
+    for _site in /etc/nginx/conf.d/*.conf; do
+        [[ -e "$_site" ]] || continue
+        [[ "$_site" == "$NGINX_CONFD_LINK" ]] || _other_sites+="${_site##*/} "
+    done
+    while IFS= read -r _line; do
+        [[ -n "$_line" ]] || continue
+        _kind=${_line%% *}; _val=${_line#* }
+        case "$_kind" in service|port|rich-rule) ;; *) continue ;; esac
+        if [[ "$_kind" == service && -n "${_other_sites// /}" ]]; then
+            print_info "Keeping firewalld service '$_val': other nginx sites are still enabled (${_other_sites})"
+            continue
+        fi
+        if [[ "$_kind" == rich-rule && "$KEEP_DATA" == true ]]; then
+            print_info "Keeping firewalld rule '$_val' per --keep-data (the database it admits to is kept)"
+            _left+="$_line"$'\n'
+            continue
+        fi
+        local _ok=true
+        if [[ "$_running" == true ]]; then
+            firewall-cmd --permanent --remove-"$_kind"="$_val" &>/dev/null || _ok=false
+            firewall-cmd --remove-"$_kind"="$_val" &>/dev/null || true
+            firewall-cmd --permanent --query-"$_kind"="$_val" &>/dev/null && _ok=false
+        elif command -v firewall-offline-cmd &>/dev/null; then
+            # firewalld is stopped: edit its saved configuration without starting it.
+            firewall-offline-cmd --remove-"$_kind"="$_val" &>/dev/null || _ok=false
+        else
+            _ok=false
+        fi
+        if [[ "$_ok" == true ]]; then
+            print_info "Removed firewalld $_kind: $_val"
+        else
+            print_warning "Could not remove firewalld $_kind '$_val' — remove it with: firewall-cmd --permanent --remove-$_kind='$_val' && firewall-cmd --reload"
+            _left+="$_line"$'\n'
+            FIREWALL_CLEANUP_OK=false; UNINSTALL_ACTION_FAILURES=$((UNINSTALL_ACTION_FAILURES + 1))
+        fi
+    done < "$FIREWALLD_RULES_MARKER"
+    if [[ -n "$_left" ]]; then
+        printf '%s' "$_left" > "$FIREWALLD_RULES_MARKER"
+    else
+        rm -f -- "$FIREWALLD_RULES_MARKER"
+        print_success "firewalld rules removed"
+    fi
+    return 0
+}
+
+# Turn off the SELinux boolean install.sh turned on — only when its record says
+# this installer did it, and only while no other nginx site is left that may be
+# proxying with it.
+restore_selinux_booleans() {
+    [[ -s "$SELINUX_BOOLS_MARKER" ]] || return 0
+    command -v setsebool &>/dev/null || return 0
+    local _site
+    for _site in /etc/nginx/conf.d/*.conf; do
+        [[ -e "$_site" ]] || continue
+        if [[ "$_site" != "$NGINX_CONFD_LINK" ]]; then
+            print_info "Keeping SELinux boolean httpd_can_network_connect on: other nginx sites are still enabled (${_site##*/})"
+            return 0
+        fi
+    done
+    if grep -qx 'httpd_can_network_connect' "$SELINUX_BOOLS_MARKER"; then
+        if setsebool -P httpd_can_network_connect 0 2>/dev/null; then
+            print_info "SELinux: httpd_can_network_connect turned back off"
+            rm -f -- "$SELINUX_BOOLS_MARKER"
+        else
+            print_warning "Could not turn off the SELinux boolean httpd_can_network_connect — run: setsebool -P httpd_can_network_connect 0"
+        fi
+    fi
+    return 0
+}
+
 remove_firewall_rules() {
     print_step "Removing firewall rules..."
+
+    remove_firewalld_rules
+    restore_selinux_booleans
 
     # ── UFW ────────────────────────────────────────────────────────────────────
     if command -v ufw &>/dev/null; then
@@ -1913,6 +2050,50 @@ remove_node_artifacts() {
     return 0
 }
 
+# The RHEL family's half of remove_dependencies. The same gate for every shared
+# service: asked one by one when interactive, removed without asking only under
+# --force, and otherwise left alone. Docker is not something install.sh
+# installs on this family, so it is not touched.
+_rhel_confirm_removal() {  # $1 = question
+    if [[ "$INTERACTIVE" == true ]]; then
+        read -p "$1 (y/N): " -n 1 -r
+        echo
+        [[ $REPLY =~ ^[Yy]$ ]]
+    else
+        [[ "$FORCE_REMOVE" == true ]]
+    fi
+}
+_remove_dependencies_rhel() {
+    command -v dnf &>/dev/null || { print_warning "dnf not found — no packages were removed"; return 0; }
+    if _rhel_confirm_removal "Remove system Node.js? This may affect other Node apps"; then
+        print_info "Removing Node.js..."
+        dnf remove -y -q nodejs npm 2>/dev/null || true
+    else
+        print_info "System Node.js removal skipped (not forced/confirmed)"
+    fi
+    remove_node_artifacts
+    if command -v psql &>/dev/null; then
+        print_warning "PostgreSQL removal requested"
+        print_warning "This will remove ALL PostgreSQL databases and users"
+        if _rhel_confirm_removal "Remove PostgreSQL?"; then
+            systemctl stop postgresql 2>/dev/null || true
+            dnf remove -y -q postgresql-server postgresql-contrib postgresql 2>/dev/null || true
+            print_info "PostgreSQL packages removed (the data directory $PG_DATA_RHEL is left for you to delete)"
+        else
+            print_info "PostgreSQL removal skipped"
+        fi
+    fi
+    if command -v nginx &>/dev/null; then
+        print_warning "Nginx removal requested"
+        if _rhel_confirm_removal "Remove Nginx? This may affect other websites"; then
+            systemctl stop nginx 2>/dev/null || true
+            dnf remove -y -q nginx 2>/dev/null || true
+            print_info "Nginx removed"
+        fi
+    fi
+    return 0
+}
+
 # Remove dependencies (optional)
 remove_dependencies() {
     if [[ "$REMOVE_DEPENDENCIES" == false ]]; then
@@ -1932,6 +2113,12 @@ remove_dependencies() {
         fi
     fi
     
+    if _is_rhel; then
+        _remove_dependencies_rhel
+        log_message "SUCCESS" "Dependencies removal completed"
+        return 0
+    fi
+
     # Remove the apt-managed system Node.js — gated exactly like PostgreSQL /
     # Docker / Nginx below, since `apt remove nodejs npm` is system-wide and can
     # break other Node apps on a shared host. Previously this ran unconditionally,
@@ -2150,7 +2337,7 @@ verify_removal() {
     check_removed "Install dir ($INSTALL_DIR)"      _still_dir "$INSTALL_DIR"
     check_removed "systemd service file"           _still_file /etc/systemd/system/exsiem.service
     check_removed "systemd service active"         _still_active exsiem
-    check_removed "Nginx site config"              _still_file /etc/nginx/sites-available/exsiem /etc/nginx/sites-enabled/exsiem
+    check_removed "Nginx site config"              _still_file /etc/nginx/sites-available/exsiem /etc/nginx/sites-enabled/exsiem "$NGINX_CONFD_LINK"
     # A shared account we deliberately kept is not a leftover.
     if [[ "$SERVICE_USER_DEDICATED" == true ]]; then
         check_removed "Service user ($SERVICE_USER)" _still_user "$SERVICE_USER"
@@ -2184,7 +2371,8 @@ verify_removal() {
     check_removed "nginx access log (exsiem.access.log)" _still_glob '/var/log/nginx/exsiem.access.log*'
     if [[ "$KEEP_DATA" == false ]]; then
         check_removed "PostgreSQL drop-in (exsiem-resilience.conf)" \
-            _still_file /etc/systemd/system/postgresql@.service.d/exsiem-resilience.conf
+            _still_file /etc/systemd/system/postgresql@.service.d/exsiem-resilience.conf \
+                        /etc/systemd/system/postgresql.service.d/exsiem-resilience.conf
     fi
 
     check_removed "Running processes from $INSTALL_DIR" _still_install_procs
@@ -2228,7 +2416,7 @@ display_uninstall_completion() {
     local st_dir st_svc st_ngx st_cron st_fw st_user
     st_dir=$(_row_state _still_dir "$INSTALL_DIR")
     st_svc=$(_row_state _still_file /etc/systemd/system/exsiem.service)
-    st_ngx=$(_row_state _still_file /etc/nginx/sites-available/exsiem /etc/nginx/sites-enabled/exsiem)
+    st_ngx=$(_row_state _still_file /etc/nginx/sites-available/exsiem /etc/nginx/sites-enabled/exsiem "$NGINX_CONFD_LINK")
     st_cron=$(_row_state _still_glob /etc/cron.d/exsiem '/etc/cron.d/exsiem-*' /etc/cron.hourly/exsiem-logrotate)
     if [[ "$FIREWALL_CLEANUP_OK" == true ]]; then st_fw="${GREEN}removed${NC}"; else st_fw="${RED}NOT fully removed${NC}"; fi
     if [[ "$SERVICE_USER_DEDICATED" != true ]]; then st_user="${YELLOW}kept (not a dedicated account)${NC}"

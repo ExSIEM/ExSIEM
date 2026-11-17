@@ -515,7 +515,7 @@ base image, set `EXSIEM_ALLOW_UNSUPPORTED_OS=1` — it skips only the OS gate an
 prints a loud warning. **Never use this for a production install.**
 
 To support another release, add its `VERSION_ID` to the `supported` list in
-`check_ubuntu()`, flip the matching assertion in
+`check_os()`, flip the matching assertion in
 `tests/installer-os-detection.test.sh` (which refuses the next release by name
 until someone does this), add its codename to `_tsdb_previous_lts()` so the
 TimescaleDB fallback knows which LTS came before it, verify the schema push and

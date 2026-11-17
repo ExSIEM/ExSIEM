@@ -7635,7 +7635,7 @@ function goCaseWords(src: string, probe: string): string[] {
   // the supported set rather than the set. It once demanded "Ubuntu 24.04 LTS or
   // newer" and went red on main in 2.1128.0 when that stopped being the policy;
   // it then demanded "24.04 LTS and 26.04 LTS" and went red again when 22.04 was
-  // re-added on measurement. So read the list out of check_ubuntu and require
+  // re-added on measurement. So read the list out of check_os and require
   // the doc to name every release in it — a releases line that moves now moves
   // this check with it, in either direction. (2.1395.0 repaired the same red by
   // pinning the NEW phrase, "Ubuntu 22.04 LTS, 24.04 LTS and 26.04 LTS", which
@@ -7643,10 +7643,10 @@ function goCaseWords(src: string, probe: string): string[] {
   // list instead.)
   const supported = [...(/local -a supported=\(([^)]*)\)/.exec(read("install.sh"))?.[1] ?? "")
     .matchAll(/"(\d+\.\d+)"/g)].map((m) => m[1]);
-  ok(supported.length >= 2, `check_ubuntu's supported list is readable (${supported.join(", ") || "none"})`);
+  ok(supported.length >= 2, `check_os's supported list is readable (${supported.join(", ") || "none"})`);
   const unnamed = supported.filter((r) => !new RegExp(`${r.replace(".", "\\.")}`).test(compat));
   ok(unnamed.length === 0,
-    `docs/UBUNTU_24_COMPATIBILITY.md must name every release check_ubuntu accepts (missing: ${unnamed.join(", ") || "none"}) (F-010)`);
+    `docs/UBUNTU_24_COMPATIBILITY.md must name every release check_os accepts (missing: ${unnamed.join(", ") || "none"}) (F-010)`);
   const prose = compat.replace(/"[^"]*"/g, "");
   ok(!/Ubuntu 20\.04\+ through 24\.04/.test(compat)
       && !/\d+\.04 LTS only/.test(prose)
@@ -7655,10 +7655,10 @@ function goCaseWords(src: string, probe: string): string[] {
   // Finding the stale phrase turned up the worse defect underneath it: the support
   // matrix listed 20.04 and 22.04 as "Full Support / Tested" while the installer
   // exits on both. An operator reading that table provisions a host the install
-  // refuses. The table now says what check_ubuntu does.
+  // refuses. The table now says what check_os does.
   const matrixRow = compat.match(/^\|\s*2[02]\.04 LTS\s*\|([^|]*)\|/m);
   ok(!matrixRow || /reject|unsupported|not supported/i.test(matrixRow[1]),
-    `docs/UBUNTU_24_COMPATIBILITY.md: the support matrix must not advertise 20.04/22.04 as supported — check_ubuntu exits on them  [row says "${matrixRow?.[1]?.trim()}"]`);
+    `docs/UBUNTU_24_COMPATIBILITY.md: the support matrix must not advertise 20.04/22.04 as supported — check_os exits on them  [row says "${matrixRow?.[1]?.trim()}"]`);
 }
 
 // ── 511. Agent README states TLS verification is ON by default (F-012) ──
