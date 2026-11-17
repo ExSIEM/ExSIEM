@@ -148,6 +148,14 @@ console.log("\n3. a good turn followed by anything is still read");
 {
   const first = rt.parseAgentTurn(`${TOOL("enrich_ip", { ip: "203.0.113.9" })}\nI will then check {the logs}.`);
   check("an object followed by a sentence with a brace", first.kind === "tool" && first.tool === "enrich_ip", JSON.stringify(first));
+  // What qwen2.5:1.5b actually sent, verbatim, in live run 44020747657.
+  const real = rt.parseAgentTurn("{\"thought\": \"Search the logs for the keyword 'ssh' to identify potential SSH brute force attempts or other suspicious activity related to unauthorized access.\"}\n{\"tool\": \"query_logs\", \"params\": {\"keyword\": \"ssh\", \"category\": \"security\"}}");
+  check("a thought in one object and the call in the next — what a real small model sends", real.kind === "tool" && real.tool === "query_logs" && (real as any).params.keyword === "ssh", JSON.stringify(real));
+  check("…and the thought from the first object is kept", real.kind === "tool" && /^Search the logs for the keyword 'ssh'/.test(real.thought), JSON.stringify(real));
+  const thoughtThenFinish = rt.parseAgentTurn('{"thought":"enough"}\n{"finish":{"summary":"Nothing found."}}');
+  check("a thought object followed by a finish object is a finish", thoughtThenFinish.kind === "finish" && thoughtThenFinish.thought === "enough", JSON.stringify(thoughtThenFinish));
+  const onlyThoughts = rt.parseAgentTurn('{"thought":"a"}\n{"thought":"b"}');
+  check("objects that only think are still a protocol miss", onlyThoughts.kind === "invalid", JSON.stringify(onlyThoughts));
   const two = rt.parseAgentTurn(`${TOOL("enrich_ip", { ip: "1.1.1.1" })}\n${TOOL("query_logs", { keyword: "x" })}`);
   check("two objects: the first is the turn", two.kind === "tool" && two.tool === "enrich_ip", JSON.stringify(two));
   const braces = rt.parseAgentTurn('{"thought":"the pattern is }{ odd","tool":"query_logs","params":{"keyword":"a \\"quoted } brace\\""}} trailing }');

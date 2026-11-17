@@ -220,20 +220,26 @@ export const AGENT_PROTOCOL_NUDGE = `Your previous answer was not a protocol obj
 export const AGENT_WRAP_UP = `You have reached this run's limit. Respond ONLY with a finish object summarising what you established, what remains open, and what you recommend: {"thought": "...", "finish": {"summary": "...", "verdict": "...", "findings": [...], "recommended_actions": [...], "data": {}}}.`;
 
 /**
- * The FIRST complete JSON object in the answer. It used to be "first { to last }",
- * which is not an object whenever the model says anything after it — a second
- * object, or a sentence with a brace in it — and that cost the run its one
- * protocol nudge on an answer that had a perfectly good turn at the front.
- * Braces inside strings are not structure. With no balanced object (a truncated
- * answer), the old span is returned so the caller reports the JSON error.
+ * Every complete top-level JSON object in the answer, in order. Braces inside
+ * strings are not structure. An answer cut off mid-object yields the complete
+ * ones before it; with none, the span from the first { to the last } is
+ * returned so the caller reports the JSON error.
+ *
+ * It used to be one span, "first { to last }" — not an object whenever the
+ * model says anything after it. And a real small model (qwen2.5:1.5b,
+ * 2026-11-17, live run 44020747657) answers every turn as TWO objects:
+ *     {"thought": "…"}
+ *     {"tool": "query_logs", "params": {…}}
+ * so reading only the first found a thought and no call, twice, and the run
+ * ended without a step.
  */
-function extractJsonObject(raw: string): string | null {
-  const unfenced = String(raw ?? "").replace(/```(?:json)?/gi, "");
-  const start = unfenced.indexOf("{");
-  if (start === -1) return null;
-  let depth = 0, inString = false, escaped = false;
-  for (let i = start; i < unfenced.length; i++) {
-    const c = unfenced[i];
+function extractJsonObjects(raw: string): string[] {
+  const text = String(raw ?? "").replace(/```(?:json)?/gi, "");
+  const out: string[] = [];
+  let start = -1, depth = 0, inString = false, escaped = false;
+  for (let i = 0; i < text.length; i++) {
+    const c = text[i];
+    if (depth === 0) { if (c === "{") { start = i; depth = 1; inString = false; escaped = false; } continue; }
     if (inString) {
       if (escaped) escaped = false;
       else if (c === "\\") escaped = true;
@@ -242,10 +248,11 @@ function extractJsonObject(raw: string): string | null {
     }
     if (c === '"') inString = true;
     else if (c === "{") depth++;
-    else if (c === "}" && --depth === 0) return unfenced.slice(start, i + 1);
+    else if (c === "}" && --depth === 0) { out.push(text.slice(start, i + 1)); if (out.length >= 8) break; }
   }
-  const end = unfenced.lastIndexOf("}");
-  return end > start ? unfenced.slice(start, end + 1) : null;
+  if (out.length > 0) return out;
+  const first = text.indexOf("{"), last = text.lastIndexOf("}");
+  return first !== -1 && last > first ? [text.slice(first, last + 1)] : [];
 }
 
 export type AgentTurn =
@@ -272,13 +279,29 @@ export function normalizeFinish(f: any): AgentFinish | null {
   };
 }
 
-/** Read one model answer as a protocol turn, or say why it is not one. */
+/**
+ * Read one model answer as a protocol turn, or say why it is not one. The turn
+ * is the FIRST object in the answer that names a tool or closes the run; a
+ * thought given in an object of its own before it is kept as the thought.
+ */
 export function parseAgentTurn(raw: string): AgentTurn {
-  const json = extractJsonObject(raw);
-  if (!json) return { kind: "invalid", error: "no JSON object in the answer" };
-  let parsed: any;
-  try { parsed = JSON.parse(json); } catch (e: any) { return { kind: "invalid", error: `not valid JSON: ${e?.message ?? String(e)}` }; }
-  if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) return { kind: "invalid", error: "the answer is not a JSON object" };
+  const objects = extractJsonObjects(raw);
+  if (objects.length === 0) return { kind: "invalid", error: "no JSON object in the answer" };
+  let firstError: string | null = null;
+  let carriedThought = "";
+  for (const json of objects) {
+    let parsed: any;
+    try { parsed = JSON.parse(json); } catch (e: any) { firstError ??= `not valid JSON: ${e?.message ?? String(e)}`; continue; }
+    if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) { firstError ??= "the answer is not a JSON object"; continue; }
+    const turn = readTurnObject(parsed);
+    if (turn.kind !== "invalid") return turn.thought || !carriedThought ? turn : { ...turn, thought: carriedThought };
+    firstError ??= turn.error;
+    if (!carriedThought) carriedThought = String(parsed.thought ?? parsed.reasoning ?? "").trim().slice(0, 500);
+  }
+  return { kind: "invalid", error: firstError ?? "no JSON object in the answer" };
+}
+
+function readTurnObject(parsed: Record<string, any>): AgentTurn {
   const thought = String(parsed.thought ?? parsed.reasoning ?? "").trim().slice(0, 500);
   if (parsed.finish !== undefined) {
     // `"finish": "<text>"` is the summary said plainly.
@@ -305,11 +328,11 @@ const asParams = (v: unknown): Record<string, unknown> | null => {
 
 /**
  * A tool call in the protocol's own shape, or in one of the shapes models fall
- * into from habit. The protocol asks for {"tool", "params"}; a small local
- * model run for real (2026-11-17, qwen2.5:1.5b) answered both its turns in
- * valid JSON that was "neither a tool call nor a finish", and the run died on
- * a naming difference. These are spellings of the same statement — which tool,
- * with what — so they are read as it:
+ * into from habit. The protocol asks for {"tool", "params"}. These are
+ * spellings of the same statement — which tool, with what — so they are read
+ * as it. (Added on a guess before the first real-model run's answers were
+ * visible; that model's actual habit was two objects per turn, handled in
+ * parseAgentTurn. Kept because the shapes are the common ones.)
  *   {"tool"|"action"|"tool_name"|"name": "<tool>", "params"|"parameters"|"arguments"|"args"|"input": {…}}
  *   {"tool": {"name": "<tool>", "params": {…}}}   {"function": {"name": "<tool>", "arguments": {…} | "<json>"}}
  * What the tool is allowed to do is decided afterwards, exactly as before.
