@@ -52,6 +52,18 @@ interface AIClientConfig {
   modelId?: string;
 }
 
+/** What makes two self-heal candidates the same one: the stored model row, or — for the environment fallback, which has none — where it points and what it asks for. */
+function candidateIdentity(c: AIClientConfig): string {
+  if (c.modelId) return `row:${c.modelId}`;
+  return `env:${c.modelType}:${(c.client.sdk as { baseURL?: string }).baseURL ?? ""}:${c.model}`;
+}
+
+/** A failure worth one more try on the SAME model: the harness's own call timeout. (An empty answer is retried where completions are read.) */
+function retryOnSameModel(error: unknown): boolean {
+  const msg = String((error as { message?: unknown })?.message ?? error ?? "");
+  return msg === "inference_timeout" || /\btimed? ?out\b|ETIMEDOUT/i.test(msg);
+}
+
 const openaiClientCache = new Map<string, { client: OpenAI; expiry: number }>();
 const anthropicClientCache = new Map<string, { client: Anthropic; expiry: number }>();
 const CACHE_TTL = 5 * 60 * 1000; // 5 minutes
@@ -929,6 +941,7 @@ export class AIModelProvider {
         temperature: m.temperature ?? 0.7,
         modelName: m.displayName,
         modelType: m.modelType,
+        modelId: m.id,
       }));
     } catch (error) {
       aiLog.error(`listEnabledConfigs failed: ${(error as any)?.message ?? String(error)}`, { stack: (error as any)?.stack });
@@ -1010,9 +1023,21 @@ export class AIModelProvider {
         ? (await this.assignedConfigsForTask(options.tenantId, options.taskType, { threatScore: options.threatScore, userId: options.userId })) ?? []
         : [];
       const extra = assigned.length > 0 ? assigned : await this.listEnabledConfigs(options.tenantId, options.userId);
+      // One candidate per MODEL ROW, not per model name. Comparing names made a
+      // task assigned "llama3.1" on a primary box and "llama3.1" on a standby —
+      // the textbook failover — a chain of one, and the standby was never tried.
+      const seen = new Set([candidateIdentity(primary)]);
       for (const c of extra) {
-        if (c.model !== primary.model && !candidates.some(x => x.model === c.model)) candidates.push(c);
+        const id = candidateIdentity(c);
+        if (!seen.has(id)) { seen.add(id); candidates.push(c); }
       }
+      // A lone candidate gets one more try, for the two failures a second try
+      // can fix: a timeout (a local model still loading answers the next call)
+      // and an empty answer. With one model assigned — the usual setup — there
+      // was nothing to escalate to, so either lost the call outright, and an
+      // agent run with it. Errors a retry cannot fix are not retried (see
+      // retryOnSameModel); the SDK has already retried transport errors itself.
+      if (candidates.length === 1) candidates.push(primary);
     }
     const maxAttempts = Math.max(1, Math.min(options?.maxAttempts ?? candidates.length, candidates.length));
 
@@ -1097,8 +1122,9 @@ export class AIModelProvider {
         }).catch((e: any) => aiLog.warn(`chat inference telemetry failed: ${e?.message ?? String(e)}`));
         previousModels.push(config.modelName);
 
-        // Not self-healing, or out of candidates: surface the error as before.
-        if (!options?.selfHeal || i === maxAttempts - 1) {
+        // Not self-healing, out of candidates, or the only candidate left is this
+        // same model and the failure is not one a second try fixes: surface it.
+        if (!options?.selfHeal || i === maxAttempts - 1 || (candidates[i + 1] === config && !retryOnSameModel(error))) {
           if (error?.status === 401) throw new Error(`Invalid API key for ${config.modelName}`);
           throw error;
         }

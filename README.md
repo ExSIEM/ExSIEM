@@ -870,11 +870,16 @@ and that path is now the single **instrumented, governed, self-healing** entry
 point for AI:
 
 - **Self-healing (opt-in).** Pass `selfHeal: true` and a failed inference (SDK
-  error, timeout, or empty response) **auto-escalates to the next enabled
-  model** — local-first, then by priority — instead of throwing and losing the
-  result. The chain is built from the tenant's own enabled, credentialed models
-  and respects the per-user model allowlist, so a down or flaky model never
-  takes a high-value task offline.
+  error, timeout, or empty response) **escalates to the next model assigned to
+  that task**, in priority order, instead of throwing and losing the result.
+  Escalation stays inside the task's assignments — an operator disables an
+  assignment to stop traffic to a model, and self-healing must not route around
+  that — so a task with one assignment has nothing to escalate to: it is tried
+  once more on the same model after a timeout or an empty answer, and to
+  survive an outage you assign a second model. Two assignments of the same model
+  on different endpoints are two candidates. Only a task with no assignment at
+  all escalates across the tenant's enabled, credentialed models (local-first,
+  then by priority). The per-user model allowlist applies throughout.
 - **Governed end to end.** Every attempt still passes the same per-user task
   ACL, monthly token-budget check, per-task system prompt, and cybersecurity
   domain lock as a single-shot call. Resilience, not an escape hatch around
@@ -3277,7 +3282,12 @@ when a user spawned the run, the tenant's monthly token budget is checked on
 every turn, and every turn is recorded as an inference event. The run adds its
 own caps: `maxSteps` (default 8, cap 25), `maxTokens` (default 40,000 estimated,
 cap 200,000) and `maxSeconds` (default 180, cap 600), and stops at the first one
-it hits, saying which. The protocol is plain JSON, so it needs no
+it hits, saying which. The prompt stays bounded — the goal and the last four
+exchanges — and what drops out of view is not forgotten: the run keeps a
+one-line record of every earlier step under its goal. The same call is not run
+twice: a repeated read is answered from that record while nothing in the run
+has changed the world since, and an action that already succeeded is never
+dispatched a second time. The protocol is plain JSON, so it needs no
 provider-specific tool-calling API and runs on a small local model.
 
 The tools are the AI investigator's actions. `"tools": "read_only"` (the
@@ -3312,9 +3322,12 @@ playbook whose `ai_agent` step grants anything that can reach the estate.
 the GPU box under **Settings → AI Models** as an Ollama, vLLM or any
 OpenAI-compatible endpoint with its base URL (`http://gpu-box:11434`), or list it
 in `LOCAL_AI_ENDPOINTS` so discovery finds it, then assign that model to
-`agent_run` on AI Task Assignments: every agent turn goes there, and if the box
-is down the harness's self-healing escalates the turn to the next enabled model
-rather than losing the run. Because the protocol is plain JSON, any instruct
+`agent_run` on AI Task Assignments: every agent turn goes there. If a turn times
+out or comes back empty — a local model still loading — it is tried once more on
+the same model. If the box is down, the turn escalates to the next model
+**assigned to `agent_run`**, in priority order, and no further: to keep runs
+alive through an outage, assign a second model (a standby box serving the same
+model counts as a second one). Because the protocol is plain JSON, any instruct
 model that holds a schema across many turns works; the harness's task policy for
 `agent_run` prefers a `gpu_medium` tier and treats `cpu_small` as below the
 floor, because a run is many tool-protocol turns over a growing context and a

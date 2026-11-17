@@ -2711,6 +2711,10 @@ jobs:
       # honoured only in an approval-gated playbook, tool results as data.
       - name: The AI harness spawns agents and keeps hold of them (limits, grants, gateway, approval rule, audit)
         run: npx tsx tests/ai-agent-runtime.test.ts
+      - name: An agent run keeps a record of its earlier steps, runs nothing twice, and reads a turn with text after it
+        run: npx tsx tests/agent-run-keeps-its-own-record.test.ts
+      - name: AI self-healing recovers (second assigned model, same model on a standby endpoint, one retry for a lone model)
+        run: npx tsx tests/ai-self-heal-recovers.test.ts
       # ExSIEM as an MCP server: JSON-RPC over Streamable HTTP, the investigator's
       # actions as tools (read-only unless the server offers side effects to an
       # admin), parameter prose → JSON Schema, Origin and protocol-version checks.
@@ -3176,6 +3180,8 @@ jobs:
         run: npx tsx tests/log-table-has-no-shadowed-index.test.ts
       - name: Staging table is write-ahead logged (accepted rows survive a crash; unlogged tables are converted; undurable staging is refused)
         run: npx tsx tests/staging-table-survives-a-crash.test.ts
+      - name: The small-first AI router escalates past a failing model (timeout, error, empty, invalid) and marks total failure
+        run: npx tsx tests/ai-router-escalation-recovers.test.ts
 
       - name: No screen downloads the database schema before it can draw
         run: npx tsx tests/screens-do-not-load-the-database-schema.test.ts
