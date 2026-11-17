@@ -27,6 +27,8 @@ pricing, no license key.
 | Cost of retaining **1 billion events for a month** (S3 list price) | **$0.95** (Glacier IR: $0.17) |
 | 95-day investigation across all three tiers (download + decrypt + merge) | **458–661 ms p50** |
 | Recent-window search | **15 ms p50** |
+| Plain-English log search, 500,000 events over 7 days (2-core VM) | **4–100 ms** for a question that names an address, a level or a count; ~0.5 s for a bare user name; **~3.6 s for a bare word across the whole week** — a bare word is searched across the whole event, and the cost grows with the window |
+| Parse + normalise one log line (single thread, 2-core VM, warm) | **27–40 µs** for sshd, RFC 5424, CEF, Apache and key=value firewall lines · 54–56 µs for a JSON application log · ~120 µs for a line no parser claims — about 2× and 7× faster than 2.1392.0 on the same box; writing the row still costs more (83–108 µs) |
 | Detection latency, event in → alert queryable (unloaded) | **13.7 ms p50 · 21.6 ms p95**, 150/150 detected |
 | Single-event false positives over a benign day | **0.00 %** over 105,100 events, 1,307 rules loaded; threshold rules: 0 of 214 fire |
 | 50 analysts working the case queue at once (humanlike pace, 4 vCPU shared with PostgreSQL) | 25 analysts open a case in **28 ms p50 / 81 ms p95**, 50 in 201 / 481 ms; 0 errors; 50 simultaneous "Take next" → 50 distinct cases. The per-tenant API quota that capped this at ~40 analysts is skipped on single-organisation installs and defaults to 10,000/min where tenants share a server |

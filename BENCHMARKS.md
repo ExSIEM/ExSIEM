@@ -519,6 +519,78 @@ npx tsx tests/blade-perf.bench.ts
 
 Detector inner loop: `port_scan` over 10,000 synthetic logs, 3,251 µs per call.
 
+### Parse and normalise across releases (2026-11-16)
+
+The table above is this campaign's record and is left as measured. On
+2026-11-16 the parser chain and the normaliser were reworked (no exception per
+clock time when scanning for addresses; the text chain cut into parts the
+engine can compile; key-lookup patterns compiled once; the record's keys
+indexed once per normalise), and the same code was timed against three older
+commits **on one box** — a 2-core cloud VM, not the 4-vCPU host of §Environment,
+so compare the columns with each other and not with the table above.
+
+Per line, single thread, the server's esbuild bundle, 6,000 warm-up calls then
+the median of five runs of 3,000; `parseLogLine` with a source key, then
+`normalizeParsedLine` on its result. µs, parse + normalise:
+
+| Line | 2.1214.0 (Sep 1) | 2.1392.0 (Oct 16) | Nov 15, before | Nov 16, after |
+|---|---:|---:|---:|---:|
+| sshd syslog | 10 + 13 | 13 + 44 | 17 + 45 | 12 + 16 |
+| RFC 5424 | 17 + 12 | 25 + 45 | 21 + 44 | 12–13 + 15–21 |
+| CEF | 22 + 16 | 33 + 35 | 28 + 44 | 17 + 15–16 |
+| Apache access | 26 + 15 | 34 + 46 | 31 + 42 | 17–23 + 17 |
+| key=value firewall | 15 + 17 | 23 + 35 | 20 + 46 | 13 + 16 |
+| JSON application log | 314 + 14 | 333 + 46 | 179 + 45 | 39–41 + 15 |
+| Text no parser claims | 844 + 15 | 893 + 42 | 835 + 42 | 106–107 + 14–18 |
+
+Read it honestly:
+
+- Normalising **got slower between September and October** (12–17 µs to 35–46)
+  as field spellings were added, and is back to 14–21. Against September the
+  common text formats are roughly level; the gain there is that regression undone.
+- The step change is JSON that no vendor parser claims early, and text nothing
+  claims: six to eight times faster than any older commit measured.
+- The same day's `node tools/bench-parsers.mjs` (32 shapes, **500** iterations
+  each, so largely cold code) on that box: median 30.1 µs, mean 74.4, p95 414.0,
+  slowest 436.7 (`json-deeply-nested`); the Oct 16 commit on the same box:
+  median 49.4, mean 112.9, p95 345.6, slowest 846.6. Cold, the gain is about
+  1.5×, not the 2–7× of warm code, and `json-minimal` (320 µs) and `kv-format`
+  (299 µs) are still the expensive shapes there.
+- These are application CPU for two steps. Writing the row costs more than both
+  (83–108 µs through the COPY path on that box) and did not change; see
+  [docs/POSTGRES_PERFORMANCE.md](docs/POSTGRES_PERFORMANCE.md).
+
+## 10. Plain-English log search (2026-11-16)
+
+Measured on the 2-core VM of §3's cross-release table, not the campaign host:
+500,000 synthetic events for one tenant spread over seven days (sshd, web
+access, firewall, Windows logon, application lines), stock PostgreSQL 16, every
+shipped index present. The question goes through the built-in translator
+(`translateNaturalLanguageToExQL`) and the result through `executeExQL`. Three
+runs each; the first includes warm-up.
+
+| Question | Becomes | Run (ms) |
+|---|---|---:|
+| failed logins from 10.0.20.140 in the last 24 hours | `auth ip:10.0.20.140 message:fail last 24h` | 175 · 8 · 4 |
+| top source IPs in the last hour | `last 1h \| top 10 sourceIp` | 14 · 8 · 14 |
+| show me errors from the firewall today | `firewall level=error today` | 94 · 27 · 33 |
+| how many failed logins per user this week | `auth message:fail this week \| count by user` | 132 · 101 · 91 |
+| what did user37 do yesterday | `user37 yesterday` | 530 · 508 · 478 |
+| anything mentioning dropper.exe | `"dropper.exe" last 7d` | **3,687 · 3,623 · 3,554** |
+
+Translating the question costs 20–80 µs. Not measured: the model's own latency
+on the AI path (no model was configured on that box). Its database half
+(`executeNlIntentSearch`, after a model has produced the intent) ran in 3–92 ms
+for field-based intents and 380–830 ms for free-text ones.
+
+**The slow case is by design, and it scales with the window.** A bare word is
+matched anywhere in the event — message, every column, the raw and the
+normalised record — so PostgreSQL reads every event of the tenant in the time
+range: about 7 µs per event here. The trigram index on `message` is not used by
+that search; a search of `message` alone for the same word uses it and returns
+in milliseconds. A busy tenant searching a week by bare word will wait longer
+than this table shows.
+
 ## What this campaign found
 
 Running every harness on one tree found one detection defect and three harnesses that
