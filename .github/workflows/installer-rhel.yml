@@ -128,7 +128,14 @@ jobs:
           EOF
           printf 'instance-id: exsiem-installer-%s\nlocal-hostname: exsiem-el%s\n' "${{ github.run_id }}" "${{ matrix.major }}" > meta-data
           cloud-localds seed.img user-data meta-data
-          mem=5120; (( $(free -m | awk '/^Mem:/{print $2}') > 12000 )) && mem=8192
+          # The guest must not crowd the runner out: with all but 1.5 GB given to
+          # it, one job ended "The hosted runner lost communication with the
+          # server" an hour in. 5 GB of an 8 GB runner leaves the agent and QEMU
+          # room; the guest's peak (a build beside a running server) is met with
+          # swap inside the guest instead — next step.
+          total=$(free -m | awk '/^Mem:/{print $2}')
+          mem=5120; (( total > 12000 )) && mem=8192
+          echo "runner RAM ${total} MB → guest ${mem} MB"
           qemu-system-x86_64 -machine accel=kvm -cpu host -smp "$(nproc)" -m "$mem" \
             -drive file=disk.qcow2,if=virtio,format=qcow2 -drive file=seed.img,if=virtio,format=raw \
             -nic user,model=virtio-net-pci,hostfwd=tcp:127.0.0.1:2222-:22,hostfwd=tcp:127.0.0.1:8443-:443,hostfwd=tcp:127.0.0.1:8080-:80,hostfwd=tcp:127.0.0.1:8500-:5000 \
@@ -143,6 +150,14 @@ jobs:
       - name: The host is what this lane is for — SELinux enforcing, firewalld running
         run: |
           set -euo pipefail
+          # A cloud image has no swap. exsiem-update builds the new release while
+          # the old one is still serving, and on a 5 GB guest with no swap the
+          # kernel killed that build on about one system in four — vite ended at
+          # "computing gzip size" with no error, and the kernel log said
+          # "Out of memory: Killed process … (node)". Swap is what a small real
+          # host would have. It is in fstab because this job reboots the host:
+          # a swapon alone was gone by the time the update ran.
+          $SSH 'sudo dd if=/dev/zero of=/swapfile bs=1M count=4096 status=none && sudo chmod 600 /swapfile && sudo mkswap /swapfile >/dev/null && sudo swapon /swapfile && echo "/swapfile none swap defaults 0 0" | sudo tee -a /etc/fstab >/dev/null && free -m | sed -n 1,3p'
           $SSH 'sudo cloud-init status --wait >/dev/null 2>&1 || true
                 sudo dnf -y -q install firewalld audit >/dev/null
                 sudo systemctl enable --now firewalld auditd >/dev/null 2>&1 || sudo systemctl enable --now firewalld
@@ -221,6 +236,7 @@ jobs:
       - name: sudo exsiem-update --source <tree> — the day-to-day upgrade
         run: |
           set -o pipefail
+          $SSH 'free -m | sed -n 1,3p; [[ "$(free -m | awk "/^Swap:/{print \$2}")" -gt 0 ]]' || { echo "::error::the guest has no swap after the reboot — the update would be measuring the runner, not the updater"; exit 1; }
           $SSH 'cd /opt/exsiem && sudo exsiem-update --source "$HOME/exsiem"' 2>&1 | tee vm/update.log
           $SSH 'sudo EXSIEM_EXPECT_SELINUX=enforcing EXSIEM_EXPECT_FIREWALLD=1 bash exsiem/tests/rhel-installed-host.test.sh installed'
 
@@ -241,6 +257,7 @@ jobs:
                 echo "--- firewalld"; sudo firewall-cmd --list-all
                 echo "--- nginx conf.d"; ls -l /etc/nginx/conf.d /etc/nginx/sites-available 2>&1
                 echo "--- installer log"; sudo sh -c "tail -n 80 /var/log/exsiem-installer/*.log" 2>/dev/null
+                echo "--- memory"; free -m; sudo dmesg 2>/dev/null | grep -iE "out of memory|oom-kill|killed process" | tail -n 10
                 echo "--- install self-verification"; sudo bash /opt/exsiem/tools/validate-install.sh 2>&1 | tail -n 60' || true
           tail -n 40 vm/serial.log || true
 
