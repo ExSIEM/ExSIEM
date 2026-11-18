@@ -36,14 +36,17 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 15
 
-    # One lane per PostgreSQL major the supported Ubuntu LTS releases ship:
-    # 24.04 → 16, 26.04 → 18. install.sh takes whatever `apt install postgresql`
-    # gives it, so a schema that pushes on 16 but not 18 would break every
-    # fresh 26.04 install while this job stayed green on 16 alone.
+    # One lane per PostgreSQL major an install can land on. The supported
+    # distributions ship 14 (Ubuntu 22.04), 16 (Ubuntu 24.04, RHEL 9 and 10) and
+    # 18 (Ubuntu 26.04); install.sh takes whatever the package manager gives it,
+    # so a schema that pushes on 16 but not 18 would break every fresh 26.04
+    # install while this job stayed green on 16 alone. 17 is here because a
+    # remote or managed database (--db-host) is whatever the operator runs, and
+    # the documents say "PostgreSQL 14+" — every major in that range is pushed.
     strategy:
       fail-fast: false
       matrix:
-        pg: [16, 18]
+        pg: [14, 16, 17, 18]
 
     services:
       postgres:

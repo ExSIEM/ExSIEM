@@ -66,8 +66,12 @@ const stub = (name: string, body: string) => { writeFileSync(join(bin, name), `#
 // pg_dump writes a recognisable dump; `sudo -u <user> cmd…` runs cmd; ufw keeps
 // rules in a file and logs every call; systemctl/pgrep/psql do nothing.
 stub("pg_dump", 'echo "-- stub dump of $*"');
+// The uninstaller asks the server whether its database exists before it dumps
+// (nothing to dump is not a failed dump). Answer for it, so this never reads
+// whatever PostgreSQL the machine running the test happens to have.
+// (PSQL_DBS: the databases `psql -lqt` lists; the final-backup section sets it.)
 stub("sudo", 'while [[ "$1" == -* ]]; do [[ "$1" == -u ]] && shift; shift; done; [[ "$1" == *=* ]] && shift; exec "$@"');
-stub("psql", 'case "$*" in *"SHOW port"*) echo 5432 ;; *"SHOW hba_file"*) echo "$PG_HBA" ;; *) : ;; esac');
+stub("psql", 'case "$*" in *"SHOW port"*) echo 5432 ;; *"SHOW hba_file"*) echo "$PG_HBA" ;; *-lqt*) for d in ${PSQL_DBS:-}; do echo " $d | postgres | UTF8"; done ;; *) : ;; esac');
 stub("systemctl", "exit 1");
 stub("ufw", [
   'echo "$*" >> "$UFW_CALLS"; touch "$UFW_STATE"',
@@ -109,7 +113,7 @@ console.log("\n── 1. the final backup cannot be steered by the account being
   for (let s = -2; s < 120; s++) { try { symlinkSync(victim, join(svcBackups, `final-backup-${stamp(now + s * 1000)}`)); } catch { /* duplicate second */ } }
   const state = join(work, "s1", "var-backups-exsiem");
   const r = bash(`INSTALL_DIR=${JSON.stringify(join(opt, "exsiem"))}; BACKUP_DIR=${JSON.stringify(svcBackups)}; KEEP_DATA=false; KEEP_BACKUPS=true
-create_final_backup; echo "__FINAL__=$FINAL_BACKUP_DIR"`, { EXSIEM_UPDATE_STATE_DIR: state });
+create_final_backup; echo "__FINAL__=$FINAL_BACKUP_DIR"`, { EXSIEM_UPDATE_STATE_DIR: state, PSQL_DBS: "exsiem_db" });
   const final = (r.out.match(/^__FINAL__=(.*)$/m) || [])[1] ?? "";
   ok(mode(victim) === "755" && ls(victim).join(",") === "canary",
     `a symlink planted at final-backup-<second> under the service user's directory steers nothing: its target keeps mode 755 and gains no file  [mode ${mode(victim)}; ${ls(victim).join(", ")}]`);

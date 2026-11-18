@@ -103,6 +103,18 @@ console.log("\n── the README says how each family is checked ──");
   ok(!/there is not yet a job that runs a whole install on an Ubuntu virtual machine/.test(readme), "…and no longer says Ubuntu has no such job");
 }
 
+console.log("\n── installer_test.sh runs somewhere ──");
+{
+  // It needs root and runs the real uninstaller, so no CI runner can run it —
+  // and it ran nowhere while one of its checks failed. The Ubuntu lane's fresh
+  // host runs it before the install.
+  const wf = read(".github/workflows/installer-ubuntu.yml");
+  const iTest = wf.indexOf("sudo bash installer_test.sh");
+  const iInstall = wf.indexOf("sudo bash install.sh --yes");
+  ok(iTest >= 0 && iTest < iInstall, "the Ubuntu lane runs installer_test.sh on the host BEFORE anything is installed");
+  ok(/grep -aq "ALL \[0-9\]\* CHECKS PASSED" vm\/installer-test\.log/.test(wf), "…and the step fails unless every check passed");
+}
+
 console.log(`\n  Install lanes: ${passed} passed, ${failed} failed`);
 if (failed > 0) { console.log("\nFAILURES:"); for (const f of fails) console.log(`  - ${f}`); process.exit(1); }
 console.log("✅ every supported system has a lane that installs, reboots, updates and uninstalls on it, and neither lane can pass idle.");

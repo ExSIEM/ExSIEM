@@ -54,6 +54,7 @@ CLEANUP_LOG_DIR=""
 # main exits non-zero when either is non-zero, so an incomplete uninstall is
 # never reported as success (INS-27).
 UNINSTALL_ACTION_FAILURES=0
+FINAL_DB_DUMP_FAILED=false   # set when the final backup could not dump the database; it is then not dropped
 VERIFY_ISSUES=0
 FIREWALL_CLEANUP_OK=true
 
@@ -443,6 +444,21 @@ _final_backup_abort() {
     exit 1
 }
 
+# True only when it is KNOWN that there is no local database to dump: the
+# server answers, and no database of this installation's name is in it. A
+# remote database, a DATABASE_URL naming a different database, or a server that
+# does not answer are all "not known" — the dump is attempted as before.
+_no_local_database_to_dump() {
+    if [[ -n "$DETECTED_DATABASE_URL" ]]; then
+        _parse_pg_url "$DETECTED_DATABASE_URL"
+        case "${PGURL_HOST:-localhost}" in localhost|127.0.0.1|::1|/*) ;; *) return 1 ;; esac
+        [[ -z "${PGURL_DB:-}" || "$PGURL_DB" == "$DB_NAME" ]] || return 1
+    fi
+    command -v psql &>/dev/null || return 1
+    sudo -u postgres psql -lqt >/dev/null 2>&1 || return 1
+    ! _still_database "$DB_NAME"
+}
+
 # Create final backup before uninstall
 create_final_backup() {
     if [[ "$KEEP_DATA" == true ]] || [[ "$KEEP_BACKUPS" == true ]]; then
@@ -493,6 +509,13 @@ create_final_backup() {
 
         # Backup database (for --keep-data it also stays in place).
         if command -v pg_dump &>/dev/null; then
+            if _no_local_database_to_dump; then
+                # Nothing to dump is not a failed dump. On a host with PostgreSQL
+                # but no ExSIEM database (already removed, or never installed)
+                # this used to count as a backup error and end the run with
+                # "NOT completely removed", exit 2.
+                print_info "No database named ${DB_NAME} on this host — nothing to back up"
+            else
             print_info "Backing up database..."
             if _final_db_dump "$final_backup_dir/database.sql"; then
                 print_success "Database backup created"
@@ -501,9 +524,14 @@ create_final_backup() {
                 if [[ "$KEEP_DATA" == true ]]; then
                     print_warning "Database dump failed — the database itself is kept (--keep-data)"
                 else
-                    print_warning "Database backup failed — continuing anyway"
+                    # The dump is the only copy this uninstall makes of every
+                    # stored event. It used to say "continuing anyway" and then
+                    # drop the database. It is kept instead (remove_database).
+                    FINAL_DB_DUMP_FAILED=true
+                    print_warning "Database backup failed — the database will NOT be dropped (it would be the only copy)"
                     backup_errors=$((backup_errors + 1))
                 fi
+            fi
             fi
         fi
 
@@ -1508,6 +1536,17 @@ remove_database() {
     if db_is_remote; then
         print_info "The database is on ${PGURL_HOST}:${PGURL_PORT:-5432} (DATABASE_URL), not on this host — nothing dropped here. Remove it with uninstall.sh on the database node."
         log_message "SUCCESS" "Database removal skipped (remote database)"
+        return 0
+    fi
+
+    # The final backup could not dump this database. Dropping it now would
+    # destroy the only copy of everything it holds, on the strength of a backup
+    # that does not exist — so it stays, with the role that owns it and the
+    # credential file that opens it, and the run ends "not completely removed".
+    if [[ "$FINAL_DB_DUMP_FAILED" == true ]]; then
+        print_warning "Keeping database ${DB_NAME}: its final backup failed. Nothing in it has been touched."
+        print_warning "  Take a dump yourself (sudo -u postgres pg_dump ${DB_NAME} > exsiem.sql), then re-run uninstall.sh — or drop it by hand: sudo -u postgres dropdb ${DB_NAME}"
+        log_message "WARNING" "Database ${DB_NAME} kept: final dump failed"
         return 0
     fi
 

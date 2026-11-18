@@ -260,6 +260,51 @@ check "remove_database touches no local database when DATABASE_URL is remote" \
     bash -c '! grep -q "dropdb\|psql" "$1" && grep -q "not on this host" <<< "$2"' _ "$WORK/sudo.log" "$out"
 rm -f "$BIN/sudo"
 
+# The single-quoted bodies below are stub scripts and `bash -c` programs: their
+# variables are meant to expand when THEY run, not here.
+# shellcheck disable=SC2016
+{
+echo "── a database whose final backup failed is not dropped; a database that is not there is not a failed backup ──"
+# A PostgreSQL that answers from $PG_DBS (one database name per line). sudo runs
+# what it is given (dropping `-u postgres`); dropdb records itself and removes
+# the name, so "was it dropped" is read off both the log and the list.
+fb="$WORK/fb/opt/exsiem"; mkdir -p "$fb" "$WORK/fb/opt/exsiem-backup"; chmod 700 "$WORK/fb/opt/exsiem-backup"
+stub sudo 'while [[ "$1" == -* ]]; do [[ "$1" == -u ]] && shift; shift; done; exec "$@"'
+stub psql 'if [[ "$*" == *-lqt* ]]; then sed "s/\$/ | postgres | UTF8/" "$PG_DBS"; fi; exit 0'
+stub dropdb 'echo "dropdb $*" >> "$DROP_LOG"; for a; do n="$a"; done; grep -vx "$n" "$PG_DBS" > "$PG_DBS.t"; mv "$PG_DBS.t" "$PG_DBS"; exit 0'
+stub dropuser 'echo "dropuser $*" >> "$DROP_LOG"; exit 0'
+fb_run() {  # $1 = pg_dump exit code, $2 = extra settings
+    : > "$WORK/drop.log"
+    stub pg_dump "[[ $1 -eq 0 ]] && echo '-- dump'; exit $1"
+    PG_DBS="$WORK/dbs" DROP_LOG="$WORK/drop.log" run_u 'INSTALL_DIR="'"$fb"'"; DB_NAME=exsiem_db; DB_USER=exsiem; KEEP_DATA=false; KEEP_BACKUPS=true; DETECTED_DATABASE_URL=""; '"$2"'
+        create_final_backup; remove_database; echo "FAILURES=$UNINSTALL_ACTION_FAILURES KEPT=$FINAL_DB_DUMP_FAILED"' 2>&1
+}
+printf 'postgres\nexsiem_db\n' > "$WORK/dbs"
+out=$(fb_run 1 '')
+check "the dump failed: the database is NOT dropped" bash -c '! grep -q "dropdb" "$1" && grep -qx exsiem_db "$2"' _ "$WORK/drop.log" "$WORK/dbs"
+check "…nor the role that owns it" bash -c '! grep -q "dropuser" "$1"' _ "$WORK/drop.log"
+check "…the operator is told it was kept and how to finish by hand" \
+    bash -c 'grep -q "will NOT be dropped" <<< "$1" && grep -q "Keeping database exsiem_db: its final backup failed" <<< "$1" && grep -q "pg_dump exsiem_db" <<< "$1"' _ "$out"
+check "…and the run is counted as incomplete (${out##*$'\n'})" grep -q "FAILURES=1 KEPT=true" <<< "$out"
+
+printf 'postgres\nexsiem_db\n' > "$WORK/dbs"
+out=$(fb_run 0 '')
+check "the dump succeeded: the database is dropped, as asked" bash -c 'grep -q "dropdb.*exsiem_db" "$1" && ! grep -qx exsiem_db "$2"' _ "$WORK/drop.log" "$WORK/dbs"
+check "…with no failure counted (${out##*$'\n'})" grep -q "FAILURES=0 KEPT=false" <<< "$out"
+
+printf 'postgres\nsomething_else\n' > "$WORK/dbs"
+out=$(fb_run 1 '')
+check "no ExSIEM database on the host: nothing to back up is not a failed backup (${out##*$'\n'})" \
+    bash -c 'grep -q "nothing to back up" <<< "$1" && grep -q "FAILURES=0 KEPT=false" <<< "$1" && ! grep -q "INCOMPLETE" <<< "$1"' _ "$out"
+check "…and somebody else's database is left alone" bash -c '! grep -q dropdb "$1" && grep -qx something_else "$2"' _ "$WORK/drop.log" "$WORK/dbs"
+
+printf 'postgres\nother_name\n' > "$WORK/dbs"
+out=$(fb_run 1 'DETECTED_DATABASE_URL="postgresql://u:p@localhost:5432/other_name";')
+check "a DATABASE_URL naming a different local database is not called absent — the failed dump still counts (${out##*$'\n'})" \
+    grep -q "FAILURES=1 KEPT=true" <<< "$out"
+rm -f "$BIN/sudo" "$BIN/psql" "$BIN/dropdb" "$BIN/dropuser" "$BIN/pg_dump"
+}
+
 echo ""
 echo "═══════════════════════════════════════════════════"
 echo "  Uninstall teardown safety: $PASS passed, $FAIL failed"
