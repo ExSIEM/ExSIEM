@@ -591,6 +591,28 @@ that search; a search of `message` alone for the same word uses it and returns
 in milliseconds. A busy tenant searching a week by bare word will wait longer
 than this table shows.
 
+**The fast case is an operator's choice (2026-11-18).** `ENABLE_KEYWORD_SEARCH_INDEX=true`
+builds one trigram index over the whole event's text, and a bare word then asks it first.
+`tools/bench-keyword-search.ts`, 500,000 events built by the real parser and normaliser,
+same 2-core machine, three runs each:
+
+| Question | What it is | Without the index (ms) | With it (ms) | Events found |
+|---|---|---:|---:|---:|
+| `"dropper.exe" last 7d` | a rare word, in the message | 8454 · 7762 · 7736 | 31 · 24 · 17 | 40 |
+| `needle-rawonly-7731 last 7d` | a rare word, only in the raw record | 8380 · 8651 · 8656 | 15 · 9 · 8 | 10 |
+| `needle-nponly-5599 last 7d` | a rare word, only in the normalized document | 9038 · 8807 · 8971 | 14 · 9 · 11 | 10 |
+| `user35 last 7d` | a word on about 1 event in 200 | 4599 · 4550 · 4519 | 86 · 75 · 75 | 2500 |
+| `dropper.exe user77 last 7d` | two words, never together | 5834 · 6528 · 6080 | 22 · 25 · 23 | 0 |
+| `zzznotthere last 7d` | a word that is not there | 7804 · 7664 · 7615 | 14 · 6 · 8 | 0 |
+| `sshd last 7d` | a common word (1 event in 5) | 3011 · 2811 · 2977 | 1506 · 1539 · 1367 | 100000 |
+
+Every question found the same number of events both ways; the tool asserts that and exits
+non-zero otherwise. What it costs: inserting 50,000 rows took 10.7 s without the index
+(214 µs a row) and 22.1 s with it (441 µs a row; 408 on another run) — about twice. The
+index was 216 MB against a 558 MB table and took 83 s to build. The unindexed times here
+are longer than the 3.6 s in the table above because these events carry larger normalized
+documents; both were measured, on different datasets.
+
 ## What this campaign found
 
 Running every harness on one tree found one detection defect and three harnesses that

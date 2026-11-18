@@ -3195,6 +3195,8 @@ jobs:
         run: npx tsx tests/log-table-has-no-shadowed-index.test.ts
       - name: Staging table is write-ahead logged (accepted rows survive a crash; unlogged tables are converted; undurable staging is refused)
         run: npx tsx tests/staging-table-survives-a-crash.test.ts
+      - name: 'The whole-event search index finds exactly the events the exact search finds (every term three ways against a real PostgreSQL: exact path, indexed path, the row-by-row matcher; negation; skipped for terms it cannot narrow or cannot be trusted for; off unless ENABLE_KEYWORD_SEARCH_INDEX=true)'
+        run: npx tsx tests/keyword-search-index-is-a-superset.test.ts
       - name: The small-first AI router escalates past a failing model (timeout, error, empty, invalid) and marks total failure
         run: npx tsx tests/ai-router-escalation-recovers.test.ts
 

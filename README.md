@@ -46,6 +46,8 @@ direct on one 2-core host — and does not raise the sustained ceiling
 
 Message search is a substring match, which PostgreSQL only serves quickly from a trigram index — and that index roughly doubles the cost of every insert. So it is **off by default**: set `ENABLE_TRGM_INDEXES=true` when analysts search for rare strings across a large table and ingest has headroom ([measurements](docs/CONFIGURATION.md#text-search-indexes-on-the-log-table)).
 
+A **bare word** — `dropper.exe`, a host name, with no field in front of it — is matched against the whole event: the message, every column, the raw record and the normalized document. No column index can answer that, so by default it reads every event in the time range: about eight seconds for half a million events, and longer in step with the window. `ENABLE_KEYWORD_SEARCH_INDEX=true` builds one index over the whole event's text; the same search then takes 8–31 ms for a rare word and finds exactly the same events. It costs what the trigram index costs — every insert takes about twice as long, and the index is about 39 % of the log table's size — so it is also **off by default**, for the same reason: it buys search speed with ingest capacity. Stored events are never at stake either way ([measurements](docs/CONFIGURATION.md#text-search-indexes-on-the-log-table)).
+
 **In the box:** 3,499 log parsers · 1,122 detection rules mapped to MITRE ATT&CK
 (1,049 out-of-box · 42 cloud · 31 AI/MCP), of which **1,107 are enabled on a fresh
 install** — 15 ship switched off because they need tuning to your environment

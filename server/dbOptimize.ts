@@ -11,6 +11,7 @@ const dlog = createChildLogger("db-optimize");
 // Every statement in this module runs on the DDL pool: no statement_timeout,
 // so an index build on a large table can finish instead of being cancelled at
 // 30 s and left INVALID for the next boot to drop and retry (see db.ts).
+import { KEYWORD_SEARCH_INDEX_ENABLED, KEYWORD_TEXT_FUNCTION_SQL, KEYWORD_INDEX_SQL, refreshKeywordIndexState } from "./lib/keywordSearchIndex";
 import { ensureDurableStagingTable } from "./lib/stagingDurability";
 import { ddlDb as db } from "./db";
 import { sql } from "drizzle-orm";
@@ -759,6 +760,23 @@ export async function optimizeDatabase(): Promise<{ applied: number; errors: num
     ? [...CRITICAL_INDEXES, ...STRUCTURED_GIN_INDEXES, ...TRGM_INDEXES]
     : [...CRITICAL_INDEXES, ...STRUCTURED_GIN_INDEXES];
 
+  // The whole-event search index (lib/keywordSearchIndex.ts): makes a bare
+  // keyword an index lookup instead of a read of every event in the window, at
+  // about twice the insert cost — so only when the operator asks for it. The
+  // text function has to exist before the index that is built on it.
+  if (KEYWORD_SEARCH_INDEX_ENABLED) {
+    try {
+      await db.execute(sql.raw(`CREATE EXTENSION IF NOT EXISTS pg_trgm`));
+      await db.execute(sql.raw(KEYWORD_TEXT_FUNCTION_SQL));
+      stmts.push(KEYWORD_INDEX_SQL);
+      dlog.info("ENABLE_KEYWORD_SEARCH_INDEX=true — the whole-event search index will be created (bare-keyword search becomes an index lookup; every insert costs about twice as much)");
+    } catch (e: any) {
+      dlog.warn(`Whole-event search index not created: ${e?.message ?? String(e)} — keyword search stays on the exact scan, which is correct but slow`);
+    }
+  } else {
+    dlog.info("Whole-event search index disabled (set ENABLE_KEYWORD_SEARCH_INDEX=true to enable — bare-keyword search then uses an index; every insert costs about twice as much)");
+  }
+
   if (TRGM_INDEXES_ENABLED) {
     dlog.info("ENABLE_TRGM_INDEXES=true — GIN trigram indexes will be created (reduces write throughput)");
   } else {
@@ -845,6 +863,12 @@ export async function optimizeDatabase(): Promise<{ applied: number; errors: num
     }
   }
   if (reclaimed > 0) dlog.info(`Reclaimed ${reclaimed} invalid index(es) left by earlier failed builds`);
+
+  // Whether keyword search may use the whole-event index is a fact about the
+  // database, not about this process's settings: an index built by an earlier
+  // run is used even with the setting off, and one still building is not.
+  const kwUsable = await refreshKeywordIndexState((q) => db.execute(sql.raw(q)));
+  if (kwUsable) dlog.info("Whole-event search index is built and valid — bare-keyword search uses it");
 
   if (applied > 0) {
     dlog.info(`Applied ${applied} database optimizations (${errors} skipped)`);

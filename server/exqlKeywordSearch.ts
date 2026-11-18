@@ -23,6 +23,8 @@ import { securityLogs } from "@shared/schema";
 import { escapeLike } from "./storage";
 import { virtualSourceCondition, virtualSourceMatches } from "./exqlVirtualSources";
 import { RAW_BOOKKEEPING_KEYS, termSurvivesJsonEscaping, keywordTermMatches } from "./lib/keywordText";
+import { KEYWORD_TEXT_EXPR, KEYWORD_INDEX_MIN_TERM, keywordIndexUsable, noteKeywordSearch } from "./lib/keywordSearchIndex";
+import { db } from "./db";
 
 /** The parser's filter, as far as keyword search reads it. */
 export interface KeywordFilter {
@@ -100,7 +102,19 @@ export function keywordTextCondition(term: string): SQL {
         sql`COALESCE(jsonb_path_exists(${np}, ${jp}::jsonpath), false)`,
         sql`COALESCE(jsonb_path_exists(${rawDoc}, ${jp}::jsonpath), false)`,
       ];
-  return sql`(${sql.join([...cols, ...docs], sql` OR `)})`;
+  const exact = sql`(${sql.join([...cols, ...docs], sql` OR `)})`;
+  // The whole-event index, when the operator has built it (lib/keywordSearchIndex.ts):
+  // ask it which events hold these characters anywhere in their text, then run
+  // the exact test on those. The text is a superset of what the exact test
+  // reads, so `prefilter AND exact` selects exactly the rows `exact` does — and
+  // is still never NULL, so a NOT over it stays a total complement. Skipped for
+  // a term the index cannot narrow (under three characters) and for one that
+  // reads differently inside JSON text, where the superset would not hold.
+  noteKeywordSearch((q) => db.execute(sql.raw(q)));
+  if (keywordIndexUsable() && term.length >= KEYWORD_INDEX_MIN_TERM && termSurvivesJsonEscaping(term)) {
+    return sql`(${sql.raw(KEYWORD_TEXT_EXPR)} ILIKE ${pat} AND ${exact})`;
+  }
+  return exact;
 }
 
 /**
