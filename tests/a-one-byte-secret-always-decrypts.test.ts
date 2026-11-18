@@ -11,6 +11,11 @@
  * locally. Here the colliding value is produced on purpose, by encrypting until
  * one comes out ending in ":a1".
  */
+// server/security imports the database module, which refuses to load without a
+// URL. Nothing here connects: the pool is lazy and no query is made. (The first
+// version of this gate ran green with an .env beside it and failed in CI's
+// security-gate job, which has no database.)
+process.env.DATABASE_URL ||= "postgres://ci:ci@localhost:5432/ci_import_only";
 process.env.FIELD_ENCRYPTION_KEY ||= "gate-field-key-0123456789abcdef0123456789abcdef";
 process.env.SESSION_SECRET ||= "gate-session-secret-fedcba9876543210fedcba9876543210";
 
