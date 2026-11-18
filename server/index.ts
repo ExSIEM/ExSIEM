@@ -21,7 +21,7 @@ if (TZ_WAS_OVERRIDDEN) {
     `compared in UTC so range queries stay correct; the UI renders in the viewer's zone.`,
   );
 }
-import { startCluster, workerId, reportWorkerStats, startRateSync, workerRole, shouldBindIngestListeners, plannedExitCode } from "./cluster";
+import { startCluster, workerId, reportWorkerStats, startRateSync, workerRole, shouldBindIngestListeners, plannedExitCode, announceListening } from "./cluster";
 import { registerRoutes, resolveIngestAuth } from "./routes";
 // Static serving + log() come from staticServe, NOT ./vite: vite.ts imports the
 // devDependencies vite/@vitejs/plugin-react/vite-plugin-compression2, and a
@@ -1150,6 +1150,9 @@ async function startServer(): Promise<void> {
   // an unhandled rejection (logged by the process-level handler above, worker
   // kept alive) and still is — the `void` only says so where it happens.
   const onListening = async () => {
+    // First, before anything that can take time: the primary is holding the
+    // ingest workers until slot 1 says it is listening.
+    announceListening();
     const wid = workerId();
     const label = wid ? `Worker ${wid}` : "Server";
     log(_role === "ingest"

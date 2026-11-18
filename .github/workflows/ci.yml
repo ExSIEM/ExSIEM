@@ -3657,6 +3657,9 @@ jobs:
           EXSIEM_TEST_EMAIL: integration@local.test
           EXSIEM_TEST_PASSWORD: IntegTest1234!
           EXSIEM_TEST_PORT: "5098"
+      - name: 'A node heals itself, live (two workers on a real PostgreSQL: ingest workers start as soon as the API worker listens, not after a 60 s fallback; a SIGKILLed ingest worker and a SIGKILLed API worker are replaced in their slot; a worker stopped cleanly loses nothing and is replaced too; two nodes with leader election — the leader is killed and the other takes over)'
+        run: npx tsx tests/a-node-heals-itself-live.test.ts
+        timeout-minutes: 12
       - name: Reset DB for E2E (the integration test already consumed first-user registration)
         run: |
           sudo -u postgres psql -v ON_ERROR_STOP=1 \

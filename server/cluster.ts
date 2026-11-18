@@ -185,6 +185,18 @@ export function workerId(): number {
 // an API worker. INGEST_WORKERS=0 restores the old shared behaviour.
 export type WorkerRole = "combined" | "api" | "ingest";
 
+/** Worker → primary: "my listener is up and my startup DDL is done". */
+export const WORKER_LISTENING = "EXSIEM_WORKER_LISTENING";
+
+/**
+ * Called by a worker from its listen callback. A no-op in single-process mode
+ * (there is no channel). See the cold-start stagger in startCluster for why the
+ * primary cannot learn this from node's own 'listening' event.
+ */
+export function announceListening(): void {
+  try { process.send?.({ type: WORKER_LISTENING }); } catch { /* channel closed */ }
+}
+
 /**
  * Pure role resolution (exported for tests).
  *
@@ -374,6 +386,18 @@ export function startCluster(startServer: () => Promise<void>): void {
       );
       staggerFallback.unref?.();
       const onColdStartListening = () => forkRemaining("Slot 1 listening");
+      // The 'listening' event above is raised by the PRIMARY when a worker asks
+      // it for a shared handle. The API worker listens with reusePort, which
+      // makes it bind its own socket — the primary is never asked, and the event
+      // never fires. So slot 1 was serving within seconds while the rest of the
+      // fleet waited out the whole 60 s fallback, and the rest of the fleet is
+      // where the ingest workers are: every multi-worker start, restart and
+      // update left syslog, NetFlow and Beats unbound for a minute. The worker
+      // now says so itself (announceListening), and that is what releases them.
+      const onColdStartMessage = (w: { id: number }, msg: any) => {
+        if (msg?.type === WORKER_LISTENING && workerSlots.get(w.id) === 1) forkRemaining("Slot 1 listening");
+      };
+      cluster.on("message", onColdStartMessage);
       // The crash-loop guard below respawns slot 1; the fleet must not wait on it.
       const onColdStartExit = () => forkRemaining("Slot 1 exited before listening");
       cluster.once("listening", onColdStartListening);
@@ -381,6 +405,7 @@ export function startCluster(startServer: () => Promise<void>): void {
       coldStartDisarm.push(() => {
         clearTimeout(staggerFallback);
         cluster.removeListener("listening", onColdStartListening);
+        cluster.removeListener("message", onColdStartMessage);
         cluster.removeListener("exit", onColdStartExit);
       });
     }
@@ -467,10 +492,20 @@ export function startCluster(startServer: () => Promise<void>): void {
       const reason = signal ?? `exit code ${code}`;
       clusterLog.warn(`[Cluster] Worker ${worker.id} (slot ${slot}, PID=${worker.process.pid}) died — ${reason}.`);
 
-      // Voluntary clean exits (e.g. SIGTERM during graceful shutdown) — don't respawn
-      if (signal === "SIGTERM" || code === 0) {
-        clusterLog.info(`[Cluster] Worker ${worker.id} (slot ${slot}) exited cleanly — not respawning`);
-        return;
+      // A clean exit (SIGTERM, or code 0) while the PRIMARY is still running. The
+      // primary's own shutdown returned above, so nobody asked this node to stop:
+      // something stopped one worker — an operator's `kill`, a tool signalling the
+      // wrong PID, a code path that exits 0. This used to end here with "not
+      // respawning", which left the slot empty for the life of the primary. The
+      // roles are split by slot, so on a two-worker node an empty slot 2 is a node
+      // with nothing bound on the syslog port, and an empty slot 1 is a node with
+      // no API — and neither said so anywhere but this log line. It is respawned
+      // like any other exit, through the delayed path below, which re-checks
+      // primaryShuttingDown before it forks (so a worker that merely exited a
+      // moment before the primary handled the same SIGTERM is not replaced).
+      const cleanExit = signal === "SIGTERM" || code === 0;
+      if (cleanExit) {
+        clusterLog.warn(`[Cluster] Worker ${worker.id} (slot ${slot}) exited cleanly while the node is still running — respawning so the node is not left a worker short`);
       }
 
       // Planned memory recycle (startHeapGuard) — this is a healthy rolling
@@ -485,7 +520,7 @@ export function startCluster(startServer: () => Promise<void>): void {
       // Attribute this recycle: a worker the watchdog SIGKILL'd for a hang exits
       // here too (SIGKILL ≠ SIGTERM/heap), so distinguish it from a real crash.
       if (_hangKilling.delete(worker.id)) workerRecycles.hangKill++;
-      else workerRecycles.crash++;
+      else if (!cleanExit) workerRecycles.crash++;
 
       // A worker that ran healthily for longer than the crash-loop window and
       // THEN died (e.g. an occasional OOM after hours, or an unhandled error long
