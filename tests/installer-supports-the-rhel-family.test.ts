@@ -252,6 +252,14 @@ exit 0
     out = uninstallFw("KEEP_DATA=true");
     ok(fwRead("permanent").includes(rich) && !fwRead("permanent").includes("port 5514/udp"),
       "under --keep-data a database client's rule stays and the rest is closed");
+    // …and the record of it stays with it. The record used to be deleted with
+    // /etc/exsiem in that case: the next install found the rule "already there",
+    // did not record it, and the uninstall after that left 5432 open to that
+    // client with nothing to say whose rule it was (seen on the cluster lane).
+    ok(markerLines().join("|") === rich, "…and the record still lists the kept rule, and only it");
+    const etcBranch = ufn("remove_application").split("\n").find((l) => /elif \[\[.*FIREWALLD_RULES_MARKER.*\/etc\/exsiem\/\*/.test(l)) ?? "";
+    ok(/-s "\$FIREWALLD_RULES_MARKER"/.test(etcBranch) && !/FIREWALL_CLEANUP_OK/.test(etcBranch),
+      "remove_application keeps a non-empty firewalld record whenever it is non-empty — not only when a removal failed");
 
     // Nothing recorded, nothing touched — including on a host with no firewalld at all.
     fwReset(["service ssh", "service https"]); rmSync(marker, { force: true });

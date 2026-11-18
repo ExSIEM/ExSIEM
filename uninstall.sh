@@ -1379,9 +1379,19 @@ remove_application() {
         if [[ "$FIREWALL_CLEANUP_OK" != true && -f "$UFW_RULES_MARKER" && "$UFW_RULES_MARKER" == /etc/exsiem/* ]]; then
             find /etc/exsiem -mindepth 1 -maxdepth 1 ! -path "$UFW_RULES_MARKER" -exec rm -rf -- {} + 2>/dev/null || true
             print_warning "Kept $UFW_RULES_MARKER: some firewall rules it records are still open"
-        elif [[ "$FIREWALL_CLEANUP_OK" != true && -s "$FIREWALLD_RULES_MARKER" && "$FIREWALLD_RULES_MARKER" == /etc/exsiem/* ]]; then
+        elif [[ -s "$FIREWALLD_RULES_MARKER" && "$FIREWALLD_RULES_MARKER" == /etc/exsiem/* ]]; then
+            # Non-empty means rules it lists are still open — because they could
+            # not be removed, or because --keep-data kept a database node's
+            # clients' way in. Either way the record must outlive them: it was
+            # deleted in the --keep-data case, so a later install found the rules
+            # "already there", did not record them, and the uninstall after that
+            # left them open with nothing to say whose they were.
             find /etc/exsiem -mindepth 1 -maxdepth 1 ! -path "$FIREWALLD_RULES_MARKER" -exec rm -rf -- {} + 2>/dev/null || true
-            print_warning "Kept $FIREWALLD_RULES_MARKER: some firewall rules it records are still open"
+            if [[ "$FIREWALL_CLEANUP_OK" != true ]]; then
+                print_warning "Kept $FIREWALLD_RULES_MARKER: some firewall rules it records are still open"
+            else
+                print_info "Kept $FIREWALLD_RULES_MARKER: it records the firewalld rules kept with the database (--keep-data)"
+            fi
         else
             rm -rf /etc/exsiem
             print_info "Removed /etc/exsiem"

@@ -405,6 +405,7 @@ jobs:
           tail -n 15 vm/uninstall-db-keep.log
           check './vm/on db "sudo firewall-cmd --permanent --list-rich-rules" | grep -c "port=\"5432\"" | grep -qx 2' "--keep-data: both clients' firewalld rules are still there"
           check './vm/on db "systemctl is-active --quiet postgresql"' "--keep-data: PostgreSQL is still running"
+          check './vm/on db "sudo grep -c \"^rich-rule .*5432\" /etc/exsiem/installer-firewalld-rules" | grep -qx 2' "--keep-data: the installer's record still lists both — a later uninstall can find them"
           # Put the record back the way an install leaves it, then remove for real.
           ./vm/on db "cd exsiem && sudo bash install.sh --yes --mode database --allowed-db-clients $MGR_IP,$ING_IP" > vm/reinstall-db.log 2>&1
           ./vm/on db 'cd exsiem && sudo bash uninstall.sh --force --no-interactive' > vm/uninstall-db.log 2>&1
