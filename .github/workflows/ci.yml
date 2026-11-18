@@ -221,6 +221,8 @@ jobs:
         run: npx tsx tests/helm-replay-topology.test.ts
       - name: Production refuses a missing field-encryption key or one equal to the session secret (L-02)
         run: npx tsx tests/field-key-separation.test.ts
+      - name: 'A one-byte secret always decrypts (an unbound ciphertext whose single byte is 0xa1 ends in the bound marker; it is produced on purpose and must decrypt — the cause of the rare field-key-separation failure)'
+        run: npx tsx tests/a-one-byte-secret-always-decrypts.test.ts
       # M-10: an ingest node never answers 2xx for events it lost — loss is a
       # 503 with Retry-After, and the forward spool follows the production
       # default; M-11: a drained row's correlation is recorded in the same

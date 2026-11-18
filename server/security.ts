@@ -1352,6 +1352,22 @@ export function encryptField(plaintext: string, context?: string): string {
 }
 
 /**
+ * Is this the bound frame — `salt:iv:tag:ciphertext:a1` — rather than the
+ * original `salt:iv:tag:ciphertext`?
+ *
+ * Counted in fields, never read off the end of the string. The marker is two
+ * hex digits, and so is a one-byte ciphertext: an UNBOUND value whose single
+ * ciphertext byte happened to be 0xa1 ends in ":a1" too, and `endsWith` called
+ * it bound — so a one-character secret failed to decrypt once in 256
+ * encryptions ("value is bound to a context and none was presented"). That is
+ * what failed tests/field-key-separation in CI twice without reproducing.
+ */
+function isBoundFrame(encryptedStr: string): boolean {
+  const parts = encryptedStr.split(':');
+  return parts.length === 5 && `:${parts[4]}` === BOUND_SUFFIX;
+}
+
+/**
  * Decrypt a stored field.
  *
  * `context` given: the value MUST be bound to exactly that context. An unbound
@@ -1364,7 +1380,7 @@ export function encryptField(plaintext: string, context?: string): string {
 export function decryptField(encryptedStr: string, context?: string): string {
   try {
     const ENCRYPTION_KEY = getEncryptionKey();
-    const bound = encryptedStr.endsWith(BOUND_SUFFIX);
+    const bound = isBoundFrame(encryptedStr);
     if (context !== undefined && !bound) throw new Error("value is not bound to a context, and this column requires it");
     if (context === undefined && bound) throw new Error("value is bound to a context and none was presented");
     const [saltHex, ivHex, authTagHex, ciphertextHex] = (bound ? encryptedStr.slice(0, -BOUND_SUFFIX.length) : encryptedStr).split(':');

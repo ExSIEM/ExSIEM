@@ -162,6 +162,9 @@ export const NOT_CONFIGURATION: Readonly<Record<string, string>> = {
   ori_configurations: "cloud provider credential and spend state", system_security: "lockdown state and an emergency unlock code",
   // Events, cases and everything the engines produce.
   security_logs: "event data", alerts: "event data", offenses: "case data", offense_notes: "case data", offense_artifacts: "case data",
+  // Created only when INGEST_QUEUE_MODE=pg is on, so a database without them
+  // never showed they were unclassified.
+  ingest_queue: "event data in transit (INGEST_QUEUE_MODE=pg)", ingest_queue_dead: "event data that could not be stored, held for replay",
   offense_deletions: "audit", cases: "case data", case_activities: "case data", case_attachments: "case data", case_deletions: "audit",
   case_evidence: "case data", case_info_requests: "case data", case_processing_metrics: "metrics", case_ticket_links: "case data",
   note_attachments: "case data", ioc_entries: "threat data", ueba_anomalies: "engine output", ueba_user_profiles: "engine output",
