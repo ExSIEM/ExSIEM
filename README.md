@@ -206,7 +206,7 @@ as not reproducing, with the evidence.
 
 ## Quick Start
 
-**Ubuntu 22.04 LTS, 24.04 LTS or 26.04 LTS — or Red Hat Enterprise Linux, Rocky Linux or AlmaLinux 9 or 10** (installs and configures everything, including PostgreSQL, and serves HTTPS from the first boot; [what differs on the RHEL family](#install-on-red-hat-enterprise-linux-rocky-linux-and-almalinux)). ExSIEM is in **private beta**: the repository is private, so install from a clone made with your beta access — the installer runs from the clone and needs nothing else from GitHub:
+**Ubuntu 22.04 LTS, 24.04 LTS or 26.04 LTS — or Red Hat Enterprise Linux, Rocky Linux or AlmaLinux 9 or 10** (installs and configures everything, including PostgreSQL, and serves HTTPS from the first boot; [the full supported list](#supported-installations); [what differs on the RHEL family](#install-on-red-hat-enterprise-linux-rocky-linux-and-almalinux)). ExSIEM is in **private beta**: the repository is private, so install from a clone made with your beta access — the installer runs from the clone and needs nothing else from GitHub:
 
 ```bash
 git clone https://github.com/ExSIEM/ExSIEM-fixed.git && cd ExSIEM-fixed
@@ -410,6 +410,45 @@ ExSIEM is a **free and open-source** (GPLv2) Security Information and Event Mana
 
 ---
 
+## Supported installations
+
+`install.sh` supports exactly the systems in this table. It is a list, not a floor: anything else — an interim Ubuntu release, release 8 of the RHEL family, CentOS Stream, Oracle Linux, Amazon Linux, Fedora, Debian — is refused at the first check, before the host is touched.
+
+| | Ubuntu | Red Hat Enterprise Linux · Rocky Linux · AlmaLinux |
+|---|---|---|
+| **Releases** | 22.04 LTS, 24.04 LTS, 26.04 LTS | 9 and 10 (every point release of each) |
+| **Install command** | `sudo bash install.sh --tls-self-signed` | the same |
+| **Packages** | `apt` | `dnf`, from the distribution's own BaseOS and AppStream — no third-party repository is added |
+| **Node.js 22** | NodeSource's signed apt repository; falls back to Snap, then a checksummed nodejs.org build | the distribution's package (the `nodejs:22` module stream on 9, the default on 10); falls back to the checksummed nodejs.org build |
+| **PostgreSQL** | the release's own: 14 on 22.04, 16 on 24.04, 18 on 26.04 | 16 (the `postgresql:16` module stream on 9, the default on 10), cluster in `/var/lib/pgsql/data` |
+| **TimescaleDB** | attempted, optional | not installed |
+| **nginx site** | `/etc/nginx/sites-available/exsiem`, linked in `sites-enabled` | the same file, linked as `/etc/nginx/conf.d/exsiem.conf` |
+| **Firewall** | ufw, if it is active | firewalld, if it is running |
+| **SELinux** | not applicable | stays **enforcing**; one boolean is set |
+| **Scheduler** | `cron` | `crond` |
+| **Per-agent Windows MSI** | `msitools` is installed for you | needs `msitools` from EPEL, which the installer does not enable; without it the Agents page offers the PowerShell installer |
+| **How the install is checked** | the installer's own functions and documents are tested on every push; there is not yet a job that runs a whole install on an Ubuntu virtual machine | every change to the installer boots AlmaLinux 9 and 10 and Rocky Linux 9 and 10 virtual machines with SELinux enforcing and firewalld running, and installs, reboots, re-installs, updates and uninstalls on each ([Installer on RHEL](.github/workflows/installer-rhel.yml)) |
+
+**What the host needs, on either family**
+
+- `sudo`/root, and internet access to the distribution's package repositories and the npm registry (or `--offline` with everything pre-installed).
+- **Disk:** 10 GB free — the installer stops below that.
+- **Memory:** the installer warns below 2 GB. Plan for more than it takes to *run*: `exsiem-update` builds the new release while the old one keeps serving, and on a 5 GB host with no swap that build was killed by the kernel for memory in about one run in four. **Give a host with less than 8 GB of RAM a few GB of swap** (see [Updating ExSIEM](#updating-exsiem)).
+- **Red Hat Enterprise Linux must be registered** (`subscription-manager register`) so that AppStream is reachable. On an unregistered host the installer installs Node.js, then stops at PostgreSQL and says the host is not registered — nothing is left half-configured.
+- Nothing pre-installed: not PostgreSQL, not Node.js, not nginx. A minimal or cloud image is fine; the installer installs the base tools it needs first.
+
+**Which deployment modes have been run end to end**
+
+| Mode | Ubuntu | RHEL family |
+|---|---|---|
+| `standalone` (the default) | supported | supported, and run end to end on all four systems above |
+| `manager`, `ingest`, `database` | supported | the installer takes the RHEL path for these too, but they have **not** been run on a RHEL-family host; the database node's firewalld rules are tested against a recording `firewall-cmd`, not a real one |
+| `--offline` | supported | not run on a RHEL-family host |
+| `uninstall.sh` | supported | run end to end on all four systems; `--remove-deps` has not been run there |
+| `exsiem-update` | supported | run end to end on all four systems |
+
+A **registered Red Hat Enterprise Linux** host has not been run end to end either — that needs a subscription. Red Hat's own Universal Base Image is run as far as an unregistered host can go; AlmaLinux and Rocky Linux are rebuilt from the same sources as Red Hat Enterprise Linux.
+
 ## Install on Ubuntu
 
 **Prerequisites — you do NOT need to install PostgreSQL (or Node.js) yourself.** The only things required up front are:
@@ -562,6 +601,20 @@ git clone https://github.com/ExSIEM/ExSIEM-fixed.git && cd ExSIEM-fixed
 sudo bash install.sh --tls-self-signed
 ```
 
+**Step by step**
+
+1. **Red Hat Enterprise Linux only:** register the host so AppStream is reachable — `sudo subscription-manager register`. Rocky Linux and AlmaLinux need nothing.
+2. **If the host has less than 8 GB of RAM and no swap, add some** (cloud images ship with none):
+   ```bash
+   sudo dd if=/dev/zero of=/swapfile bs=1M count=4096 status=none
+   sudo chmod 600 /swapfile && sudo mkswap /swapfile && sudo swapon /swapfile
+   echo '/swapfile none swap defaults 0 0' | sudo tee -a /etc/fstab
+   ```
+3. **Leave SELinux enforcing.** If you want the firewall rules made for you, have firewalld running first: `sudo systemctl enable --now firewalld`. With firewalld stopped the installer changes no firewall rule and says so.
+4. **Clone and install** — the two commands above. Two to three minutes on the virtual machines this is tested on; allow longer on a smaller host or a slow network — most of it is the dependency install and the build.
+5. **Open `https://<your-server>`** (the summary prints the address; the self-signed certificate warns once) and register the admin account.
+6. **Optional — the per-agent Windows MSI:** enable EPEL, `sudo dnf install msitools`, then `sudo systemctl restart exsiem`.
+
 What is different on this family, so nothing surprises you:
 
 - **Packages come from the distribution with `dnf`** — Node.js 22 and PostgreSQL 16 from AppStream (the `nodejs:22` and `postgresql:16` module streams on 9, the defaults on 10), nginx from AppStream. The installer adds **no third-party repository** and imports no key. A Red Hat Enterprise Linux host has to be **registered** (`subscription-manager register`) to reach AppStream; on an unregistered one the installer stops at PostgreSQL and says so.
@@ -580,20 +633,22 @@ Other relatives — CentOS Stream, Oracle Linux, Amazon Linux, Fedora — and re
 
 ### What the Installer Does
 
-1. Checks the operating system (Ubuntu 22.04 LTS, 24.04 LTS or 26.04 LTS; Red Hat Enterprise Linux, Rocky Linux or AlmaLinux 9 or 10 — nothing else) and root access. The steps below name the Ubuntu tools; the [RHEL-family section](#install-on-red-hat-enterprise-linux-rocky-linux-and-almalinux) says what replaces them there
-2. Installs system packages: `curl`, `git`, `jq`, `ufw`, `certbot`, `nginx`
-3. Installs **Node.js 22** via NodeSource APT, falls back to Snap, then binary download for air-gapped
+The same fourteen steps on both families; where the tool differs, both are named.
+
+1. Checks the operating system against the [supported list](#supported-installations) and checks for root. Anything else is refused here, before the host is changed
+2. Installs the base tools it shells out to (`git`, `rsync`, `curl`, `sudo`, `openssl`, `logrotate`, a cron daemon, …) with `apt` or `dnf`, then refreshes and upgrades the system's packages
+3. Installs **Node.js 22** — Ubuntu: NodeSource's signed apt repository, falling back to Snap, then a checksummed nodejs.org build. RHEL family: the distribution's own package, falling back to the same checksummed build
 4. Installs **PM2** globally for process management
-5. Installs **PostgreSQL** (the release's own major: 16 on 24.04, 18 on 26.04) and attempts **TimescaleDB** for that major — non-fatal: if Timescale has not published a channel for the release yet it tries the previous LTS channel and says so, and if the library will not load it restores `postgresql.conf` and restarts PostgreSQL rather than leaving it down
-6. Creates PostgreSQL user and database; applies performance tuning to `postgresql.conf`
+5. Installs **PostgreSQL** — Ubuntu: the release's own major (14 on 22.04, 16 on 24.04, 18 on 26.04) and attempts **TimescaleDB** for it, non-fatally: a channel or package that is missing is reported by name, and if the library will not load `postgresql.conf` is restored and PostgreSQL restarted. RHEL family: PostgreSQL 16 from AppStream, a new UTF8 cluster in `/var/lib/pgsql/data` that takes password logins on the loopback, and no TimescaleDB
+6. Creates the PostgreSQL user and database; applies performance tuning to `postgresql.conf` and a restart-on-crash drop-in to PostgreSQL's systemd unit
 7. Creates a dedicated `exsiem` system user and sets up `/opt/exsiem`
-8. Copies app files, runs `npm install --production`, runs `npm run db:push`
+8. Copies app files, installs dependencies, builds, and applies the database schema and migrations
 9. Writes `.env` with generated secrets (`SESSION_SECRET`, `FIELD_ENCRYPTION_KEY`, `EXSIEM_INSTALL_ID`, the Mobile App's push key pair `VAPID_PUBLIC_KEY` / `VAPID_PRIVATE_KEY`), `COOKIE_SECURE` for the chosen transport, and the listener pins `TRUSTED_PROXY_HOPS` / `HOST` (loopback on a standalone host)
-10. Generates the self-signed certificate if asked, and configures **Nginx** as the TLS-terminating reverse proxy on 443 with an HTTP→HTTPS redirect on 80 (port 80 only with `--allow-plaintext`)
-11. If **UFW** is active, opens 5514 and the nginx profile matching the transport (`Nginx Full` with TLS, `Nginx HTTP` for plaintext), and records what it opened for the uninstaller
-12. Creates and enables a **systemd** service (`exsiem.service`)
+10. Generates the self-signed certificate if asked, and configures **Nginx** as the TLS-terminating reverse proxy on 443 with an HTTP→HTTPS redirect on 80 (port 80 only with `--allow-plaintext`). RHEL family: also sets the SELinux boolean `httpd_can_network_connect` so nginx may reach the app
+11. Opens the firewall for what this install answers on, and records what it opened for the uninstaller — Ubuntu: if **UFW** is active, 5514 and the nginx profile matching the transport (`Nginx Full` with TLS, `Nginx HTTP` for plaintext). RHEL family: if **firewalld** is running, the `http`/`https` services and 5514 udp+tcp. A rule that was already there is never recorded as the installer's
+12. Creates and enables a **systemd** service (`exsiem.service`), after creating every directory the unit is allowed to write to and — where SELinux is present — giving the installed files the labels their locations call for
 13. Sets kernel parameters (`sysctl`) for high-throughput log ingestion
-14. Seeds out-of-box detection rules and SOAR playbooks
+14. Schedules the nightly backup and log rotation, installs `exsiem-update`, `exsiem-rollback` and `exsiem-recovery`, and seeds out-of-box detection rules and SOAR playbooks
 
 **On reinstall:** Steps 8–14 update the app; steps 3–7 are skipped if already done. Database and secrets are preserved.
 
@@ -611,6 +666,10 @@ cd /opt/exsiem && sudo exsiem-update --source ~/ExSIEM-fixed-main
 ```
 
 It creates a rollback point, copies the new code over the install (keeping `.env`, the database, uploads and your custom content), reinstalls dependencies, rebuilds, runs migrations, restarts the service, verifies the new process is healthy and regenerates itself from the source it just installed. Start it from the install directory: a helper generated before October 2026 ran its npm steps in whatever directory it was started from and failed with `EACCES` on `~/Downloads/package.json`, and a helper only replaces itself after a *successful* update — so the `cd` is what gets an older server through its first one, and it is harmless after. Without `--source`, `sudo exsiem-update` clones `main` from GitHub, which works once the repository is public. Details: [DEPLOYMENT.md → Updating ExSIEM itself](DEPLOYMENT.md#updating-exsiem-itself).
+
+**An update needs more memory than running does.** The new release is built while the old one is still serving and recording logs, so for a few minutes the host carries both. On a 5 GB host with no swap, the kernel killed that build for memory in about one run in four — the update stops at "Build failed" partway through the front-end build, with `Out of memory: Killed process … (node)` in `dmesg`. Nothing is lost when that happens: the running service keeps serving and ingesting, and the message names the rollback point. To avoid it, give a host with less than 8 GB of RAM a few GB of swap before updating (the commands are in [the RHEL-family steps](#install-on-red-hat-enterprise-linux-rocky-linux-and-almalinux); they are the same on Ubuntu), then re-run the update.
+
+**On Red Hat Enterprise Linux, Rocky Linux and AlmaLinux** the three helpers are also linked into `/usr/bin`, because `sudo` there does not search `/usr/local/bin` — so `sudo exsiem-update` works exactly as written here.
 
 To roll back a bad update: `sudo exsiem-rollback <timestamp>` (printed at the end of each run). Before changing anything, each update archives the release it is leaving (source, build, `VERSION`, `scripts/` — checksummed) in its root-only snapshot, and the rollback restores **that**, with no network; a snapshot without one is refused rather than "rolled back" onto the current code. An update **stops before restarting** if the database migration fails, and exits non-zero unless the *new* process comes up healthy (the Update button's unit reports the same status); update and rollback never run at the same time. On a host installed with `--offline` (or with `sudo exsiem-update --offline --source <dir>`), both helpers make no network call: no clone, npm from its local cache only.
 
@@ -812,6 +871,7 @@ The uninstaller auto-detects your installation settings from the existing `.env`
 - Docker containers, volumes and networks of the ExSIEM Compose project — found by **Compose label**, so the documented `deploy/` stack's `deploy_postgres_data`, `deploy_app_backups`, … are covered; anything that only *looks* ExSIEM-named is listed and confirmed, never removed unasked (volumes unless `--keep-data`)
 - UFW firewall rules added by the installer, including the nginx profile it opened (kept if another nginx site on the host still uses it), Beats' 5044 when the installer opened it, and — on a database node — the per-client rules on the database port (those, unless `--keep-data`)
 - ExSIEM's PostgreSQL configuration, unless `--keep-data`: the managed tuning block in `postgresql.conf` (on a database node it also set `listen_addresses = '*'`; it reverts at PostgreSQL's next restart), the `pg_hba.conf` client lines the installer marked as its own, and `pg-tune.sh`'s systemd drop-in. A copy of each edited file is left beside it as `*.exsiem-uninstall.bak`
+- On Red Hat Enterprise Linux, Rocky Linux and AlmaLinux: the **firewalld** services, ports and rich rules the installer recorded adding — exactly those, from the saved and the running configuration; `http`/`https` are kept while another nginx site in `conf.d` still needs them, and a database client's rule is kept under `--keep-data`. The SELinux boolean `httpd_can_network_connect` is turned back off if the installer was the one that turned it on (and no other nginx site remains), the `conf.d/exsiem.conf` link is removed, and so are the helper links in `/usr/bin`. With `--remove-deps`, packages are removed with `dnf` and the PostgreSQL data directory `/var/lib/pgsql/data` is left for you to delete
 - `sysctl.conf` kernel tuning entries
 - `/etc/security/limits.conf` entries
 - `/var/log/exsiem*` log directories, and nginx's `exsiem.access.log` with its rotated copies
