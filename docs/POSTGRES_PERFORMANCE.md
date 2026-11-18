@@ -547,6 +547,32 @@ instant metadata operation instead of a bulk `DELETE` that generates dead tuples
 and vacuum pressure. `startPartitionScheduler` already exists in `dbOptimize`;
 this is about making it the default for the warm tier.
 
+*Measured (2026-11-18, `tools/bench-partition-retention.sql`, PostgreSQL 16, 2
+cores):* one million generated rows over ten days (504 MB), the same rows in a
+plain table and in one partitioned by day, each with a `(tenant_id, timestamp)`
+btree and a BRIN on time.
+
+| | Plain table | Partitioned by day |
+|---|---|---|
+| Insert 1,000,000 rows | 9.2 s | 8.5 s |
+| One tenant, newest day, newest 100 | 0.13–0.55 ms | 0.31–0.61 ms |
+| One tenant, all ten days, count | 5.0 ms | 5.9 ms |
+| Expire the oldest day (100,000 rows) | `DELETE` 208 ms + `VACUUM` 60 ms | `DROP` 34 ms |
+| Size after expiring it | 504 MB (space reusable, not returned) | 454 MB (returned to the OS) |
+
+What that says: partitioning costs nothing measurable on insert, and a fraction
+of a millisecond on a search (the planner has ten partitions to rule out). What
+it buys is on the way out — the expired day is gone at once and its disk comes
+back, where the plain table keeps its size and needs a vacuum pass before the
+space is even reusable. The `DELETE` is linear in the rows it removes; the
+`DROP` is not.
+
+What it does **not** say: the test table has two indexes where `security_logs`
+has many more, so the real `DELETE` is dearer than 208 ms per 100,000 rows by an
+amount not measured here; WAL volume was not measured; and one run on a
+two-core machine is one run. It is enough to say the default is worth changing,
+not by how much it will help a given deployment.
+
 **6. Add `pg_stat_statements` — DONE.** Without it, "which query is slow" is
 guesswork — this audit had to reason from schema and `EXPLAIN` rather than from
 measured top-N-by-total-time. `pg-tune.sh` now adds it to
