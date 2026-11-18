@@ -27,6 +27,7 @@
 import { readFileSync, existsSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
+import { load as loadYaml } from "js-yaml";
 
 const ROOT = join(dirname(fileURLToPath(import.meta.url)), "..");
 const read = (p: string) => readFileSync(join(ROOT, p), "utf8");
@@ -101,6 +102,34 @@ console.log("\n── the README says how each family is checked ──");
   const readme = read("README.md");
   ok(readme.includes(".github/workflows/installer-ubuntu.yml") && readme.includes(".github/workflows/installer-rhel.yml"), "README links both lanes");
   ok(!/there is not yet a job that runs a whole install on an Ubuntu virtual machine/.test(readme), "…and no longer says Ubuntu has no such job");
+}
+
+console.log("\n── the multi-node modes have a lane of their own ──");
+{
+  // --mode database / manager / ingest were accepted on the RHEL family and
+  // installed on none of it. This lane puts the three on three machines on one
+  // LAN and checks what only a cluster can show.
+  const wf = read(".github/workflows/installer-rhel-cluster.yml");
+  const doc: any = loadYaml(wf);
+  const names: string[] = (doc.jobs?.cluster?.strategy?.matrix?.include ?? []).map((m: any) => String(m.name));
+  ok(names.some((n) => /\b9\b/.test(n)) && names.some((n) => /\b10\b/.test(n)), `it runs on a 9 and a 10 of the RHEL family (${names.join(", ")})`);
+  for (const mode of ["database", "manager", "ingest"]) {
+    ok(new RegExp(`install\\.sh --yes --mode ${mode}\\b`).test(wf), `it runs install.sh --mode ${mode}`);
+  }
+  const order = ["--mode database", "--mode manager", "--mode ingest", "uninstall.sh --force"].map((x) => wf.indexOf(x));
+  ok(order.every((i, k) => i >= 0 && (k === 0 || i > order[k - 1])), "…database first, then the manager that needs it, then the ingest node that needs both, then back out");
+  ok(/10\.77\.0\.99/.test(wf) && /5432/.test(wf), "a machine the database node was NOT told about is shown to be refused on 5432");
+  ok(/validate-install\.sh/.test(wf), "the install's own validator is run on the manager, whose database is on another machine");
+  ok(/--enrollment-token/.test(wf) && /cluster_nodes/.test(wf), "the ingest node is enrolled and the manager's record of it is read back");
+  ok(/systemctl stop exsiem/.test(wf) && /with the manager stopped, all 5 lines/.test(wf), "logs are sent to the ingest node with the manager up AND with it stopped, and counted in the database");
+  ok(/nothing is stored a second time/.test(wf), "…and counted again after the manager returns, so a duplicate would show");
+  ok(/getenforce/.test(wf) && /firewall-cmd/.test(wf), "SELinux enforcing and firewalld are checked on the nodes");
+  const on: any = doc.on ?? doc[true as any];
+  ok(JSON.stringify(on?.push?.branches) === '["main"]' && (on?.push?.paths ?? []).includes("install.sh"), "it runs on a push to main that touches the installer — and on no other branch");
+  ok("workflow_dispatch" in (on ?? {}), "…and on demand");
+  const readme = read("README.md");
+  ok(readme.includes(".github/workflows/installer-rhel-cluster.yml"), "README links the cluster lane");
+  ok(!/App only \(no database, no Nginx\)/.test(readme), "README no longer says an ingest node has no Nginx (the installer has always given it one)");
 }
 
 console.log("\n── installer_test.sh runs somewhere ──");

@@ -500,9 +500,11 @@ ExSIEM supports four deployment modes selectable with `--mode`. The installer wi
 | Mode | What it installs | When to use |
 |------|-----------------|-------------|
 | `standalone` | Full stack: app + PostgreSQL + Nginx on one server | Default — single-server deployments, home labs, pilots |
-| `manager` | App + PostgreSQL + Nginx; accepts connections from ingest nodes | Head node in a multi-server cluster |
-| `ingest` | App only (no database, no Nginx); forwards logs to the manager | High-throughput edge nodes / log collectors |
-| `database` | PostgreSQL only with ExSIEM tuning; no app process | Dedicated DB server for large deployments |
+| `manager` | App + Nginx, with PostgreSQL here or on a database node (`--db-host`); accepts connections from ingest nodes | Head node in a multi-server cluster |
+| `ingest` | App + Nginx, no database server of its own. Syslog it receives is written straight to the shared database (`--db-host`), so it keeps storing logs while the manager is down; its HTTP ingest surfaces forward to the manager. Enrol it with `--enrollment-token` | High-throughput edge nodes / log collectors |
+| `database` | PostgreSQL only with ExSIEM tuning; no app process. Opens 5432 to the addresses in `--allowed-db-clients` and to nobody else | Dedicated DB server for large deployments |
+
+The three multi-node modes are installed together on every change to the installer — a database node, a manager and an ingest node on one LAN, on AlmaLinux 9 and Rocky Linux 10 with SELinux enforcing and firewalld running ([Installer on RHEL (cluster)](.github/workflows/installer-rhel-cluster.yml)). It checks that a machine the database node was not told about is refused, that the manager's own validator passes against a database on another machine, that the ingest node enrols, and that syslog sent to the ingest node is stored once — with the manager up and with it stopped. Each worker of an ingest node registers under `<node-name>-w<slot>`. Not covered there: the multi-node modes on Ubuntu, and events forwarded through an ingest node's HTTP surfaces.
 
 ```bash
 # Standalone (default — prompts interactively if --mode omitted)

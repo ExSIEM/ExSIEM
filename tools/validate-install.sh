@@ -58,6 +58,44 @@ if [[ -r "$INSTALL_DIR/.env" ]]; then
             | cut -d= -f2- | sed -e 's/[?].*$//' -e 's#/*$##' -e 's#.*/##')
 fi
 DB_NAME="${EXSIEM_DB_NAME:-${_env_db:-exsiem_db}}"
+
+#   • WHERE the database is: also from DATABASE_URL. Every database check here
+#     used to run `sudo -u postgres psql` — the local superuser on a local
+#     server. A manager installed with --db-host, and every ingest node, has no
+#     PostgreSQL of its own, so on those all of them failed: 27 failures on a
+#     healthy manager whose remote database held all 202 tables, starting with
+#     "PostgreSQL not accepting connections". The same wrongness as the DB_NAME
+#     case above, one field over.
+#
+#     A remote database is asked the way the application asks it — over TCP, as
+#     the install's own role — with the password read from the install's
+#     .pgpass, so it never appears on a command line.
+_db_url=""
+if [[ -r "$INSTALL_DIR/.env" ]]; then
+  _db_url=$(grep -m1 '^DATABASE_URL=' "$INSTALL_DIR/.env" 2>/dev/null | cut -d= -f2- | tr -d '"'"'")
+fi
+_db_auth="${_db_url#*://}"                      # user:pass@host:port/name?query
+_db_hostport="${_db_auth#*@}"; _db_hostport="${_db_hostport%%/*}"; _db_hostport="${_db_hostport%%\?*}"
+DB_USER="${_db_auth%%@*}"; DB_USER="${DB_USER%%:*}"
+[[ "$_db_auth" == *@* ]] || { DB_USER=""; _db_hostport=""; }
+if [[ "$_db_hostport" == \[*\]* ]]; then            # [v6-address]:port
+  DB_HOST="${_db_hostport%%]*}"; DB_HOST="${DB_HOST#[}"
+  DB_PORT="${_db_hostport##*]}"; DB_PORT="${DB_PORT#:}"
+else
+  DB_HOST="${_db_hostport%%:*}"
+  DB_PORT=""; [[ "$_db_hostport" == *:* ]] && DB_PORT="${_db_hostport##*:}"
+fi
+DB_PORT="${DB_PORT:-5432}"
+DB_REMOTE=false
+case "$DB_HOST" in ""|localhost|127.0.0.1|::1) ;; *) DB_REMOTE=true ;; esac
+# One query against the install's database, wherever it is. $1 = SQL.
+dbq() {
+  if [[ "$DB_REMOTE" == true ]]; then
+    PGPASSFILE="$INSTALL_DIR/.pgpass" PGCONNECT_TIMEOUT=8 psql -w -h "$DB_HOST" -p "$DB_PORT" -U "$DB_USER" -d "$DB_NAME" -tA -c "$1"
+  else
+    sudo -u postgres psql -d "$DB_NAME" -tA -c "$1"
+  fi
+}
 # If the caller didn't pin a full URL, build it from the resolved port.
 APP_URL="${EXSIEM_URL:-http://localhost:${APP_PORT}}"
 LOGDIR="${EXSIEM_LOG_DIR:-/var/log/exsiem}"
@@ -77,8 +115,13 @@ command -v node >/dev/null && [[ "$(node --version | sed 's/v//' | cut -d. -f1)"
 command -v psql >/dev/null && pass "psql ($(psql --version | awk '{print $3}'))" \
   || fail "psql not found"
 command -v openssl >/dev/null && pass "openssl present" || fail "openssl not found"
-sudo -u postgres pg_isready >/dev/null 2>&1 && pass "PostgreSQL accepting connections" \
-  || fail "PostgreSQL not accepting connections"
+if [[ "$DB_REMOTE" == true ]]; then
+  dbq "SELECT 1" 2>/dev/null | grep -qx 1 && pass "PostgreSQL on ${DB_HOST}:${DB_PORT} accepts this install's login" \
+    || fail "PostgreSQL on ${DB_HOST}:${DB_PORT} did not accept this install's login (network, firewall, pg_hba.conf or password)"
+else
+  sudo -u postgres pg_isready >/dev/null 2>&1 && pass "PostgreSQL accepting connections" \
+    || fail "PostgreSQL not accepting connections"
+fi
 
 # ── 2. Install directory layout ──────────────────────────────────
 section "2. Install directory layout"
@@ -130,13 +173,13 @@ fi
 section "4. PostgreSQL extensions"
 REQUIRED_EXTENSIONS=(pg_trgm)   # drizzle-kit push creates gin_trgm_ops indexes
 for ext in "${REQUIRED_EXTENSIONS[@]}"; do
-  if sudo -u postgres psql -d "$DB_NAME" -tA -c "SELECT 1 FROM pg_extension WHERE extname='$ext'" 2>/dev/null | grep -q 1; then
+  if dbq "SELECT 1 FROM pg_extension WHERE extname='$ext'" 2>/dev/null | grep -q 1; then
     pass "$ext extension enabled"
   else
     if [[ "$FIX_MODE" == true ]]; then
-      sudo -u postgres psql -d "$DB_NAME" -c "CREATE EXTENSION IF NOT EXISTS $ext" >/dev/null 2>&1 \
+      dbq "CREATE EXTENSION IF NOT EXISTS $ext" >/dev/null 2>&1 \
         && fix "enabled $ext extension" \
-        || fail "$ext extension NOT enabled and --fix failed (need superuser?)"
+        || fail "$ext extension NOT enabled and --fix failed (need superuser?$([[ "$DB_REMOTE" == true ]] && echo " — enable it on the database node: sudo -u postgres psql -d $DB_NAME -c 'CREATE EXTENSION $ext'"))"
     else
       fail "$ext extension NOT enabled — trigram substring search will seq-scan"
     fi
@@ -146,7 +189,7 @@ done
 # ── 5. Critical tables ──────────────────────────────────────────
 section "5. Critical tables"
 for tbl in users tenants security_logs offenses alerts correlation_rules log_object_references log_storage_buckets saved_searches log_rollup_hourly log_rollup_distinct_hourly ai_models soar_playbooks; do
-  if sudo -u postgres psql -d "$DB_NAME" -tA -c "SELECT 1 FROM information_schema.tables WHERE table_name='$tbl'" 2>/dev/null | grep -q 1; then
+  if dbq "SELECT 1 FROM information_schema.tables WHERE table_name='$tbl'" 2>/dev/null | grep -q 1; then
     pass "table: $tbl"
   else
     fail "table: $tbl MISSING — likely drizzle-kit push didn't run"
@@ -168,7 +211,7 @@ for pair in \
   "tenants:api_quota_per_minute" \
 ; do
   tbl=${pair%%:*}; col=${pair##*:}
-  if sudo -u postgres psql -d "$DB_NAME" -tA -c "SELECT 1 FROM information_schema.columns WHERE table_name='$tbl' AND column_name='$col'" 2>/dev/null | grep -q 1; then
+  if dbq "SELECT 1 FROM information_schema.columns WHERE table_name='$tbl' AND column_name='$col'" 2>/dev/null | grep -q 1; then
     pass "$tbl.$col"
   else
     fail "$tbl.$col MISSING"
@@ -336,7 +379,7 @@ fi
 
 # ── 15. Default tenant exists ───────────────────────────────────
 section "15. Default tenant"
-TENANT_COUNT=$(sudo -u postgres psql -d "$DB_NAME" -tA -c "SELECT count(*) FROM tenants" 2>/dev/null || echo "ERR")
+TENANT_COUNT=$(dbq "SELECT count(*) FROM tenants" 2>/dev/null || echo "ERR")
 if [[ "$TENANT_COUNT" == "ERR" ]]; then
   fail "could not query tenants table"
 elif [[ "$TENANT_COUNT" -ge 1 ]]; then

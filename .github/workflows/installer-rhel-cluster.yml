@@ -1,0 +1,446 @@
+name: Installer on RHEL (cluster)
+
+# The three modes "Installer on RHEL" does not reach: a database node, a manager
+# that uses it, and an ingest node that joins the manager — three machines on
+# one private network, SELinux enforcing and firewalld running on every one.
+#
+#   database   PostgreSQL only, reachable by the two addresses it was told
+#              about and by nobody else — through firewalld AND pg_hba.conf.
+#   manager    --db-host: no PostgreSQL server of its own; schema created in the
+#              remote database; web UI through nginx.
+#   ingest     no database; registers with the manager and keeps a heartbeat.
+#
+# What this does NOT prove: logs forwarded through an enrolled ingest node.
+# Binding a node to a tenant takes a superadmin-issued enrollment token, and
+# this job does not sign in to the manager to mint one. The node is checked as
+# far as "registered and heartbeating".
+#
+# Each job boots three virtual machines on one runner, so the systems are a
+# sample, not the full matrix: release 9 on one distribution, 10 on the other.
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths:
+      - install.sh
+      - uninstall.sh
+      - scripts/pg-tune.sh
+      - .github/workflows/installer-rhel-cluster.yml
+  schedule:
+    - cron: "53 6 * * 2"
+
+permissions:
+  contents: read
+
+concurrency:
+  group: installer-rhel-cluster-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  cluster:
+    name: ${{ matrix.name }} — database + manager + ingest (SELinux enforcing, firewalld)
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: AlmaLinux 9
+            id: almalinux
+            image: https://repo.almalinux.org/almalinux/9/cloud/x86_64/images/AlmaLinux-9-GenericCloud-latest.x86_64.qcow2
+            checksum: https://repo.almalinux.org/almalinux/9/cloud/x86_64/images/CHECKSUM
+          - name: Rocky Linux 10
+            id: rocky
+            image: https://dl.rockylinux.org/pub/rocky/10/images/x86_64/Rocky-10-GenericCloud-Base.latest.x86_64.qcow2
+            checksum: https://dl.rockylinux.org/pub/rocky/10/images/x86_64/Rocky-10-GenericCloud-Base.latest.x86_64.qcow2.CHECKSUM
+    env:
+      DB_IP: 10.77.0.11
+      MGR_IP: 10.77.0.12
+      ING_IP: 10.77.0.13
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+
+      - name: The runner can run three virtual machines on a private network
+        run: |
+          set -euo pipefail
+          nproc; free -m | sed -n 2p
+          if [[ ! -e /dev/kvm ]]; then
+            echo "::error::This runner has no /dev/kvm. Without hardware virtualisation these modes cannot be run here, and this job does not pretend they were."
+            exit 1
+          fi
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules >/dev/null
+          sudo udevadm control --reload-rules && sudo udevadm trigger --name-match=kvm
+          sudo rm -rf /usr/share/dotnet /opt/ghc /usr/local/lib/android /opt/hostedtoolcache/CodeQL /usr/local/share/boost || true
+          df -h / | sed -n 2p
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq --no-install-recommends qemu-system-x86 qemu-utils cloud-image-utils >/dev/null
+          # One bridge, one tap per machine: the cluster's private network.
+          sudo ip link add exsiembr type bridge
+          sudo ip link set exsiembr up
+          for n in db mgr ing; do
+            sudo ip tuntap add dev "tap-$n" mode tap user "$USER"
+            sudo ip link set "tap-$n" master exsiembr
+            sudo ip link set "tap-$n" up
+          done
+          # Docker sets the FORWARD policy to DROP and bridged frames can be
+          # handed to iptables; this traffic never leaves the bridge.
+          sudo sysctl -q -w net.bridge.bridge-nf-call-iptables=0 2>/dev/null || true
+          ip -br link show type bridge
+
+      - name: Fetch the ${{ matrix.name }} cloud image and check it against the distribution's checksum
+        run: |
+          set -euo pipefail
+          mkdir -p vm && cd vm
+          file=$(basename "${{ matrix.image }}")
+          curl -sSfL --retry 3 -o "$file" "${{ matrix.image }}"
+          curl -sSfL --retry 3 -o CHECKSUM "${{ matrix.checksum }}"
+          actual=$(sha256sum "$file" | awk '{print $1}')
+          expected=$(grep -F "$file" CHECKSUM | grep -oE '\b[0-9a-f]{64}\b' | head -n1 || true)
+          echo "image:    $file"; echo "sha256:   $actual"; echo "expected: ${expected:-<not listed>}"
+          [[ -n "$expected" && "$actual" == "$expected" ]] || { echo "::error::the image does not match the published checksum"; exit 1; }
+          mv "$file" base.qcow2
+
+      - name: Boot the three machines
+        run: |
+          set -euo pipefail
+          cd vm
+          ssh-keygen -q -t ed25519 -N '' -f key
+          # $1 = name, $2 = ssh port, $3 = last octet / MAC suffix, $4 = memory MB, $5 = extra hostfwd
+          boot() {
+            local n="$1" port="$2" i="$3" mem="$4" fwd="${5:-}"
+            qemu-img create -q -f qcow2 -F qcow2 -b base.qcow2 "$n.qcow2" 30G
+            cat > "user-data-$n" <<EOF
+          #cloud-config
+          users:
+            - name: ci
+              sudo: ALL=(ALL) NOPASSWD:ALL
+              shell: /bin/bash
+              ssh_authorized_keys:
+                - $(cat key.pub)
+          ssh_pwauth: false
+          EOF
+            printf 'instance-id: exsiem-%s-%s\nlocal-hostname: exsiem-%s\n' "$n" "${{ github.run_id }}" "$n" > "meta-data-$n"
+            cat > "network-$n" <<EOF
+          version: 2
+          ethernets:
+            wan:
+              match: { macaddress: "52:54:00:aa:00:$i" }
+              dhcp4: true
+            lan:
+              match: { macaddress: "52:54:00:bb:00:$i" }
+              addresses: [ 10.77.0.$i/24 ]
+          EOF
+            cloud-localds --network-config="network-$n" "seed-$n.img" "user-data-$n" "meta-data-$n"
+            qemu-system-x86_64 -machine accel=kvm -cpu host -smp 2 -m "$mem" \
+              -drive "file=$n.qcow2,if=virtio,format=qcow2,discard=unmap,detect-zeroes=unmap" -drive "file=seed-$n.img,if=virtio,format=raw" \
+              -netdev "user,id=wan,hostfwd=tcp:127.0.0.1:$port-:22$fwd" -device "virtio-net-pci,netdev=wan,mac=52:54:00:aa:00:$i" \
+              -netdev "tap,id=lan,ifname=tap-$n,script=no,downscript=no" -device "virtio-net-pci,netdev=lan,mac=52:54:00:bb:00:$i" \
+              -display none -serial "file:serial-$n.log" -daemonize -pidfile "qemu-$n.pid"
+          }
+          # 5.9 GB of an ~8 GB runner across the three; installs run one at a time
+          # and every guest gets swap for its build.
+          boot db  2201 11 1024
+          boot mgr 2202 12 2816 ",hostfwd=tcp:127.0.0.1:8443-:443"
+          boot ing 2203 13 2048
+          cd ..
+          # ./vm/on <db|mgr|ing> '<command>' — the one way every later step reaches a machine.
+          cat > vm/on <<'EOF'
+          #!/bin/bash
+          case "$1" in db) port=2201 ;; mgr) port=2202 ;; ing) port=2203 ;; *) echo "unknown machine $1" >&2; exit 2 ;; esac
+          shift
+          exec ssh -q -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null -o ConnectTimeout=10 -o ServerAliveInterval=30 -i "$(dirname "$0")/key" -p "$port" ci@127.0.0.1 "$@"
+          EOF
+          chmod +x vm/on
+          for n in db mgr ing; do
+            for i in $(seq 1 90); do
+              if ./vm/on "$n" true 2>/dev/null; then echo "$n: ssh is up after ~$((i*5))s"; break; fi
+              sleep 5
+            done
+            ./vm/on "$n" 'sudo cloud-init status --wait >/dev/null 2>&1 || true; sed -n "s/^PRETTY_NAME=//p" /etc/os-release; ip -br -4 addr | grep -v "^lo"'
+          done
+
+      - name: Every machine — swap, firewalld running, SELinux enforcing, and they can reach each other
+        run: |
+          set -euo pipefail
+          for n in db mgr ing; do
+            echo "=== $n"
+            ./vm/on "$n" 'sudo dd if=/dev/zero of=/swapfile bs=1M count=4096 status=none && sudo chmod 600 /swapfile && sudo mkswap /swapfile >/dev/null && sudo swapon /swapfile && echo "/swapfile none swap defaults 0 0" | sudo tee -a /etc/fstab >/dev/null
+                sudo dnf -y -q install firewalld audit tar >/dev/null
+                sudo systemctl enable --now firewalld auditd >/dev/null 2>&1 || sudo systemctl enable --now firewalld
+                echo "SELinux: $(getenforce) · firewalld: $(sudo firewall-cmd --state) · $(free -m | awk "/^Mem:/{print \$2}") MB RAM"
+                [[ "$(getenforce)" == Enforcing ]] && sudo firewall-cmd --state >/dev/null'
+          done
+          ./vm/on mgr "ping -c 2 -W 3 $DB_IP >/dev/null && echo 'manager reaches the database node'"
+          ./vm/on ing "ping -c 2 -W 3 $MGR_IP >/dev/null && ping -c 2 -W 3 $DB_IP >/dev/null && echo 'ingest reaches the manager and the database node'"
+          for n in db mgr ing; do
+            git archive --format=tar HEAD | ./vm/on "$n" 'mkdir -p exsiem && tar -xf - -C exsiem'
+          done
+
+      # ── database node ────────────────────────────────────────────────────────
+      - name: "database: sudo bash install.sh --yes --mode database --allowed-db-clients <manager>,<ingest>"
+        run: |
+          set -o pipefail
+          ./vm/on db "cd exsiem && sudo bash install.sh --yes --mode database --allowed-db-clients $MGR_IP,$ING_IP" 2>&1 | sed -E 's#(postgresql://[^:]+:)[^@]+@#\1***@#' | tee vm/install-db.log
+
+      - name: "database: PostgreSQL only, and reachable by exactly the two addresses it was given"
+        run: |
+          set +e -uo pipefail
+          fail=0
+          check() { if eval "$1"; then echo "  ✓ $2"; else echo "  ✗ FAIL: $2"; fail=1; fi; }
+          db() { ./vm/on db "$@"; }
+          check 'db "systemctl is-active --quiet postgresql"' "postgresql.service is active"
+          check 'db "systemctl is-enabled --quiet postgresql"' "…and enabled"
+          check '! db "systemctl is-active --quiet exsiem"' "no ExSIEM application runs on a database node"
+          check '! db "command -v node >/dev/null"' "Node.js was not installed — nothing here needs it"
+          check '! db "rpm -q nginx >/dev/null 2>&1"' "nginx was not installed"
+          check 'db "sudo ss -Hltn" | grep -Eq "(0\.0\.0\.0|\*|'"$DB_IP"'):5432[[:space:]]"' "PostgreSQL listens beyond the loopback ($(db "sudo ss -Hltn" | awk "/:5432 /{print \$4}" | tr "\n" " "))"
+          check 'db "sudo grep -c \"# exsiem-installer\" /var/lib/pgsql/data/pg_hba.conf" | grep -qx 2' "pg_hba.conf admits two clients, marked as the installer's"
+          for ip in $MGR_IP $ING_IP; do
+            check 'db "sudo grep -q \"^host .*'"$ip"'/32 .*# exsiem-installer\" /var/lib/pgsql/data/pg_hba.conf"' "pg_hba.conf admits $ip/32"
+            check 'db "sudo firewall-cmd --permanent --list-rich-rules" | grep -q "source address=\"'"$ip"'/32\" port port=\"5432\" protocol=\"tcp\" accept"' "firewalld admits $ip/32 to 5432 (permanent)"
+            check 'db "sudo firewall-cmd --list-rich-rules" | grep -q "source address=\"'"$ip"'/32\" port port=\"5432\""' "…and in the running firewall"
+            check 'db "sudo grep -c \"^rich-rule .*'"$ip"'/32\" /etc/exsiem/installer-firewalld-rules" | grep -qx 1' "…recorded once as the installer's"
+          done
+          check '! db "sudo firewall-cmd --permanent --query-port=5432/tcp" >/dev/null' "5432 is NOT open to everyone"
+          check '! db "sudo firewall-cmd --permanent --query-service=postgresql" >/dev/null' "…nor through the postgresql service"
+          check 'db "cd / && sudo -u postgres psql -tAc \"SHOW server_encoding\"" | grep -qx UTF8' "the cluster is UTF8"
+          sb=$(db "cd / && sudo -u postgres psql -tAc \"SHOW shared_buffers\"")
+          check '[[ -n "$sb" && "$sb" != 128MB ]]' "the database node was tuned for its memory (shared_buffers = $sb; PostgreSQL's own default is 128MB)"
+          check 'db "sudo grep -q \"ExSIEM Database Node tuning\" /var/lib/pgsql/data/postgresql.conf"' "…by the database node's own block in postgresql.conf"
+          check '[[ "$(db getenforce)" == Enforcing ]]' "SELinux is still enforcing"
+          denials=$(db 'sudo ausearch -m avc -ts boot 2>/dev/null | grep denied | grep -E "comm=\"(postgres|postmaster)\""' || true)
+          check '[[ -z "$denials" ]]' "no SELinux denial for PostgreSQL"
+          [[ -n "$denials" ]] && echo "$denials" | head -n 10
+          check '! grep -aE "Not staging|skipping PostgreSQL tuning|pg-tune.sh encountered a non-fatal error" vm/install-db.log' "the installer skipped nothing"
+          exit $fail
+
+      - name: "database: a machine that was NOT named cannot connect — and the two that were, can"
+        run: |
+          set +e -uo pipefail
+          fail=0
+          check() { if eval "$1"; then echo "  ✓ $2"; else echo "  ✗ FAIL: $2"; fi; }
+          pw=$(./vm/on db 'sudo sed -n "s/^DB_PASSWORD=//p" /opt/exsiem/.env')
+          user=$(./vm/on db 'sudo sed -n "s/^DB_USER=//p" /opt/exsiem/.env'); name=$(./vm/on db 'sudo sed -n "s/^DB_NAME=//p" /opt/exsiem/.env')
+          [[ -n "$pw" && -n "$user" && -n "$name" ]] || { echo "::error::the database node did not leave its credentials in /opt/exsiem/.env"; exit 1; }
+          echo "::add-mask::$pw"
+          for n in mgr ing; do
+            printf '%s' "$pw" | ./vm/on "$n" 'sudo install -m 600 /dev/stdin /root/dbpw && sudo dnf -y -q install postgresql >/dev/null'
+          done
+          try() {  # $1 = machine, $2 = extra env for psql → prints psql's one line
+            ./vm/on "$1" "sudo sh -c 'PGPASSWORD=\$(cat /root/dbpw) PGCONNECT_TIMEOUT=6 $2 psql -h $DB_IP -U $user -d $name -tAc \"SELECT 1\" 2>&1 | tail -n1'"
+          }
+          out=$(try mgr ""); echo "    manager → database: $out"; [[ "$out" == 1 ]] || { echo "  ✗ FAIL: the manager's address can log in"; fail=1; }
+          out=$(try ing ""); echo "    ingest → database: $out";  [[ "$out" == 1 ]] || { echo "  ✗ FAIL: the ingest node's address can log in"; fail=1; }
+          # A fourth address on the same network, with the right password.
+          ./vm/on mgr 'dev=$(ip -br -4 addr | awk "/10\.77\.0\.12/{print \$1}"); sudo ip addr add 10.77.0.99/24 dev "$dev"'
+          out=$(./vm/on mgr "sudo sh -c 'curl -s --interface 10.77.0.99 --max-time 6 telnet://$DB_IP:5432 </dev/null; echo rc=\$?'")
+          echo "    10.77.0.99 → database:5432: $out"
+          [[ "$out" != "rc=0" ]] || { echo "  ✗ FAIL: an address that was never named reached PostgreSQL's port"; fail=1; }
+          out=$(./vm/on mgr "sudo sh -c 'curl -s --interface $MGR_IP --max-time 6 telnet://$DB_IP:5432 </dev/null; echo rc=\$?'")
+          echo "    the same probe from the manager's own address: $out (0 or 28 = the port answered; 7 = refused)"
+          [[ "$out" == "rc=0" || "$out" == "rc=28" ]] || { echo "  ✗ FAIL: the probe itself does not work, so the refusal above proves nothing"; fail=1; }
+          ./vm/on mgr 'dev=$(ip -br -4 addr | awk "/10\.77\.0\.12/{print \$1}"); sudo ip addr del 10.77.0.99/24 dev "$dev"'
+          [[ $fail -eq 0 ]] && echo "  ✓ only the two named addresses reach the database"
+          exit $fail
+
+      # ── manager ──────────────────────────────────────────────────────────────
+      - name: "manager: sudo bash install.sh --yes --mode manager --db-host <database> --db-password-file … --tls-self-signed"
+        run: |
+          set -o pipefail
+          ./vm/on mgr "cd exsiem && sudo bash install.sh --yes --mode manager --manager-ip $MGR_IP --db-host $DB_IP --db-password-file /root/dbpw --ingest-node-ips $ING_IP --tls-self-signed" 2>&1 | sed -E 's#(CLUSTER_KEY = ).*#\1***#' | tee vm/install-mgr.log
+
+      - name: "manager: runs on the remote database, with no PostgreSQL server of its own"
+        run: |
+          set +e -uo pipefail
+          fail=0
+          check() { if eval "$1"; then echo "  ✓ $2"; else echo "  ✗ FAIL: $2"; fail=1; fi; }
+          mgr() { ./vm/on mgr "$@"; }
+          check 'mgr "systemctl is-active --quiet exsiem"' "exsiem.service is active"
+          check '[[ "$(mgr "systemctl show exsiem -p NRestarts --value")" == 0 ]]' "…and was not restarted by systemd after its first start"
+          check '! mgr "rpm -q postgresql-server >/dev/null 2>&1"' "no PostgreSQL server was installed on the manager"
+          check 'mgr "sudo grep -q \"^EXSIEM_MODE=manager\" /opt/exsiem/.env"' "the install is in manager mode"
+          check 'mgr "sudo sed -n \"s/^DATABASE_URL=//p\" /opt/exsiem/.env" | grep -q "@'"$DB_IP"':5432/"' "DATABASE_URL points at the database node"
+          tables=$(./vm/on db "cd / && sudo -u postgres psql -d \$(sudo sed -n 's/^DB_NAME=//p' /opt/exsiem/.env) -tAc \"SELECT count(*) FROM information_schema.tables WHERE table_schema='public'\"")
+          check '[[ "${tables:-0}" -ge 100 ]]' "the schema was created in the REMOTE database (${tables:-0} tables, counted on the database node)"
+          code=$(mgr 'curl -ks -o /dev/null -w "%{http_code}" --max-time 15 https://127.0.0.1/api/health')
+          check '[[ "$code" == 200 ]]' "https://127.0.0.1/api/health through nginx returns 200 (HTTP $code)"
+          code=$(curl -ks -o /dev/null -w '%{http_code}' --max-time 20 https://127.0.0.1:8443/api/health || true)
+          check '[[ "$code" == 200 ]]' "…and from OUTSIDE the machine, through firewalld (HTTP $code)"
+          for s in http https; do check 'mgr "sudo firewall-cmd --permanent --query-service='"$s"'" >/dev/null' "firewalld: the $s service is open"; done
+          check 'mgr "sudo firewall-cmd --permanent --query-port=5514/udp" >/dev/null' "firewalld: syslog 5514/udp is open"
+          check '[[ "$(mgr getenforce)" == Enforcing ]]' "SELinux is still enforcing"
+          denials=$(mgr 'sudo ausearch -m avc -ts boot 2>/dev/null | grep denied | grep -E "comm=\"(nginx|node|bash|sh)\""' || true)
+          check '[[ -z "$denials" ]]' "no SELinux denial for nginx or the application"
+          [[ -n "$denials" ]] && echo "$denials" | head -n 10
+          check '! grep -aE "Not staging|health check timed out|Validator: [0-9]+ check\(s\) failed" vm/install-mgr.log' "the installer skipped nothing and its own verification passed"
+          echo "=== every warning the manager install printed ==="
+          grep -a 'WARN\]' vm/install-mgr.log | sed 's/\x1b\[[0-9;]*m//g' | sort | uniq -c
+          # The install's own verification, run again by hand: it has to pass on a
+          # manager whose database is on another machine.
+          mgr 'sudo bash /opt/exsiem/tools/validate-install.sh' > vm/validate-mgr.log 2>&1
+          vrc=$?
+          grep -aE "❌|PostgreSQL on|Summary|passed|failed" vm/validate-mgr.log | head -n 40
+          check '[[ $vrc -eq 0 ]] && ! grep -q "❌" vm/validate-mgr.log' "validate-install.sh passes on the manager (it asks the remote database as the install's own role)"
+          check 'grep -q "PostgreSQL on '"$DB_IP"':5432 accepts this install" vm/validate-mgr.log' "…and says which database it checked"
+          exit $fail
+
+      # ── ingest node ──────────────────────────────────────────────────────────
+      - name: "manager: admit the ingest node to the app port, as the install summary says to"
+        run: |
+          set -euo pipefail
+          echo "what the manager's install told the operator:"
+          grep -a -m2 -E "admit each ingest node|Manager app port" vm/install-mgr.log | sed 's/\x1b\[[0-9;]*m//g'
+          port=$(./vm/on mgr 'sudo sed -n "s/^PORT=//p" /opt/exsiem/.env'); port=${port:-5000}
+          ./vm/on mgr "sudo firewall-cmd --permanent --add-rich-rule='rule family=ipv4 source address=$ING_IP port port=$port protocol=tcp accept' && sudo firewall-cmd --reload"
+          echo "MGR_PORT=$port" >> "$GITHUB_ENV"
+
+      - name: "ingest: sudo bash install.sh --yes --mode ingest --manager-ip <manager> --cluster-key … --db-host <database>"
+        run: |
+          set -o pipefail
+          key=$(./vm/on mgr 'sudo sed -n "s/^CLUSTER_KEY=//p" /opt/exsiem/.env')
+          [[ -n "$key" ]] || { echo "::error::the manager has no CLUSTER_KEY in its .env"; exit 1; }
+          echo "::add-mask::$key"
+          # An ingest node's logs are accepted only once it is bound to a tenant, and
+          # only a superadmin-issued enrollment token binds it. A fresh manager has
+          # no superadmin yet (the first person to sign in becomes one), so the lane
+          # issues the token the way that endpoint stores it: one row, single-use.
+          tenant=$(./vm/on db "cd / && sudo -u postgres psql -d \$(sudo sed -n 's/^DB_NAME=//p' /opt/exsiem/.env) -tAc \"SELECT id FROM tenants ORDER BY created_at LIMIT 1\"")
+          [[ -n "$tenant" ]] || { echo "::error::a fresh manager created no tenant to bind an ingest node to"; exit 1; }
+          token=$(openssl rand -hex 32); echo "::add-mask::$token"
+          ./vm/on db "cd / && sudo -u postgres psql -d \$(sudo sed -n 's/^DB_NAME=//p' /opt/exsiem/.env) -qc \"INSERT INTO cluster_enrollment_tokens (token, tenant_id, node_type, created_by, expires_at) VALUES ('$token', '$tenant', 'ingest', 'install-lane', now() + interval '60 minutes')\""
+          echo "TENANT=$tenant" >> "$GITHUB_ENV"
+          ./vm/on ing "cd exsiem && sudo bash install.sh --yes --mode ingest --manager-ip $MGR_IP --cluster-key '$key' --enrollment-token '$token' --db-host $DB_IP --db-password-file /root/dbpw --node-name ingest1" 2>&1 | tee vm/install-ing.log
+
+      - name: "ingest: running, and the manager knows it"
+        run: |
+          set +e -uo pipefail
+          fail=0
+          check() { if eval "$1"; then echo "  ✓ $2"; else echo "  ✗ FAIL: $2"; fail=1; fi; }
+          ing() { ./vm/on ing "$@"; }
+          check 'ing "systemctl is-active --quiet exsiem"' "exsiem.service is active on the ingest node"
+          check 'ing "sudo grep -q \"^EXSIEM_MODE=ingest\" /opt/exsiem/.env"' "the install is in ingest mode"
+          check '! ing "rpm -q postgresql-server >/dev/null 2>&1"' "no PostgreSQL server was installed on the ingest node"
+          check 'ing "sudo sed -n \"s/^EXSIEM_MANAGER_URL=//p\" /opt/exsiem/.env" | grep -q "//'"$MGR_IP"':"' "it is pointed at the manager ($(ing "sudo sed -n \"s/^EXSIEM_MANAGER_URL=//p\" /opt/exsiem/.env"))"
+          for _ in $(seq 1 24); do ing "sudo ss -Hlun" | grep -Eq ":5514[[:space:]]" && break; sleep 5; done
+          check 'ing "sudo ss -Hlun" | grep -Eq ":5514[[:space:]]"' "the syslog listener is bound on 5514/udp"
+          echo "    firewalld on the ingest node: services [$(ing 'sudo firewall-cmd --permanent --list-services')] ports [$(ing 'sudo firewall-cmd --permanent --list-ports')]"
+          check 'ing "sudo firewall-cmd --permanent --query-port=5514/udp" >/dev/null' "firewalld admits syslog 5514/udp — receiving logs is what an ingest node is for"
+          echo "    nginx on the ingest node: $(ing 'rpm -q nginx 2>&1; systemctl is-active nginx 2>&1' | tr '\n' ' ')"
+          row=""
+          for _ in $(seq 1 30); do
+            row=$(./vm/on db "cd / && sudo -u postgres psql -d \$(sudo sed -n 's/^DB_NAME=//p' /opt/exsiem/.env) -tAc \"SELECT node_name || '|' || node_type || '|' || status || '|' || coalesce(tenant_id,'') || '|' || (now() - last_heartbeat < interval '2 minutes') FROM cluster_nodes WHERE node_name LIKE 'ingest1-w%' ORDER BY last_heartbeat DESC LIMIT 1\" 2>/dev/null")
+            [[ -n "$row" ]] && break
+            sleep 5
+          done
+          echo "    cluster_nodes on the database node: ${row:-<no row for ingest1-w*>}"
+          check '[[ "$row" == ingest1-w*\|ingest\|* ]]' "the manager registered the node (each worker registers as <node-name>-w<slot>)"
+          check '[[ "$row" == *"|$TENANT|"* ]]' "…bound to the tenant its enrollment token names"
+          check '[[ "$row" == *"|true" ]]' "…and its last heartbeat is less than two minutes old"
+          if [[ -z "$row" ]]; then
+            echo "--- what the ingest node logged about the manager"
+            ing 'sudo journalctl -u exsiem --no-pager | grep -aiE "manager|register|heartbeat|cluster" | tail -n 20' | cut -c1-260
+            echo "--- can it reach the manager's app port?"
+            ing "curl -s -o /dev/null -w '%{http_code}\n' --max-time 8 http://$MGR_IP:${MGR_PORT:-5000}/api/health; curl -ks -o /dev/null -w '%{http_code}\n' --max-time 8 https://$MGR_IP:${MGR_PORT:-5000}/api/health"
+          fi
+          check '[[ "$(ing getenforce)" == Enforcing ]]' "SELinux is still enforcing"
+          echo "=== every warning the ingest install printed ==="
+          grep -a 'WARN\]' vm/install-ing.log | sed 's/\x1b\[[0-9;]*m//g' | sort | uniq -c
+          exit $fail
+
+      # What the first runs of this step showed: an ingest node installed with
+      # --db-host writes the syslog it receives to the shared database ITSELF. It
+      # does not need the manager for that, so a manager outage does not delay
+      # those lines, let alone lose them. (The forward-to-manager path carries the
+      # HTTP ingest surfaces; it is not exercised here.)
+      - name: "a log sent to the ingest node is stored — with the manager up, and with the manager down"
+        timeout-minutes: 15
+        run: |
+          set +e -uo pipefail
+          fail=0
+          check() { if eval "$1"; then echo "  ✓ $2"; else echo "  ✗ FAIL: $2"; fail=1; fi; }
+          stored() { ./vm/on db "cd / && sudo -u postgres psql -d \$(sudo sed -n 's/^DB_NAME=//p' /opt/exsiem/.env) -tAc \"SELECT count(*) FROM security_logs WHERE tenant_id = '$TENANT' AND message LIKE '%$1%'\"" 2>/dev/null; }
+          # Sent from the manager VM: another machine on the LAN, as a device would be.
+          send() { ./vm/on mgr "for i in 1 2 3 4 5; do echo \"<13>\$(date '+%b %e %H:%M:%S') lanehost lanetest: $1 line \$i\" > /dev/udp/$ING_IP/5514; done"; }
+          wait_for() { local n=0; for _ in $(seq 1 36); do n=$(stored "$1"); [[ "${n:-0}" -ge 5 ]] && break; sleep 5; done; echo "${n:-0}"; }
+
+          m1="lane-marker-$(openssl rand -hex 6)"
+          send "$m1"
+          n1=$(wait_for "$m1")
+          check '[[ "$n1" -eq 5 ]]' "5 syslog lines sent to the ingest node are in the manager's database, once each (found $n1)"
+
+          # The manager goes away. The ingest node keeps receiving.
+          m2="lane-outage-$(openssl rand -hex 6)"
+          ./vm/on mgr 'sudo systemctl stop exsiem'
+          mstate=$(./vm/on mgr 'systemctl is-active exsiem' || true)
+          mcode=$(./vm/on ing "curl -s -o /dev/null -w '%{http_code}' --max-time 5 http://$MGR_IP:${MGR_PORT:-5000}/api/health" || true)
+          check '[[ "$mstate" != active && "$mcode" == 000 ]]' "the manager is stopped and its app port is closed to the ingest node (service: $mstate, http: $mcode)"
+          send "$m2"
+          n2=$(wait_for "$m2")
+          check '[[ "$n2" -eq 5 ]]' "with the manager stopped, all 5 lines sent to the ingest node are still stored — it writes to the database itself (found $n2)"
+          writers=$(./vm/on db "cd / && sudo -u postgres psql -tAc \"SELECT count(*) FROM pg_stat_activity WHERE client_addr = '$ING_IP'\"")
+          check '[[ "${writers:-0}" -ge 1 ]]' "…over the ingest node's own sessions on the database node (${writers:-0} from $ING_IP)"
+          check './vm/on ing "systemctl is-active --quiet exsiem"' "the ingest node stays up while its manager is down"
+          ./vm/on mgr 'sudo systemctl start exsiem'
+          for _ in $(seq 1 36); do [[ "$(./vm/on ing "curl -s -o /dev/null -w '%{http_code}' --max-time 5 http://$MGR_IP:${MGR_PORT:-5000}/api/health")" == 200 ]] && break; sleep 5; done
+          sleep 45
+          rows=$(./vm/on db "cd / && sudo -u postgres psql -d \$(sudo sed -n 's/^DB_NAME=//p' /opt/exsiem/.env) -tAc \"SELECT count(*) FROM security_logs WHERE message LIKE '%$m2%'\"")
+          check '[[ "$rows" -eq 5 ]]' "after the manager returns nothing is stored a second time (5 rows, found $rows)"
+          hb=$(./vm/on db "cd / && sudo -u postgres psql -d \$(sudo sed -n 's/^DB_NAME=//p' /opt/exsiem/.env) -tAc \"SELECT count(*) FROM cluster_nodes WHERE node_name LIKE 'ingest1-w%' AND now() - last_heartbeat < interval '90 seconds'\"")
+          check '[[ "${hb:-0}" -ge 1 ]]' "…and the ingest node is heartbeating to it again (${hb:-0} worker(s) within 90 s)"
+          echo "NOT checked here: events sent to the ingest node's HTTP ingest surfaces, which are forwarded to the manager rather than written directly."
+          if [[ $fail -ne 0 ]]; then
+            echo "--- ingest node: forwarder"
+            ./vm/on ing 'sudo journalctl -u exsiem --no-pager | grep -aiE "forward|register|heartbeat|spool|403|401" | tail -n 25; sudo sh -c "tail -n 400 /var/log/exsiem/*.log 2>/dev/null" | grep -aiE "forward|register|heartbeat|spool" | tail -n 25' | cut -c1-260
+          fi
+          exit $fail
+
+      # ── and back out ─────────────────────────────────────────────────────────
+      - name: "database: uninstall.sh --force --keep-data keeps the clients' way in; without it, their rules are closed"
+        timeout-minutes: 15
+        run: |
+          set +e -uo pipefail
+          fail=0
+          check() { if eval "$1"; then echo "  ✓ $2"; else echo "  ✗ FAIL: $2"; fail=1; fi; }
+          ./vm/on db 'cd exsiem && sudo bash uninstall.sh --force --no-interactive --keep-data' > vm/uninstall-db-keep.log 2>&1
+          tail -n 15 vm/uninstall-db-keep.log
+          check './vm/on db "sudo firewall-cmd --permanent --list-rich-rules" | grep -c "port=\"5432\"" | grep -qx 2' "--keep-data: both clients' firewalld rules are still there"
+          check './vm/on db "systemctl is-active --quiet postgresql"' "--keep-data: PostgreSQL is still running"
+          # Put the record back the way an install leaves it, then remove for real.
+          ./vm/on db "cd exsiem && sudo bash install.sh --yes --mode database --allowed-db-clients $MGR_IP,$ING_IP" > vm/reinstall-db.log 2>&1
+          ./vm/on db 'cd exsiem && sudo bash uninstall.sh --force --no-interactive' > vm/uninstall-db.log 2>&1
+          tail -n 15 vm/uninstall-db.log
+          check '! ./vm/on db "sudo firewall-cmd --permanent --list-rich-rules" | grep -q "5432"' "without --keep-data: no firewalld rule for 5432 is left (permanent)"
+          check '! ./vm/on db "sudo firewall-cmd --list-rich-rules" | grep -q "5432"' "…nor in the running firewall"
+          check './vm/on db "sudo firewall-cmd --permanent --query-service=ssh" >/dev/null' "ssh, which the installer never opened, is still open"
+          check '! ./vm/on db "sudo test -e /etc/exsiem/installer-firewalld-rules"' "the installer's firewalld record is gone"
+          check '! ./vm/on db "sudo grep -q \"# exsiem-installer\" /var/lib/pgsql/data/pg_hba.conf 2>/dev/null"' "the clients' pg_hba.conf lines are gone"
+          exit $fail
+
+      - name: Why it failed
+        if: failure()
+        run: |
+          for n in db mgr ing; do
+            echo "################ $n"
+            ./vm/on "$n" 'sudo systemctl --no-pager status exsiem nginx postgresql 2>&1 | tail -n 30
+              echo "--- exsiem journal"; sudo journalctl -u exsiem --no-pager -n 60 2>/dev/null
+              echo "--- SELinux denials"; sudo ausearch -m avc -ts boot 2>/dev/null | grep denied | tail -n 20
+              echo "--- firewalld"; sudo firewall-cmd --list-all
+              echo "--- memory"; free -m; sudo dmesg 2>/dev/null | grep -iE "out of memory|oom-kill" | tail -n 5' || true
+          done
+          echo "--- runner"; df -h / | sed -n 2p; free -m | sed -n 2p
+
+      - name: Keep the logs
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: installer-rhel-cluster-${{ matrix.id }}
+          path: |
+            vm/install-db.log
+            vm/install-mgr.log
+            vm/install-ing.log
+            vm/validate-mgr.log
+            vm/uninstall-db-keep.log
+            vm/uninstall-db.log
+            vm/serial-*.log
+          if-no-files-found: ignore
+          retention-days: 14
