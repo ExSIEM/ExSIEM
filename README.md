@@ -435,7 +435,7 @@ ExSIEM is a **free and open-source** (GPLv2) Security Information and Event Mana
 
 - `sudo`/root, and internet access to the distribution's package repositories and the npm registry (or `--offline` with everything pre-installed).
 - **Disk:** 10 GB free — the installer stops below that.
-- **Memory:** the installer warns below 2 GB. Plan for more than it takes to *run*: `exsiem-update` builds the new release while the old one keeps serving, and needs 3 GB of available memory plus free swap to do it; it checks first and refuses, changing nothing, when that is not there. **Give a host with less than 8 GB of RAM a few GB of swap** (see [Updating ExSIEM](#updating-exsiem)).
+- **Memory:** the installer warns below 2 GB. The build sets its own 2 GB JavaScript heap rather than taking Node's guess from the host (on a 2 GB machine that guess was too small and a first install could stop with `Reached heap limit`). Plan for more than it takes to *run*: `exsiem-update` builds the new release while the old one keeps serving, and needs 3 GB of available memory plus free swap to do it; it checks first and refuses, changing nothing, when that is not there. **Give a host with less than 8 GB of RAM a few GB of swap** (see [Updating ExSIEM](#updating-exsiem)).
 - **Red Hat Enterprise Linux must be registered** (`subscription-manager register`) so that AppStream is reachable. On an unregistered host the installer installs Node.js, then stops at PostgreSQL and says the host is not registered — nothing is left half-configured.
 - Nothing pre-installed: not PostgreSQL, not Node.js, not nginx. A minimal or cloud image is fine; the installer installs the base tools it needs first.
 
