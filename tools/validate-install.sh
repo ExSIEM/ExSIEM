@@ -116,8 +116,11 @@ command -v psql >/dev/null && pass "psql ($(psql --version | awk '{print $3}'))"
   || fail "psql not found"
 command -v openssl >/dev/null && pass "openssl present" || fail "openssl not found"
 if [[ "$DB_REMOTE" == true ]]; then
-  dbq "SELECT 1" 2>/dev/null | grep -qx 1 && pass "PostgreSQL on ${DB_HOST}:${DB_PORT} accepts this install's login" \
-    || fail "PostgreSQL on ${DB_HOST}:${DB_PORT} did not accept this install's login (network, firewall, pg_hba.conf or password)"
+  if dbq "SELECT 1" 2>/dev/null | grep -qx 1; then
+    pass "PostgreSQL on ${DB_HOST}:${DB_PORT} accepts this install's login"
+  else
+    fail "PostgreSQL on ${DB_HOST}:${DB_PORT} did not accept this install's login (network, firewall, pg_hba.conf or password)"
+  fi
 else
   sudo -u postgres pg_isready >/dev/null 2>&1 && pass "PostgreSQL accepting connections" \
     || fail "PostgreSQL not accepting connections"

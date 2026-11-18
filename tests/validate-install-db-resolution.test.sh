@@ -126,6 +126,8 @@ route() {  # $1 = DATABASE_URL → what one dbq call ran
   local dir="$TMP/route.$RANDOM"; mkdir -p "$dir"
   printf 'DATABASE_URL=%s\n' "$1" > "$dir/.env"
   : > "$TMP/rec"
+  # The program below is single-quoted on purpose: it expands in the child shell.
+  # shellcheck disable=SC2016
   env INSTALL_DIR="$dir" REC="$TMP/rec" PATH="$TMP/bin:$PATH" bash -c '
     eval "$(sed -n "/^_env_db=\"\"/,/^DB_NAME=/p" tools/validate-install.sh)"
     eval "$(sed -n "/^_db_url=\"\"/,/^}/p" tools/validate-install.sh)"
@@ -135,35 +137,51 @@ route() {  # $1 = DATABASE_URL → what one dbq call ran
   cat "$TMP/rec"
 }
 out="$(route 'postgresql://exsiem_user:S3cr3t%40pw@10.77.0.11:5432/exsiem_db')"
-grep -q 'remote=true host=10.77.0.11 port=5432 user=exsiem_user' <<<"$out" \
-  && ok "a DATABASE_URL on another host is recognised as remote (10.77.0.11:5432, exsiem_user)" \
-  || bad "remote URL was not resolved: $out"
-grep -q 'PSQL .*ARGS=-w -h 10.77.0.11 -p 5432 -U exsiem_user -d exsiem_db -tA -c SELECT count' <<<"$out" \
-  && ok "…and is asked over TCP as the install's own role" \
-  || bad "the remote query did not go over TCP as the install role: $out"
-grep -q 'PGPASSFILE=.*/\.pgpass ' <<<"$out" && ! grep -q 'S3cr3t' <<<"$(grep '^PSQL' <<<"$out")" \
-  && ok "…with the password read from the install's .pgpass — it is not on the command line" \
-  || bad "the password reached the command line, or .pgpass was not used: $out"
-! grep -q '^SUDO' <<<"$out" \
-  && ok "…and the local postgres superuser is not involved" \
-  || bad "a remote database was asked through local sudo: $out"
+if grep -q 'remote=true host=10.77.0.11 port=5432 user=exsiem_user' <<<"$out"; then
+  ok "a DATABASE_URL on another host is recognised as remote (10.77.0.11:5432, exsiem_user)"
+else
+  bad "remote URL was not resolved: $out"
+fi
+if grep -q 'PSQL .*ARGS=-w -h 10.77.0.11 -p 5432 -U exsiem_user -d exsiem_db -tA -c SELECT count' <<<"$out"; then
+  ok "…and is asked over TCP as the install's own role"
+else
+  bad "the remote query did not go over TCP as the install role: $out"
+fi
+if grep -q 'PGPASSFILE=.*/\.pgpass ' <<<"$out" && ! grep -q 'S3cr3t' <<<"$(grep '^PSQL' <<<"$out")"; then
+  ok "…with the password read from the install's .pgpass — it is not on the command line"
+else
+  bad "the password reached the command line, or .pgpass was not used: $out"
+fi
+if ! grep -q '^SUDO' <<<"$out"; then
+  ok "…and the local postgres superuser is not involved"
+else
+  bad "a remote database was asked through local sudo: $out"
+fi
 for local_url in 'postgresql://exsiem_user:pw@127.0.0.1:5432/exsiem_db' 'postgresql://exsiem_user:pw@localhost/exsiem_db' 'postgresql://exsiem_user:pw@[::1]:5433/exsiem_db'; do
   out="$(route "$local_url")"
-  grep -q 'remote=false' <<<"$out" && grep -q '^SUDO -u postgres psql -d exsiem_db -tA -c SELECT count' <<<"$out" \
-    && ok "a loopback database is still asked through the local superuser (${local_url#*@})" \
-    || bad "loopback URL ${local_url#*@} was not treated as local: $out"
+  if grep -q 'remote=false' <<<"$out" && grep -q '^SUDO -u postgres psql -d exsiem_db -tA -c SELECT count' <<<"$out"; then
+    ok "a loopback database is still asked through the local superuser (${local_url#*@})"
+  else
+    bad "loopback URL ${local_url#*@} was not treated as local: $out"
+  fi
 done
 out="$(route 'postgresql://exsiem_user:pw@db.internal.example:6543/exsiem_db?sslmode=require')"
-grep -q 'remote=true host=db.internal.example port=6543' <<<"$out" \
-  && ok "a host name, a non-default port and a ?query are read correctly" \
-  || bad "host/port/query parse: $out"
+if grep -q 'remote=true host=db.internal.example port=6543' <<<"$out"; then
+  ok "a host name, a non-default port and a ?query are read correctly"
+else
+  bad "host/port/query parse: $out"
+fi
 out="$(route 'postgresql://exsiem_user:pw@[2001:db8::11]:5432/exsiem_db')"
-grep -q 'remote=true host=2001:db8::11 port=5432' <<<"$out" \
-  && ok "a bracketed IPv6 address is read correctly" \
-  || bad "IPv6 parse: $out"
-[[ "$(grep -vE '^[[:space:]]*#' tools/validate-install.sh | grep 'sudo -u postgres psql' | grep -vc 'echo "')" == 1 ]] \
-  && ok "no check in the validator reaches the database except through dbq" \
-  || bad "a check still calls 'sudo -u postgres psql' directly — it fails on every install with a remote database"
+if grep -q 'remote=true host=2001:db8::11 port=5432' <<<"$out"; then
+  ok "a bracketed IPv6 address is read correctly"
+else
+  bad "IPv6 parse: $out"
+fi
+if [[ "$(grep -vE '^[[:space:]]*#' tools/validate-install.sh | grep 'sudo -u postgres psql' | grep -vc 'echo "')" == 1 ]]; then
+  ok "no check in the validator reaches the database except through dbq"
+else
+  bad "a check still calls 'sudo -u postgres psql' directly — it fails on every install with a remote database"
+fi
 
 echo ""
 echo "═══════════════════════════════════════════════════"
