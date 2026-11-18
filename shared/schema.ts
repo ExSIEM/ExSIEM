@@ -572,7 +572,10 @@ export const systemMetrics = pgTable("system_metrics", {
 
 export const aiModels = pgTable("ai_models", {
   id: varchar("id").primaryKey().default(sql`gen_random_uuid()`),
-  name: text("name").notNull().unique(),
+  // The provider-side model id ("llama3:8b", "gpt-4o"). NOT unique on its own:
+  // two tenants, or one tenant's two servers, can each offer the same model.
+  // What is unique is (tenant, name, endpoint) — see the index below.
+  name: text("name").notNull(),
   displayName: text("display_name").notNull(),
   modelType: text("model_type", { 
     enum: ["custom_api", "openai", "anthropic", "google", "local", "ollama", "huggingface", "vllm", "llamafile", "gguf", "transformers", "onnx", "tensorrt"] 
@@ -621,7 +624,12 @@ export const aiModels = pgTable("ai_models", {
   artifactStoragePath: text("artifact_storage_path"), // Object storage path for model artifacts
   createdAt: timestamp("created_at").defaultNow().notNull(),
   updatedAt: timestamp("updated_at").defaultNow().notNull(),
-});
+}, () => [
+  // coalesce(), not NULLS NOT DISTINCT: PostgreSQL 14 (Ubuntu 22.04) has no such
+  // clause, and a platform-wide row (tenant NULL) or a model with no endpoint
+  // must still collide with its own duplicate.
+  uniqueIndex("ai_models_tenant_name_endpoint_uniq").on(sql`coalesce(tenant_id, '')`, sql`name`, sql`coalesce(endpoint, '')`),
+]);
 
 export const modelConfigurations = pgTable("model_configurations", {
   id: varchar("id").primaryKey().default(sql`gen_random_uuid()`),

@@ -4711,20 +4711,20 @@ export class DatabaseStorage implements IStorage {
     model = encryptAiKey(model);
     const [result] = await db.insert(aiModels).values(model).onConflictDoNothing().returning();
     if (result) return decryptAiKey(result)!;
-    // Insert hit the GLOBAL unique constraint on `name`. Only hand back the
-    // pre-existing row if this caller is allowed to see it — its own tenant's
-    // model or a platform-wide (tenantId IS NULL) catalog entry. Re-fetching
-    // by name alone would return ANOTHER tenant's private row and leak its
-    // endpoint/headers/config (only apiKey is masked at the route), while the
-    // name collision masqueraded as a successful create.
-    const scope = model.tenantId
-      ? or(eq(aiModels.tenantId, model.tenantId), isNull(aiModels.tenantId))
-      : isNull(aiModels.tenantId);
+    // The insert hit the unique index: THIS tenant already has a model of this
+    // name at this endpoint (ai_models_tenant_name_endpoint_uniq). Hand back that
+    // row and no other — the lookup is on the same three columns the index is, so
+    // it can never return another tenant's model, whose endpoint and headers are
+    // not this caller's to see.
     const [existing] = await db.select().from(aiModels)
-      .where(and(eq(aiModels.name, model.name), scope))
+      .where(and(
+        eq(aiModels.name, model.name),
+        model.tenantId ? eq(aiModels.tenantId, model.tenantId) : isNull(aiModels.tenantId),
+        model.endpoint ? eq(aiModels.endpoint, model.endpoint) : or(isNull(aiModels.endpoint), eq(aiModels.endpoint, "")),
+      ))
       .limit(1);
     if (!existing) {
-      throw new Error(`AI model name "${model.name}" is already in use`);
+      throw new Error(`AI model "${model.name}" could not be created`);
     }
     return decryptAiKey(existing)!;
   }

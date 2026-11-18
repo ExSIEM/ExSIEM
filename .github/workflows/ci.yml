@@ -3197,6 +3197,8 @@ jobs:
         run: npx tsx tests/staging-table-survives-a-crash.test.ts
       - name: 'The whole-event search index finds exactly the events the exact search finds (every term three ways against a real PostgreSQL: exact path, indexed path, the row-by-row matcher; negation; skipped for terms it cannot narrow or cannot be trusted for; off unless ENABLE_KEYWORD_SEARCH_INDEX=true)'
         run: npx tsx tests/keyword-search-index-is-a-superset.test.ts
+      - name: 'An AI model name is unique per tenant and endpoint, not across the installation (two tenants register the same model through the real storage layer; one tenant, two servers; a true duplicate is still one row; NULL tenant and endpoint still collide)'
+        run: npx tsx tests/ai-model-names-are-unique-per-tenant.test.ts
       - name: 'The build states its own heap, so a first install on a 2 GB host does not die with "Reached heap limit" (the web build is run here with the inherited heap starved to 768 MB)'
         run: npx tsx tests/build-does-not-depend-on-the-hosts-memory.test.ts
       - name: The small-first AI router escalates past a failing model (timeout, error, empty, invalid) and marks total failure

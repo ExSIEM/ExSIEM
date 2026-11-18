@@ -221,17 +221,17 @@ export async function autoDiscoverAndRegisterOllama(
   }
 
   if (newRows.length > 0) {
-    // Count what was ACTUALLY inserted, not what was attempted. ai_models.name is
-    // globally unique (not per-tenant), so a name already registered platform-wide
-    // (startup auto-discovery, tenantId null) or by another tenant makes
-    // onConflictDoNothing swallow the row — and the old `registered =
-    // newRows.length` then reported "Registered N new model(s)" for zero inserts.
+    // Count what was ACTUALLY inserted, not what was attempted. A model is unique
+    // per (tenant, name, endpoint), so the only row onConflictDoNothing can
+    // swallow is one this tenant already has at this endpoint (registered
+    // concurrently, or under another model type) — and `registered =
+    // newRows.length` would then report "Registered N new model(s)" for fewer.
     const insertedRows = await db.insert(aiModels).values(newRows)
       .onConflictDoNothing().returning({ name: aiModels.name });
     registered = insertedRows.length;
     if (registered < newRows.length) {
       const insertedSet = new Set(insertedRows.map((r: { name: string }) => r.name));
-      log.warn(`${newRows.length - registered} model(s) not registered — name already taken platform-wide or by another tenant (ai_models.name is globally unique)`, {
+      log.warn(`${newRows.length - registered} model(s) not registered — this tenant already has them at this endpoint`, {
         skipped: newRows.map(r => r.name).filter(n => !insertedSet.has(n)),
       });
     }

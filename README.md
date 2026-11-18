@@ -1405,6 +1405,8 @@ Without an AI model, ExSIEM works fully — correlation rules, BLADE detection, 
 
 Installing a recommended model into the local Ollama instance is a **superadmin** action: every tenant shares that instance. (So is **Sync Users from LDAP** on the SSO page, which copies the deployment-wide directory's users into a tenant.)
 
+A model's name is unique per tenant and endpoint, not across the installation: two tenants can each register `llama3.1:8b` on their own servers, and one tenant can offer the same model from two servers. Registering the same tenant, name and endpoint twice still gives one row.
+
 ### 5. Use the AI Analyst
 
 Navigate to **AI Analyst** and type a natural language query:

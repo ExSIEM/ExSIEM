@@ -45,7 +45,7 @@ console.log("\n=== registration reports actual inserts, not attempts ===");
 ok(/onConflictDoNothing\(\)\.returning\(\{ name: aiModels\.name \}\)/.test(od),
   "ollamaDiscovery counts inserted rows via returning()");
 const lad = read("server/localAiDiscovery.ts");
-ok(/onConflictDoNothing\(\)\.returning\(\{ name: aiModels\.name \}\)/.test(lad),
+ok(/onConflictDoNothing\(\)\.returning\(\{ name: aiModels\.name, endpoint: aiModels\.endpoint \}\)/.test(lad),
   "localAiDiscovery counts inserted rows via returning()");
 ok(!/registered = newRows\.length/.test(od) && !/registered = newRows\.length/.test(lad),
   "neither file reports newRows.length as the registered count");

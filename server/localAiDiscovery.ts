@@ -27,7 +27,7 @@
 
 import { db } from './db';
 import { aiModels } from '@shared/schema';
-import { eq, inArray } from 'drizzle-orm';
+import { and, eq, inArray, isNull } from 'drizzle-orm';
 import { createChildLogger } from './logger';
 import { detectHardware } from './hardwareDetector';
 import { routingFieldsFor } from './aiModelFit';
@@ -329,10 +329,14 @@ export async function registerDiscoveredModels(
   const allModelNames = servers.flatMap(s => s.models);
   if (allModelNames.length === 0) return { registered, skipped };
 
-  const existingRows = await db.select({ name: aiModels.name })
+  // "Already registered" means by THIS tenant at THIS endpoint — the same three
+  // columns the unique index is on. Asking by name alone treated another
+  // tenant's model, or the same model on a second server, as this one.
+  const existingRows = await db.select({ name: aiModels.name, endpoint: aiModels.endpoint })
     .from(aiModels)
-    .where(inArray(aiModels.name, allModelNames));
-  const existingSet = new Set(existingRows.map((r: { name: string }) => r.name));
+    .where(and(inArray(aiModels.name, allModelNames), tenantId ? eq(aiModels.tenantId, tenantId) : isNull(aiModels.tenantId)));
+  const keyOf = (name: string, endpoint: string | null | undefined) => `${endpoint ?? ""}\u0000${name}`;
+  const existingSet = new Set(existingRows.map((r: { name: string; endpoint: string | null }) => keyOf(r.name, r.endpoint)));
 
   const gpuAccelerated = hw.hasGpu;
   const hwFit = {
@@ -341,11 +345,11 @@ export async function registerDiscoveredModels(
     ramGb: (hw.ramMB ?? 0) / 1024,
   };
   const newRows: any[] = [];
-  const newRowMeta: Array<{ model: string; server: string; endpoint: string; tier: string; needsGb: number }> = [];
+  const newRowMeta: Array<{ model: string; server: string; endpoint: string; inferenceBase: string; tier: string; needsGb: number }> = [];
 
   for (const server of servers) {
     for (const modelName of server.models) {
-      if (existingSet.has(modelName)) { skipped++; continue; }
+      if (existingSet.has(keyOf(modelName, server.inferenceBase))) { skipped++; continue; }
       // This path recorded NO sizing at all — no modelSize, no quantization, no
       // contextLength, and `tier`/`minVramGb` left at their schema defaults
       // ("remote_managed" / 0). aiModelProvider.getModelsForTask exempts
@@ -390,24 +394,23 @@ export async function registerDiscoveredModels(
         gpuLayers: sized ? fit.gpuLayers : (gpuAccelerated ? -1 : 0),
       });
       newRowMeta.push({
-        model: modelName, server: server.serverType, endpoint: server.endpoint,
+        model: modelName, server: server.serverType, endpoint: server.endpoint, inferenceBase: server.inferenceBase,
         tier: sized ? fit.tier : "remote_managed (unsized)", needsGb: sized ? fit.minVramGb : 0,
       });
     }
   }
 
   if (newRows.length > 0) {
-    // Count actual inserts: ai_models.name is globally unique, so a name that
-    // slipped past the dedup check (registered concurrently, or by another
-    // tenant) is swallowed by onConflictDoNothing — reporting newRows.length
-    // would claim registrations that never happened.
+    // Count actual inserts: a row registered concurrently for the same tenant
+    // and endpoint is swallowed by onConflictDoNothing — reporting
+    // newRows.length would claim registrations that never happened.
     const insertedRows = await db.insert(aiModels).values(newRows)
-      .onConflictDoNothing().returning({ name: aiModels.name });
+      .onConflictDoNothing().returning({ name: aiModels.name, endpoint: aiModels.endpoint });
     registered = insertedRows.length;
-    const insertedSet = new Set(insertedRows.map((r: { name: string }) => r.name));
+    const insertedSet = new Set(insertedRows.map((r: { name: string; endpoint: string | null }) => keyOf(r.name, r.endpoint)));
     for (const meta of newRowMeta) {
-      if (!insertedSet.has(meta.model)) {
-        log.warn('Model not registered — name already taken (ai_models.name is globally unique)', { model: meta.model, server: meta.server });
+      if (!insertedSet.has(keyOf(meta.model, meta.inferenceBase))) {
+        log.warn('Model not registered — this tenant already has it at this endpoint (registered concurrently)', { model: meta.model, server: meta.server });
         skipped++;
         continue;
       }
