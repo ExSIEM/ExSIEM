@@ -427,13 +427,13 @@ ExSIEM is a **free and open-source** (GPLv2) Security Information and Event Mana
 | **SELinux** | not applicable | stays **enforcing**; one boolean is set |
 | **Scheduler** | `cron` | `crond` |
 | **Per-agent Windows MSI** | `msitools` is installed for you | needs `msitools` from EPEL, which the installer does not enable; without it the Agents page offers the PowerShell installer |
-| **How the install is checked** | the installer's own functions and documents are tested on every push; there is not yet a job that runs a whole install on an Ubuntu virtual machine | every change to the installer boots AlmaLinux 9 and 10 and Rocky Linux 9 and 10 virtual machines with SELinux enforcing and firewalld running, and installs, reboots, re-installs, updates and uninstalls on each ([Installer on RHEL](.github/workflows/installer-rhel.yml)) |
+| **How the install is checked** | every change to the installer boots Canonical's own cloud images for 22.04, 24.04 and 26.04 with ufw active, and installs, reboots, re-installs, updates and uninstalls on each ([Installer on Ubuntu](.github/workflows/installer-ubuntu.yml)) | every change to the installer boots AlmaLinux 9 and 10 and Rocky Linux 9 and 10 virtual machines with SELinux enforcing and firewalld running, and installs, reboots, re-installs, updates and uninstalls on each ([Installer on RHEL](.github/workflows/installer-rhel.yml)) |
 
 **What the host needs, on either family**
 
 - `sudo`/root, and internet access to the distribution's package repositories and the npm registry (or `--offline` with everything pre-installed).
 - **Disk:** 10 GB free — the installer stops below that.
-- **Memory:** the installer warns below 2 GB. Plan for more than it takes to *run*: `exsiem-update` builds the new release while the old one keeps serving, and on a 5 GB host with no swap that build was killed by the kernel for memory in about one run in four. **Give a host with less than 8 GB of RAM a few GB of swap** (see [Updating ExSIEM](#updating-exsiem)).
+- **Memory:** the installer warns below 2 GB. Plan for more than it takes to *run*: `exsiem-update` builds the new release while the old one keeps serving, and needs 3 GB of available memory plus free swap to do it; it checks first and refuses, changing nothing, when that is not there. **Give a host with less than 8 GB of RAM a few GB of swap** (see [Updating ExSIEM](#updating-exsiem)).
 - **Red Hat Enterprise Linux must be registered** (`subscription-manager register`) so that AppStream is reachable. On an unregistered host the installer installs Node.js, then stops at PostgreSQL and says the host is not registered — nothing is left half-configured.
 - Nothing pre-installed: not PostgreSQL, not Node.js, not nginx. A minimal or cloud image is fine; the installer installs the base tools it needs first.
 
@@ -441,11 +441,11 @@ ExSIEM is a **free and open-source** (GPLv2) Security Information and Event Mana
 
 | Mode | Ubuntu | RHEL family |
 |---|---|---|
-| `standalone` (the default) | supported | supported, and run end to end on all four systems above |
-| `manager`, `ingest`, `database` | supported | the installer takes the RHEL path for these too, but they have **not** been run on a RHEL-family host; the database node's firewalld rules are tested against a recording `firewall-cmd`, not a real one |
-| `--offline` | supported | not run on a RHEL-family host |
-| `uninstall.sh` | supported | run end to end on all four systems; `--remove-deps` has not been run there |
-| `exsiem-update` | supported | run end to end on all four systems |
+| `standalone` (the default) | run end to end on all three releases | run end to end on all four systems above |
+| `manager`, `ingest`, `database` | supported; not run end to end | the installer takes the RHEL path for these too, but they have **not** been run on a RHEL-family host; the database node's firewalld rules are tested against a recording `firewall-cmd`, not a real one |
+| `--offline` | supported; not run end to end | not run on a RHEL-family host |
+| `uninstall.sh` | run end to end on all three releases; `--remove-deps` has not been run | run end to end on all four systems; `--remove-deps` has not been run there |
+| `exsiem-update` | run end to end on all three releases | run end to end on all four systems |
 
 A **registered Red Hat Enterprise Linux** host has not been run end to end either — that needs a subscription. Red Hat's own Universal Base Image is run as far as an unregistered host can go; AlmaLinux and Rocky Linux are rebuilt from the same sources as Red Hat Enterprise Linux.
 
@@ -667,7 +667,7 @@ cd /opt/exsiem && sudo exsiem-update --source ~/ExSIEM-fixed-main
 
 It creates a rollback point, copies the new code over the install (keeping `.env`, the database, uploads and your custom content), reinstalls dependencies, rebuilds, runs migrations, restarts the service, verifies the new process is healthy and regenerates itself from the source it just installed. Start it from the install directory: a helper generated before October 2026 ran its npm steps in whatever directory it was started from and failed with `EACCES` on `~/Downloads/package.json`, and a helper only replaces itself after a *successful* update — so the `cd` is what gets an older server through its first one, and it is harmless after. Without `--source`, `sudo exsiem-update` clones `main` from GitHub, which works once the repository is public. Details: [DEPLOYMENT.md → Updating ExSIEM itself](DEPLOYMENT.md#updating-exsiem-itself).
 
-**An update needs more memory than running does.** The new release is built while the old one is still serving and recording logs, so for a few minutes the host carries both. On a 5 GB host with no swap, the kernel killed that build for memory in about one run in four — the update stops at "Build failed" partway through the front-end build, with `Out of memory: Killed process … (node)` in `dmesg`. Nothing is lost when that happens: the running service keeps serving and ingesting, and the message names the rollback point. To avoid it, give a host with less than 8 GB of RAM a few GB of swap before updating (the commands are in [the RHEL-family steps](#install-on-red-hat-enterprise-linux-rocky-linux-and-almalinux); they are the same on Ubuntu), then re-run the update.
+**An update needs more memory than running does, and `exsiem-update` checks before it changes anything.** The new release is built while the old one is still serving and recording logs, so for a few minutes the host carries both. Measured on 5 GB hosts running a standalone install: 2.7–2.8 GB was available before an update, and the update took that down to as little as 0.13 GB — with no swap, the kernel killed the build for memory in about one run in four. So the update now starts by asking whether there is **3 GB** to work with (available memory plus free swap, 3072 MB). If there is not, it stops there: nothing is changed — no rollback point, no file replaced, ExSIEM still running the release it was running — and it prints the three commands that add a swap file (the same ones as in [the RHEL-family steps](#install-on-red-hat-enterprise-linux-rocky-linux-and-almalinux); they work on Ubuntu too). Add the swap and run the update again. Two overrides, for a host you know better than the check does: `sudo env EXSIEM_UPDATE_MIN_FREE_MB=<megabytes> exsiem-update …` sets a different floor, and `sudo env EXSIEM_UPDATE_IGNORE_MEMORY=1 exsiem-update …` goes ahead anyway (if the build is then killed, the running service keeps serving and ingesting, and the message names the rollback point).
 
 **On Red Hat Enterprise Linux, Rocky Linux and AlmaLinux** the three helpers are also linked into `/usr/bin`, because `sudo` there does not search `/usr/local/bin` — so `sudo exsiem-update` works exactly as written here.
 

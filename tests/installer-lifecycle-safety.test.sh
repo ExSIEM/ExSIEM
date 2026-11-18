@@ -190,7 +190,7 @@ check "the DATABASE_URL password is percent-encoded" test "$(PATH="$BIN:$PATH" b
 
 # ── INS-10 / INS-11: root runs only administrator-controlled copies ──────────
 echo "── INS-10/11: pg-tune.sh and the validator come from an administrator-controlled tree ──"
-lib "$TMP/trust.sh" stage_trusted_root_scripts _path_admin_controlled resolve_source_root is_exsiem_source tune_postgresql
+lib "$TMP/trust.sh" stage_trusted_root_scripts _path_admin_controlled _group_is_private resolve_source_root is_exsiem_source tune_postgresql
 mk_src() { mkdir -p "$1/scripts" "$1/tools"; echo '{"name": "exsiem"}' > "$1/package.json"
     printf '#!/bin/bash\necho TUNED-FROM-%s\n' "$2" > "$1/scripts/pg-tune.sh"; printf '#!/bin/bash\necho ok\n' > "$1/tools/validate-install.sh"; chmod -R go-w "$1"; }
 mk_src "$TMP/admin-src" admin
@@ -205,6 +205,46 @@ mk_src "$TMP/loose-src" loose; chmod o+w "$TMP/loose-src/scripts"
 out=$(bash -c 'source "$1"; INSTALL_DIR="$2/opt/exsiem"; SERVICE_USER=nobody-x; EXSIEM_TMPDIR="$2/t3"; mkdir -p "$EXSIEM_TMPDIR"; SCRIPT_DIR="$2/loose-src"; OLDPWD=""; cd /
     stage_trusted_root_scripts; tune_postgresql' _ "$TMP/trust.sh" "$TMP" 2>&1)
 check "a script in a world-writable directory is not staged" bash -c '! grep -q TUNED-FROM <<< "$1"' _ "$out"
+# A checkout made with the usual umask of 002 — what `git clone` in a home
+# directory produces on Ubuntu and RHEL — is group-writable by its owner's own
+# group. That is still the administrator's tree. getent is stubbed so the
+# outcome is this test's, not this machine's accounts'.
+_me_uid=$(id -u); _me_gid=$(stat -c %g "$TMP")
+not_tuned()   { ! grep -q TUNED-FROM <<< "$1"; }
+not_warned()  { ! grep -q "Not staging" <<< "$1"; }
+refused_out() { not_tuned "$1" && grep -q "Not staging" <<< "$1"; }
+trust_run() {  # $1 = source dir, $2 = scratch name → output of staging + tuning
+    # shellcheck disable=SC2016  # the script is for the child bash to expand
+    PATH="$BIN:$PATH" bash -c 'source "$1"; INSTALL_DIR="$2/opt/exsiem"; SERVICE_USER=nobody-x; EXSIEM_TMPDIR="$2/$4"; mkdir -p "$EXSIEM_TMPDIR"; SCRIPT_DIR="$3"; OLDPWD=""; cd /
+        stage_trusted_root_scripts; tune_postgresql' _ "$TMP/trust.sh" "$TMP" "$1" "$2" 2>&1
+}
+fake_getent() {  # $1 = extra passwd line or "", $2 = member list of the group
+    { echo "me:x:$_me_uid:$_me_gid::/home/me:/bin/bash"; echo "daemon:x:1:1::/usr/sbin:/usr/sbin/nologin"; [[ -n "$1" ]] && echo "$1"; } > "$TMP/passwd.fake"
+    echo "me:x:$_me_gid:$2" > "$TMP/group.fake"
+    cat > "$BIN/getent" <<GETENT
+#!/bin/bash
+case "\$1" in
+  passwd) if [[ -n "\${2:-}" ]]; then awk -F: -v u="\$2" '\$3 == u' "$TMP/passwd.fake" | grep .; else cat "$TMP/passwd.fake"; fi ;;
+  group)  awk -F: -v g="\$2" '\$3 == g' "$TMP/group.fake" ;;
+esac
+GETENT
+    chmod +x "$BIN/getent"
+}
+mk_src "$TMP/umask002-src" umask002; chmod -R g+w "$TMP/umask002-src"; chmod g+w "$TMP"
+fake_getent "" ""
+out=$(trust_run "$TMP/umask002-src" t4)
+check "a checkout made with umask 002 (group-writable by the own group of its owner) IS staged — tuning runs" grep -q TUNED-FROM-umask002 <<< "$out"
+check "…with no Not-staging warning" not_warned "$out"
+fake_getent "" "me"
+out=$(trust_run "$TMP/umask002-src" t5)
+check "…also when the group lists its owner as its one member" grep -q TUNED-FROM-umask002 <<< "$out"
+fake_getent "" "mallory"
+out=$(trust_run "$TMP/umask002-src" t6)
+check "the same tree is NOT staged when its group has another member" refused_out "$out"
+fake_getent "mallory:x:4242:$_me_gid::/home/mallory:/bin/bash" ""
+out=$(trust_run "$TMP/umask002-src" t7)
+check "…nor when another account has that group as its primary group" not_tuned "$out"
+rm -f "$BIN/getent"; chmod g-w "$TMP"
 check "display_summary runs the staged validator, not \$INSTALL_DIR/tools/validate-install.sh" \
     bash -c 'd=$(sed -n "/^display_summary() {/,/^}/p" "$1"); grep -q "bash \"\$TRUSTED_SCRIPT_DIR/validate-install.sh\" --fix" <<< "$d" && ! grep -q "bash \"\$INSTALL_DIR/tools/validate-install.sh\"" <<< "$d"' _ "$INSTALLER"
 

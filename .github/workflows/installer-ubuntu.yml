@@ -1,0 +1,307 @@
+name: Installer on Ubuntu
+
+# install.sh, run for real on every Ubuntu release it supports.
+#
+# Ubuntu is where ExSIEM is installed most, and its installer was tested only by
+# reading it and by driving single functions out of it: nothing said that a host
+# ends up with a working ExSIEM. The RHEL lane's first runs found four defects
+# that way, one of which — the service crash-looping at its first start — was
+# not RHEL's at all. This is the same proof for Ubuntu.
+#
+# Each job boots Canonical's own cloud image for 22.04, 24.04 or 26.04 LTS under
+# KVM with ufw active, then: install, check the host from inside
+# (tests/ubuntu-installed-host.test.sh) and from outside through the firewall,
+# reboot and check again, re-run the installer, prove exsiem-update refuses
+# without memory and changes nothing, run exsiem-update for real, uninstall —
+# checking the host each time.
+#
+# Not on every push: each job installs a whole server. On demand, weekly, and
+# whenever the installer, the uninstaller or the tuning script changes.
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths:
+      - install.sh
+      - uninstall.sh
+      - scripts/pg-tune.sh
+      - tests/ubuntu-installed-host.test.sh
+      - .github/workflows/installer-ubuntu.yml
+  schedule:
+    - cron: "17 6 * * 2"
+
+permissions:
+  contents: read
+
+concurrency:
+  group: installer-ubuntu-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  vm:
+    name: ${{ matrix.name }} (VM, ufw active)
+    runs-on: ubuntu-latest
+    timeout-minutes: 75
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: Ubuntu 22.04 LTS
+            version: "22.04"
+            image: https://cloud-images.ubuntu.com/jammy/current/jammy-server-cloudimg-amd64.img
+            checksum: https://cloud-images.ubuntu.com/jammy/current/SHA256SUMS
+          - name: Ubuntu 24.04 LTS
+            version: "24.04"
+            image: https://cloud-images.ubuntu.com/noble/current/noble-server-cloudimg-amd64.img
+            checksum: https://cloud-images.ubuntu.com/noble/current/SHA256SUMS
+          - name: Ubuntu 26.04 LTS
+            version: "26.04"
+            image: https://cloud-images.ubuntu.com/resolute/current/resolute-server-cloudimg-amd64.img
+            checksum: https://cloud-images.ubuntu.com/resolute/current/SHA256SUMS
+    env:
+      SSH: ssh -q -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null -o ConnectTimeout=10 -o ServerAliveInterval=30 -i vm/key -p 2222 ci@127.0.0.1
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+
+      - name: The runner can run a virtual machine
+        run: |
+          set -euo pipefail
+          nproc; free -g | sed -n 2p; df -h / | sed -n 2p
+          if [[ ! -e /dev/kvm ]]; then
+            echo "::error::This runner has no /dev/kvm. Without hardware virtualisation the installer cannot be run on a real Ubuntu system here, and this job does not pretend it was."
+            exit 1
+          fi
+          # The runner user is not in the kvm group by default.
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules >/dev/null
+          sudo udevadm control --reload-rules && sudo udevadm trigger --name-match=kvm
+          # The runner has about 15 GB free and the guest's disk grows with every
+          # install, rollback point and backup the job makes. Twice a job stopped
+          # answering in its last disk-heavy step and ended "The hosted runner lost
+          # communication with the server", taking its logs with it. Toolchains
+          # this job never uses are removed to make room, and the guest's disk is
+          # opened so that zeroes it writes (its swap file) take no space here.
+          sudo rm -rf /usr/share/dotnet /opt/ghc /usr/local/lib/android /opt/hostedtoolcache/CodeQL /usr/local/share/boost || true
+          df -h / | sed -n 2p
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq --no-install-recommends qemu-system-x86 qemu-utils cloud-image-utils >/dev/null
+          qemu-system-x86_64 --version | head -n1
+
+      - name: Fetch the ${{ matrix.name }} cloud image and check it against the distribution's checksum
+        run: |
+          set -euo pipefail
+          mkdir -p vm && cd vm
+          file=$(basename "${{ matrix.image }}")
+          curl -sSfL --retry 3 -o "$file" "${{ matrix.image }}"
+          curl -sSfL --retry 3 -o CHECKSUM "${{ matrix.checksum }}"
+          actual=$(sha256sum "$file" | awk '{print $1}')
+          # Both layouts in use: "<hash>  <file>" and "SHA256 (<file>) = <hash>".
+          expected=$(grep -F "$file" CHECKSUM | grep -oE '\b[0-9a-f]{64}\b' | head -n1 || true)
+          echo "image:    $file"; echo "sha256:   $actual"; echo "expected: ${expected:-<not listed>}"
+          [[ -n "$expected" && "$actual" == "$expected" ]] || { echo "::error::the image does not match the published checksum"; exit 1; }
+          mv "$file" disk.qcow2
+          qemu-img resize disk.qcow2 40G >/dev/null
+          qemu-img info disk.qcow2 | sed -n 1,5p
+
+      - name: Boot it
+        run: |
+          set -euo pipefail
+          cd vm
+          ssh-keygen -q -t ed25519 -N '' -f key
+          cat > user-data <<EOF
+          #cloud-config
+          users:
+            - name: ci
+              sudo: ALL=(ALL) NOPASSWD:ALL
+              shell: /bin/bash
+              ssh_authorized_keys:
+                - $(cat key.pub)
+          ssh_pwauth: false
+          EOF
+          printf 'instance-id: exsiem-installer-%s\nlocal-hostname: exsiem-ubuntu\n' "${{ github.run_id }}" > meta-data
+          cloud-localds seed.img user-data meta-data
+          # The guest must not crowd the runner out: with all but 1.5 GB given to
+          # it, one job ended "The hosted runner lost communication with the
+          # server" an hour in. 5 GB of an 8 GB runner leaves the agent and QEMU
+          # room; the guest's peak (a build beside a running server) is met with
+          # swap inside the guest instead — next step.
+          total=$(free -m | awk '/^Mem:/{print $2}')
+          mem=5120; (( total > 12000 )) && mem=8192
+          echo "runner RAM ${total} MB → guest ${mem} MB"
+          qemu-system-x86_64 -machine accel=kvm -cpu host -smp "$(nproc)" -m "$mem" \
+            -drive file=disk.qcow2,if=virtio,format=qcow2,discard=unmap,detect-zeroes=unmap -drive file=seed.img,if=virtio,format=raw \
+            -nic user,model=virtio-net-pci,hostfwd=tcp:127.0.0.1:2222-:22,hostfwd=tcp:127.0.0.1:8443-:443,hostfwd=tcp:127.0.0.1:8080-:80,hostfwd=tcp:127.0.0.1:8500-:5000 \
+            -display none -serial file:serial.log -daemonize -pidfile qemu.pid
+          cd ..
+          for i in $(seq 1 90); do
+            if $SSH true 2>/dev/null; then echo "ssh is up after ~$((i*5))s"; break; fi
+            sleep 5
+          done
+          $SSH 'cat /etc/os-release | sed -n 1,6p; uname -r; nproc; free -m | sed -n 2p; df -h / | sed -n 2p'
+
+      - name: The host is what this lane is for — a supported Ubuntu LTS with ufw active
+        run: |
+          set -euo pipefail
+          # A cloud image has no swap; a small real host would. In fstab because
+          # this job reboots the host.
+          $SSH 'sudo dd if=/dev/zero of=/swapfile bs=1M count=4096 status=none && sudo chmod 600 /swapfile && sudo mkswap /swapfile >/dev/null && sudo swapon /swapfile && echo "/swapfile none swap defaults 0 0" | sudo tee -a /etc/fstab >/dev/null && free -m | sed -n 1,3p'
+          $SSH 'sudo cloud-init status --wait >/dev/null 2>&1 || true
+                command -v ufw >/dev/null || { sudo apt-get update -qq && sudo apt-get install -y -qq ufw >/dev/null; }
+                sudo ufw allow 22/tcp >/dev/null && sudo ufw --force enable >/dev/null
+                sudo ufw status verbose | sed -n 1,12p
+                sudo ufw status | grep -q "Status: active"'
+          ver=$($SSH 'sed -n "s/^VERSION_ID=//p" /etc/os-release | tr -d "\""')
+          [[ "$ver" == "${{ matrix.version }}" ]] || { echo "::error::expected Ubuntu ${{ matrix.version }}, the image reports $ver"; exit 1; }
+
+      - name: Before the install nothing answers from outside
+        run: |
+          code=$(curl -ks -o /dev/null -w '%{http_code}' --max-time 8 https://127.0.0.1:8443/ || true)
+          echo "https from the runner before install: ${code:-none}"
+          [[ "$code" == "000" ]]
+
+      - name: Copy this commit's tree to the host
+        run: |
+          set -euo pipefail
+          git archive --format=tar HEAD | $SSH 'mkdir -p exsiem && tar -xf - -C exsiem'
+          $SSH 'ls exsiem | head -n 5; cat exsiem/VERSION'
+
+      - name: sudo bash install.sh --yes --mode standalone --tls-self-signed
+        run: |
+          set -o pipefail
+          $SSH 'cd exsiem && sudo bash install.sh --yes --mode standalone --tls-self-signed' 2>&1 | tee vm/install.log
+
+      # A step the installer skips is a line of yellow in several thousand; the
+      # first Ubuntu runs skipped PostgreSQL tuning and the self-verification on
+      # every release and still ended "installed". Every warning is listed here,
+      # and the ones that mean a step did not run fail the job.
+      - name: The installer skipped nothing
+        run: |
+          echo "=== every warning the install printed ==="
+          grep -a 'WARN\]' vm/install.log | sed 's/\x1b\[[0-9;]*m//g' | sort | uniq -c || true
+          echo
+          if grep -aE 'Not staging|skipping PostgreSQL tuning|pg-tune.sh encountered a non-fatal error|health check timed out|Validator: [0-9]+ check\(s\) failed' vm/install.log; then
+            echo "::error::install.sh skipped or failed a step it is supposed to complete (lines above)"
+            exit 1
+          fi
+          echo "no step was skipped"
+
+      - name: The installed host (ufw required)
+        run: $SSH 'sudo EXSIEM_EXPECT_UFW=1 bash exsiem/tests/ubuntu-installed-host.test.sh installed'
+
+      - name: It answers from OUTSIDE the host, through ufw and nginx
+        run: |
+          set -euo pipefail
+          # QEMU's user network delivers these to the guest's interface, not its
+          # loopback, so they pass through ufw exactly as a client would.
+          code=$(curl -ks -o health.json -w '%{http_code}' --max-time 20 https://127.0.0.1:8443/api/health || true)
+          echo "https /api/health from the runner: $code — $(head -c 200 health.json 2>/dev/null)"
+          [[ "$code" == "200" ]]
+          code=$(curl -s -o /dev/null -w '%{http_code}' --max-time 20 http://127.0.0.1:8080/ || true)
+          echo "http / from the runner: $code"; [[ "$code" == "301" ]]
+          # The app's own port must NOT be reachable from outside: ufw has
+          # no rule for it and a standalone install binds it to the loopback.
+          code=$(curl -s -o /dev/null -w '%{http_code}' --max-time 8 http://127.0.0.1:8500/api/health || true)
+          echo "app port from the runner: ${code:-none}"; [[ "$code" == "000" ]]
+
+      - name: Reboot — it must come back on its own
+        run: |
+          set -euo pipefail
+          before=$($SSH 'cat /proc/sys/kernel/random/boot_id')
+          $SSH 'sudo systemctl reboot' || true
+          sleep 20
+          for i in $(seq 1 60); do
+            if $SSH true 2>/dev/null; then echo "back after ~$((20+i*5))s"; break; fi
+            sleep 5
+          done
+          # Give the service its start-up time before judging it.
+          for i in $(seq 1 60); do
+            $SSH 'curl -ks -o /dev/null --max-time 5 -w "%{http_code}" https://127.0.0.1/api/health' 2>/dev/null | grep -q 200 && break
+            sleep 5
+          done
+          after=$($SSH 'cat /proc/sys/kernel/random/boot_id')
+          echo "boot id before: $before"; echo "boot id after:  $after"
+          [[ -n "$after" && "$before" != "$after" ]] || { echo "::error::the host did not actually reboot"; exit 1; }
+          $SSH 'sudo EXSIEM_EXPECT_UFW=1 bash exsiem/tests/ubuntu-installed-host.test.sh installed'
+
+      - name: Run the installer again over the install (the upgrade path)
+        run: |
+          set -o pipefail
+          $SSH 'cd exsiem && sudo bash install.sh --yes --mode standalone --tls-self-signed' 2>&1 | tee vm/reinstall.log
+          $SSH 'sudo EXSIEM_EXPECT_UFW=1 bash exsiem/tests/ubuntu-installed-host.test.sh installed'
+          $SSH 'echo "ufw record after the second run:"; sudo cat /etc/exsiem/installer-ufw-rules'
+
+      # The updater refuses BEFORE it touches anything when there is not the
+      # memory to build. Proved here on a real host: swap off and a floor no
+      # machine meets, so the outcome does not depend on how much this guest
+      # happens to have free. The default floor itself is tested on every push
+      # (tests/update-checks-memory-before-it-changes-anything.test.ts).
+      - name: exsiem-update refuses, and changes nothing, when memory is short
+        run: |
+          set +e -uo pipefail
+          before=$($SSH 'sudo ls -1 /var/backups/exsiem 2>/dev/null | wc -l; sudo cat /opt/exsiem/VERSION; systemctl show exsiem -p MainPID --value')
+          $SSH 'sudo swapoff -a'
+          $SSH 'cd /opt/exsiem && sudo env EXSIEM_UPDATE_MIN_FREE_MB=999999 exsiem-update --source "$HOME/exsiem"' > vm/update-refused.log 2>&1
+          rc=$?
+          $SSH 'sudo swapon -a'
+          cat vm/update-refused.log
+          after=$($SSH 'sudo ls -1 /var/backups/exsiem 2>/dev/null | wc -l; sudo cat /opt/exsiem/VERSION; systemctl show exsiem -p MainPID --value')
+          fail=0
+          check() { if eval "$1"; then echo "  ✓ $2"; else echo "  ✗ FAIL: $2"; fail=1; fi; }
+          check '[[ $rc -ne 0 ]]' "the update exited with a failure ($rc)"
+          check 'grep -q "Not enough memory to build the update safely" vm/update-refused.log' "it said there was not enough memory"
+          check 'grep -q "Nothing has been changed" vm/update-refused.log' "it said nothing was changed"
+          check 'grep -q "swapon /swapfile" vm/update-refused.log' "it printed the swap commands"
+          check '! grep -q "Creating rollback point" vm/update-refused.log' "it never reached the rollback point"
+          check '[[ "$before" == "$after" ]]' "rollback points, VERSION and the service process are exactly as they were"
+          check "$SSH 'curl -ks -o /dev/null -w %{http_code} --max-time 10 https://127.0.0.1/api/health' | grep -q 200" "ExSIEM is still serving"
+          exit $fail
+
+      # How an installed host is upgraded during the private beta: the new tree is
+      # on the host and exsiem-update is pointed at it. It rebuilds, migrates,
+      # relabels and restarts — the path where a mislabelled .env would stop the
+      # service from coming back.
+      - name: sudo exsiem-update --source <tree> — the day-to-day upgrade
+        timeout-minutes: 25
+        run: |
+          set -o pipefail
+          $SSH 'free -m | sed -n 1,3p; [[ "$(free -m | awk "/^Swap:/{print \$2}")" -gt 0 ]]' || { echo "::error::the guest has no swap after the reboot — the update would be measuring the runner, not the updater"; exit 1; }
+          $SSH 'cd /opt/exsiem && sudo exsiem-update --source "$HOME/exsiem"' 2>&1 | tee vm/update.log
+          $SSH 'sudo EXSIEM_EXPECT_UFW=1 bash exsiem/tests/ubuntu-installed-host.test.sh installed'
+
+      - name: sudo bash uninstall.sh --force — and the host is as it was
+        timeout-minutes: 15
+        run: |
+          set -o pipefail
+          echo "runner disk before uninstall: $(df -h / | awk 'NR==2{print $4 " free of " $2}'); guest image: $(du -h vm/disk.qcow2 | cut -f1)"
+          $SSH 'cd exsiem && sudo bash uninstall.sh --force --no-interactive' 2>&1 | tee vm/uninstall.log
+          $SSH 'sudo EXSIEM_EXPECT_UFW=1 bash exsiem/tests/ubuntu-installed-host.test.sh uninstalled'
+
+      - name: Why it failed
+        if: failure()
+        run: |
+          $SSH 'sudo systemctl --no-pager status exsiem nginx postgresql cron 2>&1 | tail -n 60
+                echo "--- exsiem journal"; sudo journalctl -u exsiem --no-pager -n 80
+                echo "--- nginx journal";  sudo journalctl -u nginx --no-pager -n 30
+                echo "--- postgresql journal"; sudo journalctl -u "postgresql@*" --no-pager -n 40
+                echo "--- ufw"; sudo ufw status verbose
+                echo "--- nginx sites"; ls -l /etc/nginx/sites-enabled /etc/nginx/sites-available 2>&1
+                echo "--- installer log"; sudo sh -c "tail -n 80 /var/log/exsiem-installer/*.log" 2>/dev/null
+                echo "--- memory"; free -m; sudo dmesg 2>/dev/null | grep -iE "out of memory|oom-kill|killed process" | tail -n 10
+                echo "--- install self-verification"; sudo bash /opt/exsiem/tools/validate-install.sh 2>&1 | tail -n 60' || true
+          echo "--- runner"; df -h / | sed -n 2p; du -h vm/disk.qcow2 || true; free -m | sed -n 2p
+          tail -n 40 vm/serial.log || true
+
+      - name: Keep the logs
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: installer-ubuntu-vm-${{ matrix.version }}
+          path: |
+            vm/install.log
+            vm/reinstall.log
+            vm/update-refused.log
+            vm/update.log
+            vm/uninstall.log
+            vm/serial.log
+          if-no-files-found: ignore
+          retention-days: 14
+

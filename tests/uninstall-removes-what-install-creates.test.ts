@@ -314,6 +314,7 @@ console.log("\n── 6. every system path install.sh writes is removed or kept 
     "/var/lib/dkms": "a broken third-party DKMS module the installer clears so apt can run — host repair, not ExSIEM's",
     "/var/lib/dkms/virtualbox": "as above",
     "/etc/systemd/system/postgresql@.service.d": "the drop-in directory; removed only when emptied (rmdir)",
+    "/etc/fstab": "never written: it is named only in the swap-file commands exsiem-update PRINTS for the operator when memory is short",
   };
   // Discovery: every literal system path on a line that writes. A new one must
   // be classified above before this goes green again.

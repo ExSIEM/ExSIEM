@@ -91,6 +91,14 @@ jobs:
           # The runner user is not in the kvm group by default.
           echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules >/dev/null
           sudo udevadm control --reload-rules && sudo udevadm trigger --name-match=kvm
+          # The runner has about 15 GB free and the guest's disk grows with every
+          # install, rollback point and backup the job makes. Twice a job stopped
+          # answering in its last disk-heavy step and ended "The hosted runner lost
+          # communication with the server", taking its logs with it. Toolchains
+          # this job never uses are removed to make room, and the guest's disk is
+          # opened so that zeroes it writes (its swap file) take no space here.
+          sudo rm -rf /usr/share/dotnet /opt/ghc /usr/local/lib/android /opt/hostedtoolcache/CodeQL /usr/local/share/boost || true
+          df -h / | sed -n 2p
           sudo apt-get update -qq
           sudo apt-get install -y -qq --no-install-recommends qemu-system-x86 qemu-utils cloud-image-utils >/dev/null
           qemu-system-x86_64 --version | head -n1
@@ -137,7 +145,7 @@ jobs:
           mem=5120; (( total > 12000 )) && mem=8192
           echo "runner RAM ${total} MB → guest ${mem} MB"
           qemu-system-x86_64 -machine accel=kvm -cpu host -smp "$(nproc)" -m "$mem" \
-            -drive file=disk.qcow2,if=virtio,format=qcow2 -drive file=seed.img,if=virtio,format=raw \
+            -drive file=disk.qcow2,if=virtio,format=qcow2,discard=unmap,detect-zeroes=unmap -drive file=seed.img,if=virtio,format=raw \
             -nic user,model=virtio-net-pci,hostfwd=tcp:127.0.0.1:2222-:22,hostfwd=tcp:127.0.0.1:8443-:443,hostfwd=tcp:127.0.0.1:8080-:80,hostfwd=tcp:127.0.0.1:8500-:5000 \
             -display none -serial file:serial.log -daemonize -pidfile qemu.pid
           cd ..
@@ -184,6 +192,21 @@ jobs:
           set -o pipefail
           $SSH 'cd exsiem && sudo bash install.sh --yes --mode standalone --tls-self-signed' 2>&1 | tee vm/install.log
 
+      # A step the installer skips is a line of yellow in several thousand; the
+      # first Ubuntu runs skipped PostgreSQL tuning and the self-verification on
+      # every release and still ended "installed". Every warning is listed here,
+      # and the ones that mean a step did not run fail the job.
+      - name: The installer skipped nothing
+        run: |
+          echo "=== every warning the install printed ==="
+          grep -a 'WARN\]' vm/install.log | sed 's/\x1b\[[0-9;]*m//g' | sort | uniq -c || true
+          echo
+          if grep -aE 'Not staging|skipping PostgreSQL tuning|pg-tune.sh encountered a non-fatal error|health check timed out|Validator: [0-9]+ check\(s\) failed' vm/install.log; then
+            echo "::error::install.sh skipped or failed a step it is supposed to complete (lines above)"
+            exit 1
+          fi
+          echo "no step was skipped"
+
       - name: The installed host (SELinux and firewalld required)
         run: $SSH 'sudo EXSIEM_EXPECT_SELINUX=enforcing EXSIEM_EXPECT_FIREWALLD=1 bash exsiem/tests/rhel-installed-host.test.sh installed'
 
@@ -229,11 +252,38 @@ jobs:
           $SSH 'sudo EXSIEM_EXPECT_SELINUX=enforcing EXSIEM_EXPECT_FIREWALLD=1 bash exsiem/tests/rhel-installed-host.test.sh installed'
           $SSH 'echo "firewalld record after the second run:"; sudo cat /etc/exsiem/installer-firewalld-rules'
 
+      # The updater refuses BEFORE it touches anything when there is not the
+      # memory to build. Proved here on a real host: swap off and a floor no
+      # machine meets, so the outcome does not depend on how much this guest
+      # happens to have free. The default floor itself is tested on every push
+      # (tests/update-checks-memory-before-it-changes-anything.test.ts).
+      - name: exsiem-update refuses, and changes nothing, when memory is short
+        run: |
+          set +e -uo pipefail
+          before=$($SSH 'sudo ls -1 /var/backups/exsiem 2>/dev/null | wc -l; sudo cat /opt/exsiem/VERSION; systemctl show exsiem -p MainPID --value')
+          $SSH 'sudo swapoff -a'
+          $SSH 'cd /opt/exsiem && sudo env EXSIEM_UPDATE_MIN_FREE_MB=999999 exsiem-update --source "$HOME/exsiem"' > vm/update-refused.log 2>&1
+          rc=$?
+          $SSH 'sudo swapon -a'
+          cat vm/update-refused.log
+          after=$($SSH 'sudo ls -1 /var/backups/exsiem 2>/dev/null | wc -l; sudo cat /opt/exsiem/VERSION; systemctl show exsiem -p MainPID --value')
+          fail=0
+          check() { if eval "$1"; then echo "  ✓ $2"; else echo "  ✗ FAIL: $2"; fail=1; fi; }
+          check '[[ $rc -ne 0 ]]' "the update exited with a failure ($rc)"
+          check 'grep -q "Not enough memory to build the update safely" vm/update-refused.log' "it said there was not enough memory"
+          check 'grep -q "Nothing has been changed" vm/update-refused.log' "it said nothing was changed"
+          check 'grep -q "swapon /swapfile" vm/update-refused.log' "it printed the swap commands"
+          check '! grep -q "Creating rollback point" vm/update-refused.log' "it never reached the rollback point"
+          check '[[ "$before" == "$after" ]]' "rollback points, VERSION and the service process are exactly as they were"
+          check "$SSH 'curl -ks -o /dev/null -w %{http_code} --max-time 10 https://127.0.0.1/api/health' | grep -q 200" "ExSIEM is still serving"
+          exit $fail
+
       # How an installed host is upgraded during the private beta: the new tree is
       # on the host and exsiem-update is pointed at it. It rebuilds, migrates,
       # relabels and restarts — the path where a mislabelled .env would stop the
       # service from coming back.
       - name: sudo exsiem-update --source <tree> — the day-to-day upgrade
+        timeout-minutes: 25
         run: |
           set -o pipefail
           $SSH 'free -m | sed -n 1,3p; [[ "$(free -m | awk "/^Swap:/{print \$2}")" -gt 0 ]]' || { echo "::error::the guest has no swap after the reboot — the update would be measuring the runner, not the updater"; exit 1; }
@@ -241,8 +291,10 @@ jobs:
           $SSH 'sudo EXSIEM_EXPECT_SELINUX=enforcing EXSIEM_EXPECT_FIREWALLD=1 bash exsiem/tests/rhel-installed-host.test.sh installed'
 
       - name: sudo bash uninstall.sh --force — and the host is as it was
+        timeout-minutes: 15
         run: |
           set -o pipefail
+          echo "runner disk before uninstall: $(df -h / | awk 'NR==2{print $4 " free of " $2}'); guest image: $(du -h vm/disk.qcow2 | cut -f1)"
           $SSH 'cd exsiem && sudo bash uninstall.sh --force --no-interactive' 2>&1 | tee vm/uninstall.log
           $SSH 'sudo EXSIEM_EXPECT_SELINUX=enforcing EXSIEM_EXPECT_FIREWALLD=1 bash exsiem/tests/rhel-installed-host.test.sh uninstalled'
 
@@ -259,6 +311,7 @@ jobs:
                 echo "--- installer log"; sudo sh -c "tail -n 80 /var/log/exsiem-installer/*.log" 2>/dev/null
                 echo "--- memory"; free -m; sudo dmesg 2>/dev/null | grep -iE "out of memory|oom-kill|killed process" | tail -n 10
                 echo "--- install self-verification"; sudo bash /opt/exsiem/tools/validate-install.sh 2>&1 | tail -n 60' || true
+          echo "--- runner"; df -h / | sed -n 2p; du -h vm/disk.qcow2 || true; free -m | sed -n 2p
           tail -n 40 vm/serial.log || true
 
       - name: Keep the logs
@@ -269,6 +322,7 @@ jobs:
           path: |
             vm/install.log
             vm/reinstall.log
+            vm/update-refused.log
             vm/update.log
             vm/uninstall.log
             vm/serial.log

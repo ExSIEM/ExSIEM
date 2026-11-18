@@ -152,6 +152,8 @@ echo
 echo "=== the application is running and answers ==="
 systemctl is-active --quiet exsiem; ok $? "exsiem.service is active"
 systemctl is-enabled --quiet exsiem; ok $? "…and enabled"
+restarts=$(systemctl show exsiem -p NRestarts --value 2>/dev/null)
+[[ "${restarts:-0}" -eq 0 ]]; ok $? "…and has not been restarted by systemd since it was started — no crash loop at first start (NRestarts=${restarts:-?})"
 app_port=$(sed -n 's/^PORT=//p' "$INSTALL_DIR/.env" 2>/dev/null | head -n1 | tr -d '"'"'"); app_port=${app_port:-5000}
 code=$(curl -s -o "$SCRATCH/health.json" -w '%{http_code}' --max-time 15 "http://127.0.0.1:${app_port}/api/health" || true)
 [[ "$code" == "200" ]]; ok $? "the app answers /api/health on its own port ${app_port} (HTTP ${code})"

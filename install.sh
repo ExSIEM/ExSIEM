@@ -2930,16 +2930,51 @@ setup_remote_database() {
 # directory on that path belongs to the service account or is writable by
 # group/other without the sticky bit. Root then runs those copies only.
 TRUSTED_SCRIPT_DIR=""
+# $1 = gid, $2 = uid of the path's owner. True when the group is the owner's
+# OWN: it is the owner's primary group, no other account has it as a primary
+# group, and it has no other member. Ubuntu, RHEL and their relatives give every
+# account such a group and a umask of 002, so everything a person clones or
+# unpacks in their home is group-writable — by a group of one, themselves.
+_group_is_private() {
+    local gid="$1" uid="$2" ent owner_name other members m
+    command -v getent &>/dev/null || return 1
+    ent=$(getent passwd "$uid" 2>/dev/null | head -n1)
+    [[ -n "$ent" ]] || return 1
+    owner_name="${ent%%:*}"
+    [[ -n "$owner_name" && "$(cut -d: -f4 <<<"$ent")" == "$gid" ]] || return 1
+    other=$(getent passwd 2>/dev/null | awk -F: -v g="$gid" -v u="$uid" '$4 == g && $3 != u { print $1; exit }')
+    [[ -z "$other" ]] || return 1
+    members=$(getent group "$gid" 2>/dev/null | cut -d: -f4)
+    local IFS=,
+    for m in $members; do
+        [[ -z "$m" || "$m" == "$owner_name" ]] || return 1
+    done
+    return 0
+}
+# True when nobody but root and the path's own owner can change the file or any
+# directory above it — and that owner is not the service account.
+#   - writable by everyone: refused (a sticky directory such as /tmp excepted);
+#   - writable by a group: refused unless that group is the owner's own
+#     (_group_is_private) or the directory is sticky.
+# The group rule used to be "refused", full stop. With the usual umask of 002
+# that refused every checkout a normal account makes — `git clone` in a home
+# directory, exactly what the README tells people to do — so on the first real
+# Ubuntu installs (22.04, 24.04 and 26.04 alike) PostgreSQL was never tuned and
+# the install was never self-verified: two warnings in several thousand lines.
 _path_admin_controlled() {  # $1 = file
-    local at svc_uid="" st owner mode
+    local at svc_uid="" st owner group mode
     svc_uid=$(id -u "$SERVICE_USER" 2>/dev/null || true)
     at=$(readlink -f -- "$1" 2>/dev/null) || return 1
     while :; do
-        st=$(stat -c '%u %a' -- "$at" 2>/dev/null) || return 1
-        owner="${st%% *}"; mode="${st##* }"
+        st=$(stat -c '%u %g %a' -- "$at" 2>/dev/null) || return 1
+        read -r owner group mode <<<"$st"
         [[ -n "$svc_uid" && "$owner" == "$svc_uid" ]] && return 1
-        if (( (8#$mode & 8#022) != 0 )); then
+        if (( (8#$mode & 8#002) != 0 )); then
             [[ -d "$at" ]] && (( (8#$mode & 8#1000) != 0 )) || return 1
+        elif (( (8#$mode & 8#020) != 0 )); then
+            if ! { [[ -d "$at" ]] && (( (8#$mode & 8#1000) != 0 )); }; then
+                _group_is_private "$group" "$owner" || return 1
+            fi
         fi
         [[ "$at" == / ]] && break
         at=$(dirname -- "$at")
@@ -2963,7 +2998,7 @@ stage_trusted_root_scripts() {
         if _path_admin_controlled "$src/$rel"; then
             install -m 0500 "$src/$rel" "$TRUSTED_SCRIPT_DIR/${rel##*/}"
         else
-            print_warning "Not staging $src/$rel for root: a directory on its path is owned by ${SERVICE_USER} or writable by others."
+            print_warning "Not staging $src/$rel for root: something on its path is owned by ${SERVICE_USER}, or can be changed by an account other than its owner (writable by everyone, or by a group with other members)."
         fi
     done
 }
@@ -5664,6 +5699,55 @@ echo "╔═══════════════════════�
 echo "║        ExSIEM Safe Update                        ║"
 echo "╚══════════════════════════════════════════════════╝"
 echo -e "${NC}"
+
+# ── Is there room to build beside the running service? ───────────────────────
+# The new release is built while the old one keeps serving and recording logs,
+# so for a few minutes the host carries both. Measured on 5 GB hosts running a
+# standalone install: 2.7–2.8 GB was available before an update, and the update
+# took it down to 0.66 GB on one and 0.13 GB on another — the front-end build
+# alone holds 1.5 GB. With no swap that is one bad moment from the kernel
+# killing the build: about one update in four ended "Build failed" with
+# "Out of memory: Killed process … (node)" in the kernel log, AFTER the new
+# source and node_modules were already on disk, and one host stopped answering
+# instead of failing.
+#
+# So the question is asked first, before the rollback point, before anything is
+# touched: is there 3 GB to work with, counting free swap? If not, stop — the
+# install is exactly as it was — and say how to add swap. The figure is the
+# largest drop measured (2.57 GB) plus a fifth.
+#   EXSIEM_UPDATE_MIN_FREE_MB=<n>     a different floor, in MB
+#   EXSIEM_UPDATE_IGNORE_MEMORY=1     go ahead anyway (the check still reports)
+_meminfo_kb() {  # $1 = field name → its value in kB, 0 when absent
+    awk -v k="$1:" '$1 == k { print $2; f = 1 } END { if (!f) print 0 }' "${EXSIEM_MEMINFO_FILE:-/proc/meminfo}" 2>/dev/null || echo 0
+}
+_mem_need_mb="${EXSIEM_UPDATE_MIN_FREE_MB:-3072}"
+[[ "$_mem_need_mb" =~ ^[0-9]+$ ]] || die "EXSIEM_UPDATE_MIN_FREE_MB must be a whole number of megabytes (got '$_mem_need_mb')"
+_mem_avail_mb=$(( $(_meminfo_kb MemAvailable) / 1024 ))
+_swap_free_mb=$(( $(_meminfo_kb SwapFree) / 1024 ))
+if [[ ! -r "${EXSIEM_MEMINFO_FILE:-/proc/meminfo}" ]] || (( $(_meminfo_kb MemTotal) == 0 )); then
+    warn "Could not read memory figures from ${EXSIEM_MEMINFO_FILE:-/proc/meminfo} — skipping the memory check."
+elif (( _mem_avail_mb + _swap_free_mb < _mem_need_mb )); then
+    _mem_msg="Not enough memory to build the update safely: ${_mem_avail_mb} MB available + ${_swap_free_mb} MB free swap = $(( _mem_avail_mb + _swap_free_mb )) MB, and the update needs ${_mem_need_mb} MB while the running service keeps serving."
+    if [[ "${EXSIEM_UPDATE_IGNORE_MEMORY:-}" == "1" ]]; then
+        warn "$_mem_msg"
+        warn "Continuing because EXSIEM_UPDATE_IGNORE_MEMORY=1 — if the kernel kills the build, the running service keeps serving and the rollback point printed below undoes the half-applied update."
+    else
+        echo -e "${RED}[FAIL]${NC}  $_mem_msg" >&2
+        echo "        Nothing has been changed: no rollback point was made, no file was replaced," >&2
+        echo "        and ExSIEM is still running the release it was running." >&2
+        echo "" >&2
+        echo "        Add swap (once — it stays across reboots), then run the update again:" >&2
+        echo "          sudo dd if=/dev/zero of=/swapfile bs=1M count=4096 status=none" >&2
+        echo "          sudo chmod 600 /swapfile && sudo mkswap /swapfile && sudo swapon /swapfile" >&2
+        echo "          echo '/swapfile none swap defaults 0 0' | sudo tee -a /etc/fstab" >&2
+        echo "" >&2
+        echo "        Or go ahead anyway:  sudo env EXSIEM_UPDATE_IGNORE_MEMORY=1 exsiem-update …" >&2
+        die "$_mem_msg Nothing was changed. Add swap or memory and run the update again."
+    fi
+else
+    log "Memory: ${_mem_avail_mb} MB available + ${_swap_free_mb} MB free swap (the update needs ${_mem_need_mb} MB)"
+fi
+unset _mem_msg
 
 # ── Step 1: Create rollback point ─────────────────────────────────────────────
 _step "rollback point"
