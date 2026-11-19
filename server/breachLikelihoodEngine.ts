@@ -193,7 +193,7 @@ async function extractFeatures(tenantId: string): Promise<RawFeatures> {
       // by 100, not 14. The old /14 treated the percent as a 0-14 tactic count and
       // over-scaled this feature ~7.14× (100/14), so a single chain at ≥70%
       // progress saturated it to 1.0 — chronic false-high breach probability, and
-      // this is the 2nd-heaviest feature (weight 0.18).
+      // this is the heaviest feature.
       chainKillChainScore = normalise((maxProgress / 100) * chainCount, 5);
 
       // Dwell time: hours since earliest first_observed_at
@@ -416,11 +416,41 @@ interface WeightedFeature {
   description: string;
 }
 
+/**
+ * THE WEIGHTS (chosen 2026-11-18; the owner asked for the best available until
+ * there are outcomes to calibrate against). They are still a judgment, not a
+ * fit — no weight here was learned from a breach. The rule behind them:
+ *
+ *   an indicator counts for more the closer it is to an attacker actually
+ *   getting what they came for, and the more directly it was OBSERVED rather
+ *   than derived from other numbers.
+ *
+ * So what the attacker is seen doing late in an intrusion — command and
+ * control, data staging, lateral movement — and the correlated evidence that
+ * ties steps together (attack chains, critical offenses) carry the index.
+ * Ratios computed from alert volume (IOC match rate, escalation rate) and the
+ * model's own confidence carry little: on a quiet tenant one alert that matched
+ * an indicator and was escalated makes both ratios 100 %.
+ *
+ * What was wrong with the first set: C2 was 0.02 and data staging 0.03, the two
+ * lowest, while escalation rate and AI confidence were 0.07 and 0.08. With C2,
+ * data staging AND defense evasion all saturated and nothing else present the
+ * index read 4 — "minimal" — and one escalated IOC alert on a quiet tenant read
+ * 26, "low", higher than a host visibly talking to its controller.
+ *
+ * `maxWeight` values sum to 1. The share each indicator really has is
+ * maxWeight × its freshness multiplier (BREACH_DECAY_MAP) ÷ the ceiling:
+ *   attack chains 16 %, critical offenses 15 %, C2 12 %, data staging 12 %,
+ *   lateral movement 12 %, IOC match rate 9 %, defense evasion 7 %,
+ *   escalation rate 7 %, dwell time 6 %, AI confidence 4 %.
+ * tests/breach-weights-follow-the-evidence.test.ts recomputes those and holds
+ * the two cases above.
+ */
 function buildFeatureVector(f: RawFeatures): WeightedFeature[] {
   return [
     {
       name:        "Active critical offenses",
-      maxWeight:   0.20,
+      maxWeight:   0.13,
       rawValue:    f.criticalOffenseCount,
       normValue:   normalise(f.criticalOffenseCount, 5),
       saturation:  5,
@@ -428,7 +458,7 @@ function buildFeatureVector(f: RawFeatures): WeightedFeature[] {
     },
     {
       name:        "Active attack chains (kill chain progress)",
-      maxWeight:   0.18,
+      maxWeight:   0.30,
       rawValue:    f.chainKillChainScore,
       normValue:   clamp(f.chainKillChainScore, 0, 1),
       saturation:  1,
@@ -436,7 +466,7 @@ function buildFeatureVector(f: RawFeatures): WeightedFeature[] {
     },
     {
       name:        "Attacker dwell time",
-      maxWeight:   0.15,
+      maxWeight:   0.11,
       rawValue:    f.dwellTimeHours,
       normValue:   normalise(f.dwellTimeHours, 48),
       saturation:  48,
@@ -444,7 +474,7 @@ function buildFeatureVector(f: RawFeatures): WeightedFeature[] {
     },
     {
       name:        "Lateral movement velocity",
-      maxWeight:   0.12,
+      maxWeight:   0.10,
       rawValue:    f.lateralMovementTargets,
       normValue:   normalise(f.lateralMovementTargets, 10),
       saturation:  10,
@@ -452,7 +482,7 @@ function buildFeatureVector(f: RawFeatures): WeightedFeature[] {
     },
     {
       name:        "IOC match rate (last 1h)",
-      maxWeight:   0.10,
+      maxWeight:   0.04,
       rawValue:    f.iocMatchRate,
       normValue:   clamp(f.iocMatchRate, 0, 1),
       saturation:  1,
@@ -460,7 +490,7 @@ function buildFeatureVector(f: RawFeatures): WeightedFeature[] {
     },
     {
       name:        "AI confidence on critical insights",
-      maxWeight:   0.08,
+      maxWeight:   0.03,
       rawValue:    f.aiConfidenceAvg,
       normValue:   clamp(f.aiConfidenceAvg, 0, 1),
       saturation:  1,
@@ -468,7 +498,7 @@ function buildFeatureVector(f: RawFeatures): WeightedFeature[] {
     },
     {
       name:        "Escalation rate (last 1h)",
-      maxWeight:   0.07,
+      maxWeight:   0.03,
       rawValue:    f.escalationRate,
       normValue:   clamp(f.escalationRate, 0, 1),
       saturation:  1,
@@ -476,7 +506,7 @@ function buildFeatureVector(f: RawFeatures): WeightedFeature[] {
     },
     {
       name:        "Defense evasion detected",
-      maxWeight:   0.05,
+      maxWeight:   0.06,
       rawValue:    f.defenseEvasionCount,
       normValue:   normalise(f.defenseEvasionCount, 5),
       saturation:  5,
@@ -484,7 +514,7 @@ function buildFeatureVector(f: RawFeatures): WeightedFeature[] {
     },
     {
       name:        "Data staging indicators",
-      maxWeight:   0.03,
+      maxWeight:   0.10,
       rawValue:    f.dataStagingCount,
       normValue:   normalise(f.dataStagingCount, 5),
       saturation:  5,
@@ -492,7 +522,7 @@ function buildFeatureVector(f: RawFeatures): WeightedFeature[] {
     },
     {
       name:        "C2 communication detected",
-      maxWeight:   0.02,
+      maxWeight:   0.10,
       rawValue:    f.c2Count,
       normValue:   normalise(f.c2Count, 3),
       saturation:  3,
@@ -539,6 +569,13 @@ function applyTimeDecay(features: WeightedFeature[], f: RawFeatures): number {
   }
 
   return ceiling > 0 ? rawScore / ceiling : 0;
+}
+
+/** Each indicator's declared weight, freshness multiplier and real share of the index — for the gate. */
+export function _breachWeightsForTest(): { name: string; maxWeight: number; decay: number; share: number }[] {
+  const feats = buildFeatureVector(ZERO_FEATURES);
+  const ceiling = feats.reduce((a, x) => a + x.maxWeight * breachDecay(x.name), 0);
+  return feats.map((x) => ({ name: x.name, maxWeight: x.maxWeight, decay: breachDecay(x.name), share: (x.maxWeight * breachDecay(x.name)) / ceiling }));
 }
 
 /** The scores for a set of features — exported for the test that pins "no indicator scores zero". */

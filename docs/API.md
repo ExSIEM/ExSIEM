@@ -1535,7 +1535,11 @@ indicators (open critical offenses, active attack chains, dwell time, lateral
 movement, IOC hits, AI confidence, escalation rate, defense evasion, data staging,
 C2). `probability4h` is that index, 0.0–1.0; it is **0 when none of the ten is
 present** (`signalsPresent: 0`). It has not been calibrated against breach
-outcomes, so despite the field name it is not a probability. `probability1h` and
+outcomes, so despite the field name it is not a probability. The weights are a
+judgment held to one rule — observed late-stage attacker behaviour (C2, data
+staging, lateral movement) and correlated evidence (attack chains, critical
+offenses) outweigh ratios derived from alert volume and the model's own
+confidence; the shares are listed in the README. `probability1h` and
 `probability24h` are fixed multiples of it (0.4× and 2.2×, capped at 1), not
 separate estimates.
 

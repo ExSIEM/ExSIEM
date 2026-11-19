@@ -112,6 +112,15 @@ tables=$(cd / && psql "$db_url" -tAc "SELECT count(*) FROM information_schema.ta
 [[ "${tables:-0}" -ge 100 ]]; ok $? "the schema was created (${tables:-0} tables)"
 (cd / && psql "$db_url" -tAc "SELECT 1 FROM information_schema.tables WHERE table_name='security_logs';" 2>/dev/null) | grep -q 1
 ok $? "…including security_logs, where every event is stored"
+# On by default since 2026-11-18. It is built by the service after it starts
+# (CONCURRENTLY, behind the other indexes), so give it a moment to finish.
+kwi=""
+for _ in $(seq 1 36); do
+  kwi=$(cd / && psql "$db_url" -tAc "SELECT i.indisvalid AND i.indisready FROM pg_index i JOIN pg_class c ON c.oid = i.indexrelid WHERE c.relname = 'idx_security_logs_event_text_trgm';" 2>/dev/null)
+  [[ "$kwi" == t ]] && break
+  sleep 5
+done
+[[ "$kwi" == t ]]; ok $? "the whole-event search index was built on a fresh install and is valid (${kwi:-absent})"
 preload=$(cd / && sudo -u postgres psql -tAc "SHOW shared_preload_libraries;" 2>/dev/null)
 [[ "$preload" == *pg_stat_statements* ]]; ok $? "pg-tune.sh's settings were applied and the server restarted with them (shared_preload_libraries = ${preload})"
 walc=$(cd / && sudo -u postgres psql -tAc "SHOW wal_compression;" 2>/dev/null)

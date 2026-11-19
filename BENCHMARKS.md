@@ -591,8 +591,8 @@ that search; a search of `message` alone for the same word uses it and returns
 in milliseconds. A busy tenant searching a week by bare word will wait longer
 than this table shows.
 
-**The fast case is an operator's choice (2026-11-18).** `ENABLE_KEYWORD_SEARCH_INDEX=true`
-builds one trigram index over the whole event's text, and a bare word then asks it first.
+**The fast case is the default (2026-11-18).** Unless `ENABLE_KEYWORD_SEARCH_INDEX=false`,
+ExSIEM builds one trigram index over the whole event's text, and a bare word then asks it first.
 `tools/bench-keyword-search.ts`, 500,000 events built by the real parser and normaliser,
 same 2-core machine, three runs each:
 

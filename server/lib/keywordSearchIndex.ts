@@ -23,14 +23,58 @@
  *   - a common word (one event in five): about 2.9 s without, 1.4 s with;
  *   - every insert costs about twice as much with the index (214 → 408–441 µs a
  *     row), and the index is 39 % of the table's size.
- * That insert cost is why it is OFF unless ENABLE_KEYWORD_SEARCH_INDEX=true:
- * it buys search speed with ingest capacity, never with stored events.
+ * It buys search speed with ingest capacity, never with stored events — and it
+ * is ON unless ENABLE_KEYWORD_SEARCH_INDEX=false (the owner's decision,
+ * 2026-11-18: the search is what an analyst waits on). One exception, in
+ * decideKeywordIndexBuild: a log table that is already large is not indexed
+ * unasked, because the build needs about 40 % of the table's size in free disk
+ * on the database server, and this process cannot see that disk.
  *
  * Pure SQL text plus one cached boolean; the database handle is passed in so
  * the keyword-search module and the gate can drive it.
  */
 
-export const KEYWORD_SEARCH_INDEX_ENABLED = process.env.ENABLE_KEYWORD_SEARCH_INDEX === "true";
+/** "on": ENABLE_KEYWORD_SEARCH_INDEX=true. "off": =false. "auto": unset (or anything else) — the default. */
+export type KeywordIndexMode = "on" | "off" | "auto";
+export function keywordIndexMode(v: string | undefined = process.env.ENABLE_KEYWORD_SEARCH_INDEX): KeywordIndexMode {
+  const t = (v ?? "").trim().toLowerCase();
+  return t === "true" ? "on" : t === "false" ? "off" : "auto";
+}
+
+/** Above this size (table + its indexes) an EXISTING log table is not indexed without being asked. */
+export const KEYWORD_INDEX_AUTO_MAX_GB = (() => {
+  const n = Number(process.env.KEYWORD_SEARCH_INDEX_AUTO_MAX_GB ?? "20");
+  return Number.isFinite(n) && n >= 0 ? n : 20;
+})();
+
+/**
+ * Should startup build the index? Pure, so the gate can drive every case.
+ *
+ *   off   never. An index that is already there is left alone (nothing is
+ *         dropped unasked) and is still used; the message says how to drop it.
+ *   on    always.
+ *   auto  yes on a new or modest table, and yes when the index already exists
+ *         (CREATE … IF NOT EXISTS is then a no-op). NOT on a table already
+ *         larger than the limit: a CONCURRENTLY build blocks nothing, but it
+ *         writes an index about 40 % of the table's size, and a database disk
+ *         that fills up stops ingest. That install is told what to set.
+ */
+export function decideKeywordIndexBuild(a: { mode: KeywordIndexMode; indexExists: boolean; tableBytes: number; autoMaxGb?: number }): { build: boolean; reason: string } {
+  const gb = a.tableBytes / 1024 ** 3;
+  const max = a.autoMaxGb ?? KEYWORD_INDEX_AUTO_MAX_GB;
+  if (a.mode === "off") {
+    return { build: false, reason: a.indexExists
+      ? `ENABLE_KEYWORD_SEARCH_INDEX=false — not building. The index that already exists is left in place and still used; to remove it: DROP INDEX CONCURRENTLY ${KEYWORD_INDEX_NAME}`
+      : "ENABLE_KEYWORD_SEARCH_INDEX=false — bare-keyword search reads every event in the time range" };
+  }
+  if (a.mode === "on") return { build: true, reason: "ENABLE_KEYWORD_SEARCH_INDEX=true" };
+  if (a.indexExists) return { build: true, reason: "the whole-event search index is present" };
+  if (gb <= max) return { build: true, reason: `whole-event search index: on by default (log table ${gb.toFixed(1)} GB)` };
+  return { build: false, reason:
+    `Whole-event search index NOT built automatically: the log table is already ${gb.toFixed(1)} GB (limit ${max} GB, KEYWORD_SEARCH_INDEX_AUTO_MAX_GB). ` +
+    `Building it needs roughly ${(gb * 0.4).toFixed(0)} GB free on the database server and about twice the insert cost afterwards. ` +
+    `When there is room, set ENABLE_KEYWORD_SEARCH_INDEX=true and restart — it is built without blocking writes. Set it to false to silence this.` };
+}
 
 export const KEYWORD_INDEX_NAME = "idx_security_logs_event_text_trgm";
 /** Versioned: a different text is a different function and a different index, never a redefinition under a live one. */

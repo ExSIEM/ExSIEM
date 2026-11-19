@@ -186,19 +186,34 @@ try {
     console.log("  - not checked here: the invalid-index case (this role may not edit pg_index)");
   }
 
-  console.log("\n── 6. it is off unless asked for, and the documents say what it costs ──");
+  console.log("\n── 6. it is on unless the operator says otherwise — except on a table that is already large ──");
   const idxSrc = fs.readFileSync(path.join(ROOT, "server/lib/keywordSearchIndex.ts"), "utf8");
   const optSrc = fs.readFileSync(path.join(ROOT, "server/dbOptimize.ts"), "utf8");
-  ok(/KEYWORD_SEARCH_INDEX_ENABLED = process\.env\.ENABLE_KEYWORD_SEARCH_INDEX === "true"/.test(idxSrc), "the index is created only when ENABLE_KEYWORD_SEARCH_INDEX is exactly \"true\"");
-  ok(/if \(KEYWORD_SEARCH_INDEX_ENABLED\) \{[\s\S]{0,400}KEYWORD_TEXT_FUNCTION_SQL[\s\S]{0,200}stmts\.push\(KEYWORD_INDEX_SQL\)/.test(optSrc), "…by the boot-time index pass, function first, CONCURRENTLY like every other index there");
+  const GB = 1024 ** 3;
+  const mode = kwi.keywordIndexMode, decide = kwi.decideKeywordIndexBuild;
+  ok(mode(undefined) === "auto" && mode("") === "auto" && mode("yes") === "auto", "unset (or anything that is not true/false) is the default, \"auto\"");
+  ok(mode("true") === "on" && mode(" TRUE ") === "on" && mode("false") === "off", "true and false are the two explicit answers");
+  ok(decide({ mode: "auto", indexExists: false, tableBytes: 0, autoMaxGb: 20 }).build, "default, new install (empty table): built");
+  ok(decide({ mode: "auto", indexExists: false, tableBytes: 19 * GB, autoMaxGb: 20 }).build, "default, an existing 19 GB table: built");
+  const big = decide({ mode: "auto", indexExists: false, tableBytes: 300 * GB, autoMaxGb: 20 });
+  ok(!big.build, "default, an existing 300 GB table: NOT built unasked — the build needs disk this process cannot see");
+  ok(/300\.0 GB/.test(big.reason) && /roughly 120 GB free/.test(big.reason) && /ENABLE_KEYWORD_SEARCH_INDEX=true/.test(big.reason), `…and the operator is told the size, the room it needs and what to set`);
+  ok(decide({ mode: "auto", indexExists: true, tableBytes: 300 * GB, autoMaxGb: 20 }).build, "default, the index is already there on a large table: kept current (CREATE IF NOT EXISTS is a no-op)");
+  ok(decide({ mode: "on", indexExists: false, tableBytes: 300 * GB, autoMaxGb: 20 }).build, "=true builds it whatever the size — the operator has said there is room");
+  ok(!decide({ mode: "off", indexExists: false, tableBytes: 0, autoMaxGb: 20 }).build, "=false never builds it");
+  const offKept = decide({ mode: "off", indexExists: true, tableBytes: GB, autoMaxGb: 20 });
+  ok(!offKept.build && /left in place/.test(offKept.reason) && /DROP INDEX CONCURRENTLY/.test(offKept.reason), "=false with the index present: nothing is dropped, and the message says how to");
+  ok(/decideKeywordIndexBuild\(\{ mode: keywordIndexMode\(\)[\s\S]{0,600}KEYWORD_TEXT_FUNCTION_SQL[\s\S]{0,200}stmts\.push\(KEYWORD_INDEX_SQL\)/.test(optSrc), "the boot-time index pass asks that decision, creates the function first, and builds CONCURRENTLY like every other index there");
+  ok(/pg_total_relation_size\('security_logs'\)/.test(optSrc), "…from the table's real size");
   ok(/CREATE INDEX CONCURRENTLY IF NOT EXISTS/.test(kwi.KEYWORD_INDEX_SQL), "…without blocking ingest while it builds");
-  ok(!/DROP INDEX[^\n]*event_text/i.test(optSrc + idxSrc), "nothing drops it when the setting is turned off — that is the operator's to do");
+  ok(!/(execute|sql\.raw|stmts\.push)\([^\n]*DROP INDEX[^\n]*(event_text|KEYWORD_INDEX_NAME)/i.test(optSrc + idxSrc), "nothing drops it when the setting is turned off — that is the operator's to do");
   const cfg = fs.readFileSync(path.join(ROOT, "docs/CONFIGURATION.md"), "utf8");
   const env = fs.readFileSync(path.join(ROOT, ".env.example"), "utf8");
   const readme = fs.readFileSync(path.join(ROOT, "README.md"), "utf8");
-  ok(/\| `ENABLE_KEYWORD_SEARCH_INDEX` \| `false` \|/.test(cfg), "docs/CONFIGURATION.md has the setting, default false");
-  ok(/^# ENABLE_KEYWORD_SEARCH_INDEX=true$/m.test(env), ".env.example carries it");
-  ok(readme.includes("ENABLE_KEYWORD_SEARCH_INDEX"), "README names it");
+  ok(/\| `ENABLE_KEYWORD_SEARCH_INDEX` \| on \(see text\) \|/.test(cfg), "docs/CONFIGURATION.md has the setting, on by default");
+  ok(/\| `KEYWORD_SEARCH_INDEX_AUTO_MAX_GB` \| `20` \|/.test(cfg), "…and the size above which an existing table is asked first");
+  ok(/^# ENABLE_KEYWORD_SEARCH_INDEX=false$/m.test(env) && /^# KEYWORD_SEARCH_INDEX_AUTO_MAX_GB=20$/m.test(env), ".env.example carries both");
+  ok(readme.includes("ENABLE_KEYWORD_SEARCH_INDEX=false") && readme.includes("KEYWORD_SEARCH_INDEX_AUTO_MAX_GB"), "README names both and says how to opt out");
   ok(/about \*\*twice\*\*/.test(cfg) && /µs a row/.test(cfg) && /the same, for every question/.test(cfg), "…and the reference states the insert cost and that the events found are the same");
 } finally {
   kwi._setKeywordIndexUsableForTest(false);

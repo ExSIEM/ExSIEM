@@ -46,7 +46,7 @@ direct on one 2-core host — and does not raise the sustained ceiling
 
 Message search is a substring match, which PostgreSQL only serves quickly from a trigram index — and that index roughly doubles the cost of every insert. So it is **off by default**: set `ENABLE_TRGM_INDEXES=true` when analysts search for rare strings across a large table and ingest has headroom ([measurements](docs/CONFIGURATION.md#text-search-indexes-on-the-log-table)).
 
-A **bare word** — `dropper.exe`, a host name, with no field in front of it — is matched against the whole event: the message, every column, the raw record and the normalized document. No column index can answer that, so by default it reads every event in the time range: about eight seconds for half a million events, and longer in step with the window. `ENABLE_KEYWORD_SEARCH_INDEX=true` builds one index over the whole event's text; the same search then takes 8–31 ms for a rare word and finds exactly the same events. It costs what the trigram index costs — every insert takes about twice as long, and the index is about 39 % of the log table's size — so it is also **off by default**, for the same reason: it buys search speed with ingest capacity. Stored events are never at stake either way ([measurements](docs/CONFIGURATION.md#text-search-indexes-on-the-log-table)).
+A **bare word** — `dropper.exe`, a host name, with no field in front of it — is matched against the whole event: the message, every column, the raw record and the normalized document. No column index can answer that, so ExSIEM keeps one index over the whole event's text: a rare word is found in 8–31 ms among half a million events, where reading every event in the time range took about eight seconds — and it finds exactly the same events. **It is on by default.** What it costs: every insert takes about twice as long, and the index is about 39 % of the log table's size on the database server. Stored events are never at stake either way. `ENABLE_KEYWORD_SEARCH_INDEX=false` turns it off (an index already built is left in place — nothing is dropped unasked). One case is asked first rather than done: on an install whose log table is **already larger than 20 GB** (`KEYWORD_SEARCH_INDEX_AUTO_MAX_GB`) the index is not built on upgrade, because the build needs roughly 40 % of that size in free disk and a full database disk stops ingest — the log says how much room it needs, and `ENABLE_KEYWORD_SEARCH_INDEX=true` builds it, without blocking writes, once there is room ([measurements](docs/CONFIGURATION.md#text-search-indexes-on-the-log-table)).
 
 **In the box:** 3,499 log parsers · 1,122 detection rules mapped to MITRE ATT&CK
 (1,049 out-of-box · 42 cloud · 31 AI/MCP), of which **1,107 are enabled on a fresh
@@ -3587,7 +3587,13 @@ the weekly chart plots alerts per day, not a per-day score that was never comput
 
 The SOC command center's breach figure is treated the same way. It is a weighted
 index of ten indicators, shown as one **Breach Risk Index** out of 100 and labelled
-as an index, not a probability. With none of the ten present it is **0** — it used
+as an index, not a probability. The weights follow one rule — an indicator counts for
+more the closer it is to an attacker getting what they came for, and the more
+directly it was observed: attack chains 16 %, critical offenses 15 %, C2, data
+staging and lateral movement 12 % each, IOC match rate 9 %, defense evasion and
+escalation rate 7 % each, dwell time 6 %, AI confidence 4 %. They are a judgment,
+not a fit: nothing in them was learned from breach outcomes
+(`tests/breach-weights-follow-the-evidence.test.ts`). With none of the ten present it is **0** — it used
 to read "Breach Risk 24h: 10%" on an empty install, because the curve it is drawn
 from started at 4.7% — and the three "1 hour / 4 hours / 24 hours" gauges are gone:
 two of them were fixed multiples of the third.
