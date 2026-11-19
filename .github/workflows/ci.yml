@@ -295,24 +295,46 @@ jobs:
         run: npx tsx tests/compose-durable-and-proxy-trust.test.ts
       - name: Ollama discovery honours OLLAMA_BASE_URL, and the Docker candidate resolves on Linux
         run: npx tsx tests/ollama-discovery-reachable.test.ts
+        # These gates import AI modules that load server/db.ts, which refuses to
+        # load without a URL. None of them makes a query — each was run with this
+        # unreachable placeholder and passes. Without it the step died on import
+        # (3f665e29: the tests were written when this job's imports were DB-free).
+        env:
+          DATABASE_URL: postgres://ci:ci@localhost:5432/ci_import_only
       - name: A CPU-only host with a working local model can still route to it
         run: npx tsx tests/ai-cpu-host-model-starvation.test.ts
+        env:
+          DATABASE_URL: postgres://ci:ci@localhost:5432/ci_import_only
       - name: Inference telemetry records the outcome, it does not decide it
         run: npx tsx tests/ai-router-telemetry-does-not-decide.test.ts
+        env:
+          DATABASE_URL: postgres://ci:ci@localhost:5432/ci_import_only
       - name: The stream classifier asks for a model this host actually has
         run: npx tsx tests/ai-classifier-uses-registered-model.test.ts
+        env:
+          DATABASE_URL: postgres://ci:ci@localhost:5432/ci_import_only
       - name: One tenant cannot choose the model every tenant's ingest is classified with
         run: npx tsx tests/ai-classifier-model-is-operator-scoped.test.ts
+        env:
+          DATABASE_URL: postgres://ci:ci@localhost:5432/ci_import_only
       - name: A discovered model is sized from the daemon's own facts, then the catalog
         run: npx tsx tests/local-ai-model-sizing.test.ts
+        env:
+          DATABASE_URL: postgres://ci:ci@localhost:5432/ci_import_only
       - name: Discovery probes what it claims to, and says what failed
         run: npx tsx tests/local-ai-discovery-honesty.test.ts
+        env:
+          DATABASE_URL: postgres://ci:ci@localhost:5432/ci_import_only
       - name: Intel integrated graphics is not reported as a discrete GPU
         run: npx tsx tests/hardware-integrated-gpu.test.ts
       - name: A truncated model pull is never reported as a completed install
         run: npx tsx tests/ai-model-pull-progress.test.ts
+        env:
+          DATABASE_URL: postgres://ci:ci@localhost:5432/ci_import_only
       - name: A CPU placement says which of the two reasons it is, and a stored native Ollama path resolves
         run: npx tsx tests/ai-endpoint-and-placement-honesty.test.ts
+        env:
+          DATABASE_URL: postgres://ci:ci@localhost:5432/ci_import_only
       - name: The harness assigns its own tasks out of the box, and never overwrites an operator's
         run: npx tsx tests/ai-task-assignments-auto-populate.test.ts
       - name: The uninstaller finds the Compose stack by label and --keep-data is authoritative (M-07)
@@ -2926,8 +2948,12 @@ jobs:
         run: npx tsx tests/ai-harness-enabled-model-count.test.ts
       - name: A just-discovered model is in the very next /api/ai-models the console asks for
         run: npx tsx tests/ai-models-cache-invalidation.test.ts
+        env:
+          DATABASE_URL: postgres://ci:ci@localhost:5432/ci_import_only
       - name: The model connection test dials the URL an inference call builds
         run: npx tsx tests/ai-model-test-connection-path.test.ts
+        env:
+          DATABASE_URL: postgres://ci:ci@localhost:5432/ci_import_only
       - name: List the set (what this lane is about to run)
         run: node tools/run-tests.cjs --unwired --list
       - name: Run every test file no other step names
