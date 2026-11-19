@@ -570,8 +570,45 @@ space is even reusable. The `DELETE` is linear in the rows it removes; the
 What it does **not** say: the test table has two indexes where `security_logs`
 has many more, so the real `DELETE` is dearer than 208 ms per 100,000 rows by an
 amount not measured here; WAL volume was not measured; and one run on a
-two-core machine is one run. It is enough to say the default is worth changing,
-not by how much it will help a given deployment.
+two-core machine is one run.
+
+*Correction, same day.* The paragraph above ended "it is enough to say the
+default is worth changing". It was not: ten partitions is ten days, and the
+default retention is far longer. Measured again with **365 daily partitions**
+(1.46 million rows, primary key `(id, timestamp)`, same machine):
+
+| | Plain table | 365 daily partitions |
+|---|---|---|
+| Open one event by `id` alone | 0.1–0.6 ms | 15–21 ms |
+| One tenant, last 24 h, newest 100 | 1.0 ms | 16–20 ms |
+| One tenant, no time range, newest 100 | 0.4 ms | 13–14 ms |
+
+Every statement that touches the table pays roughly 15 ms to plan across a
+year of partitions, whether or not it names a time range — invisible to a
+person, not to an engine that looks events up one at a time. Fewer, larger
+partitions (weekly: 52) shrink that in proportion and give up day-exact
+retention. And uniqueness changes meaning: the same `id` can be stored twice
+if the two rows carry different timestamps.
+
+**What making it the default actually takes** — none of it is done:
+
+1. `security_logs`' primary key becomes `(id, timestamp)`; everything that
+   relies on `id` alone being unique (upserts, de-duplication) is re-checked.
+2. The foreign key from `log_offense_mapping.log_id` cannot point at a
+   partitioned table keyed that way. It goes, and something else removes the
+   mappings of expired events.
+3. `drizzle-kit push` does not see a partitioned parent and tries to create
+   the table again — so the table leaves `db:push`'s hands (the mechanism
+   exists: `BOOT_CREATED_TABLES` in `drizzle.config.ts`) and every later column
+   change to it becomes a SQL migration, with a gate that keeps it in step
+   with `shared/schema.ts`.
+4. New installs can start partitioned. **Existing installs have to be
+   converted** — every stored event is copied into the new table, which needs
+   the table's size again in free disk and, on a large install, hours. That is
+   an operator's maintenance-window command, never something an upgrade does
+   unasked.
+5. The partition size is chosen from the retention period, not fixed at a day.
+6. It excludes a TimescaleDB hypertable on the same table — one or the other.
 
 **6. Add `pg_stat_statements` — DONE.** Without it, "which query is slow" is
 guesswork — this audit had to reason from schema and `EXPLAIN` rather than from
