@@ -164,7 +164,29 @@ async function main() {
     }
     const azure = "https://r.openai.azure.com/openai/deployments/d/chat/completions?api-version=2024-02-01";
     ok(normalizeOpenAiCompatibleBaseUrl(azure) === azure, "an Azure deployment URL (query-bearing) is left untouched");
-    ok(normalizeOpenAiCompatibleBaseUrl("http://host/api/chat") === "http://host/api/chat", "a non-OpenAI path (Ollama) is left untouched");
+    // This used to assert that Ollama's native path was left EXACTLY as stored.
+    // That was the wrong half of V75-AI-002's own requirement — "one
+    // normalization for Test and inference" — because the SDK appends
+    // /chat/completions to whatever this returns, so leaving `/api/chat` alone
+    // made inference POST to `/api/chat/chat/completions`. Measured against the
+    // real provider with a stub server at the socket:
+    //
+    //   stored /api/chat      -> POST /api/chat/chat/completions      (404s)
+    //   stored /api/generate  -> POST /api/generate/chat/completions  (404s)
+    //
+    // and /api/generate is the shape this repo's own older discovery wrote into
+    // ai_models.endpoint, so those rows are in real databases. A native path now
+    // resolves to the daemon's OpenAI-compatible base, which is what makes Test
+    // and inference agree on a URL that actually serves. Pin THAT, since it is
+    // what the finding was about.
+    const SDK_SUFFIX = "/chat/completions";
+    for (const native of ["http://host/api/chat", "http://host/api/generate"]) {
+      const dialled = normalizeOpenAiCompatibleBaseUrl(native) + SDK_SUFFIX;
+      ok(dialled === "http://host/v1/chat/completions",
+        `${native} → the URL inference actually POSTs is ${dialled}`);
+      ok(!/\/api\/(chat|generate)\//.test(dialled),
+        `…and never the doubled path that 404'd on every call (${native})`);
+    }
 
     const provider = read("server/aiModelProvider.ts");
     // 2026-10-12: the normalised base then passes through openAiCompatibleBaseFor,

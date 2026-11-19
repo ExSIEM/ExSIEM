@@ -29,11 +29,58 @@ import { ascendingPriorityFor, qualityForTag, ELECTED_DEFAULT_PRIORITY } from ".
 
 const log = createChildLogger("ollama-discovery");
 
-const OLLAMA_ENDPOINTS = [
+/**
+ * Where to look for Ollama, most explicit first.
+ *
+ * WHAT WENT WRONG. This was a hardcoded array of the three defaults below and
+ * nothing else — no environment variable was read here at all. `OLLAMA_BASE_URL`
+ * is documented in `docs/CONFIGURATION.md` and shipped commented-out in
+ * `.env.example`, and it DOES work, but only for the generic probe in
+ * `server/localAiDiscovery.ts`. An operator whose Ollama listens anywhere else
+ * therefore had a documented setting that this path silently ignored, and the
+ * console told them "this tenant has none enabled" with no way to say where to
+ * look.
+ *
+ * `host.docker.internal` was likewise listed and commented "Docker bridge", but
+ * that name is a Docker Desktop convenience. On Linux it does not resolve unless
+ * the container is given `extra_hosts: host.docker.internal:host-gateway`, which
+ * no compose file in this repository did. So the one candidate meant to cover
+ * "ExSIEM in a container, Ollama on the host" — the ordinary way to run this —
+ * never resolved on the platform most servers use. The compose files map it now,
+ * and the docker0 gateway address is probed as well, because a container started
+ * by hand has no such mapping.
+ *
+ * NORMALISATION. `ai_models.endpoint` holds an OpenAI-compatible base ending in
+ * `/v1`, which is what every inference consumer appends chat paths to. This
+ * probe appends Ollama's NATIVE `/api/tags`, so a value carrying `/v1` would ask
+ * for `/v1/api/tags` and 404 — an operator copying the endpoint out of the
+ * models page into `OLLAMA_BASE_URL` would be told Ollama is not installed. The
+ * suffix and any trailing slash are stripped before probing.
+ */
+const OLLAMA_DEFAULT_ENDPOINTS = [
   "http://localhost:11434",
   "http://127.0.0.1:11434",
-  "http://host.docker.internal:11434", // Docker bridge
+  "http://host.docker.internal:11434", // Docker Desktop, and Linux via extra_hosts
+  "http://172.17.0.1:11434",           // default docker0 gateway, for a hand-run container
 ];
+
+/** Strip a trailing slash and an OpenAI-compatible `/v1` so `/api/tags` resolves. */
+export function normalizeOllamaBase(raw: string): string {
+  return raw.trim().replace(/\/+$/, "").replace(/\/v1$/i, "").replace(/\/+$/, "");
+}
+
+/**
+ * The candidate list for this process: `OLLAMA_BASE_URL` first when set, then the
+ * defaults. Read per call rather than frozen at import, so a test — and an
+ * operator who edits `.env` and restarts — gets the value that is actually set.
+ */
+export function ollamaEndpoints(env: NodeJS.ProcessEnv = process.env): string[] {
+  const out: string[] = [];
+  const configured = (env.OLLAMA_BASE_URL || "").trim();
+  if (configured) out.push(normalizeOllamaBase(configured));
+  for (const d of OLLAMA_DEFAULT_ENDPOINTS) if (!out.includes(d)) out.push(d);
+  return out;
+}
 
 
 interface OllamaModel {
@@ -47,7 +94,7 @@ interface OllamaModel {
 }
 
 export async function discoverOllama(): Promise<{ endpoint: string; models: OllamaModel[] } | null> {
-  for (const endpoint of OLLAMA_ENDPOINTS) {
+  for (const endpoint of ollamaEndpoints()) {
     try {
       const resp = await fetch(`${endpoint}/api/tags`, {
         signal: AbortSignal.timeout(5000),
@@ -275,8 +322,8 @@ export async function handleOllamaDiscovery(tenantId: string): Promise<any> {
   if (!result) {
     return {
       found: false,
-      message: "Ollama not detected. Install from https://ollama.ai and run: ollama pull llama3.2:3b",
-      endpoints_checked: OLLAMA_ENDPOINTS,
+      message: "Ollama not detected at any of the addresses below. If it is running somewhere else — another host, another port, or on the host while ExSIEM runs in a container — set OLLAMA_BASE_URL to an address reachable from the ExSIEM server and restart it. Otherwise install from https://ollama.ai and run: ollama pull llama3.2:3b",
+      endpoints_checked: ollamaEndpoints(),
     };
   }
 

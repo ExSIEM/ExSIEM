@@ -1404,11 +1404,31 @@ Go to **Settings → AI Models** and add one of:
 | **Ollama** (free, local) | `docker run -d -p 11434:11434 ollama/ollama` |
 | Any OpenAI-compatible | Endpoint URL + API key |
 
+An already-running Ollama is found on its own: ExSIEM probes `localhost`, `127.0.0.1`,
+the Docker host gateway and the `docker0` address, and registers whatever models it
+finds. **If yours is anywhere else, set `OLLAMA_BASE_URL`** — most often because ExSIEM
+runs in a container and Ollama runs on the host, where `localhost` is the container, not
+the machine with the model on it. It is probed first, before the guesses, and a value
+ending in `/v1` is accepted, so the endpoint shown on the models page can be pasted back.
+See [docs/CONFIGURATION.md](docs/CONFIGURATION.md#ai-models).
+
+Embedding and reranking models (`nomic-embed-text`, `bge-m3`, `all-minilm`, …) are
+discovered and listed, but registered **disabled**: they cannot answer a generation
+task, and leaving one enabled would clear the "no AI model is enabled" banner with a
+model that fails every request. Enable one only if you have a use for its embeddings.
+
+Once a model is enabled, the harness configures itself: all 20 AI task types —
+triage, threat analysis at each severity, IOC extraction, rule and parser generation,
+incident response, forensics — are assigned to the best-ranked model available, each
+with the system prompt that task ships with. It happens at startup and after any
+discovery, fills only tasks you have not already set, and never changes one you have.
+Adjust or reassign any of them under **Settings → AI Task Assignments**.
+
 Without an AI model, ExSIEM works fully — correlation rules, BLADE detection, alert stitching, and SOAR all run without AI. AI adds agentic investigation, file analysis, and natural language dashboard generation.
 
 Installing a recommended model into the local Ollama instance is a **superadmin** action: every tenant shares that instance. (So is **Sync Users from LDAP** on the SSO page, which copies the deployment-wide directory's users into a tenant.)
 
-A model's name is unique per tenant and endpoint, not across the installation: two tenants can each register `llama3.1:8b` on their own servers, and one tenant can offer the same model from two servers. Registering the same tenant, name and endpoint twice still gives one row.
+A model's name is unique per tenant and endpoint, not across the installation: two tenants can each register `llama3.1:8b` on their own servers, and one tenant can offer the same model from two servers. Registering the same tenant, name and endpoint twice still gives one row. Auto-discovery registers a model name once per tenant even when its server answers on several addresses (`localhost`, `127.0.0.1`, a configured `OLLAMA_BASE_URL`); the same model on a second server is added by hand.
 
 ### 5. Use the AI Analyst
 
@@ -3725,7 +3745,9 @@ SESSION_SECRET=<random 64-char hex>
 # AI (pick one, or none for rule-based fallback)
 ANTHROPIC_API_KEY=sk-ant-...
 OPENAI_API_KEY=sk-...
-OLLAMA_BASE_URL=http://localhost:11434
+OLLAMA_BASE_URL=http://localhost:11434   # where Ollama is; probed before the built-in
+                                         # guesses. A containerised ExSIEM reaching an
+                                         # Ollama on the host needs the host's address.
 
 # AI harness (all optional)
 EXSIEM_PREFER_LOCAL_AI=true              # prefer auto-discovered local models in the default fallback

@@ -39,6 +39,13 @@ services:
 
   # Main application service
   exsiem:
+    # Ollama usually runs on the HOST while ExSIEM runs in this container.
+    # `host.docker.internal` is a Docker Desktop convenience; on Linux it does
+    # not resolve unless it is mapped here, so the discovery candidate that
+    # exists for exactly this case never resolved on the platform most servers
+    # use. Point OLLAMA_BASE_URL at something else to override.
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
     labels: *exsiem-owner
     build:
       context: ../

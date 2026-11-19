@@ -9,7 +9,8 @@
  */
 
 import { db } from "./db";
-import { aiFeedbackEvents, aiImprovementRecommendations, aiInferenceEvents, aiHealthEvents, aiModels, aiTaskAssignments } from "@shared/schema";
+import { aiFeedbackEvents, aiImprovementRecommendations, aiInferenceEvents, aiHealthEvents, aiModels, aiTaskAssignments, type AiTaskType } from "@shared/schema";
+import { DEFAULT_TASK_SYSTEM_PROMPTS } from "./aiTaskDefaults";
 import type { AiModel } from "@shared/schema";
 import { eq, and, sql, count, avg, gte, inArray, desc, isNotNull } from "drizzle-orm";
 import { storage } from "./storage";
@@ -602,7 +603,16 @@ export async function applyRecommendation(
       tenantId,
       modelId: target.id,
       taskType: taskType as any,
-      systemPrompt: `Auto-assigned from harness recommendation (${type}) on ${new Date().toISOString().slice(0, 10)}.`,
+      // This column is the task's SYSTEM PROMPT — getClientForTask returns it
+      // verbatim as the instructions for every inference on this task. It used
+      // to be set to a sentence about the assignment ("Auto-assigned from
+      // harness recommendation (use_stronger_model) on 2026-09-22."), so
+      // applying a recommendation replaced the task's instructions with a note
+      // about why the model had changed, and the model was then asked to do its
+      // job with that as its entire brief. The shipped prompt for the task goes
+      // here; the provenance belongs in the log line below, which already says it.
+      systemPrompt: DEFAULT_TASK_SYSTEM_PROMPTS[taskType as AiTaskType]
+        ?? "You are a security AI assistant. Respond with valid JSON.",
       priority: 1,
       isEnabled: true,
     } as any);

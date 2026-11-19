@@ -219,7 +219,7 @@ import { refuseIfMfaPolicyUnavailable } from './sessionAssurance';
 import { resolveSsoForRequest, toSamlStrategyOptions, samlClaim, getPublicSsoStatus, ssoCallbackPath } from './ssoConfig';
 import { registerSsoLoginRoutes } from './ssoLogin';
 import { registerPasskeyRoutes } from './passkeys';
-import { registerAiModelRoutes } from './routes/aiModels';
+import { registerAiModelRoutes, invalidateAiModelsListCache } from './routes/aiModels';
 import { registerMispConfigRoutes } from './routes/mispConfigs';
 import { registerNetworkAssetRoutes } from './routes/networkAssets';
 import { registerIocRoutes } from './routes/iocs';
@@ -19809,6 +19809,7 @@ Be specific, actionable, and concise. Use security terminology.`;
       ]);
 
       const { servers, modelsRegistered } = discovery;
+      if (modelsRegistered > 0) { invalidateAiModelsListCache((req as any).tenantId ?? null); await (await import("./aiTaskDefaults")).ensureDefaultTaskAssignments((req as any).tenantId).catch((e: any) => routeLog.warn(`[AI Harness] default task assignment after discovery skipped: ${e?.message ?? String(e)}`)); }
       const skipped = servers.reduce((n, s) => n + s.models.length, 0) - modelsRegistered;
 
       res.json({
@@ -19870,9 +19871,9 @@ Be specific, actionable, and concise. Use security terminology.`;
       const tenantId = ((req as any).tenantId ?? null);
       const hw = detectHardware();
       const gpu = hw.gpus?.[0];
-      const installed = new Set(
-        (await storage.getAiModels(tenantId ?? undefined)).map((m: any) => String(m.name)),
-      );
+      const _rows = await storage.getAiModels(tenantId ?? undefined);
+      const installed = new Set(_rows.map((m: any) => String(m.name)));
+      const enabled = new Set(_rows.filter((m: any) => m.isEnabled).map((m: any) => String(m.name)));
       const result = recommendModels({
         hasGpu: hw.hasGpu,
         // Sum, not max: two 24 GB cards hold a model one cannot. Ollama and vLLM
@@ -19882,7 +19883,7 @@ Be specific, actionable, and concise. Use security terminology.`;
         gpuName: gpu?.name ?? null,
         gpuVendor: gpu?.vendor ?? null,
         cpuModel: hw.cpu?.model ?? null,
-      }, installed);
+      }, installed, undefined, enabled);
 
       const shape = (r: any) => r && ({
         tag: r.model.tag,
@@ -19902,7 +19903,7 @@ Be specific, actionable, and concise. Use security terminology.`;
         tokensPerSec: Math.round(r.speed.tokensPerSec),
         placement: r.verdict.placement,
         fits: r.verdict.fits,
-        installed: r.installed,
+        installed: r.installed, enabled: r.enabled,
         reasons: r.reasons,
         // Shipped so a number can be checked rather than trusted.
         assumptions: r.footprint.assumptions.concat([r.speed.basis]),
@@ -19915,7 +19916,7 @@ Be specific, actionable, and concise. Use security terminology.`;
           ramGb: +(hw.ramMB / 1024).toFixed(1),
           gpus: (hw.gpus ?? []).map(g => ({ name: g.name, vendor: g.vendor, vramGb: +((g.vramMB ?? 0) / 1024).toFixed(1) })),
           bandwidthGBps: Math.round(result.hardware.bandwidth.effectiveGBps),
-          bandwidthBasis: result.hardware.bandwidth.basis,
+          bandwidthBasis: result.hardware.bandwidth.basis, noUsableVram: result.noUsableVram,
         },
         // The estimates are conservative when the device was not recognised — say
         // so rather than presenting a floor as a measurement.
@@ -19967,7 +19968,7 @@ Be specific, actionable, and concise. Use security terminology.`;
     if (job.status === "done" && !(job as any)._registered) {
       (job as any)._registered = true;
       const tid = (req as any).tenantId;
-      if (tid) await _autoDiscoverOllamaForInstall(tid).catch((e: any) =>
+      if (tid) await _autoDiscoverOllamaForInstall(tid).then(async () => { invalidateAiModelsListCache(tid); await (await import("./aiTaskDefaults")).ensureDefaultTaskAssignments(tid); }).catch((e: any) =>
         routeLog.warn(`Post-install Ollama re-registration failed: ${e?.message ?? String(e)}`));
     }
     res.json({ job });
@@ -20030,8 +20031,8 @@ Be specific, actionable, and concise. Use security terminology.`;
         // enforceTenantIsolation sets req.tenantId to the admin's own tenant (or,
         // for a superadmin in the aggregate view, null → platform-wide, which is
         // legitimate operator territory).
-        const r = await registerDiscoveredModels([result], (req as any).tenantId ?? null);
-        registered = r.registered;
+        registered = (await registerDiscoveredModels([result], (req as any).tenantId ?? null)).registered;
+        if (registered > 0) { invalidateAiModelsListCache((req as any).tenantId ?? null); await (await import("./aiTaskDefaults")).ensureDefaultTaskAssignments((req as any).tenantId).catch((e: any) => routeLog.warn(`[AI Harness] default task assignment after probe skipped: ${e?.message ?? String(e)}`)); }
       }
 
       res.json({

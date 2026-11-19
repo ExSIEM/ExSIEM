@@ -34,7 +34,7 @@
 import { estimateFootprint, fitsHardware, estimateTokensPerSec, type ModelFootprint, type FitVerdict, type SpeedEstimate } from "./aiModelFit";
 import { gpuBandwidth, cpuBandwidth, type BandwidthEstimate } from "./aiHardwareBandwidth";
 import { MODEL_CATALOG, type CatalogModel } from "./aiModelCatalog";
-import type { HardwareTier } from "./aiHardwareTiers";
+import { VRAM_RESERVE_GB, type HardwareTier } from "./aiHardwareTiers";
 
 /** Token rate past which an analyst stops noticing. Faster earns no more score. */
 export const TARGET_TOKENS_PER_SEC = 30;
@@ -71,6 +71,13 @@ export interface Recommendation {
   reasons: string[];
   /** Already registered in ai_models for this tenant. */
   installed: boolean;
+  /**
+   * Registered AND enabled. `null` when the caller did not say — "installed" on
+   * its own is not "usable": a registered-but-DISABLED model is invisible to
+   * routing, which is how the console came to show a green "installed" tick for
+   * the very model the harness banner was reporting as absent.
+   */
+  enabled: boolean | null;
 }
 
 export interface RecommendationResult {
@@ -85,6 +92,14 @@ export interface RecommendationResult {
   weights: typeof SCORE_WEIGHTS;
   /** True when hardware was unrecognised and the estimates used conservative floors. */
   estimatesAreConservative: boolean;
+  /**
+   * A GPU was detected but it offers no VRAM ExSIEM can place a model in, so every
+   * figure here is a SYSTEM-RAM figure. The console needs this to explain why a
+   * machine with a graphics chip is being sized as a CPU host.
+   */
+  noUsableVram: boolean;
+  /** VRAM actually available to a model, after the display/driver reserve. */
+  vramBudgetGb: number;
 }
 
 /** Piecewise-linear score: 0 at `floor`, 100 at `target`, flat above. */
@@ -113,11 +128,43 @@ export function recommendModels(
   hw: HardwareForRecommendation,
   installedTags: Set<string> = new Set(),
   catalog: CatalogModel[] = MODEL_CATALOG,
+  enabledTags?: Set<string>,
 ): RecommendationResult {
+  // "HAS a GPU" is not "has VRAM a model can live in", and the difference is the
+  // whole of this function's behaviour on a laptop.
+  //
+  // hardwareDetector cannot always put a number on VRAM. `lspci` states no memory
+  // size, so both the Intel path and the AMD path (when rocm-smi is unavailable)
+  // return a device with a hardcoded `vramMB: 0`. `hasGpu` is `gpus.length > 0`,
+  // so such a box arrives here as `hasGpu: true, gpuVramGb: 0` — and this is true
+  // of a genuinely DISCRETE Arc or Radeon seen only through lspci, not just of the
+  // integrated adapter the operator's i7-1255U reported. Every branch keyed on
+  // `hasGpu` then reasoned about a VRAM budget of zero as though it were a GPU the
+  // model had FALLEN OUT OF:
+  //
+  //   · every candidate took the CPU-spill penalty — a 65% cut applied uniformly,
+  //     which is not a ranking signal at all, just a smaller number;
+  //   · each was described as "Spills out of VRAM into system RAM … too large for
+  //     0.0 GB VRAM", on a machine where CPU execution is the ONLY path and
+  //     therefore not a downgrade;
+  //   · the headline bandwidth came from gpuBandwidth()'s unrecognised-device
+  //     fallback (200 GB/s), while every per-model speed on the same page was
+  //     computed from cpuBandwidth() (50 GB/s) — two figures for one pool of
+  //     physical DDR, 4× apart, and the 200 GB/s one was presented to the
+  //     operator as "conservative … under-states speed".
+  //
+  // The test that matters is whether a model could be PLACED on the GPU, which is
+  // the same budget fitsHardware() applies: VRAM minus the display/driver reserve.
+  // At or below zero there is no GPU path to fall off, and this host is a CPU
+  // host — whatever lspci happened to list.
+  const vramBudgetGb = Math.max(0, hw.gpuVramGb - VRAM_RESERVE_GB);
+  const hasVramBudget = hw.hasGpu && vramBudgetGb > 0;
+  const noUsableVram = hw.hasGpu && !hasVramBudget;
+
   // A GPU-less host is still a candidate for local inference — it just reads
   // weights over system RAM. Apple Silicon deliberately routes through the GPU
   // table either way, because unified memory means there is one bandwidth.
-  const bandwidth = hw.hasGpu
+  const bandwidth = hasVramBudget
     ? gpuBandwidth(hw.gpuName, hw.gpuVendor ?? undefined)
     : cpuBandwidth(hw.cpuModel);
 
@@ -151,8 +198,11 @@ export function recommendModels(
     // while memory follows paramsB.
     const bppRatio = footprint.weightsGb / m.paramsB;
     const activeWeightsGb = m.activeParamsB !== undefined ? m.activeParamsB * bppRatio : undefined;
-    // On a CPU-spill placement the read goes over system RAM, not VRAM.
-    const effBandwidth = verdict.placement === "cpu" && hw.hasGpu
+    // On a CPU-spill placement the read goes over system RAM, not VRAM. With no
+    // VRAM budget `bandwidth` is ALREADY the system-RAM figure, so this must not
+    // re-key on hasGpu or the header and the per-model basis quote different
+    // numbers for the same memory.
+    const effBandwidth = verdict.placement === "cpu" && hasVramBudget
       ? cpuBandwidth(hw.cpuModel)
       : bandwidth;
     const speed = estimateTokensPerSec(footprint.weightsGb, effBandwidth, activeWeightsGb);
@@ -160,7 +210,8 @@ export function recommendModels(
     const reasons: string[] = [];
     if (!verdict.fits) {
       reasons.push(verdict.reason);
-      return { model: m, footprint, verdict, speed, score: null, subScores: null, usableContext, reasons, installed: installedTags.has(m.tag) };
+      return { model: m, footprint, verdict, speed, score: null, subScores: null, usableContext, reasons,
+        installed: installedTags.has(m.tag), enabled: enabledTags ? enabledTags.has(m.tag) : null };
     }
 
     const qualityScore = m.quality;
@@ -172,24 +223,50 @@ export function recommendModels(
       contextScore * SCORE_WEIGHTS.context;
 
     // The penalty is for FALLING BACK off a GPU that could not hold the model. On a
-    // host with no GPU at all, system RAM is not a degraded path — it is the only
+    // host with no VRAM budget, system RAM is not a degraded path — it is the only
     // path, and penalising every candidate equally just flattened the ranking and
     // made a 1B look competitive with a 14B.
-    if (verdict.placement === "cpu" && hw.hasGpu) {
+    const tps = Math.round(speed.tokensPerSec);
+    const clearsTarget = speed.tokensPerSec >= TARGET_TOKENS_PER_SEC;
+    if (verdict.placement === "cpu" && hasVramBudget) {
       score *= CPU_SPILL_PENALTY;
-      reasons.push(`Spills out of VRAM into system RAM — ${verdict.reason}. Score reduced ${Math.round((1 - CPU_SPILL_PENALTY) * 100)}% because this is too slow for the ingest path.`);
+      // Both this bullet and the speed bullet below are claims about the SAME
+      // estimated token rate, so both are derived from it against the SAME named
+      // threshold. The old text asserted a flat "too slow for the ingest path"
+      // that consulted no number at all, and the very next line then reported
+      // "fast enough that an analyst is not waiting" — one list, two verdicts,
+      // neither labelled with what it was measured against.
+      reasons.push(
+        `Spills out of ${hw.gpuVramGb.toFixed(1)} GB VRAM into system RAM — needs ${footprint.totalGb.toFixed(1)} GB, `
+        + `and only ${vramBudgetGb.toFixed(1)} GB of VRAM is available after the ${VRAM_RESERVE_GB} GB display reserve. `
+        + `Score reduced ${Math.round((1 - CPU_SPILL_PENALTY) * 100)}% because a spilled model reads its weights over system RAM `
+        + `instead of VRAM: ~${tps} tok/s here, against ${TARGET_TOKENS_PER_SEC} tok/s for interactive work`
+        + (clearsTarget
+            ? ` — it clears that bar, but it is a fraction of what this GPU would give if the model fitted.`
+            : ` — below that bar, so it is too slow for the ingest path.`),
+      );
     } else if (verdict.placement === "cpu") {
-      reasons.push(`Runs on CPU from system RAM (this host has no GPU) — ${verdict.reason}.`);
+      // Deliberately NOT `verdict.reason`: aiModelFit phrases every non-GPU
+      // placement as "too large for 0.0 GB VRAM (needs 3.2 GB)", which on a host
+      // with no VRAM budget describes a constraint that does not exist.
+      reasons.push(
+        `Runs on CPU from system RAM — ${noUsableVram
+          ? `this host's GPU reports no usable VRAM (${hw.gpuVramGb.toFixed(1)} GB detected), so`
+          : "this host has no GPU, so"} CPU execution is the only path here, not a downgrade, `
+        + `and no score penalty is applied for it. Needs ${footprint.totalGb.toFixed(1)} GB with `
+        + `${verdict.headroomGb.toFixed(1)} GB of usable system RAM to spare.`,
+      );
     } else {
       reasons.push(`Fits in VRAM at a ${(usableContext / 1024).toFixed(0)}k context with ${verdict.headroomGb.toFixed(1)} GB to spare.`);
     }
-    reasons.push(`~${Math.round(speed.tokensPerSec)} tok/s generation — ${speed.tokensPerSec >= TARGET_TOKENS_PER_SEC ? "fast enough that an analyst is not waiting" : speed.tokensPerSec >= FLOOR_TOKENS_PER_SEC ? "usable but noticeably slow for interactive work" : "too slow for interactive use"}.`);
+    reasons.push(`~${tps} tok/s generation, against a ${TARGET_TOKENS_PER_SEC} tok/s interactive target — ${clearsTarget ? "fast enough that an analyst is not waiting" : speed.tokensPerSec >= FLOOR_TOKENS_PER_SEC ? "usable but noticeably slow for interactive work" : "too slow for interactive use"}.`);
     reasons.push(usableContext < Math.min(m.contextTokens, TARGET_CONTEXT_TOKENS)
       ? `Sized at a ${(usableContext / 1024).toFixed(0)}k context — its native ${(m.contextTokens / 1024).toFixed(0)}k will not fit here, so a large batch of log lines would truncate.`
       : `${(usableContext / 1024).toFixed(0)}k context — ${usableContext >= TARGET_CONTEXT_TOKENS ? "holds a full batch of log lines" : "will truncate a large batch of log lines"}.`);
     reasons.push(m.siemNotes);
 
-    return { model: m, footprint, verdict, speed, score, subScores: { quality: qualityScore, speed: speedScore, context: contextScore }, usableContext, reasons, installed: installedTags.has(m.tag) };
+    return { model: m, footprint, verdict, speed, score, subScores: { quality: qualityScore, speed: speedScore, context: contextScore },
+      usableContext, reasons, installed: installedTags.has(m.tag), enabled: enabledTags ? enabledTags.has(m.tag) : null };
   });
 
   const ranked = scored.filter((r) => r.score !== null).sort((a, b) => (b.score ?? 0) - (a.score ?? 0));
@@ -204,5 +281,7 @@ export function recommendModels(
     rejected,
     weights: SCORE_WEIGHTS,
     estimatesAreConservative: bandwidth.fallback,
+    noUsableVram,
+    vramBudgetGb,
   };
 }

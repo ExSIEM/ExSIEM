@@ -4,6 +4,20 @@
  * via EXSIEM_PREFER_LOCAL_AI=false. Explicit task assignments are unaffected
  * (getClientForTask checks those first).
  *
+ * ISOLATION. getFallbackClient(T) resolves through getAiModels(T), which unions
+ * the tenant's models with the PLATFORM-WIDE ones (tenant_id IS NULL) — that is
+ * the product behaviour, not a bug. But it means any enabled platform-wide row
+ * sitting in the database is a candidate here, and case 4 ("no local installed →
+ * remote still works") is decided by whether one exists. Reproduced against a
+ * checkout holding a single ambient row (llama3.2:1b, tenant_id NULL, enabled):
+ *
+ *     ✗ no local installed → remote still works — got llama3.2:1b
+ *
+ * A gate that passes or fails on what happens to be in the developer's database
+ * is not testing the code. Ambient enabled platform-wide models are parked for
+ * the duration of the run and restored in a finally — the same pattern
+ * tests/ai-model-ordering.test.ts uses, for the same reason.
+ *
  * Usage: DATABASE_URL=... npx tsx tests/ai-local-preference.test.ts
  */
 import { db } from "../server/db";
@@ -24,10 +38,25 @@ async function reset(models: Array<{ type: string; endpoint?: string; apiKey?: s
   }
 }
 
-async function main() {
-  if (!process.env.DATABASE_URL) { console.error("DATABASE_URL required"); process.exit(2); }
-  delete process.env.ANTHROPIC_API_KEY; delete process.env.OPENAI_API_KEY;
+let parkedAmbient: string[] = [];
+async function isolate() {
   await db.execute(sql`INSERT INTO tenants (id, name, contact_email) VALUES (${T}, 'ai-pref', 'p@test') ON CONFLICT (id) DO NOTHING`);
+  await db.execute(sql`DELETE FROM ai_models WHERE tenant_id = ${T}`).catch(() => {});
+  const r: any = await db.execute(
+    sql`UPDATE ai_models SET is_enabled = false WHERE tenant_id IS NULL AND is_enabled = true RETURNING id`,
+  ).catch(() => null);
+  parkedAmbient = (r?.rows ?? []).map((x: any) => String(x.id));
+}
+async function deisolate() {
+  await db.execute(sql`DELETE FROM ai_models WHERE tenant_id = ${T}`).catch(() => {});
+  for (const id of parkedAmbient) {
+    await db.execute(sql`UPDATE ai_models SET is_enabled = true WHERE id = ${id}`).catch(() => {});
+  }
+  parkedAmbient = [];
+  await db.execute(sql`DELETE FROM tenants WHERE id = ${T}`).catch(() => {});
+}
+
+async function body() {
 
   // Remote model at the HIGHEST priority (1) + a local model at LOW priority (10),
   // mirroring how auto-discovery registers local models (priority 10).
@@ -66,11 +95,23 @@ async function main() {
   c = await aiModelProvider.getFallbackClient(T);
   check(!!c && c.model === "vllm-b", "among locals, best priority wins (still beats remote)", `got ${c?.model}`);
 
-  await db.execute(sql`DELETE FROM ai_models WHERE tenant_id = ${T}`).catch(() => {});
+}
+
+async function main() {
+  if (!process.env.DATABASE_URL) { console.error("DATABASE_URL required"); process.exit(2); }
+  delete process.env.ANTHROPIC_API_KEY; delete process.env.OPENAI_API_KEY;
+  // finally, not a trailing statement: a failed assertion used to leave this
+  // tenant's rows behind for the NEXT run to trip over.
+  try {
+    await isolate();
+    await body();
+  } finally {
+    await deisolate();
+  }
   console.log(`\n═══════════════════════════════════════════════════`);
   console.log(`  AI local-preference: ${pass} passed, ${fail} failed`);
   console.log(`═══════════════════════════════════════════════════`);
   if (fail) { console.log("\nFAILURES:"); fails.forEach(f => console.log("  ✗ " + f)); }
   process.exit(fail > 0 ? 1 : 0);
 }
-main().catch((e) => { console.error("FATAL", e); process.exit(1); });
+main().catch(async (e) => { await deisolate().catch(() => {}); console.error("FATAL", e); process.exit(1); });

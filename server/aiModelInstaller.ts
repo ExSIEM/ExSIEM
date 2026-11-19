@@ -51,6 +51,89 @@ export interface InstallJob {
   finishedAt?: number;
 }
 
+/**
+ * Ollama's pull stream reports `total`/`completed` PER LAYER, not per pull.
+ *
+ * Every progress line carries the digest of the blob it is about, and a model is
+ * several blobs: the weights, a config, a template, a licence. The old reduction
+ * was `if (ev.total > 0) job.totalBytes = ev.total` — it took whichever layer
+ * spoke last as the size of the whole download. Replayed against a real
+ * `ollama pull llama3.2:1b` stream, the UI went 0% → 50% → 100% → 100% → 100%
+ * and finished claiming the model was a 7 695-byte download, because the last
+ * layer to report was a 7 KB template. The weights layer's 1.3 GB was overwritten.
+ *
+ * Summing per digest gives the figure the operator is actually waiting on.
+ */
+export interface PullTracker {
+  layers: Map<string, { total: number; completed: number }>;
+  /** Catalog estimate, used ONLY until the daemon states real layer sizes. */
+  estimatedTotalBytes: number;
+  sawSuccess: boolean;
+  phase: string;
+  verifying: boolean;
+}
+
+export function newPullTracker(estimatedTotalBytes: number): PullTracker {
+  return { layers: new Map(), estimatedTotalBytes, sawSuccess: false, phase: "queued", verifying: false };
+}
+
+/** Fold one NDJSON event in. Throws when the daemon reports an error. */
+export function applyPullEvent(t: PullTracker, ev: any): void {
+  if (ev?.error) throw new Error(String(ev.error).slice(0, 300));
+  if (typeof ev?.status === "string") {
+    t.phase = ev.status.slice(0, 120);
+    if (/verif/i.test(ev.status)) t.verifying = true;
+    if (/^success$/i.test(ev.status.trim())) t.sawSuccess = true;
+  }
+  const total = typeof ev?.total === "number" && ev.total > 0 ? ev.total : null;
+  const completed = typeof ev?.completed === "number" && ev.completed >= 0 ? ev.completed : null;
+  if (total === null && completed === null) return;
+  // A progress line without a digest is a single-blob daemon's whole-pull report;
+  // give it one stable key so it accumulates rather than being counted twice.
+  const key = typeof ev?.digest === "string" && ev.digest ? ev.digest : "__pull__";
+  const layer = t.layers.get(key) ?? { total: 0, completed: 0 };
+  if (total !== null) layer.total = total;
+  if (completed !== null) layer.completed = Math.min(completed, layer.total || completed);
+  t.layers.set(key, layer);
+}
+
+export function pullTotals(t: PullTracker): { totalBytes: number; downloadedBytes: number; percent: number | null } {
+  let totalBytes = 0, downloadedBytes = 0;
+  for (const l of t.layers.values()) { totalBytes += l.total; downloadedBytes += l.completed; }
+  if (totalBytes === 0) totalBytes = t.estimatedTotalBytes;
+  return {
+    totalBytes,
+    downloadedBytes,
+    percent: totalBytes > 0 ? Math.min(100, Math.round((downloadedBytes / totalBytes) * 100)) : null,
+  };
+}
+
+/**
+ * Did the pull actually finish?
+ *
+ * The stream ending is not the same event as the pull succeeding. `runPull`'s
+ * read loop exited on `done` and then set `status: "done"`, `percent: 100`,
+ * `phase: "installed"` unconditionally — so a connection dropped halfway through
+ * the weights was reported to the operator as an installed model. Replayed: a
+ * stream cut at 50% produced
+ * `{"downloadedBytes":660541440,"percent":100,"status":"done","phase":"installed"}`.
+ *
+ * Ollama ends a successful pull with `{"status":"success"}`. That is the signal.
+ * A daemon old enough not to send one is still accepted when every layer it DID
+ * announce is complete — which a truncated stream, by construction, is not.
+ */
+export function pullCompleted(t: PullTracker): { ok: true } | { ok: false; reason: string } {
+  if (t.sawSuccess) return { ok: true };
+  const layers = [...t.layers.values()];
+  if (layers.length > 0 && layers.every((l) => l.total > 0 && l.completed >= l.total)) return { ok: true };
+  const { downloadedBytes, totalBytes, percent } = pullTotals(t);
+  return {
+    ok: false,
+    reason: `the pull stream ended without Ollama reporting success (last phase "${t.phase}", `
+      + `${downloadedBytes} of ${totalBytes} bytes${percent === null ? "" : `, ${percent}%`}) — the model is not installed`,
+  };
+}
+
 const jobs = new Map<string, InstallJob>();
 /** One pull at a time per tenant: concurrent multi-GB downloads help nobody. */
 const activeByTenant = new Map<string, string>();
@@ -155,6 +238,7 @@ async function runPull(job: InstallJob, endpoint: string, tenantKey: string): Pr
     }
 
     // NDJSON: one JSON object per line, each a progress report.
+    const tracker = newPullTracker(job.totalBytes);
     const reader = resp.body.getReader();
     const decoder = new TextDecoder();
     let buf = "";
@@ -169,24 +253,25 @@ async function runPull(job: InstallJob, endpoint: string, tenantKey: string): Pr
         if (!line) continue;
         let ev: any;
         try { ev = JSON.parse(line); } catch { continue; }
-        if (ev.error) throw new Error(String(ev.error).slice(0, 300));
-        if (typeof ev.status === "string") {
-          job.phase = ev.status.slice(0, 120);
-          if (/verif/i.test(ev.status)) job.status = "verifying";
-        }
-        if (typeof ev.total === "number" && ev.total > 0) job.totalBytes = ev.total;
-        if (typeof ev.completed === "number") job.downloadedBytes = ev.completed;
-        if (job.totalBytes > 0) {
-          job.percent = Math.min(100, Math.round((job.downloadedBytes / job.totalBytes) * 100));
-        }
+        applyPullEvent(tracker, ev);
+        const totals = pullTotals(tracker);
+        job.phase = tracker.phase;
+        if (tracker.verifying) job.status = "verifying";
+        job.totalBytes = totals.totalBytes;
+        job.downloadedBytes = totals.downloadedBytes;
+        job.percent = totals.percent;
       }
     }
+
+    // The stream ending is not the pull succeeding.
+    const finished = pullCompleted(tracker);
+    if (!finished.ok) throw new Error(finished.reason);
 
     job.status = "done";
     job.percent = 100;
     job.phase = "installed";
     job.finishedAt = Date.now();
-    log.info("Model pull completed", { tag: job.tag, tenantId: job.tenantId });
+    log.info("Model pull completed", { tag: job.tag, tenantId: job.tenantId, bytes: job.downloadedBytes });
   } catch (err: any) {
     job.status = "failed";
     job.error = String(err?.message ?? err).slice(0, 300);

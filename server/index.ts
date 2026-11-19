@@ -1391,9 +1391,33 @@ async function startServer(): Promise<void> {
       gpus: hw.gpus.length ? hw.gpus.map(g => g.name) : ['none'],
       backend: hw.recommendedAiBackend,
     });
-    autoDiscoverLocalAi().then(r => {
+    autoDiscoverLocalAi().then(async r => {
       if (r.serversFound > 0)
         startLog.info(`Local AI: ${r.serversFound} server(s), ${r.modelsRegistered} model(s) registered`);
+      // OUT OF THE BOX. Task POLICIES seed above; task ASSIGNMENTS — the rows
+      // that decide which model serves each of the 20 task types, and with what
+      // instructions — were written by nothing but an admin filling in the form
+      // twenty times. So a fresh install had a working discovered model and an
+      // empty assignment table, and aiModelProvider.getClientForTask fell
+      // through to the generic fallback on every call: the per-task system
+      // prompts this product ships were never once used.
+      //
+      // Seeding changes no data flow — with no assignment that same model was
+      // already serving the task via the fallback — it only lets the task have
+      // its own instructions. It is idempotent, leaves any task that already
+      // has a row alone, and is a no-op until an enabled model exists, so it is
+      // safe on every boot. Runs AFTER discovery, which is what supplies the
+      // model to assign on a first boot.
+      const { ensureDefaultTaskAssignments } = await import("./aiTaskDefaults");
+      for (const t of await storage.getTenants()) {
+        try {
+          const seeded = await ensureDefaultTaskAssignments(t.id);
+          if (seeded.created > 0)
+            startLog.info(`[AI Harness] assigned ${seeded.created} task(s) for tenant ${t.id}`);
+        } catch (e: any) {
+          startLog.warn(`[AI Harness] task assignment seeding failed for tenant ${t.id}: ${e?.message ?? String(e)}`);
+        }
+      }
     }).catch((e: any) => startLog.info(`Local AI discovery skipped: ${e?.message ?? String(e)}`));
 
     // Start custom parser engine (loads user-defined parsers, hooks into log pipeline)

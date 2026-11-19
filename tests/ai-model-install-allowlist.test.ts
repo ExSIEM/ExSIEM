@@ -20,6 +20,7 @@
  * Usage: DATABASE_URL=… npx tsx tests/ai-model-install-allowlist.test.ts
  *        (the DB is needed only because the installer imports the discovery module)
  */
+import type { AddressInfo } from "node:net";
 import { createServer, type Server } from "node:http";
 import { startModelInstall, getInstallJob, listInstallJobs, _resetInstallJobs } from "../server/aiModelInstaller";
 import { MODEL_CATALOG } from "../server/aiModelCatalog";
@@ -61,10 +62,22 @@ function stubOllama(port = 11434): Promise<Server> {
   });
 }
 
-const server = await stubOllama().catch((e) => {
-  console.log(`⚠️  could not bind 127.0.0.1:11434 (${e?.message}) — is a real Ollama running? Skipping.`);
-  process.exit(0);
+// EPHEMERAL PORT, not 11434. This gate used to bind the real Ollama port and,
+// when anything already held it, print "is a real Ollama running? Skipping."
+// and `process.exit(0)` — reporting a pass for 29 assertions it never ran. That
+// is the gate-that-cannot-fail this repository forbids, and it fires for every
+// developer who actually runs Ollama, which is most of the people who would
+// touch this code. Port 0 lets the OS pick a free one, and OLLAMA_BASE_URL
+// points discovery at it (discoverOllama reads that setting per call), so there
+// is no port to contend for and nothing to skip.
+const server = await stubOllama(0).catch((e: any) => {
+  console.log(`  ✗ FAIL: could not bind an ephemeral port on 127.0.0.1 (${e?.message}).`);
+  console.log(`    Exiting non-zero rather than reporting a pass for a verification that never ran.`);
+  process.exit(1);
 });
+const stubPort = (server.address() as AddressInfo).port;
+// Read per call by ollamaEndpoints(), so setting it here reaches discoverOllama().
+process.env.OLLAMA_BASE_URL = `http://127.0.0.1:${stubPort}`;
 
 try {
   // ── 1. The allowlist, and the ORDER of the checks ─────────────────────────

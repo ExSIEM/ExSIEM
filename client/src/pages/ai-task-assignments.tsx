@@ -19,6 +19,7 @@ import {
   ChevronDown, ChevronRight, CheckCircle, XCircle, Info
 } from "lucide-react";
 import { Link } from "wouter";
+import { describeModelAvailability } from "@shared/aiHarnessHealth";
 import SIEMNavigation from "@/components/SIEMNavigation";
 import { PageContainer } from "@/components/layout/PageContainer";
 import { AI_TASK_GUIDE, templatesFor } from "@/lib/aiTaskCatalog";
@@ -274,6 +275,9 @@ export default function AiTaskAssignmentsPage({ embedded = false }: { embedded?:
   }, {});
 
   const isLoading = loadingTaskTypes || loadingModels || loadingAssignments;
+  // One verdict on whether anything can be assigned, shared with the harness
+  // banner so the two pages cannot describe the same tenant differently.
+  const availability = describeModelAvailability(models);
   const activeDetail = detailsTask ? AI_TASK_GUIDE[detailsTask.id as keyof typeof AI_TASK_GUIDE] : undefined;
 
   return (
@@ -304,15 +308,20 @@ export default function AiTaskAssignmentsPage({ embedded = false }: { embedded?:
           </Button>
         </div>
 
-        {models.length === 0 && !loadingModels && (
-          <Card className="mb-6 border-amber-200 dark:border-amber-800 bg-amber-50 dark:bg-amber-900/20">
+        {/* The warning used to fire on `models.length === 0` only, so a tenant
+            whose models were all DISABLED got no warning at all — and then an
+            empty model picker under a "Select a model…" placeholder, with their
+            models plainly visible one page over. Both states are a hard stop for
+            task assignment; they just need different fixes. */}
+        {availability.state !== "ok" && !loadingModels && (
+          <Card className="mb-6 border-amber-200 dark:border-amber-800 bg-amber-50 dark:bg-amber-900/20" data-testid="card-no-usable-model">
             <CardContent className="py-4">
               <div className="flex items-center gap-3">
                 <AlertTriangle className="h-5 w-5 text-amber-600" />
                 <div>
-                  <p className="font-medium text-amber-800 dark:text-amber-200">No AI Models Configured</p>
+                  <p className="font-medium text-amber-800 dark:text-amber-200">{availability.headline}</p>
                   <p className="text-sm text-amber-600 dark:text-amber-300">
-                    You need to configure at least one AI model before creating task assignments.
+                    {availability.detail}
                     <Link href="/ai-models" className="ml-2 underline">Go to AI Models</Link>
                   </p>
                 </div>
@@ -590,7 +599,13 @@ export default function AiTaskAssignmentsPage({ embedded = false }: { embedded?:
                     <SelectValue placeholder="Select a model..." />
                   </SelectTrigger>
                   <SelectContent>
-                    {models.filter(m => m.isEnabled).map((model) => (
+                    {/* An empty dropdown is not an answer. Say which of the two
+                        reasons it is empty for, here, where the operator is. */}
+                    {availability.state !== "ok" ? (
+                      <div className="px-3 py-3 text-sm text-muted-foreground" data-testid="text-no-assignable-model">
+                        {availability.headline} — {availability.detail}
+                      </div>
+                    ) : models.filter(m => m.isEnabled).map((model) => (
                       <SelectItem key={model.id} value={model.id}>
                         {model.displayName || model.name} ({model.modelType})
                       </SelectItem>

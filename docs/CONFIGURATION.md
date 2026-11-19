@@ -412,7 +412,7 @@ Kafka offsets on the Go lane are committed **only after the rows up to them are 
 | `OPENAI_API_KEY` | — | OpenAI API key for GPT models |
 | `ANTHROPIC_API_KEY` | — | Anthropic API key for Claude models |
 | `GOOGLE_AI_API_KEY` | — | Google AI API key for Gemini models (a key stored on the model in the console takes precedence) |
-| `OLLAMA_BASE_URL` | `http://localhost:11434` | Base URL for local Ollama instance |
+| `OLLAMA_BASE_URL` | `http://localhost:11434` | Base URL for a local Ollama instance. Probed **first**, ahead of the built-in guesses, by both discovery paths — the generic local-AI probe and the Ollama-specific one — and a value ending in `/v1` (what the models page shows) is normalised, so pasting the console's endpoint back in works. Set it whenever Ollama is not on the same host and port as the ExSIEM server: **a containerised ExSIEM reaching an Ollama on the host needs a host-reachable address**, not `localhost`. Without a setting the candidates are `localhost`, `127.0.0.1`, `host.docker.internal` (mapped to `host-gateway` by the shipped Compose files) and the `172.17.0.1` docker0 gateway. |
 | `VLLM_BASE_URL` | — | Base URL for vLLM inference server |
 | `AI_ENDPOINTS` | *(unset)* | Comma-separated OpenAI-compatible base URLs (`http://ai1:11434/v1,http://ai2:11434/v1`) pooled for load balancing, together with `OLLAMA_BASE_URL` and `OPENAI_BASE_URL` when set; duplicates collapse to one entry. |
 | `CLAUDE_MODEL` | `claude-sonnet-4-6` | Model name used for an Anthropic entry that names none. |

@@ -293,6 +293,28 @@ jobs:
         run: npx tsx tests/server-bind-host.test.ts
       - name: Compose keeps backups and the ingest spool on volumes, and Caddy trusts one hop (M-01, M-08, M-09)
         run: npx tsx tests/compose-durable-and-proxy-trust.test.ts
+      - name: Ollama discovery honours OLLAMA_BASE_URL, and the Docker candidate resolves on Linux
+        run: npx tsx tests/ollama-discovery-reachable.test.ts
+      - name: A CPU-only host with a working local model can still route to it
+        run: npx tsx tests/ai-cpu-host-model-starvation.test.ts
+      - name: Inference telemetry records the outcome, it does not decide it
+        run: npx tsx tests/ai-router-telemetry-does-not-decide.test.ts
+      - name: The stream classifier asks for a model this host actually has
+        run: npx tsx tests/ai-classifier-uses-registered-model.test.ts
+      - name: One tenant cannot choose the model every tenant's ingest is classified with
+        run: npx tsx tests/ai-classifier-model-is-operator-scoped.test.ts
+      - name: A discovered model is sized from the daemon's own facts, then the catalog
+        run: npx tsx tests/local-ai-model-sizing.test.ts
+      - name: Discovery probes what it claims to, and says what failed
+        run: npx tsx tests/local-ai-discovery-honesty.test.ts
+      - name: Intel integrated graphics is not reported as a discrete GPU
+        run: npx tsx tests/hardware-integrated-gpu.test.ts
+      - name: A truncated model pull is never reported as a completed install
+        run: npx tsx tests/ai-model-pull-progress.test.ts
+      - name: A CPU placement says which of the two reasons it is, and a stored native Ollama path resolves
+        run: npx tsx tests/ai-endpoint-and-placement-honesty.test.ts
+      - name: The harness assigns its own tasks out of the box, and never overwrites an operator's
+        run: npx tsx tests/ai-task-assignments-auto-populate.test.ts
       - name: The uninstaller finds the Compose stack by label and --keep-data is authoritative (M-07)
         run: npx tsx tests/uninstall-compose-volumes.test.ts
       # L-03: no declared index may be a strict left-prefix of another btree on
@@ -2898,6 +2920,14 @@ jobs:
       # through the seeded rule, with 100 keys under a 220-character prefix.
       - name: Distinct cloud-storage objects survive a long shared prefix (M-05)
         run: npx tsx tests/mass-download-long-shared-prefix-keys.test.ts
+      - name: A box with no VRAM budget is sized and scored as the CPU box it is
+        run: npx tsx tests/ai-recommendation-zero-vram.test.ts
+      - name: The harness banner counts the models the router can actually use, and names the fault
+        run: npx tsx tests/ai-harness-enabled-model-count.test.ts
+      - name: A just-discovered model is in the very next /api/ai-models the console asks for
+        run: npx tsx tests/ai-models-cache-invalidation.test.ts
+      - name: The model connection test dials the URL an inference call builds
+        run: npx tsx tests/ai-model-test-connection-path.test.ts
       - name: List the set (what this lane is about to run)
         run: node tools/run-tests.cjs --unwired --list
       - name: Run every test file no other step names

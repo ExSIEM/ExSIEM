@@ -29,7 +29,7 @@ import {
 import { createChildLogger } from "./logger";
 import { asyncHandler } from "./lib/asyncHandler";
 import { requireAnalyst } from "./rbac";
-import { aiModels } from "@shared/schema";
+import { storage } from "./storage";
 import { assessHarnessHealth } from "@shared/aiHarnessHealth";
 
 const log = createChildLogger("ai-harness-routes");
@@ -181,13 +181,29 @@ export function registerAiHarnessRoutes(
       // health from whether the recommendation list was empty — which is not
       // evidence of health, and was green while every inference on the same
       // screen had failed.
+      //
+      // Counted through storage.getAiModels(tenantId) — deliberately, because the
+      // count has to mean the same thing as the list every other surface resolves.
+      //
+      // This was a direct `eq(aiModels.tenantId, tenantId)` count. getAiModels
+      // UNIONS platform-wide rows (`tenantId IS NULL`) into a tenant's set, and so
+      // does aiModelProvider.getModelsForTask, which is what actually routes; the
+      // startup auto-discovery in server/index.ts registers the operator's own
+      // local runtime with NO tenantId, precisely so every tenant can use it. So a
+      // tenant whose only model was the auto-discovered local one counted ZERO
+      // here and was told "No AI model is enabled — the harness cannot serve any
+      // request" by a harness that could, in fact, serve every request — while the
+      // model list one page over showed the model, enabled.
+      //
+      // registeredModelCount separates the two states this banner used to merge:
+      // nothing registered at all, versus registered and switched off. They need
+      // opposite actions from the operator.
       let enabledModelCount: number | null = null;
+      let registeredModelCount: number | null = null;
       try {
-        const [enabledRow] = await db
-          .select({ cnt: count() })
-          .from(aiModels)
-          .where(and(eq(aiModels.tenantId, tenantId), eq(aiModels.isEnabled, true)));
-        enabledModelCount = enabledRow?.cnt ?? 0;
+        const rows = await storage.getAiModels(tenantId);
+        registeredModelCount = rows.length;
+        enabledModelCount = rows.filter((m: any) => m.isEnabled).length;
       } catch {
         // Advisory input only — a metrics response is still worth serving
         // without it, and `null` means "unknown", never "fine".
@@ -209,6 +225,7 @@ export function registerAiHarnessRoutes(
         failedInferences24h: failed,
         avgConfidence: Number(avgRow?.avgConf ?? 0),
         enabledModelCount,
+        registeredModelCount,
         hardwareTier,
         requiredTiers,
       });
@@ -222,6 +239,7 @@ export function registerAiHarnessRoutes(
         avgConfidence: Number(avgRow?.avgConf ?? 0),
         avgLatencyMs: Number(avgRow?.avgLatency ?? 0),
         enabledModelCount,
+        registeredModelCount,
         health,
         byTask,
         recent,

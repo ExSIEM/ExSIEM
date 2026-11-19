@@ -87,13 +87,25 @@ export function parseModelSize(modelSize: string | null | undefined): ParsedMode
   if (unit.startsWith("GB") || unit.startsWith("GIB")) return { paramsB: null, fileGb: v };
   if (unit.startsWith("MB") || unit.startsWith("MIB")) return { paramsB: null, fileGb: v / 1024 };
   if (unit.startsWith("TB")) return { paramsB: null, fileGb: v * 1024 };
-  if (unit.startsWith("K")) return { paramsB: v / 1e6, fileGb: null };
-  if (unit.startsWith("M")) return { paramsB: v / 1e3, fileGb: null };
+  // "KB"/"KiB" is a FILE size. It has to be taken before the bare-"K" parameter
+  // branch below, exactly as "MB" is taken before bare "M" — without it "512KB"
+  // read as 512 THOUSAND parameters (0.000512B), a half-megabyte file reported as
+  // a half-million-parameter model.
+  if (unit.startsWith("KB") || unit.startsWith("KIB")) return { paramsB: null, fileGb: v / 1048576 };
+  if (unit.startsWith("K")) return { paramsB: v > 0 ? v / 1e6 : null, fileGb: null };
+  if (unit.startsWith("M")) return { paramsB: v > 0 ? v / 1e3 : null, fileGb: null };
   if (unit.startsWith("B")) {
     // A bare "B" is ambiguous: "8B" is 8 billion parameters, but
     // formatModelSize's sub-megabyte branch emits a raw byte count with the same
     // suffix. No real model has 1000B+ parameters, so a value that large is bytes.
     if (v >= 1000) return { paramsB: null, fileGb: v / 1e9 };
+    // Zero is neither. formatModelSize(0) emits "0B" — a model whose size Ollama
+    // did not report, or reported as an empty manifest. Reading it as a parameter
+    // count made estimateFootprint size it at the flat runtime overhead (1.0 GB),
+    // which then passed the `paramsB !== null` sized-check: a model nothing is
+    // known about was registered with a tier and a minVramGb as if it had been
+    // measured. Unknown must stay unknown.
+    if (v <= 0) return { paramsB: null, fileGb: null };
     return { paramsB: v, fileGb: null };
   }
   // No unit at all — treat a plausible magnitude as billions of parameters.
@@ -289,9 +301,17 @@ export function fitsHardware(
     };
   }
   if (usableRam >= fp.totalGb) {
+    // A CPU placement has two entirely different causes, and calling both of
+    // them a VRAM failure libels the host. This string is written verbatim into
+    // ai_models.description by both discovery paths, so on a machine with no
+    // GPU at all the model card read "too large for 0.0 GB VRAM (needs 3.2 GB)
+    // — would run on CPU from system RAM, far slower" about a 1B model that
+    // runs there perfectly well. There is no VRAM for it to be too large for.
     return {
       fits: true, placement: "cpu", headroomGb: usableRam - fp.totalGb,
-      reason: `too large for ${hw.gpuVramGb.toFixed(1)} GB VRAM (needs ${fp.totalGb.toFixed(1)} GB) — would run on CPU from system RAM, far slower`,
+      reason: usableVram > 0
+        ? `too large for ${hw.gpuVramGb.toFixed(1)} GB VRAM (needs ${fp.totalGb.toFixed(1)} GB) — would run on CPU from system RAM, far slower`
+        : `runs on CPU from system RAM (needs ${fp.totalGb.toFixed(1)} GB) — this host has no VRAM a model can be placed in, so that is the only path, not a fallback`,
     };
   }
   return {

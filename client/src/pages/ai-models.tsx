@@ -1219,8 +1219,19 @@ export default function AiModelsPage({ embedded = false }: { embedded?: boolean 
               <h3 className="text-lg font-medium text-foreground mb-2">
                 No AI Models Configured
               </h3>
-              <p className="text-gray-600 dark:text-gray-300 mb-6">
+              <p className="text-gray-600 dark:text-gray-300 mb-2">
                 Add your first AI model to start processing security logs with threat detection.
+              </p>
+              {/* An operator who already runs Ollama reads the line above as a
+                  claim that they have not installed anything. Startup discovery
+                  probes THIS host's own ports only, so say what to set when the
+                  runtime is somewhere else — it is the difference between a
+                  five-second fix and concluding the feature is broken. */}
+              <p className="mx-auto mb-6 max-w-xl text-sm text-gray-500 dark:text-gray-400" data-testid="text-empty-discovery-hint">
+                Already running Ollama, LM Studio or vLLM? ExSIEM registers local runtimes automatically at
+                startup, but it only probes this host's own ports — if yours runs in another container, on
+                another machine, or on a non-default port, set <code>OLLAMA_BASE_URL</code> (or{" "}
+                <code>LOCAL_AI_ENDPOINTS</code> for a non-Ollama server) to its address and restart.
               </p>
               <Button onClick={() => setOpen(true)}>
                 <Plus className="h-4 w-4 mr-2" />

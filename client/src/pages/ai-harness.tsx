@@ -139,6 +139,7 @@ export default function AiHarnessPage({ embedded = false }: { embedded?: boolean
         failedInferences24h: metrics.failedInferences24h ?? 0,
         avgConfidence: metrics.avgConfidence ?? 0,
         enabledModelCount: metrics.enabledModelCount ?? null,
+        registeredModelCount: metrics.registeredModelCount ?? null,
       }))
     : null;
 

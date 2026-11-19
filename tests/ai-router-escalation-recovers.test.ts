@@ -63,8 +63,12 @@ try {
   const failures: Array<[string, string | Error, RegExp]> = [
     ["a timeout", new Error("inference_timeout"), /^timeout$/],
     ["an endpoint error", new Error("ECONNREFUSED"), /^error:ECONNREFUSED/],
-    ["an empty answer", "", /invalid/],
-    ["an answer the validator rejects", "too short", /invalid/],
+    // The router names WHY the output was rejected (describeValidationFailure):
+    // invalid_json — the model cannot hold the format; schema_mismatch — well
+    // formed, wrong content; invalid_output — rejected with no stated error.
+    // It used to call all three "invalid_json_after_retry".
+    ["an empty answer", "", /^(invalid_json|schema_mismatch|invalid_output)\b/],
+    ["an answer the validator rejects", "too short", /^(invalid_json|schema_mismatch|invalid_output)\b/],
   ];
   for (const [label, first, why] of failures) {
     const { r, calls } = await route({ Small: [first], Large: [GOOD] });

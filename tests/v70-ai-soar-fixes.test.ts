@@ -87,7 +87,14 @@ console.log("\n=== V70-SOAR-001: dry run blocks on unresolved templates instead 
 console.log("\n=== V70-AI-001: the model test speaks the GPT-5 dialect ===");
 {
   const start = routes.indexOf("async function testAiModel");
-  const body = routes.slice(start, start + 14000);
+  // Scope to the FUNCTION, not to a magic byte count. This was
+  // `routes.slice(start, start + 14000)`, and when testAiModel grew by a few
+  // hundred characters the `degraded: true` pin below fell 790 bytes outside
+  // the window and went red — for a behaviour that was still there, untouched.
+  // An assertion whose scope is an arbitrary offset reports on the size of its
+  // neighbours, not on the thing it claims to protect.
+  const nextFn = routes.indexOf("\nasync function ", start + 1);
+  const body = routes.slice(start, nextFn > start ? nextFn : start + 14000);
   const helperUses = (body.match(/\.\.\.buildOpenAIChatTokenParams\(modelName, 64\)/g) ?? []).length;
   ok(helperUses >= 2,
     `the Azure and OpenAI-compatible test branches build their token budget via the shared dialect helper (${helperUses}/2) — GPT-5/o-series names get max_completion_tokens`);

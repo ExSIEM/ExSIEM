@@ -47,6 +47,8 @@ interface RecModel {
   placement: "gpu" | "cpu" | "none";
   fits: boolean;
   installed: boolean;
+  /** Registered AND enabled. null when the server did not say. */
+  enabled: boolean | null;
   reasons: string[];
   assumptions: string[];
 }
@@ -56,6 +58,8 @@ interface RecResponse {
     cpu: string | null; cores: number | null; ramGb: number;
     gpus: Array<{ name: string; vendor: string; vramGb: number }>;
     bandwidthGBps: number; bandwidthBasis: string;
+    /** A GPU is present but offers no VRAM a model can be placed in. */
+    noUsableVram?: boolean;
   };
   estimatesAreConservative: boolean;
   best: RecModel | null;
@@ -164,6 +168,16 @@ export default function ModelRecommendation() {
             <span className="flex items-center gap-1"><Gauge className="h-3.5 w-3.5" /> {gpuLabel}</span>
             <span className="text-muted-foreground">~{hardware.bandwidthGBps} GB/s effective memory bandwidth</span>
           </span>
+          {hardware.noUsableVram && (
+            <span className="flex items-start gap-1" data-testid="text-no-usable-vram">
+              <Info className="mt-0.5 h-3.5 w-3.5 shrink-0" />
+              <span>
+                A graphics device is present but reports no VRAM ExSIEM can place a model in, so every
+                model below is sized and timed against system RAM. That is the only path on this
+                machine — it is not a penalty, and nothing here is scored down for it.
+              </span>
+            </span>
+          )}
           {data.estimatesAreConservative && (
             <span className="flex items-start gap-1 text-amber-600 dark:text-amber-500" data-testid="text-conservative-warning">
               <AlertTriangle className="mt-0.5 h-3.5 w-3.5 shrink-0" />
@@ -182,9 +196,15 @@ export default function ModelRecommendation() {
                 <div className="flex items-center gap-2">
                   <span className="text-lg font-semibold" data-testid="text-best-model-name">{best.displayName}</span>
                   <Badge variant="secondary" data-testid="badge-best-score">score {best.score}</Badge>
-                  {best.installed
-                    ? <Badge variant="outline" className="gap-1"><CheckCircle2 className="h-3 w-3" /> installed</Badge>
-                    : <Badge variant="outline">not installed</Badge>}
+                  {/* "installed" is not "usable". A registered but DISABLED model is
+                      invisible to routing, and this panel used to give it the same
+                      green tick as a working one — on the same console that was
+                      reporting no model enabled. */}
+                  {!best.installed
+                    ? <Badge variant="outline">not installed</Badge>
+                    : best.enabled === false
+                    ? <Badge variant="destructive" className="gap-1" data-testid="badge-best-disabled"><AlertTriangle className="h-3 w-3" /> installed but DISABLED</Badge>
+                    : <Badge variant="outline" className="gap-1"><CheckCircle2 className="h-3 w-3" /> installed</Badge>}
                 </div>
                 <code className="text-xs text-muted-foreground">{best.tag}</code>
                 <div className="flex flex-wrap gap-x-4 gap-y-1 pt-1 text-sm text-muted-foreground">
@@ -200,6 +220,12 @@ export default function ModelRecommendation() {
                 </Button>
               )}
             </div>
+            {best.installed && best.enabled === false && (
+              <p className="mt-2 text-sm font-medium text-amber-600 dark:text-amber-500" data-testid="text-best-disabled-hint">
+                This model is already on this host and registered — it is switched off, so nothing can route to it.
+                Enable it in the model list below; it does not need to be downloaded again.
+              </p>
+            )}
             <ul className="mt-3 space-y-1 text-sm">
               {best.reasons.map((r, i) => <li key={i} className="text-muted-foreground">· {r}</li>)}
             </ul>
@@ -215,7 +241,7 @@ export default function ModelRecommendation() {
         )}
 
         {/* A better model exists but isn't the best OVERALL — offer it separately. */}
-        {best?.installed && bestNotInstalled && bestNotInstalled.tag !== best.tag && (
+        {best?.installed && best.enabled !== false && bestNotInstalled && bestNotInstalled.tag !== best.tag && (
           <div className="flex flex-wrap items-center justify-between gap-3 rounded-lg border p-3" data-testid="block-best-not-installed">
             <div className="text-sm">
               <span className="font-medium">{bestNotInstalled.displayName}</span>
@@ -249,7 +275,19 @@ export default function ModelRecommendation() {
           </div>
           {showAssumptions && best && (
             <div className="rounded border bg-muted/40 p-3 text-xs text-muted-foreground" data-testid="block-assumptions">
-              <p className="mb-1 font-medium text-foreground">Nothing here was benchmarked. For {best.tag}:</p>
+              {/* Name the SOURCE of the numbers. The panel sizes a model from the
+                  catalog's published facts via server/aiModelFit — the same
+                  estimator the model list uses for a registered row, but fed the
+                  catalog's parameter count and quantisation rather than whatever
+                  discovery could infer from the row's name, and at the largest
+                  context that fits rather than the row's stored one. The two can
+                  print different requirements for the same model; without this
+                  line an operator has no way to tell which they are reading. */}
+              <p className="mb-1 font-medium text-foreground">
+                Nothing here was benchmarked. These size {best.tag} from the catalog's published parameter
+                count and quantisation at a {fmtCtx(best.usableContext)} context — not from the copy
+                registered on this host, whose own requirement is shown on its model card:
+              </p>
               <ul className="space-y-0.5">{best.assumptions.map((a, i) => <li key={i}>· {a}</li>)}</ul>
             </div>
           )}
@@ -265,7 +303,9 @@ export default function ModelRecommendation() {
                   <span>~{m.tokensPerSec} tok/s</span>
                   <Badge variant={m.placement === "gpu" ? "secondary" : "outline"}>{m.score}</Badge>
                   {m.installed
-                    ? <CheckCircle2 className="h-4 w-4 text-emerald-500" aria-label="installed" />
+                    ? (m.enabled === false
+                        ? <AlertTriangle className="h-4 w-4 text-amber-500" aria-label="installed but disabled" data-testid={`icon-disabled-${m.tag}`} />
+                        : <CheckCircle2 className="h-4 w-4 text-emerald-500" aria-label="installed" />)
                     : (
                       <Button variant="ghost" size="sm" onClick={() => setConfirmTag(m.tag)} disabled={!!jobId || install.isPending || !canInstall} title={installTitle} data-testid={`button-install-${m.tag}`}>
                         <Download className="h-3.5 w-3.5" />

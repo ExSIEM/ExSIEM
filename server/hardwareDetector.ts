@@ -179,16 +179,68 @@ function detectAppleGpus(): GpuInfo[] {
   }];
 }
 
-function detectIntelGpus(): GpuInfo[] {
-  // Only detect discrete Intel Arc / Iris Xe — skip integrated if no dedicated GPU
-  const lspci = run("lspci 2>/dev/null | grep -iE '(VGA|3D|Display).*Intel'");
-  if (!lspci) return [];
+/**
+ * Is this `lspci` line an INTEGRATED Intel GPU?
+ *
+ * This is the question `hasGpu` turns on, and getting it wrong is not cosmetic.
+ * An integrated GPU has no VRAM of its own, so it is reported with `vramMB: 0`;
+ * `hasGpu` then reads true while `gpuVramGb` is 0, and every consumer that
+ * branches on `hasGpu` alone — localAiDiscovery writes `gpuAccelerated: true` and
+ * `gpuLayers: -1` (offload EVERY layer) for a model it could not size — makes a
+ * claim about acceleration that does not exist on the box.
+ *
+ * The old filter was a three-name list: /HD Graphics|UHD Graphics|Iris Pro
+ * Graphics/. It was written against Intel's pre-2017 naming and never updated, so
+ * it missed every integrated part since:
+ *
+ *   Intel Corporation Alder Lake-UP3 GT2 [Iris Xe Graphics]   ← the i7-1255U this
+ *   Intel Corporation TigerLake-LP GT2 [Iris Xe Graphics]        report came from
+ *   Intel Corporation Iris Plus Graphics 640
+ *   Intel Corporation Meteor Lake-P [Intel Graphics]
+ *
+ * All four were reported as DISCRETE accelerators with 0 MB of VRAM.
+ *
+ * Two independent signals, because either alone is brittle:
+ *   - the PCI address. Intel's integrated graphics are a function of the root
+ *     complex and always enumerate at 00:02.x; a discrete Arc board sits on its
+ *     own bus (03:00.0). This is a fact about the hardware, not a marketing
+ *     string, so it does not go stale when Intel renames the product line.
+ *   - the product name, kept as a fallback for output that has no BDF prefix, and
+ *     widened to the families the old list missed. Intel's DISCRETE line is named
+ *     DG1/DG2/Arc/Iris Xe MAX/Data Center GPU — matched first so that
+ *     "Iris Xe MAX" (discrete) is never confused with "Iris Xe" (integrated).
+ */
+export function isIntegratedIntelGpu(lspciLine: string): boolean {
+  const line = String(lspciLine ?? "");
 
-  // Filter out Intel HD/UHD integrated graphics (not useful for AI) unless no other GPU
-  const integrated = /HD Graphics|UHD Graphics|Iris Pro Graphics/i;
-  const lines = lspci.split('\n').filter(Boolean);
-  const discrete = lines.filter(l => !integrated.test(l));
-  const toReport = discrete.length > 0 ? discrete : lines;
+  // The PCI address DECIDES when lspci gave one, and it decides before any name
+  // is read. Panther Lake's integrated graphics are Arc-branded ("[Intel Arc
+  // Graphics]") and Iris Xe MAX (DG1) is a discrete card whose name contains the
+  // integrated "Iris Xe Graphics" substring — the two families cannot be told
+  // apart by name at all, and the address tells them apart exactly.
+  const bdf = /^(?:[0-9a-f]{4}:)?([0-9a-f]{2}):([0-9a-f]{2})\.[0-9a-f]/i.exec(line.trim());
+  if (bdf) return parseInt(bdf[1], 16) === 0 && parseInt(bdf[2], 16) === 2;
+
+  // No address in the line (lspci -mm forms, wrappers). Fall back to names, with
+  // the DISCRETE families checked first for the Iris-Xe-MAX reason above.
+  if (/\bDG[12]\b|\bArc\s+A\d/i.test(line)) return false;
+  if (/Iris Xe MAX|Data Center GPU|\bFlex\s+\d|\bMax\s+1\d{3}\b/i.test(line)) return false;
+  return /HD Graphics|UHD Graphics|Iris\s+(?:Pro|Plus|Xe)|\[Intel Graphics\]|Integrated Graphics|Graphics Controller/i.test(line);
+}
+
+/**
+ * The Intel GPUs in a block of `lspci` output — DISCRETE ones only.
+ *
+ * Separated from the shell call so the filtering can be exercised against real
+ * lspci text. The old code ended with
+ * `const toReport = discrete.length > 0 ? discrete : lines`, which reported the
+ * integrated adapter anyway whenever it was the only Intel device present —
+ * precisely the case this has to return nothing for. An integrated-only box has
+ * no GPU for inference purposes, and saying so is what keeps `hasGpu` false.
+ */
+export function intelGpusFrom(lspciOutput: string): GpuInfo[] {
+  const lines = String(lspciOutput ?? '').split('\n').filter(Boolean);
+  const toReport = lines.filter(l => !isIntegratedIntelGpu(l));
 
   return toReport.map((line, i) => ({
     index: i,
@@ -199,6 +251,10 @@ function detectIntelGpus(): GpuInfo[] {
     rocmSupport: false,
     metalSupport: false,
   }));
+}
+
+function detectIntelGpus(): GpuInfo[] {
+  return intelGpusFrom(run("lspci 2>/dev/null | grep -iE '(VGA|3D|Display).*Intel'"));
 }
 
 export function detectHardware(): HardwareInfo {

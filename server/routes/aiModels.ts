@@ -82,7 +82,9 @@ function describeModelTestFailure(error: any, model: any): string {
 }
 
 // Test an AI model endpoint (Enhanced with Claude integration)
-async function testAiModel(model: any) {
+// Exported so tests/ai-model-test-connection-path.test.ts can drive the real
+// function against a stand-in runtime rather than asserting on its source.
+export async function testAiModel(model: any) {
   const startTime = Date.now();
   
   try {
@@ -146,21 +148,36 @@ async function testAiModel(model: any) {
       }
       // Use the model name directly - form now properly sets the provider model ID
       const modelName = model.name;
-      const isOpenAI = model.endpoint?.includes('openai.com');
       const isAnthropic = model.endpoint?.includes('anthropic.com');
       const isGoogle = model.endpoint?.includes('googleapis.com') || model.endpoint?.includes('generativelanguage');
       const isAzure = model.endpoint?.includes('azure.com') || model.endpoint?.includes('cognitiveservices');
-      // The UI persists Local / Self-Hosted selections as modelType "local",
-      // even when its endpoint is Ollama's native `/api/chat`. Detect that
-      // stable endpoint shape as well as the explicit type/default port, so
-      // custom-port Ollama servers are not mistaken for OpenAI-compatible APIs.
-      const isOllama = model.modelType?.toLowerCase() === 'ollama' ||
-        /:11434(?:\/|$)/.test(model.endpoint || '') ||
-        /\/api\/chat\/?$/i.test(model.endpoint || '');
+      // A connection test is only worth anything if it exercises the URL an
+      // INFERENCE call would build. So the only endpoint spelling that still gets
+      // a native Ollama test is the one the OpenAI SDK cannot drive at all:
+      // Ollama's native chat route (`…/api/chat`, or a bare `…/api`). Everything
+      // else — INCLUDING a modelType "ollama" row — falls through to the
+      // OpenAI-compatible branch, because that is what aiModelProvider does with
+      // it (getBaseUrl → normalizeOpenAiCompatibleBaseUrl → OpenAI SDK).
+      //
+      // Keying this on modelType or on port 11434 was the defect. BOTH discovery
+      // paths store a discovered Ollama model with the OpenAI-compatible base —
+      // `${endpoint}/v1`, ollamaDiscovery's own comment calls it "the convention
+      // every consumer of ai_models.endpoint appends /chat/completions-style
+      // paths to" — and this branch rewrote that to `…/v1/api/chat`, which Ollama
+      // does not serve. Verified against a stand-in daemon: every auto-discovered
+      // Ollama model failed its own connection test with "Model 'llama3.2:1b' not
+      // found — verify the model name and endpoint path", while inference against
+      // `…/v1/chat/completions` answered normally. An operator following that test
+      // has no reason to enable the model, which is how a working local runtime
+      // ends up behind a "No AI model is enabled" banner.
+      const endpointPath = (() => {
+        try { return new URL(String(model.endpoint)).pathname; } catch { return String(model.endpoint || ''); }
+      })();
+      const isOllama = /\/api(?:\/chat)?\/?$/i.test(endpointPath);
       
       // Build request based on provider
       let requestBody: any;
-      let headers: Record<string, string> = {
+      const headers: Record<string, string> = {
         "Content-Type": "application/json",
         ...(model.headers || {}),
       };
@@ -294,8 +311,14 @@ async function testAiModel(model: any) {
         const alreadyHasPath = /\/chat\/completions$/i.test(testPath) ||
                                /\/completions$/i.test(testPath);
         if (!alreadyHasPath) {
-          // Strip version suffix (e.g. /v1, /v1beta) before appending the standard path
-          testEndpoint = testEndpoint.replace(/\/v\d+(beta)?$/, '') + '/v1/chat/completions';
+          // Append EXACTLY what the OpenAI SDK appends to a baseURL, and nothing
+          // more. The previous line stripped any `/v1` and re-added its own, so a
+          // base stored WITHOUT `/v1` was silently upgraded here and nowhere else:
+          // the test hit `…/v1/chat/completions` and passed, while inference —
+          // which only ever appends `/chat/completions` to the stored base — hit
+          // `…/chat/completions` and 404'd. That is the same class of divergence
+          // V75-AI-002 set out to close, left open by the repair itself.
+          testEndpoint = `${testEndpoint}/chat/completions`;
         }
         model = { ...model, endpoint: testEndpoint };
       }
@@ -357,7 +380,17 @@ async function testAiModel(model: any) {
         } else if (response.status === 403) {
           message = "API key lacks permission for this model or organization";
         } else if (response.status === 404) {
-          message = `Model '${modelName}' not found — verify the model name and endpoint path`;
+          // The URL just tested is the URL inference builds, so a 404 here is a
+          // 404 at inference time. The commonest cause by far is an endpoint
+          // stored without the `/v1` segment that Ollama, vLLM, LM Studio and
+          // llama.cpp all serve their OpenAI-compatible API under — say so,
+          // rather than sending the operator to re-check a model name that is
+          // very probably correct.
+          const suggestV1 = !isOllama && !/\/v\d+(beta)?\/chat\/completions$/i.test(String(model.endpoint || ""));
+          message = `Model '${modelName}' not found at ${model.endpoint} — this is the exact URL an inference call builds from the stored endpoint, so inference fails the same way`
+            + (suggestV1
+                ? `. Most local runtimes serve the OpenAI-compatible API under /v1: store the endpoint with a /v1 suffix and test again.`
+                : `. Verify the model name and endpoint path.`);
         } else if (response.status === 429) {
           message = "Rate limited by provider — API quota may be exhausted";
         } else if (response.status >= 500) {
@@ -400,6 +433,36 @@ async function testAiModel(model: any) {
       error: error instanceof Error ? error.message : String(error),
     };
   }
+}
+
+/**
+ * Forget every cached copy of a tenant's model list.
+ *
+ * GET /api/ai-models answers from `CacheService('query', "ai-models:<tenant>")`
+ * for two minutes, and aiLoadBalancer keeps its own 60-second per-tenant copy.
+ * The create / update / delete routes below clear both. Nothing else did — and
+ * models are not only created through those routes:
+ *
+ *   · GET  /api/ai/discover-local      → autoDiscoverLocalAi → registerDiscoveredModels
+ *   · POST /api/ai/probe-endpoint      → registerDiscoveredModels
+ *   · GET  /api/ai/models/install/:id  → autoDiscoverAndRegisterOllama on completion
+ *
+ * all of which INSERT into ai_models with drizzle directly. So a successful
+ * discovery — the exact moment an operator is watching for their model to appear
+ * — left the pre-discovery list in the cache, and the console's refetch was
+ * answered with it: "no models configured", for up to two minutes, right after
+ * a run that reported registering some.
+ *
+ * A NULL tenantId means the rows landed platform-wide, and `storage.getAiModels`
+ * unions those into EVERY tenant's list — so every tenant's cached list is now
+ * wrong, not just the caller's. That is why the null case clears the whole
+ * namespace rather than one key.
+ */
+export function invalidateAiModelsListCache(tenantId?: string | null): void {
+  const cache = CacheService.getInstance();
+  if (tenantId) cache.delete('query', `ai-models:${tenantId}`);
+  else cache.deletePattern('query', '^ai-models:');
+  invalidateAiModelCache(tenantId ?? undefined);
 }
 
 export function registerAiModelRoutes(app: Express): void {

@@ -237,8 +237,21 @@ console.log("\n=== a local /api/chat endpoint is tested with Ollama's own protoc
   // an endpoint that already had one: POST http://host:port/api/chat/v1/chat/completions.
   // A perfectly healthy local runtime could never pass its own test.
   ok(/const isOllama =/.test(fn), "testAiModel classifies Ollama explicitly");
-  ok(/model\.modelType\?\.toLowerCase\(\) === 'ollama'/.test(fn),
-    "…by declared type");
+  // AI-008's requirement is that a local endpoint which NAMES Ollama's own
+  // completion path is tested with Ollama's protocol. This originally also
+  // matched on `modelType === 'ollama'`, and that signal later proved to be the
+  // wrong one: both discovery paths store an Ollama model as `<base>/v1`, so a
+  // modelType-"ollama" row was being tested at `/v1/api/chat` — a URL nothing
+  // serves — and a working model failed its own connection test. Classification
+  // is decided by the endpoint path alone now, which satisfies this finding
+  // more strictly, not less. So pin the PROPERTY (the path decides) rather than
+  // a copy of the predicate's spelling, which is what made this assertion fail
+  // for a fix that improved on it.
+  const isOllamaExpr = /const isOllama = ([^;]+);/.exec(fn)?.[1] ?? "";
+  ok(/endpointPath|\/api(?:\\\/|\/)/.test(isOllamaExpr),
+    `…by the endpoint's own path (${isOllamaExpr.trim().slice(0, 60)})`);
+  ok(!/modelType/.test(isOllamaExpr),
+    "…and NOT by the declared type alone, which mis-tested every auto-discovered /v1 row");
   ok(/:11434/.test(fn), "…by Ollama's default port");
   ok(/\\\/api\\\/chat\\\/\?\$/.test(fn) || /api\\\/chat/.test(fn),
     "…and by the /api/chat path the UI actually persists, which is what covers a custom port");

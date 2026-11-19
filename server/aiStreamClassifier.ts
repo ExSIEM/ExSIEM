@@ -112,15 +112,38 @@ interface ClassificationResult extends HeuristicResult {
   aiUsed: boolean;
 }
 
+/**
+ * Is this HTTP status the SERVER telling us it is unwell, or telling us our
+ * request was wrong?
+ *
+ * 404 and 400 from Ollama mean "I am fine, that model is not installed here" —
+ * the exact answer a healthy daemon gives when asked for a model the operator
+ * never pulled. Treating them as an outage opened the shared circuit breaker and
+ * stopped AI classification for EVERY tenant for 30 seconds, then again on the
+ * next batch, forever, against a server that was answering promptly the whole
+ * time. 408 and 429 and every 5xx really are the server being unwell.
+ */
+export function isOllamaOutageStatus(status: number): boolean {
+  if (status === 408 || status === 429) return true;
+  return status >= 500 || status < 400;
+}
+
 // Distinguish "Ollama is unreachable/slow" (a real outage — stop calling it for
 // everyone) from "this group's model output was unusable" (content failure —
-// degrade only that group). Only the former should trip the shared circuit.
-function isOllamaServiceError(err: any): boolean {
+// degrade only that group) and from "we asked for a model this server does not
+// have" (a configuration fault — neither an outage nor a content failure).
+// Only the first should trip the shared circuit.
+export function isOllamaServiceError(err: any): boolean {
   const msg = String(err?.message ?? err ?? "");
   const name = String(err?.name ?? "");
+  const httpMatch = /Ollama HTTP (\d{3})/.exec(msg);
+  // A status we could read decides on its own — a 404 for a missing model must
+  // not fall through to the substring tests below and be re-classified as an
+  // outage by the word "not found".
+  if (httpMatch) return isOllamaOutageStatus(Number(httpMatch[1]));
   return name === "AbortError" ||              // 15s timeout
     err?.code === "ECONNREFUSED" || err?.code === "ECONNRESET" ||
-    /Ollama HTTP \d/.test(msg) ||              // non-2xx from the server
+    /Ollama HTTP \d/.test(msg) ||              // non-2xx we could not parse
     /fetch failed|ENOTFOUND|EAI_AGAIN|network|timeout|SSRF-blocked/i.test(msg);
 }
 
@@ -135,12 +158,111 @@ export function resolvedOllamaUrl(): string {
   return process.env.OLLAMA_BASE_URL || "http://localhost:11434";
 }
 
+/**
+ * Which model this classifier asks Ollama for.
+ *
+ * It used to be `process.env.OLLAMA_CLASSIFIER_MODEL || "llama3.2:3b"` and
+ * nothing else — a name this path invented, never compared against the models
+ * the operator had actually installed, registered and enabled. An operator
+ * running Ollama with `llama3.2:1b` therefore had every classification batch
+ * POST `"model":"llama3.2:3b"` to a perfectly healthy daemon, get HTTP 404
+ * `model 'llama3.2:3b' not found`, trip the shared circuit breaker, and fall
+ * back to heuristics — while the AI Models page listed llama3.2:1b as enabled
+ * and the console said AI-enhanced classification was on. Reproduced against a
+ * daemon that answers exactly as Ollama does: `aiUsed:false`, `circuitOpen:true`,
+ * threatScore 0.9 → 0.35, and a single `warn` reading "Ollama HTTP 404" that
+ * named neither the model asked for nor the models available.
+ *
+ * Precedence: an explicit `OLLAMA_CLASSIFIER_MODEL` still wins (an operator who
+ * names a model means it). Otherwise the highest-priority ENABLED ollama model
+ * registered against the same Ollama host this classifier dials — same host and
+ * port, because this path sends the name to `resolvedOllamaUrl()`, not to the
+ * model row's own endpoint, and a model registered on a different box is not
+ * installed on this one. Only if there is no such row do we fall back to the
+ * built-in default, which is then at least a guess we can name in the log.
+ *
+ * Cached: this is the ingest hot path, and the answer changes when an operator
+ * edits a model, not per batch.
+ */
+const CLASSIFIER_MODEL_DEFAULT = "llama3.2:3b";
+const CLASSIFIER_MODEL_TTL_MS = 60_000;
+let _classifierModel: { name: string; source: string; at: number } | null = null;
+
+function sameOllamaHost(endpoint: string | null | undefined, base: string): boolean {
+  if (!endpoint) return false;
+  try {
+    const a = new URL(endpoint);
+    const b = new URL(base);
+    return a.hostname.toLowerCase() === b.hostname.toLowerCase() && a.port === b.port;
+  } catch { return false; }
+}
+
+export async function resolveClassifierModel(): Promise<{ name: string; source: string }> {
+  const explicit = process.env.OLLAMA_CLASSIFIER_MODEL;
+  if (explicit) return { name: explicit, source: "OLLAMA_CLASSIFIER_MODEL" };
+
+  const now = Date.now();
+  if (_classifierModel && now - _classifierModel.at < CLASSIFIER_MODEL_TTL_MS) {
+    return { name: _classifierModel.name, source: _classifierModel.source };
+  }
+
+  let resolved = { name: CLASSIFIER_MODEL_DEFAULT, source: "built-in default (no enabled Ollama model registered on this host)" };
+  try {
+    const base = resolvedOllamaUrl();
+    const { storage } = await import("./storage");
+    const models = await storage.getAiModels();
+    // PLATFORM-WIDE ONLY (tenantId IS NULL). storage.getAiModels() with no
+    // tenant returns EVERY tenant's rows, and this classifier runs once for the
+    // whole ingest path — so without this filter the highest-priority ollama row
+    // any single tenant registered decides the model name used for EVERY
+    // tenant's classification. Measured: a tenant planting an enabled priority-1
+    // ollama row pointing at the operator's own daemon moved the resolution from
+    // llama3.2:1b to its own name, and a name that is not installed sends every
+    // tenant to heuristics. Platform-wide rows are the operator's own — that is
+    // where startup autoDiscoverLocalAi() registers this host's runtime.
+    const usable = models
+      .filter((m: any) => (m?.tenantId ?? null) === null
+        && m?.isEnabled && String(m?.modelType) === "ollama" && sameOllamaHost(m?.endpoint, base))
+      .sort((a: any, b: any) => ((a.priority ?? 999) - (b.priority ?? 999)) || String(a.name).localeCompare(String(b.name)));
+    if (usable.length > 0) {
+      resolved = { name: String(usable[0].name), source: "registered enabled Ollama model" };
+    }
+  } catch (err: any) {
+    // A model-table read failure is not a reason to stop classifying — fall
+    // back to the default name, but never cache that as if it were an answer.
+    aiLog.warn(`Could not read registered AI models to pick a classifier model: ${err?.message ?? String(err)}`);
+    return resolved;
+  }
+  _classifierModel = { ...resolved, at: now };
+  return resolved;
+}
+
+/** Test/reload hook — drops the cached classifier-model resolution. */
+export function resetClassifierModelCache(): void { _classifierModel = null; }
+
+// A missing model is ONE condition, not one per batch. Say it loudly the first
+// time and then at most once every 5 minutes, naming the remedy.
+const _missingModelState = new Map<string, number>();
+function noteMissingClassifierModel(model: string, source: string, status: number, base: string): void {
+  const last = _missingModelState.get(model) ?? 0;
+  const now = Date.now();
+  if (now - last < 5 * 60_000) return;
+  _missingModelState.set(model, now);
+  aiLog.error(
+    `AI stream classification is running on heuristics only: Ollama at ${base} returned HTTP ${status} for model ` +
+    `'${model}' (chosen from ${source}) — the server is reachable, that model is not installed on it. ` +
+    `Run 'ollama pull ${model}', or set OLLAMA_CLASSIFIER_MODEL to a model this server has, ` +
+    `or register and enable that model in ExSIEM so it is picked automatically.`,
+  );
+}
+
 async function callOllamaClassify(logs: LogForClassification[]): Promise<HeuristicResult[]> {
   const ollamaUrl = resolvedOllamaUrl();
   if (!isAllowedFetchUrl(ollamaUrl, "ollama")) {
     throw new Error(`SSRF-blocked: OLLAMA_BASE_URL '${ollamaUrl}' is not a permitted URL`);
   }
-  const model = process.env.OLLAMA_CLASSIFIER_MODEL || "llama3.2:3b";
+  const picked = await resolveClassifierModel();
+  const model = picked.name;
 
   const systemPrompt = `You are a cybersecurity threat classifier for a SIEM system.
 Analyze each log entry and return JSON with these fields per log:
@@ -170,7 +292,15 @@ Return ONLY a JSON array with one object per log, in the same order as input.`;
     signal: AbortSignal.timeout(15_000),
   });
 
-  if (!response.ok) throw new Error(`Ollama HTTP ${response.status}`);
+  if (!response.ok) {
+    // A 404/400 is the server saying this model is not installed. Say which
+    // model, where, and what to do — "Ollama HTTP 404" named none of it, and was
+    // the only trace an operator got of a permanently heuristic pipeline.
+    if (!isOllamaOutageStatus(response.status)) {
+      noteMissingClassifierModel(model, picked.source, response.status, ollamaUrl);
+    }
+    throw new Error(`Ollama HTTP ${response.status} for model '${model}' at ${ollamaUrl}`);
+  }
 
   const data = await response.json() as { response: string };
   const jsonMatch = data.response.match(/\[[\s\S]*\]/);

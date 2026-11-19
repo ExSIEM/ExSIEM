@@ -366,6 +366,15 @@ export function normalizeOpenAiCompatibleBaseUrl(endpoint: string): string {
   if (!raw) return raw;
   if (raw.includes("?") || raw.includes("#")) return raw;
   const trimmed = raw.replace(/\/+$/, "");
+  // Ollama's NATIVE completion paths are not an OpenAI-compatible base. A row
+  // holding `<host>/api/chat` or `<host>/api/generate` — the shape old discovery
+  // wrote, and one an operator can still type — becomes
+  // `<host>/api/chat/chat/completions` once the SDK appends its own path, which
+  // 404s on every inference. The daemon's OpenAI-compatible base is `<host>/v1`,
+  // so that is what a native path resolves to, repairing rows already in the
+  // table without a migration.
+  const native = /^(https?:\/\/[^/]+)(?:\/.*)?\/api\/(?:chat|generate)$/i.exec(trimmed);
+  if (native) return `${native[1]}/v1`;
   const stripped = trimmed.replace(/\/chat\/completions$/i, "");
   // Never normalize a URL down to nothing (or to a bare scheme) — if the path
   // WAS only the completion path, the original is the more useful target.
