@@ -376,14 +376,21 @@ exactly what a `--jobs` flag removes — so `--jobs` on its own still prints an
 UNSAFE warning.
 
 **What `--isolate` does.** For the N-th file it runs `CREATE DATABASE
-<base>_t<N> TEMPLATE <base>`, spawns the file with `DATABASE_URL` rewritten to
+<base>_r<run>_t<N> TEMPLATE <base>` (`<run>` is an id new for every runner
+process, so two runners on one template never want the same name — they used to
+share `<base>_t<N>`, and the second runner force-dropped the first one's clone
+under a running test), spawns the file with `DATABASE_URL` rewritten to
 the clone, and drops the clone afterwards (`DROP DATABASE … WITH (FORCE)`, stray
 backends terminated first). A server the file boots inherits the rewritten URL
 through `...process.env` — verified by watching `pg_stat_activity` during a run:
 the real server's pools (`exsiem-main` ×28, `exsiem-ddl`, `exsiem-interactive`)
 appeared on the clone and nothing ever appeared on the template. Nothing a file
 does can reach another file, so `--jobs N` is safe and the runner's tenant-leak
-report attributes exactly (the clone was private; the purge is the drop). The
+report attributes exactly (the clone was private; the purge is the drop). A
+runner never drops a clone it did not create, with one exception: a clone whose
+runner was killed is dropped by a later run, and only once PostgreSQL confirms
+that runner's session is gone (each clone records its run's advisory lock; a
+`--keep-failed` clone is marked and never swept). The
 clone is disposable by construction, so the runner sets
 `ALLOW_DESTRUCTIVE_DB_TESTS=1` for it, and the six files behind
 `tests/_destructive-guard.ts` actually run.

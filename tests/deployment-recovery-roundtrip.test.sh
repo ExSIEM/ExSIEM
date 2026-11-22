@@ -10,7 +10,7 @@
 # chain, every local cold object) BEFORE it replaces anything.
 #
 # Runs the REAL generated helper against a REAL local PostgreSQL. Its own role
-# and databases are prefixed exsiem_dr_ and dropped at the end. systemctl, sudo
+# and databases are named exsiem_dr_<run id>_… and only those are dropped. systemctl, sudo
 # (privilege drop) and curl are stubbed; /etc/exsiem and the systemd probe are
 # redirected into the scratch directory. No root needed beyond creating the role.
 #
@@ -47,19 +47,42 @@ pg_super() {  # psql as the cluster superuser
     if [[ $EUID -eq 0 ]]; then runuser -u postgres -- psql -X -q -At -v ON_ERROR_STOP=1 "$@"
     else "${REAL_SUDO:?the real sudo is needed to act as the postgres superuser}" -n -u postgres psql -X -q -At -v ON_ERROR_STOP=1 "$@"; fi
 }
-ROLE=exsiem_dr_app; ROLE_PW="dr-$(head -c 12 /dev/urandom | od -An -tx1 | tr -d ' \n')"
-LIVE_DB=exsiem_dr_live
+# Everything this run creates carries an identifier no other run has, and only
+# that is ever dropped. The names used to be fixed (exsiem_dr_app, exsiem_dr_live)
+# and the cleanup force-dropped EVERY database matching exsiem_dr_% as the cluster
+# superuser, at startup and at exit — another run's databases mid-test, or
+# anything an operator had named that way, went with them.
+RUN_ID="$(head -c 6 /dev/urandom | od -An -tx1 | tr -d ' \n')"
+RUN_PREFIX="exsiem_dr_${RUN_ID}_"
+ROLE="${RUN_PREFIX}app"; ROLE_PW="dr-$(head -c 12 /dev/urandom | od -An -tx1 | tr -d ' \n')"
+LIVE_DB="${RUN_PREFIX}live"
+# A database this run did NOT make by its own naming rule, standing in for
+# another run's or an operator's: it sits under the old exsiem_dr_ prefix and
+# must still exist after this run has cleaned up. Dropped by its exact name.
+BYSTANDER_DB="exsiem_dr_bystander_${RUN_ID}"
 PGPORT_T="${EXSIEM_DR_PGPORT:-5432}"
-dbs_like() { pg_super -d postgres -c "SELECT datname FROM pg_database WHERE datname LIKE 'exsiem\\_dr\\_%' ORDER BY 1"; }
+dbs_like() { pg_super -d postgres -c "SELECT datname FROM pg_database WHERE starts_with(datname, '$RUN_PREFIX') ORDER BY 1"; }
+db_exists() { [[ "$(pg_super -d postgres -c "SELECT 1 FROM pg_database WHERE datname = '$1'")" == 1 ]]; }
+CLEANED=0
 cleanup_db() {
     local d
+    [[ $CLEANED -eq 1 ]] && return 0
+    CLEANED=1
     for d in $(dbs_like); do pg_super -d postgres -c "DROP DATABASE IF EXISTS \"$d\" WITH (FORCE)" >/dev/null 2>&1; done
-    pg_super -d postgres -c "DROP ROLE IF EXISTS $ROLE" >/dev/null 2>&1
+    pg_super -d postgres -c "DROP ROLE IF EXISTS \"$ROLE\"" >/dev/null 2>&1
 }
+drop_bystander() { pg_super -d postgres -c "DROP DATABASE IF EXISTS \"$BYSTANDER_DB\"" >/dev/null 2>&1; }
 TMP="$(mktemp -d)"
 chmod 755 "$TMP"
-trap 'cleanup_db; [[ -n "${KEEP_TMP:-}" ]] && echo "kept $TMP" || rm -rf "$TMP"' EXIT
-cleanup_db
+trap 'cleanup_db; drop_bystander; [[ -n "${KEEP_TMP:-}" ]] && echo "kept $TMP" || rm -rf "$TMP"' EXIT
+# Nothing is dropped before the run has created anything. A name that already
+# exists is not ours, so the run stops instead of clearing it out of the way.
+if [[ -n "$(dbs_like)" ]] || db_exists "$BYSTANDER_DB" \
+   || [[ -n "$(pg_super -d postgres -c "SELECT 1 FROM pg_roles WHERE rolname = '$ROLE'")" ]]; then
+    trap - EXIT; rm -rf "$TMP"
+    echo "[FAIL] a database or role named for run $RUN_ID already exists — refusing to touch it"; exit 1
+fi
+pg_super -d postgres -c "CREATE DATABASE \"$BYSTANDER_DB\"" >/dev/null || { echo "[FAIL] cannot create the bystander database"; exit 1; }
 pg_super -d postgres -c "CREATE ROLE $ROLE LOGIN CREATEDB PASSWORD '$ROLE_PW'" >/dev/null || { echo "[FAIL] cannot create the scratch role"; exit 1; }
 pg_super -d postgres -c "CREATE DATABASE $LIVE_DB OWNER $ROLE" >/dev/null
 APP_URL="postgresql://$ROLE:$ROLE_PW@localhost:$PGPORT_T/$LIVE_DB"
@@ -329,6 +352,14 @@ check "uninstall: the install's database and the lookalikes are untouched (left:
 # deployment (the field is part of every archive's recoveryScope).
 check "the in-app recoveryScope points at exsiem-recovery for whole-deployment recovery" \
     grep -q 'wholeDeploymentRecoveryProcedure: "sudo exsiem-recovery backup' "$REPO_ROOT/server/secureBackupService.ts"
+
+# ── this run cleans up after itself, and after nobody else ────────────────────
+cleanup_db
+check "cleanup dropped every database and the role this run created" \
+    bash -c '[[ -z "$1" && -z "$2" ]]' _ "$(dbs_like)" "$(pg_super -d postgres -c "SELECT 1 FROM pg_roles WHERE rolname = '$ROLE'")"
+check "cleanup left a database it did not create ($BYSTANDER_DB) alone" db_exists "$BYSTANDER_DB"
+check "no cleanup in this file selects databases by the shared exsiem_dr_ prefix" \
+    bash -c '! grep -nE "LIKE .exsiem.{0,4}_dr.{0,4}_%" "$1"' _ "${BASH_SOURCE[0]}"
 
 echo ""
 echo "deployment-recovery-roundtrip: $PASS passed, $FAIL failed"

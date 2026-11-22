@@ -8,7 +8,7 @@
  * after a parallel run; 48 of 459 files failing in one serial run from a
  * single unguarded DROP TABLE). Serial-by-discipline holds only until someone
  * passes --jobs. --isolate holds regardless: every file gets CREATE DATABASE
- * <base>_t<N> TEMPLATE <base>, runs with DATABASE_URL rewritten to that clone,
+ * <base>_r<run>_t<N> TEMPLATE <base>, runs with DATABASE_URL rewritten to that clone,
  * and the clone is dropped afterwards. Nothing a file does can reach another.
  *
  * WHAT IS PINNED, and how each pin can go red:
@@ -33,9 +33,12 @@
  *   that BOTH TRUNCATE the same table and then write their own rows for ~2 s
  *   are run concurrently under --isolate --jobs 2. Both must pass, each must
  *   see only its own rows, each must report a different clone as
- *   current_database(), and no clone may survive the run. Then --keep-failed
- *   keeps a failing file's clone (with the row it wrote in it) and the next
- *   run drops that stale clone first, and a template with a session on it is
+ *   current_database(), and no clone may survive the run. Two runner
+ *   PROCESSES on one template each finish in a clone of their own. A later run
+ *   sweeps a clone only when its runner's session is gone — not one in use,
+ *   kept, unmarked, or with an old fixed name. Then --keep-failed keeps a
+ *   failing file's clone (with the row it wrote in it) and no later run
+ *   removes it, and a template with a session on it is
  *   refused loudly with the session listed. Finally the same pair is run
  *   WITHOUT --isolate: only the warning is asserted, never a failure — a
  *   shared-database race can pass by luck, and a gate must not depend on luck.
@@ -47,7 +50,7 @@
  * Run:  npx tsx tests/run-tests-isolation.test.ts
  */
 import { readFileSync, writeFileSync, unlinkSync, mkdtempSync, rmSync, existsSync } from "fs";
-import { spawnSync } from "child_process";
+import { spawnSync, spawn } from "child_process";
 import { dirname, join } from "path";
 import { tmpdir } from "os";
 import { fileURLToPath } from "url";
@@ -70,6 +73,18 @@ function runRunner(args: string[], env: Record<string, string> = {}, timeoutMs =
     env: { ...process.env, ...env },
   });
   return { code: r.status ?? -1, out: `${r.stdout ?? ""}${r.stderr ?? ""}` };
+}
+
+/** The same, without blocking — so two runner processes can be alive at once. */
+function startRunner(args: string[], env: Record<string, string> = {}, timeoutMs = 180_000): Promise<{ code: number; out: string }> {
+  return new Promise((resolve) => {
+    const c = spawn(process.execPath, [RUNNER, ...args], { cwd: root, env: { ...process.env, ...env } });
+    let out = "";
+    c.stdout.on("data", (d) => { out += String(d); });
+    c.stderr.on("data", (d) => { out += String(d); });
+    const t = setTimeout(() => c.kill("SIGKILL"), timeoutMs);
+    c.on("close", (code) => { clearTimeout(t); resolve({ code: code ?? -1, out }); });
+  });
 }
 
 const UNREACHABLE = "postgresql://nobody:nothing@127.0.0.1:1/never_connected";
@@ -191,7 +206,11 @@ async function main() {
     await c.connect();
     try { return (await c.query(text, values)).rows; } finally { await c.end(); }
   };
-  const clonesNamed = async () => (await sql(maintUrl, "SELECT datname FROM pg_database WHERE datname LIKE $1 ORDER BY datname", [`${baseDb}\\_t%`])).map((r: any) => r.datname);
+  // Every database a runner could have made from this template: the run-named
+  // clones (<base>_r<run>_t<N>) and the old fixed names (<base>_t<N>).
+  const cloneName = new RegExp(`^${baseDb.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}_(r[0-9a-f]{8}_)?t\\d+$`);
+  const clonesNamed = async () => (await sql(maintUrl, "SELECT datname FROM pg_database ORDER BY datname")).map((r: any) => r.datname as string).filter((d) => cloneName.test(d));
+  const dropDb = async (db: string) => { try { await sql(maintUrl, `DROP DATABASE IF EXISTS "${db.replace(/"/g, '""')}" WITH (FORCE)`); } catch {} };
   const readProbe = (dir: string, who: string) => JSON.parse(readFileSync(join(dir, `${who}.json`), "utf8")) as { who: string; db: string; rows: number; foreign: number };
 
   // The table both fixtures fight over is created in the template ONCE and
@@ -213,7 +232,7 @@ async function main() {
     if (a && b) {
       ok(a.rows === 20 && a.foreign === 0 && b.rows === 20 && b.foreign === 0,
         `each saw exactly its own 20 rows and none of the other's (a: ${a.rows}/${a.foreign} foreign, b: ${b.rows}/${b.foreign} foreign)`);
-      ok(a.db !== b.db && a.db !== baseDb && b.db !== baseDb && /_t[12]$/.test(a.db) && /_t[12]$/.test(b.db),
+      ok(a.db !== b.db && a.db !== baseDb && b.db !== baseDb && /_r[0-9a-f]{8}_t[12]$/.test(a.db) && /_r[0-9a-f]{8}_t[12]$/.test(b.db),
         `each ran in its own clone, neither in the template (a: ${a.db}, b: ${b.db}, template: ${baseDb})`);
     }
     ok(/--isolate: 2 clone\(s\) of "/.test(iso.out) && /create avg \d+ ms/.test(iso.out) && /drop avg \d+ ms/.test(iso.out),
@@ -222,16 +241,85 @@ async function main() {
     ok(after.length === 0, `no clone survives the run (found: ${after.join(", ") || "none"})`);
     const tplRows = await sql(baseUrl, `SELECT count(*)::int AS n FROM ${PROBE_TABLE}`);
     ok(tplRows[0].n === 0, `the template itself was never written to (${tplRows[0].n} row(s) in its probe table)`);
+
+    // Two runner PROCESSES on the same template, each with one file — so each
+    // one's clone is its "first". They used to share the name <base>_t1: the
+    // second runner found the first one's clone, called it left over from an
+    // aborted run and force-dropped it under the test that was using it.
+    console.log("\n=== live: two runner processes on one template never touch each other's clones ===");
+    const out2 = mkdtempSync(join(tmpdir(), "exsiem-isolation-2-"));
+    try {
+      const first = startRunner(["--isolate", "--filter", ".isolation-pair-a"], { ISOLATION_PROBE_OUT: out2 });
+      await new Promise((r) => setTimeout(r, 1500));
+      const second = startRunner(["--isolate", "--filter", ".isolation-pair-b"], { ISOLATION_PROBE_OUT: out2 });
+      const [r1, r2] = await Promise.all([first, second]);
+      ok(r1.code === 0 && /PASS  \.isolation-pair-a\.test\.ts/.test(r1.out), `the first runner's file passes while a second runner starts on the same template (exit ${r1.code})`);
+      ok(r2.code === 0 && /PASS  \.isolation-pair-b\.test\.ts/.test(r2.out), `…and so does the second runner's (exit ${r2.code})`);
+      ok(!/dropping it/.test(r1.out) && !/dropping it/.test(r2.out), "neither runner dropped a clone it did not create");
+      const a2 = existsSync(join(out2, "a.json")) ? readProbe(out2, "a") : null;
+      const b2 = existsSync(join(out2, "b.json")) ? readProbe(out2, "b") : null;
+      ok(a2 !== null && b2 !== null && a2.db !== b2.db && a2.rows === 20 && b2.rows === 20 && a2.foreign === 0 && b2.foreign === 0,
+        `each ran to the end in a clone of its own (a: ${a2?.db ?? "no report"}, b: ${b2?.db ?? "no report"})`);
+      ok((await clonesNamed()).length === 0, "…and both cleaned up after themselves");
+    } finally {
+      rmSync(out2, { recursive: true, force: true });
+    }
   } finally {
     try { unlinkSync(PAIR_A); } catch {}
     try { unlinkSync(PAIR_B); } catch {}
   }
 
-  console.log("\n=== live: --keep-failed keeps the failing file's clone; the next run drops the stale clone first ===");
+  // A clone is dropped by a run that did not make it only when the server says
+  // the run that did is gone. Each case below is a database a naive "matches
+  // my prefix" cleanup would have destroyed.
+  console.log("\n=== live: only a clone whose runner is provably gone is swept ===");
+  {
+    const HELD = "4611686018000000001", FREE = "4611686018000000002";
+    const inUse = `${baseDb}_r0a0a0a0a_t1`, abandoned = `${baseDb}_r0b0b0b0b_t1`, keptOne = `${baseDb}_r0c0c0c0c_t1`,
+      otherMaint = `${baseDb}_r0d0d0d0d_t1`, unmarked = `${baseDb}_r0e0e0e0e_t1`, oldName = `${baseDb}_t7`;
+    const holder = new pg.Client({ connectionString: maintUrl, application_name: "run-tests-isolation gate (a live runner)" });
+    await holder.connect();
+    writeFileSync(TRIVIAL, `console.log("trivial fixture ran");\n`);
+    try {
+      await holder.query("SELECT pg_advisory_lock($1::bigint)", [HELD]);
+      for (const [db, note] of [
+        [inUse, `exsiem run-tests clone run=0a0a0a0a lock=${HELD} maint=postgres`],
+        [abandoned, `exsiem run-tests clone run=0b0b0b0b lock=${FREE} maint=postgres`],
+        [keptOne, `exsiem run-tests clone run=0c0c0c0c lock=${FREE} maint=postgres kept=1`],
+        [otherMaint, `exsiem run-tests clone run=0d0d0d0d lock=${FREE} maint=template1`],
+        [unmarked, null],
+        [oldName, null],
+      ] as Array<[string, string | null]>) {
+        await dropDb(db);
+        await sql(maintUrl, `CREATE DATABASE "${db}"`);
+        if (note) await sql(maintUrl, `COMMENT ON DATABASE "${db}" IS '${note}'`);
+      }
+      const sweep = runRunner(["--isolate", "--filter", ".isolation-trivial"], {}, 120_000);
+      const left = await clonesNamed();
+      ok(sweep.code === 0, `the run itself passes (exit ${sweep.code})`);
+      ok(left.includes(inUse), "a clone whose runner still holds its run lock is left alone — it is in use");
+      ok(!left.includes(abandoned) && sweep.out.includes(`${abandoned} belongs to run 0b0b0b0b, whose runner is gone — dropping it`),
+        "a clone whose runner's session has ended is dropped, and the run says whose it was");
+      ok(left.includes(keptOne), "a clone kept by --keep-failed is left for the operator");
+      ok(left.includes(otherMaint), "a clone locked from another maintenance database is left alone (its lock cannot be judged from here)");
+      ok(left.includes(unmarked), "a database that only LOOKS like a run clone, with no owner recorded, is left alone");
+      ok(left.includes(oldName) && /old fixed clone names exist/.test(sweep.out) && sweep.out.includes(oldName),
+        "a database with an old fixed clone name is reported and not dropped");
+      await holder.query("SELECT pg_advisory_unlock($1::bigint)", [HELD]);
+      const sweep2 = runRunner(["--isolate", "--filter", ".isolation-trivial"], {}, 120_000);
+      ok(sweep2.code === 0 && !(await clonesNamed()).includes(inUse), "once that runner's lock is released, the next run sweeps its clone");
+    } finally {
+      try { await holder.end(); } catch {}
+      try { unlinkSync(TRIVIAL); } catch {}
+      for (const db of [inUse, abandoned, keptOne, otherMaint, unmarked, oldName]) await dropDb(db);
+    }
+  }
+
+  console.log("\n=== live: --keep-failed keeps the failing file's clone, and no later run removes it ===");
   writeFileSync(FAILER, FAIL_FIXTURE);
   try {
     const kept = runRunner(["--isolate", "--keep-failed", "--filter", ".isolation-fail"], {}, 120_000);
-    const keptDb = `${baseDb}_t1`;
+    const keptDb = /→ {2}(\S+_r[0-9a-f]{8}_t1)\b/.exec(kept.out)?.[1] ?? "(the run named no kept clone)";
     ok(kept.code === 1 && /FAIL  \.isolation-fail\.test\.ts/.test(kept.out), `the failing file still fails the run (exit ${kept.code})`);
     ok(new RegExp(`--keep-failed: 1 clone\\(s\\) kept for debugging`).test(kept.out) && kept.out.includes(`→  ${keptDb}`) && /DROP DATABASE "/.test(kept.out),
       "…and the run names the kept clone and how to remove it");
@@ -245,9 +333,8 @@ async function main() {
     unlinkSync(FAILER);
     writeFileSync(TRIVIAL, `console.log("trivial fixture ran");\n`);
     const reuse = runRunner(["--isolate", "--filter", ".isolation-trivial"], {}, 120_000);
-    ok(reuse.code === 0 && new RegExp(`${keptDb} already exists .* dropping it before cloning`).test(reuse.out),
-      "the next --isolate run that needs that name drops the stale clone first, and says so");
-    ok(!(await clonesNamed()).includes(keptDb), "…and nothing is left of it afterwards");
+    ok(reuse.code === 0 && !/dropping it/.test(reuse.out), `the next --isolate run passes without dropping anything (exit ${reuse.code})`);
+    ok((await clonesNamed()).includes(keptDb), "…and the kept clone is still there: it is the operator's until they drop it");
   } finally {
     try { unlinkSync(FAILER); } catch {}
     try { unlinkSync(TRIVIAL); } catch {}

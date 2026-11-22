@@ -40,7 +40,7 @@
  * — TRUNCATE, DROP TABLE, a table replaced by a stub, a tenant left behind —
  * can reach any other file. Concretely, for the N-th file in the run:
  *
- *   1. CREATE DATABASE <base>_t<N> TEMPLATE <base>, where <base> is the
+ *   1. CREATE DATABASE <base>_r<run>_t<N> TEMPLATE <base>, where <base> is the
  *      database DATABASE_URL names. A file copy, not a dump/restore: ~0.2 s
  *      for the 30 MB database the suite is written against, extensions and
  *      boot-created tables included. Postgres refuses TEMPLATE while the
@@ -67,8 +67,13 @@
  *   3. Stray backends are terminated and the clone is dropped — DROP DATABASE
  *      … WITH (FORCE) on PG ≥ 13, terminate-then-drop with retries below that.
  *      --keep-failed keeps the clone of a failing file for a post-mortem and
- *      prints how to reach and remove it; the next --isolate run that needs
- *      that name drops it first, and says so.
+ *      prints how to reach and remove it. Nothing removes it for you: clone
+ *      names carry the run's id (<base>_r<run>_t<N>), so no later run wants
+ *      that name, and a kept clone is marked so the sweep below skips it.
+ *      A clone whose runner was KILLED is dropped by the next run — only once
+ *      the server confirms that runner's session is gone (see
+ *      sweepAbandonedClones). A runner never drops a clone it cannot prove is
+ *      abandoned, and never one that another live runner is using.
  *
  * Tenant attribution under --isolate is trivially exact: the clone was private
  * to the file, so every tenant in it that the template did not carry was made
@@ -176,7 +181,7 @@ const USAGE = `Usage:
   node tools/run-tests.cjs --help             # this list
 
 --isolate clones the database DATABASE_URL names once per file (CREATE DATABASE
-<base>_t<N> TEMPLATE <base>), runs the file with DATABASE_URL pointed at the
+<base>_r<run>_t<N> TEMPLATE <base>), runs the file with DATABASE_URL pointed at the
 clone, and drops the clone afterwards (DROP DATABASE … WITH (FORCE)). The role
 needs CREATEDB and the template must be idle. ALLOW_DESTRUCTIVE_DB_TESTS=1 is
 set for the child unless you set it yourself — the clone is disposable.
@@ -349,6 +354,26 @@ let serverVersionNum = 0;
 const cloneStats = [];                      // { file, createMs, dropMs|null }
 const keptClones = [];                      // { file, db, url }
 const liveClones = new Map();               // db -> file, for cleanup on abort/signal
+// One runner process = one run id. Clones are named <template>_r<run id>_t<N>,
+// so two runners cloning the same template never want the same name. They used
+// to: both called their first clone <template>_t1, and the runner that came
+// second read the first one's clone — in use, its test still running — as "an
+// aborted run left it" and force-dropped it. The create lock did not help: it
+// is released as soon as the clone exists, long before the test finishes.
+const RUN_ID = require("node:crypto").randomBytes(4).toString("hex");
+// Held on the maintenance session for as long as this runner lives, and
+// released by PostgreSQL itself the moment that session ends — however the
+// runner died. Each clone records it, so "is this clone's owner still alive"
+// is a question another runner can ask the server instead of guessing.
+const RUN_LOCK_KEY = (require("node:crypto").randomBytes(8).readBigUInt64BE() >> 2n).toString();
+let maintDb = null;                         // advisory locks are per database: only a runner on the same one can judge ours
+const CLONE_NOTE = "exsiem run-tests clone";
+function cloneNote(extra) { return `${CLONE_NOTE} run=${RUN_ID} lock=${RUN_LOCK_KEY} maint=${maintDb}${extra ? ` ${extra}` : ""}`; }
+function parseCloneNote(note) {
+  const m = /^exsiem run-tests clone run=([0-9a-f]{8}) lock=(\d{1,19}) maint=(\S+)( kept=1)?$/.exec(String(note ?? ""));
+  return m ? { run: m[1], lock: m[2], maint: m[3], kept: Boolean(m[4]) } : null;
+}
+const reEscape = (t) => String(t).replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
 let templateTenants = null;                 // tenant ids every clone starts with
 
 function dbNameOf(url) {
@@ -411,7 +436,7 @@ async function openAdmin() {
   const tried = [];
   for (const maint of ["postgres", "template1"]) {
     const c = new pg.Client({ connectionString: urlForDb(process.env.DATABASE_URL, maint), application_name: "run-tests --isolate" });
-    try { await c.connect(); admin = c; break; }
+    try { await c.connect(); admin = c; maintDb = maint; break; }
     catch (e) { tried.push(`${maint}: ${e?.message ?? e}`); }
   }
   if (!admin) {
@@ -429,9 +454,50 @@ async function openAdmin() {
   }
   const { rows: tpl } = await adminQuery("SELECT 1 FROM pg_database WHERE datname = $1", [templateDb]);
   if (!tpl.length) await abortIsolate([`--isolate: template database "${templateDb}" does not exist on this server.`]);
-  const longest = `${templateDb}_t${files.length}`;
+  const longest = `${templateDb}_r${RUN_ID}_t${files.length}`;
   if (Buffer.byteLength(longest) > 63) {
     await abortIsolate([`--isolate: clone name "${longest}" exceeds Postgres's 63-byte identifier limit — use a shorter database name as the template.`]);
+  }
+  await adminQuery("SELECT pg_advisory_lock($1::bigint)", [RUN_LOCK_KEY]);
+  await sweepAbandonedClones();
+}
+
+// Clones a runner left behind when it was killed. A clone is dropped here only
+// when ALL of this is true, and is left alone — in silence — otherwise:
+//   · its name is a run clone of THIS template (<template>_r<8 hex>_t<N>);
+//   · it carries the note a runner writes on its own clones, naming the run's lock;
+//   · that note was written from the same maintenance database (an advisory
+//     lock taken in another database would look free from here);
+//   · it is not marked kept (--keep-failed: the operator's, until they drop it);
+//   · the current role owns it;
+//   · and the run's lock can be TAKEN — its owner's session is gone.
+// A database with one of the old fixed names (<template>_t<N>) carries no note,
+// so it is reported and never dropped: nothing says whose it is.
+async function sweepAbandonedClones() {
+  const { rows } = await adminQuery(
+    "SELECT d.datname AS db, shobj_description(d.oid, 'pg_database') AS note, (d.datdba = (SELECT oid FROM pg_roles WHERE rolname = current_user)) AS mine FROM pg_database d WHERE starts_with(d.datname, $1) ORDER BY 1",
+    [`${templateDb}_`],
+  );
+  const runClone = new RegExp(`^${reEscape(templateDb)}_r[0-9a-f]{8}_t\\d+$`);
+  const oldClone = new RegExp(`^${reEscape(templateDb)}_t\\d+$`);
+  const unowned = rows.filter((r) => oldClone.test(r.db)).map((r) => r.db);
+  if (unowned.length) {
+    say(`[run-tests] --isolate: ${unowned.length} database(s) with the old fixed clone names exist (${unowned.slice(0, 5).join(", ")}${unowned.length > 5 ? ", …" : ""}). Nothing records who made them, so they are left alone — drop them yourself if they are yours.`);
+  }
+  for (const r of rows) {
+    if (!runClone.test(r.db) || !r.mine) continue;
+    const note = parseCloneNote(r.note);
+    if (!note || note.kept || note.maint !== maintDb || note.run === RUN_ID) continue;
+    const { rows: got } = await adminQuery("SELECT pg_try_advisory_lock($1::bigint) AS free", [note.lock]);
+    if (!got[0]?.free) continue;            // its runner is alive: the clone is in use
+    try {
+      say(`[run-tests] --isolate: ${r.db} belongs to run ${note.run}, whose runner is gone — dropping it.`);
+      await dropDatabase(r.db);
+    } catch (e) {
+      say(`[run-tests] --isolate: could not drop the abandoned clone ${r.db} (${e?.message ?? e}).`);
+    } finally {
+      await adminQuery("SELECT pg_advisory_unlock($1::bigint)", [note.lock]);
+    }
   }
 }
 
@@ -461,14 +527,15 @@ async function templateBusy(others) {
 
 async function createClone(file, idx) {
   return serialized(async () => {
-    const db = `${templateDb}_t${idx}`;
+    const db = `${templateDb}_r${RUN_ID}_t${idx}`;
     const t0 = Date.now();
     await adminQuery("SELECT pg_advisory_lock($1::bigint)", [ISOLATE_LOCK_KEY]);
     try {
       const { rows } = await adminQuery("SELECT 1 FROM pg_database WHERE datname = $1", [db]);
       if (rows.length) {
-        say(`[run-tests] --isolate: ${db} already exists (an aborted run or --keep-failed left it) — dropping it before cloning.`);
-        await dropDatabase(db);
+        // The name carries this run's id, so this run did not make it and
+        // nothing else should have. It is not ours to drop.
+        await abortIsolate([`--isolate: "${db}" already exists, and this run did not create it. It is left alone; re-run (the next run uses a new id).`]);
       }
       let others = await otherSessions(templateDb);
       const deadline = Date.now() + TEMPLATE_IDLE_GRACE_MS;
@@ -483,6 +550,8 @@ async function createClone(file, idx) {
         if (e?.code === "55006") await templateBusy(await otherSessions(templateDb));
         throw e;
       }
+      liveClones.set(db, file);
+      await adminQuery(`COMMENT ON DATABASE ${qi(db)} IS '${cloneNote()}'`);
     } finally {
       await adminQuery("SELECT pg_advisory_unlock($1::bigint)", [ISOLATE_LOCK_KEY]);
     }
@@ -706,6 +775,9 @@ async function runIsolated(file, idx) {
   if (!okRun && keepFailed) {
     keptClones.push({ file, db: clone.db, url: clone.url });
     liveClones.delete(clone.db);
+    // Marked, so no later run's sweep takes it for an abandoned clone.
+    try { await adminQuery(`COMMENT ON DATABASE ${qi(clone.db)} IS '${cloneNote("kept=1")}'`); }
+    catch (e) { say(`[run-tests] --isolate: could not mark ${clone.db} as kept (${e?.message ?? e}).`); }
   } else {
     try { dropMs = await dropDatabase(clone.db); }
     catch (e) { say(`[run-tests] --isolate: could not drop ${clone.db} (${e?.message ?? e}) — drop it by hand.`); }
