@@ -83,7 +83,7 @@ jobs:
       # macOS checkout has.
       - name: Check out with the line endings the repository has (no autocrlf)
         run: git config --global core.autocrlf false
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       # ci.yml's pre-flight, the portable half: the marker grep (Git Bash has
       # grep). The version-surface check follows once Node is set up, in Node,
       # because the image has `python` but not `python3` on PATH.
@@ -99,7 +99,7 @@ jobs:
             echo "::error::unresolved merge conflict markers are committed (see above)"
             exit 1
           fi
-      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with:
           node-version: 22
           cache: npm
@@ -203,7 +203,7 @@ jobs:
     runs-on: macos-latest
     timeout-minutes: 30
     steps:
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - name: 'Repo integrity (pre-flight: no conflict markers)'
         run: |
           set -euo pipefail
@@ -216,7 +216,7 @@ jobs:
             echo "::error::unresolved merge conflict markers are committed (see above)"
             exit 1
           fi
-      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with:
           node-version: 22
           cache: npm

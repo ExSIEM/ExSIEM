@@ -102,7 +102,7 @@ jobs:
     steps:
       # RG-02: the released commit when called by release.yml; checkout's own
       # default (the event's commit) otherwise.
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           ref: ${{ inputs.release_sha }}
       - name: Record the commit this sidecar is built from
@@ -115,7 +115,7 @@ jobs:
             echo "::error::checked out $built but the release names $WANT_SHA"; exit 1
           fi
           printf '%s\n' "$built" > "agent-addons/ebpf-linux/built-sha-ebpf-linux-${{ matrix.goarch }}.txt"
-      - uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff # v5.6.0
+      - uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
         with:
           go-version: ${{ env.GO_VERSION }}
           cache-dependency-path: agent-addons/ebpf-linux/go.sum
@@ -167,7 +167,7 @@ jobs:
       matrix:
         goarch: [amd64, arm64]
     steps:
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           ref: ${{ inputs.release_sha }}
       - name: Record the commit this sidecar is built from
@@ -180,7 +180,7 @@ jobs:
             echo "::error::checked out $built but the release names $WANT_SHA"; exit 1
           fi
           printf '%s\n' "$built" > "agent-addons/etw-windows/built-sha-etw-windows-${{ matrix.goarch }}.txt"
-      - uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff # v5.6.0
+      - uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
         with:
           go-version: ${{ env.GO_VERSION }}
           cache-dependency-path: agent-addons/etw-windows/go.sum
@@ -234,7 +234,7 @@ jobs:
     outputs:
       built_sha: ${{ steps.built.outputs.sha }}
     steps:
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           ref: ${{ inputs.release_sha }}
       - name: Download all built sidecars
