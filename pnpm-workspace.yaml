@@ -191,9 +191,9 @@ overrides:
   # Each is the newest release inside the existing package.json range that
   # predates the window; none widens a range or crosses a major.
   # `@aws-sdk/client-s3` is the root of 23 of the 34 (its own tree plus @smithy).
-  "@aws-sdk/client-s3": 3.1110.0
+  "@aws-sdk/client-s3": 3.1160.0
   uuid: 13.0.2
-  openid-client: 6.8.5
+  openid-client: 6.8.8
   input-otp: 1.4.2
   # The transitive remainder. Each is the newest release in the SAME major as the
   # version already locked, published before the window — so no range is widened
@@ -202,7 +202,7 @@ overrides:
   "@types/pg": 8.21.0
   baseline-browser-mapping: 2.11.14
   get-tsconfig: 4.14.2
-  fast-xml-parser: 5.10.1
+  fast-xml-parser: 5.12.1
   strnum: 2.4.1
   fast-xml-builder: 1.3.0
   # ── Advisory pins, round 3 of Assessment 110 (2026-11-05) ─────────────────
