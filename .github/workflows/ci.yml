@@ -3279,6 +3279,8 @@ jobs:
         run: npx tsx tests/ai-model-install-means-installed.test.ts
       - name: 'On a volume several instances share, every spool directory has one owner: two pods never replay the same segments, a backlog whose pod is gone is adopted exactly once, and adoption never evicts (Helm replicas all opened spool/w0)'
         run: npx tsx tests/spool-directories-have-one-owner.test.ts
+      - name: 'A message sent to a worker that has just died cannot kill the cluster primary (send() on a closed channel does not throw — it raised an uncaught ERR_IPC_CHANNEL_CLOSED in the primary, and one killed worker took the node down)'
+        run: npx tsx tests/a-dying-worker-cannot-take-the-primary-down.test.ts
       - name: The small-first AI router escalates past a failing model (timeout, error, empty, invalid) and marks total failure
         run: npx tsx tests/ai-router-escalation-recovers.test.ts
 
@@ -4872,10 +4874,12 @@ jobs:
         run: go test -race -count=1 . ./internal/writer/
       # Known vulnerabilities REACHABLE from this module's code, in the standard
       # library of the toolchain above and in every dependency. Exits non-zero
-      # when one is found.
+      # when one is found. The scanner must be new enough to read the standard
+      # library of the Go release in go.mod: v1.1.4 panicked on Go 1.27's own
+      # sources ("unexpected expr: *ast.KeyValueExpr"). Move it with the toolchain.
       - name: govulncheck (reachable known vulnerabilities fail the build)
         run: |
-          go install golang.org/x/vuln/cmd/govulncheck@v1.1.4
+          go install golang.org/x/vuln/cmd/govulncheck@v1.9.0
           "$(go env GOPATH)/bin/govulncheck" ./...
       # The image is BUILT, from the Dockerfile as committed: a base tag that
       # does not exist, or a module that no longer builds on it, fails here and

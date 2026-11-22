@@ -33,7 +33,7 @@ const sysLog = createChildLogger("syslog");
 import net from "net";
 import { StringDecoder } from "string_decoder";
 import { batchLogWriter } from "./batchLogWriter";
-import { gateLog, gateLogSync, getTenantRulesCached } from "./logGate";
+import { gateLog, gateLogSync, getTenantRulesCached, getGateStats } from "./logGate";
 import { customParseForTenant } from "./parsers/customParseForTenant";
 import { storage } from "./storage";
 import { lookupSourceConfig, startSourceConfigCache, getSourceConfigCacheStats } from "./sourceConfigCache";
@@ -592,6 +592,11 @@ setInterval(() => {
     sysLog.info(
       `[Syslog diag] received=${_dbgReceived} workerOk=${_dbgWorkerOk}` +
       ` gateIn=${_dbgGateIn} gateDropped=${_dbgGateDrop}${_gatePct}` +
+      // WHY the gate dropped, not only how many: "gateDropped=21" with no
+      // reason is how 21 of 50 accepted lines went missing with nothing to
+      // look at. Cumulative since this worker started, shown whenever the
+      // window dropped anything.
+      (_dbgGateDrop > 0 ? (() => { const g = getGateStats(); return ` gateDropReasons[noise=${g.droppedNoise} tenantRule=${g.droppedTenantRule} lowScore=${g.droppedLowScore} duplicate=${g.droppedDuplicate} rate=${g.droppedRateLimit} ai=${g.droppedAI}]`; })() : "") +
       ` enqueued=${_dbgEnqueued}` +
       ` pending=${_dbgPending}` +
       ` tenantFail=${syslogDropStats.tenantLookupFailed}` +

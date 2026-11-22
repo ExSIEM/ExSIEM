@@ -113,7 +113,7 @@ console.log("\n=== the primary relays it, mirroring the existing invalidations =
   ok(blk.length > 0, "cluster.ts handles WS_BROADCAST on the primary");
   ok(/for \(const id in cluster\.workers\)/.test(blk), "…relaying to every live worker");
   ok(/w\.process\.pid !== worker\.process\.pid/.test(blk), "…except the sender, which already delivered locally");
-  ok(/catch \{ \/\* worker dying \*\/ \}/.test(blk), "…tolerating a worker that is going away");
+  ok(/sendToWorker\(w, msg\)/.test(blk), "…tolerating a worker that is going away (sendToWorker: a closed channel must not become the primary's uncaught exception)");
 }
 
 console.log("\n=== behavioural: real child processes over real IPC ===");

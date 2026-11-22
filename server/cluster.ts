@@ -33,6 +33,7 @@
 
 import cluster from "cluster";
 import { createChildLogger } from "./logger";
+import { sendToWorker, absorbWorkerErrors } from "./clusterSend";
 const clusterLog = createChildLogger("cluster");
 import os from "os";
 import v8 from "v8";
@@ -569,6 +570,11 @@ export function startCluster(startServer: () => Promise<void>): void {
       respawn(delayMs, `attempt ${history.length}/${MAX_RESTARTS}`);
     });
 
+    // A worker's 'error' event with no listener is the PRIMARY's uncaught
+    // exception (see clusterSend.ts). Every worker gets a listener at fork.
+    cluster.on("fork", (worker) => {
+      absorbWorkerErrors(worker, (err) => clusterLog.warn(`[Cluster] Worker ${worker.id} channel error (${(err as any)?.code ?? err?.message}) — ignored; its exit is handled separately`));
+    });
     cluster.on("online", (worker) => {
       clusterLog.info(`[Cluster] Worker ${worker.id} is online`);
       // B48-UI-P1-03: a freshly forked worker (crash respawn or heap-guard
@@ -583,7 +589,7 @@ export function startCluster(startServer: () => Promise<void>): void {
         if (wid === worker.id) continue;
         for (const t of tenants) union.add(t);
       }
-      try { worker.send({ type: "LIVE_LOG_SUBSCRIBERS", tenants: Array.from(union) }); } catch { /* worker dying */ }
+      sendToWorker(worker, { type: "LIVE_LOG_SUBSCRIBERS", tenants: Array.from(union) });
     });
 
     // Primary process: just monitor workers, don't start the HTTP server
@@ -837,7 +843,7 @@ function broadcastRateSync(): void {
   }
   if (Object.keys(limiters).length === 0) return;
   for (const id in cluster.workers) {
-    try { cluster.workers[id]?.send({ type: "RATE_SYNC_SNAPSHOT", limiters }); } catch { /* worker dying */ }
+    sendToWorker(cluster.workers[id], { type: "RATE_SYNC_SNAPSHOT", limiters });
   }
 }
 
@@ -857,7 +863,7 @@ function setupPrimaryMetrics(): void {
       for (const id in cluster.workers) {
         const w = cluster.workers[id];
         if (w && w.process.pid !== worker.process.pid) {
-          try { w.send({ type: "LICENSE_CACHE_INVALIDATE" }); } catch { /* worker dying */ }
+          sendToWorker(w, { type: "LICENSE_CACHE_INVALIDATE" });
         }
       }
       return;
@@ -872,7 +878,7 @@ function setupPrimaryMetrics(): void {
       for (const id in cluster.workers) {
         const w = cluster.workers[id];
         if (w && w.process.pid !== worker.process.pid) {
-          try { w.send({ type: "DECEPTION_ROUTES_INVALIDATE" }); } catch { /* worker dying */ }
+          sendToWorker(w, { type: "DECEPTION_ROUTES_INVALIDATE" });
         }
       }
       return;
@@ -890,7 +896,7 @@ function setupPrimaryMetrics(): void {
       for (const id in cluster.workers) {
         const w = cluster.workers[id];
         if (w && w.process.pid !== worker.process.pid) {
-          try { w.send(msg); } catch { /* worker dying */ }
+          sendToWorker(w, msg);
         }
       }
       return;
@@ -909,7 +915,7 @@ function setupPrimaryMetrics(): void {
       for (const id in cluster.workers) {
         const w = cluster.workers[id];
         if (w && w.process.pid !== worker.process.pid) {
-          try { w.send(msg); } catch { /* worker dying */ }
+          sendToWorker(w, msg);
         }
       }
       return;
@@ -926,7 +932,7 @@ function setupPrimaryMetrics(): void {
       for (const id in cluster.workers) {
         const w = cluster.workers[id];
         if (w && w.process.pid !== worker.process.pid) {
-          try { w.send(msg); } catch { /* worker dying */ }
+          sendToWorker(w, msg);
         }
       }
       return;
@@ -946,7 +952,7 @@ function setupPrimaryMetrics(): void {
           if (wid === w.id) continue;
           for (const t of tenants) others.add(t);
         }
-        try { w.send({ type: "LIVE_LOG_SUBSCRIBERS", tenants: Array.from(others) }); } catch { /* worker dying */ }
+        sendToWorker(w, { type: "LIVE_LOG_SUBSCRIBERS", tenants: Array.from(others) });
       }
       return;
     }
@@ -1024,7 +1030,7 @@ function setupPrimaryMetrics(): void {
     // send the raw map.
     const snapshot = Array.from(workerStats.values());
     for (const id in cluster.workers) {
-      try { cluster.workers[id]?.send({ type: "CLUSTER_STATS_SNAPSHOT", snapshot, recycles: workerRecycles }); } catch { /* worker dying */ }
+      sendToWorker(cluster.workers[id], { type: "CLUSTER_STATS_SNAPSHOT", snapshot, recycles: workerRecycles });
     }
     // Apply the same staleness filter as getClusterStats() so a worker that died
     // between heartbeats can't keep contributing its last EPS to the total.

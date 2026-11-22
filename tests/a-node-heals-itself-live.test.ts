@@ -98,7 +98,15 @@ async function sendLines(port: number, marker: string, from: number, count: numb
   for (let i = from; i < from + count; ) {
     if (Date.now() - t0 > deadlineMs) break;
     if (!sock && !(await connect())) { await sleep(250); continue; }
-    const line = `<13>${new Date().toISOString()} heal-host heal-test: ${marker} line ${i}\n`;
+    // "security event" is there for the log gate, which is on by default and
+    // discards an info-level line that scores 0 and that no rule wants. Without
+    // it these lines sat exactly on that threshold: whether one scored 0 or 1
+    // depended on what the parser chain made of the random marker and the
+    // timestamp, so now and then the gate dropped a run of them ("gateDropped=21
+    // … lowScore") and this file reported lines lost by a restart that had lost
+    // nothing. The phrase scores +2 every time. What is measured here is what a
+    // restart costs, not what the gate keeps.
+    const line = `<13>${new Date().toISOString()} heal-host heal-test: security event ${marker} line ${i}\n`;
     const wrote = await new Promise<boolean>((res) => { try { sock!.write(line, (e) => res(!e)); } catch { res(false); } });
     if (!wrote) { sock = null; await sleep(100); continue; }
     sent++; i++;
