@@ -286,7 +286,7 @@ export function normalizeFinish(f: any): AgentFinish | null {
  */
 export function parseAgentTurn(raw: string): AgentTurn {
   const objects = extractJsonObjects(raw);
-  if (objects.length === 0) return { kind: "invalid", error: "no JSON object in the answer" };
+  if (objects.length === 0) return closeUnfinishedFinish(raw) ?? { kind: "invalid", error: "no JSON object in the answer" };
   let firstError: string | null = null;
   let carriedThought = "";
   for (const json of objects) {
@@ -298,7 +298,60 @@ export function parseAgentTurn(raw: string): AgentTurn {
     firstError ??= turn.error;
     if (!carriedThought) carriedThought = String(parsed.thought ?? parsed.reasoning ?? "").trim().slice(0, 500);
   }
+  // Nothing in the answer is a turn. One slip is common enough from a small
+  // model to be read rather than refused: a FINISH whose only fault is that it
+  // stops one or two closing brackets short.
+  const closed = closeUnfinishedFinish(raw);
+  if (closed) return closed;
   return { kind: "invalid", error: firstError ?? "no JSON object in the answer" };
+}
+
+/**
+ * A finish object that ends without its last closing brackets, read as the
+ * finish it is.
+ *
+ * qwen2.5:1.5b closed four scheduled live runs out of five like this
+ * (44131228062, 44347707373, 44567957236, 44770759988):
+ *     {"thought":"…","finish":{"summary":"…","verdict":"n/a","findings":[],"recommended_actions":[],"data":{}}
+ * — everything said, one `}` missing. The nudge asked it again, it did the same
+ * again, and a run that had done its work and stated its conclusion was
+ * recorded as "failed: the model stopped answering in the protocol".
+ *
+ * What this will NOT do:
+ *   - add or change content. It appends only the `]` / `}` the text itself
+ *     leaves open, in order. An answer that stops inside a string, or after a
+ *     comma, colon or key, is cut off mid-thought, not merely unclosed — refused.
+ *   - repair a TOOL call. A call that lost its tail may have lost a parameter,
+ *     and running a tool with fewer constraints than the model meant is not a
+ *     harmless reading. Those still get the nudge.
+ */
+function closeUnfinishedFinish(raw: string): AgentTurn | null {
+  const text = String(raw ?? "").replace(/```(?:json)?/gi, "");
+  const start = text.indexOf("{");
+  if (start === -1) return null;
+  const body = text.slice(start).trimEnd();
+  const open: string[] = [];
+  let inString = false, escaped = false;
+  for (const c of body) {
+    if (inString) {
+      if (escaped) escaped = false;
+      else if (c === "\\") escaped = true;
+      else if (c === '"') inString = false;
+      continue;
+    }
+    if (c === '"') inString = true;
+    else if (c === "{" || c === "[") open.push(c);
+    else if (c === "}" || c === "]") {
+      if (open.pop() !== (c === "}" ? "{" : "[")) return null;   // mismatched, or more closers than openers
+    }
+  }
+  if (inString || open.length === 0 || open.length > 3) return null;
+  if (!/[}\]"\del]$/.test(body)) return null;                    // ends on a value: } ] " digit, or tru(e)/fals(e)/nul(l)
+  let parsed: any;
+  try { parsed = JSON.parse(body + open.reverse().map((c) => (c === "{" ? "}" : "]")).join("")); } catch { return null; }
+  if (!parsed || typeof parsed !== "object" || Array.isArray(parsed) || parsed.finish === undefined) return null;
+  const turn = readTurnObject(parsed);
+  return turn.kind === "finish" ? turn : null;
 }
 
 function readTurnObject(parsed: Record<string, any>): AgentTurn {

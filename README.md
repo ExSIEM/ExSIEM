@@ -3446,7 +3446,11 @@ model that holds a schema across many turns works; the harness's task policy for
 `agent_run` prefers a `gpu_medium` tier and treats `cpu_small` as below the
 floor, because a run is many tool-protocol turns over a growing context and a
 small CPU model rarely stays in protocol. A model that drifts is nudged once and
-the run then fails with the reason, never with a guess.
+the run then fails with the reason, never with a guess. One slip is read rather
+refused: a final answer that says everything and stops a closing bracket or two
+short (the smallest model did this in four scheduled live runs out of five) is
+taken as the finish it is — only brackets the text itself leaves open are
+supplied, never content, and a tool call is never repaired this way.
 
 The step's output (also `{{agent.*}}`) carries `status` (`completed`,
 `limit_reached`, `stopped`, `no_model`, `failed`), `stoppedBecause`, the

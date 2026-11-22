@@ -2772,6 +2772,8 @@ jobs:
       # honoured only in an approval-gated playbook, tool results as data.
       - name: The AI harness spawns agents and keeps hold of them (limits, grants, gateway, approval rule, audit)
         run: npx tsx tests/ai-agent-runtime.test.ts
+      - name: 'An agent run that finished is not failed over a missing closing bracket (the answer from live run 44770759988 is read as the finish it is; an answer cut off mid-thought, or a tool call, is never repaired)'
+        run: npx tsx tests/agent-finish-missing-its-last-bracket.test.ts
       - name: An agent run keeps a record of its earlier steps, runs nothing twice, and reads a turn with text after it
         run: npx tsx tests/agent-run-keeps-its-own-record.test.ts
       - name: AI self-healing recovers (second assigned model, same model on a standby endpoint, one retry for a lone model)
