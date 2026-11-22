@@ -21,7 +21,7 @@
  */
 
 /** base64url text (padding optional) to bytes. Browser and Node alike: atob is global in both. */
-export function base64UrlToBytes(s: string): Uint8Array {
+export function base64UrlToBytes(s: string): Uint8Array<ArrayBuffer> {
   const b64 = s.trim().replace(/=+$/, "").replace(/-/g, "+").replace(/_/g, "/");
   const padded = b64 + "=".repeat((4 - (b64.length % 4)) % 4);
   const raw = atob(padded);

@@ -450,7 +450,7 @@ async function _transitionWarmToColdLocked(tenantId: string, config: TierConfig)
         // at its final location. We always go through Buffer here so
         // encryption fits the same pipeline whether we're uploading
         // to a bucket or moving into the local cold dir.
-        let blob = await fs.readFile(tmpPath);
+        let blob: Buffer = await fs.readFile(tmpPath);
         if (shouldEncrypt) {
           const enc = await encryptColdForWrite(blob, `${tenantId}:${objectKey}`);
           blob = enc.blob;
@@ -534,7 +534,7 @@ async function _transitionWarmToColdLocked(tenantId: string, config: TierConfig)
         // gzipped), so every cold file in a configured bucket was ~10x larger than
         // intended and the `.gz` name/metadata lied. The reader gunzips (decrypt →
         // gunzip for the encrypted case), matching the local path's semantics.
-        let blob = await gzipAsync(Buffer.from(ndjson), { level: gzipLevel });
+        let blob: Buffer = await gzipAsync(Buffer.from(ndjson), { level: gzipLevel });
         if (shouldEncrypt) {
           const enc = await encryptColdForWrite(blob, `${tenantId}:${objectKey}`);
           blob = enc.blob;

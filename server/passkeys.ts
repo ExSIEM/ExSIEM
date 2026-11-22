@@ -121,13 +121,13 @@ export function takeChallenge(session: any, ceremony: Ceremony): StoredChallenge
 }
 
 /** A stable per-user WebAuthn handle. The user id is already an opaque uuid. */
-function userHandle(userId: string): Uint8Array {
+function userHandle(userId: string): Uint8Array<ArrayBuffer> {
   return new TextEncoder().encode(userId);
 }
 
 const b64u = {
   encode: (b: Uint8Array | Buffer): string => Buffer.from(b).toString("base64url"),
-  decode: (s: string): Uint8Array => new Uint8Array(Buffer.from(s, "base64url")),
+  decode: (s: string): Uint8Array<ArrayBuffer> => new Uint8Array(Buffer.from(s, "base64url")),
 };
 
 /** Boot DDL — fresh installs get this from shared/schema.ts, upgrades from migrations/0029. */

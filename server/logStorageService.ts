@@ -582,7 +582,9 @@ export class LogStorageService {
         "Content-Type": "application/octet-stream",
         "Content-Length": String(data.length),
       },
-      body: data,
+      // A Buffer is a valid request body; the cast only tells TypeScript 5.9 its
+      // backing store is an ArrayBuffer, never a SharedArrayBuffer.
+      body: data as Uint8Array<ArrayBuffer>,
     }, { allowPrivateExceptMetadata: true }); // SSRF-guarded (metadata-blocked, private-permitted)
 
     if (!response.ok) {
@@ -933,7 +935,9 @@ export class LogStorageService {
         "Authorization": authorization,
         "Content-Type": "application/octet-stream",
       },
-      body: data,
+      // A Buffer is a valid request body; the cast only tells TypeScript 5.9 its
+      // backing store is an ArrayBuffer, never a SharedArrayBuffer.
+      body: data as Uint8Array<ArrayBuffer>,
     }, { allowPrivateExceptMetadata: true }); // SSRF-guarded (metadata-blocked, private-permitted)
 
     if (!response.ok) {
