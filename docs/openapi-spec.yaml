@@ -3440,7 +3440,7 @@ paths:
     get:
       tags:
         - ai
-      summary: Get install by id
+      summary: "Progress of one model install. `done` means downloaded and registered for the tenant; `downloaded` means on the AI service but not registered (`registrationError` says why)"
       operationId: get_api_ai_models_install_id
       responses:
         200:
@@ -3463,6 +3463,43 @@ paths:
           schema:
             type: string
           description: id identifier
+      security:
+        -
+          cookieAuth: []
+        -
+          apiKeyAuth: []
+  /api/ai/models/install/{id}/register:
+    post:
+      tags:
+        - ai
+      summary: "Register again a model whose install ended `downloaded`, without downloading it again (superadmin)"
+      operationId: post_api_ai_models_install_id_register
+      responses:
+        200:
+          description: Success
+        400:
+          description: Bad request
+        401:
+          description: Authentication required
+        403:
+          description: Forbidden (insufficient role / tenant)
+        404:
+          description: Not found
+        500:
+          description: Server error
+      parameters:
+        -
+          name: id
+          in: path
+          required: true
+          schema:
+            type: string
+          description: id identifier
+      requestBody:
+        content:
+          application/json:
+            schema:
+              type: object
       security:
         -
           cookieAuth: []

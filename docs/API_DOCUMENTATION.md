@@ -1,6 +1,6 @@
 # ExSIEM API Reference
 
-> Version 2.1405.0 · 1237 endpoints · generated from the live route table.
+> Version 2.1405.0 · 1238 endpoints · generated from the live route table.
 
 > Two kinds of endpoint are deliberately absent, because a walk of the router stack cannot see them. The `/api/detection-coverage/*` routes are reached through a closure that forwards to their router (server/routes.ts mounts them that way on purpose, so the router's blanket `isAuthenticated` does not gate all of `/api`), and nothing can enumerate a router held inside a closure. `/api/login`, `/api/callback` and `/api/logout` exist only when OIDC SSO is configured, so they are absent from a default install's table. Said here rather than left for a reader to discover.
 
@@ -28,7 +28,7 @@ Auth: session cookie (`POST /api/auth/login`) or `X-API-Key` header. All endpoin
 - [agent-query-packs](#agent-query-packs) (6)
 - [agent-version](#agent-version) (1)
 - [agents](#agents) (48)
-- [ai](#ai) (21)
+- [ai](#ai) (22)
 - [ai-agent](#ai-agent) (8)
 - [ai-analyses](#ai-analyses) (2)
 - [ai-analyst](#ai-analyst) (2)
@@ -331,7 +331,8 @@ Auth: session cookie (`POST /api/auth/login`) or `X-API-Key` header. All endpoin
 | `POST` | `/api/ai/harness/route` | Route route |
 | `GET` | `/api/ai/model-recommendations` | List model recommendations |
 | `POST` | `/api/ai/models/install` | Pull a catalogued model (`tag`) into the local Ollama; answers 202 with the job to poll on GET /api/ai/models/install/:id (superadmin) |
-| `GET` | `/api/ai/models/install/:id` | Get install by id |
+| `GET` | `/api/ai/models/install/:id` | Progress of one model install. `done` means downloaded and registered for the tenant; `downloaded` means on the AI service but not registered (`registrationError` says why) |
+| `POST` | `/api/ai/models/install/:id/register` | Register again a model whose install ended `downloaded`, without downloading it again (superadmin) |
 | `GET` | `/api/ai/network-hierarchy` | List network hierarchys |
 | `GET` | `/api/ai/offense-notes` | List offense notes |
 | `POST` | `/api/ai/ollama-discover` | Create ollama discover |

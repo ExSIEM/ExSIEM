@@ -24,6 +24,12 @@ import type { AddressInfo } from "node:net";
 import { createServer, type Server } from "node:http";
 import { startModelInstall, getInstallJob, listInstallJobs, _resetInstallJobs } from "../server/aiModelInstaller";
 import { MODEL_CATALOG } from "../server/aiModelCatalog";
+import { mkdtempSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+
+// The cross-worker slot files go somewhere private to this run.
+const STATE = mkdtempSync(join(tmpdir(), "exsiem-pull-allowlist-"));
 
 let passed = 0;
 const fails: string[] = [];
@@ -81,7 +87,7 @@ process.env.OLLAMA_BASE_URL = `http://127.0.0.1:${stubPort}`;
 
 try {
   // ── 1. The allowlist, and the ORDER of the checks ─────────────────────────
-  _resetInstallJobs();
+  _resetInstallJobs(STATE);
   const hostile = [
     ["../../etc/passwd", "path traversal"],
     ["../../../../root/.ssh/id_rsa", "deeper traversal"],
@@ -104,15 +110,18 @@ try {
 
   // Every catalog tag must pass — an allowlist that rejects its own contents is
   // just an outage.
-  _resetInstallJobs();
+  _resetInstallJobs(STATE);
   for (const m of MODEL_CATALOG.slice(0, 3)) {
     const r = await startModelInstall(m.tag, `t-${m.tag}`);
     ok(r.ok, `the catalog's own tag ${m.tag} is accepted (got ${r.error ?? "ok"})`);
   }
 
   // ── 2. A job id is not a cross-tenant read ───────────────────────────────
-  _resetInstallJobs();
-  const owned = await startModelInstall("llama3.2:1b", "tenant-A");
+  _resetInstallJobs(STATE);
+  // "done" now means downloaded AND registered, so this pull is given a
+  // registration that succeeds (tests/ai-model-install-means-installed.test.ts
+  // covers the ones that do not).
+  const owned = await startModelInstall("llama3.2:1b", "tenant-A", { register: async () => {} });
   ok(owned.ok, "a pull starts for tenant-A");
   const id = owned.job!.id;
   ok(getInstallJob(id, "tenant-A") !== null, "…and tenant-A can read its own job");

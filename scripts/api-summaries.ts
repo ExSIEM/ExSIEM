@@ -184,6 +184,8 @@ export const OVERRIDES: Record<string, string> = {
     "Download or replace the deployment's GeoIP database — from MaxMind, or `fromFile` for an offline load (superadmin)",
   "POST /api/ldap/sync": "Sync users from the LDAP directory; the env bind password is used only when the bind target also comes from the env (superadmin)",
   "POST /api/ai/models/install": "Pull a catalogued model (`tag`) into the local Ollama; answers 202 with the job to poll on GET /api/ai/models/install/:id (superadmin)",
+  "GET /api/ai/models/install/:id": "Progress of one model install. `done` means downloaded and registered for the tenant; `downloaded` means on the AI service but not registered (`registrationError` says why)",
+  "POST /api/ai/models/install/:id/register": "Register again a model whose install ended `downloaded`, without downloading it again (superadmin)",
 };
 
 export function humanResource(seg: string): string {

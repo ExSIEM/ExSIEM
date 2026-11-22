@@ -121,10 +121,14 @@ const FULL_BYTES = WEIGHTS + 1428 + 7695 + 6016;
   ok(pullCompleted(t).ok === true, "a stream ending in Ollama's {\"status\":\"success\"} is a completed install");
 
   // A daemon that never sends "success" but finished every blob it announced.
+  // The stream alone no longer settles that (review A5): a stream cut after
+  // its FIRST finished blob looks exactly the same — one blob announced, all
+  // of it complete. The installer asks the daemon whether the model is
+  // installed instead (tests/ai-model-install-means-installed.test.ts).
   const old = newPullTracker(0);
   for (const ev of STREAM.slice(0, 7)) applyPullEvent(old, ev);
-  ok(pullCompleted(old).ok === true,
-    "a daemon that sends no success line is accepted when every blob it announced is complete");
+  ok(pullCompleted(old).ok === false,
+    "a stream with no success line is not called complete from its blobs alone, even when every announced blob is finished");
 }
 
 // ── 4. An error in the stream is an error ────────────────────────────────────

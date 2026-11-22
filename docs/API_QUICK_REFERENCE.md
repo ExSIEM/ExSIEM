@@ -1008,6 +1008,9 @@ curl -X POST /api/iocs/quick-import \
 | `DELETE` | `/api/ai-models/:id` | Remove AI model |
 | `POST` | `/api/ai-models/:id/test` | Test AI model connectivity and response |
 | `GET` | `/api/ai-model-status` | Health status of all configured AI models |
+| `POST` | `/api/ai/models/install` | Pull a catalogued model into the local AI service `{"tag"}`; answers 202 with a job (superadmin) |
+| `GET` | `/api/ai/models/install/:id` | Progress of one install. `done` = downloaded and registered; `downloaded` = not registered, `registrationError` says why |
+| `POST` | `/api/ai/models/install/:id/register` | Register a `downloaded` model again without downloading it again (superadmin) |
 | `GET` | `/api/ai-cache-stats` | AI response cache hit/miss statistics |
 | `GET` | `/api/ai/stats` | Token usage, cost, and request statistics |
 | `POST` | `/api/ai/discover-local` | Auto-discover local Ollama models |

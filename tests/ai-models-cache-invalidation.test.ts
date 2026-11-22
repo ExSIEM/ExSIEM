@@ -159,7 +159,9 @@ try {
     for (const [name, marker, span] of [
       ["GET /api/ai/discover-local", 'app.get("/api/ai/discover-local"', 900],
       ["POST /api/ai/probe-endpoint (autoRegister)", "registerDiscoveredModels([result]", 400],
-      ["GET /api/ai/models/install/:id (post-pull registration)", "_autoDiscoverOllamaForInstall(tid)", 300],
+      // Post-pull registration is a step of the install job now, not of the
+      // progress GET: the step the route hands the job is what must invalidate.
+      ["the install job's registration step (post-pull)", "const registerPulledForTenant = async", 300],
     ] as const) {
       const i = routes.indexOf(marker);
       const body = i < 0 ? "" : routes.slice(i, i + span);

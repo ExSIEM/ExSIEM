@@ -70,9 +70,13 @@ interface RecResponse {
 }
 
 interface InstallJob {
-  id: string; tag: string; status: "queued" | "downloading" | "verifying" | "done" | "failed";
+  // "done" = downloaded AND registered for this tenant. "downloaded" = on the AI
+  // service but not registered (registrationError says why). Both are final.
+  id: string; tag: string; status: "queued" | "downloading" | "verifying" | "registering" | "done" | "downloaded" | "failed";
   percent: number | null; downloadedBytes: number; totalBytes: number; phase: string; error?: string;
+  registration?: "pending" | "done" | "failed" | "skipped"; registrationError?: string;
 }
+const isFinal = (s?: string) => s === "done" || s === "downloaded" || s === "failed";
 
 const fmtCtx = (t: number) => `${Math.round(t / 1024)}k`;
 const fmtGb = (g: number) => `${g.toFixed(1)} GB`;
@@ -99,7 +103,7 @@ export default function ModelRecommendation() {
     enabled: !!jobId,
     refetchInterval: (q) => {
       const s = (q.state.data as any)?.job?.status;
-      return s === "done" || s === "failed" ? false : 1500;
+      return isFinal(s) ? false : 1500;
     },
   });
   const job = jobData?.job;
@@ -127,8 +131,23 @@ export default function ModelRecommendation() {
     queryClient.invalidateQueries({ queryKey: ["/api/ai-models"] });
     queryClient.invalidateQueries({ queryKey: ["/api/ai/model-recommendations"] });
     setJobId(null);
+    // Said only for "done", which the server reaches only after reading the
+    // registered model back. It used to be said for any finished download.
     toast({ title: "Model installed", description: `${jobTag} is registered and ready.` });
   }, [jobId, jobStatus, jobTag, queryClient, toast]);
+
+  // A download that finished without being registered: register it again
+  // without downloading it again.
+  const registerAgain = useMutation({
+    mutationFn: (id: string) => apiJson<{ job: InstallJob }>(`/api/ai/models/install/${id}/register`, "POST", {}),
+    onSuccess: (res) => {
+      queryClient.setQueryData([`/api/ai/models/install/${res.job.id}`], res);
+      if (res.job.status !== "done") {
+        toast({ title: "Still not registered", description: res.job.registrationError ?? "Registration did not complete.", variant: "destructive" });
+      }
+    },
+    onError: (e: any) => toast({ title: "Could not register the model", description: String(e?.message ?? e), variant: "destructive" }),
+  });
 
   if (isLoading) {
     return (
@@ -257,11 +276,33 @@ export default function ModelRecommendation() {
         {job && job.status !== "done" && (
           <div className="rounded-lg border p-3" data-testid="block-install-progress">
             <div className="flex items-center justify-between text-sm">
-              <span className="font-medium">{job.status === "failed" ? "Download failed" : `Downloading ${job.tag}`}</span>
-              <span className="text-muted-foreground">{job.percent !== null ? `${job.percent}%` : job.phase}</span>
+              <span className="font-medium" data-testid="text-install-state">
+                {job.status === "failed" ? "Download failed"
+                  : job.status === "downloaded" ? `${job.tag} is downloaded, but not registered`
+                  : job.status === "registering" ? `Registering ${job.tag}`
+                  : `Downloading ${job.tag}`}
+              </span>
+              {!isFinal(job.status) && <span className="text-muted-foreground">{job.percent !== null ? `${job.percent}%` : job.phase}</span>}
             </div>
-            {job.status !== "failed" && <Progress value={job.percent ?? 0} className="mt-2" data-testid="progress-install" />}
-            <p className="mt-1 text-xs text-muted-foreground">{job.status === "failed" ? job.error : job.phase}</p>
+            {!isFinal(job.status) && <Progress value={job.percent ?? 0} className="mt-2" data-testid="progress-install" />}
+            <p className="mt-1 text-xs text-muted-foreground" data-testid="text-install-detail">
+              {job.status === "failed" ? job.error
+                : job.status === "downloaded" ? (job.registrationError ?? "It cannot be used until it is registered.")
+                : job.phase}
+            </p>
+            {/* A finished job that is not "done" stays on screen until dismissed, and
+                dismissing it is what lets another install start: it used to keep
+                every Install button disabled until the page was reloaded. */}
+            {isFinal(job.status) && (
+              <div className="mt-2 flex gap-2">
+                {job.status === "downloaded" && canInstall && (
+                  <Button size="sm" onClick={() => registerAgain.mutate(job.id)} disabled={registerAgain.isPending} data-testid="button-register-again">
+                    {registerAgain.isPending ? "Registering…" : "Register it"}
+                  </Button>
+                )}
+                <Button variant="outline" size="sm" onClick={() => setJobId(null)} data-testid="button-dismiss-install">Dismiss</Button>
+              </div>
+            )}
           </div>
         )}
 

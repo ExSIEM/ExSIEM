@@ -303,8 +303,8 @@ import { detectHardware } from './hardwareDetector';
 import { autoDiscoverLocalAi, probeAnyEndpoint, registerDiscoveredModels } from './localAiDiscovery';
 import { recommendModels } from './aiModelRecommender';
 import { MODEL_CATALOG } from './aiModelCatalog';
-import { startModelInstall, getInstallJob } from './aiModelInstaller';
-import { autoDiscoverAndRegisterOllama as _autoDiscoverOllamaForInstall } from './ollamaDiscovery';
+import { startModelInstall, getInstallJob, retryRegistration } from './aiModelInstaller';
+import { registerPulledModel } from './aiModelRegistration';
 import { getIpReputation, batchIpReputation, lookupGeo } from './ipReputationEngine';
 import { enrichIndicator, getEnrichment, getEnrichmentStats } from './iocEnrichmentService';
 import { computeIpBaseline, detectNetworkAnomalies, getTopActiveIps, getIpActivitySummary } from './networkBaseline';
@@ -19935,6 +19935,12 @@ Be specific, actionable, and concise. Use security terminology.`;
   });
 
   // ── Install a recommended model ───────────────────────────────────────────
+  // Registration for a finished pull: resolves only once the tenant's model row
+  // has been read back, then drops the cached model list so the console shows it.
+  const registerPulledForTenant = async (tid: string, tag: string): Promise<void> => {
+    await registerPulledModel(tid, tag);
+    invalidateAiModelsListCache(tid);
+  };
   // POST body: { tag }. The tag is checked against MODEL_CATALOG by EXACT match —
   // an allowlist, not a pattern — so a name from a browser can never become an
   // arbitrary registry pull. The Ollama endpoint is discovered, never supplied.
@@ -19943,7 +19949,7 @@ Be specific, actionable, and concise. Use security terminology.`;
       const tag = typeof req.body?.tag === "string" ? req.body.tag : "";
       if (!tag) return res.status(400).json({ error: "tag is required" });
       const tenantId = ((req as any).tenantId ?? null);
-      const started = await startModelInstall(tag, tenantId);
+      const started = await startModelInstall(tag, tenantId, { register: registerPulledForTenant });
       if (!started.ok) {
         const status = started.error === "not_in_catalog" ? 400
           : started.error === "no_ollama" ? 503
@@ -19960,18 +19966,30 @@ Be specific, actionable, and concise. Use security terminology.`;
   // Progress for one install. Scoped to the tenant that started it: a job id must
   // not let one tenant watch another's download, so a foreign id 404s exactly as a
   // nonexistent one does.
-  app.get("/api/ai/models/install/:id", apiLimiter, isAuthenticated, requireAdmin, enforceTenantIsolation, async (req: any, res) => {
+  app.get("/api/ai/models/install/:id", apiLimiter, isAuthenticated, requireAdmin, enforceTenantIsolation, (req: any, res) => {
     const job = getInstallJob(String(req.params.id), ((req as any).tenantId ?? null));
     if (!job) return res.status(404).json({ error: "No such install job" });
-    // A completed pull registers the model, so the console reflects it immediately
-    // rather than waiting for the next discovery sweep.
-    if (job.status === "done" && !(job as any)._registered) {
-      (job as any)._registered = true;
-      const tid = (req as any).tenantId;
-      if (tid) await _autoDiscoverOllamaForInstall(tid).then(async () => { invalidateAiModelsListCache(tid); await (await import("./aiTaskDefaults")).ensureDefaultTaskAssignments(tid); }).catch((e: any) =>
-        routeLog.warn(`Post-install Ollama re-registration failed: ${e?.message ?? String(e)}`));
-    }
+    // Read-only. Registering the model is a step of the install job itself
+    // (aiModelInstaller → registerPulledModel): it used to run here, behind a
+    // flag set before it had succeeded, so one failed attempt was never retried
+    // and the job still read "done".
     res.json({ job });
+  });
+
+  // Register again a model that was downloaded but could not be registered —
+  // without downloading it again. Same guard as starting an install.
+  app.post("/api/ai/models/install/:id/register", aiSearchLimiter, isAuthenticated, requireSuperAdmin, enforceTenantIsolation, (req: any, res) => {
+    // The handler returns nothing; the work is a promise it starts and finishes itself.
+    void retryRegistration(String(req.params.id), (req.tenantId ?? null), { register: registerPulledForTenant })
+      .then((out) => {
+        if (out.ok) return res.json({ job: out.job });
+        if (out.error === "not_found") return res.status(404).json({ error: "No such install job" });
+        return res.status(409).json({ error: out.message, code: out.error });
+      })
+      .catch((error: any) => {
+        routeLog.error(`POST /api/ai/models/install/:id/register failed: ${error?.message ?? String(error)}`, { stack: error?.stack });
+        res.status(500).json({ error: "Failed to register the model" });
+      });
   });
 
   // ── Probe Any AI Endpoint ─────────────────────────────────────────────────

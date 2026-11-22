@@ -155,7 +155,11 @@ console.log("\n5. something calls it without an admin filling in a form");
     "…after discovery, which is what supplies the model to assign on a first boot");
 
   const routes = readFileSync(join(ROOT, "server/routes.ts"), "utf8");
-  const seeds = (routes.match(/ensureDefaultTaskAssignments\s*\(/g) ?? []).length;
+  // The post-pull path lives in server/aiModelRegistration.ts since the
+  // registration moved out of the progress GET and into the install job.
+  const postPull = readFileSync(join(ROOT, "server/aiModelRegistration.ts"), "utf8");
+  const seeds = (routes.match(/ensureDefaultTaskAssignments\s*\(/g) ?? []).length
+    + (/seedTaskDefaults: \(tenantId\) => ensureDefaultTaskAssignments\(tenantId\)/.test(postPull) && /await steps\.seedTaskDefaults\(tenantId\)/.test(postPull) ? 1 : 0);
   ok(seeds >= 3,
     `every path that registers a model also assigns tasks (${seeds}/3: discover-local, probe-endpoint, post-pull)`);
 

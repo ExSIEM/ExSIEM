@@ -1426,7 +1426,7 @@ Adjust or reassign any of them under **Settings → AI Task Assignments**.
 
 Without an AI model, ExSIEM works fully — correlation rules, BLADE detection, alert stitching, and SOAR all run without AI. AI adds agentic investigation, file analysis, and natural language dashboard generation.
 
-Installing a recommended model into the local Ollama instance is a **superadmin** action: every tenant shares that instance. (So is **Sync Users from LDAP** on the SSO page, which copies the deployment-wide directory's users into a tenant.)
+Installing a recommended model into the local Ollama instance is a **superadmin** action: every tenant shares that instance. An install reads **installed** only once the model is fully downloaded *and* registered for the tenant; one that downloaded but could not be registered says so, gives the reason, and offers **Register it** without downloading again. One download runs per tenant at a time, and a download that goes silent is stopped after `AI_MODEL_PULL_IDLE_TIMEOUT_SEC` (default 10 minutes) so it can be started again. (So is **Sync Users from LDAP** on the SSO page, which copies the deployment-wide directory's users into a tenant.)
 
 A model's name is unique per tenant and endpoint, not across the installation: two tenants can each register `llama3.1:8b` on their own servers, and one tenant can offer the same model from two servers. Registering the same tenant, name and endpoint twice still gives one row. Auto-discovery registers a model name once per tenant even when its server answers on several addresses (`localhost`, `127.0.0.1`, a configured `OLLAMA_BASE_URL`); the same model on a second server is added by hand.
 
@@ -3761,6 +3761,7 @@ OLLAMA_BASE_URL=http://localhost:11434   # where Ollama is; probed before the bu
 EXSIEM_PREFER_LOCAL_AI=true              # prefer auto-discovered local models in the default fallback; the automatic task assignment follows the same rule, so it never moves a task from a local model to a hosted one
 EXSIEM_AI_DOMAIN_LOCK=true               # prepend the cybersecurity-only domain lock to every call through the AI plane (aiModelProvider; the stream classifier has its own fixed prompt)
 AI_OUTBOUND_SCRUB=remote                 # passwords, keys, tokens, card numbers and SSNs in log evidence are replaced before a prompt goes to a model outside your network (remote|all|off); IPs, hosts and users are NOT removed — use a local model if those may not leave
+AI_MODEL_PULL_IDLE_TIMEOUT_SEC=600       # a model download from the console that receives nothing from Ollama for this long is stopped and can be started again, instead of holding the tenant's one download slot for as long as the connection stays open
 EXSIEM_AI_TELEMETRY_RETENTION_DAYS=30    # prune ai_inference_events / ai_health_events older than N days
 EXSIEM_HARDWARE_TIER_OVERRIDE=           # force a hardware tier (testing/CI), e.g. enterprise_large
 
