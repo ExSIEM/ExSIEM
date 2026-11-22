@@ -471,8 +471,21 @@ console.log("\n── 9. ServiceNow: Business Rule in, incident PATCH out ──
     `ServiceNow received PATCH state=7 with close_notes and close_code (${JSON.stringify(patch?.body).slice(0, 160)})`);
   const settled = await until(async () => (await client.query(`SELECT last_status FROM case_ticket_links WHERE case_id = $1`, [caseA3])).rows[0]?.last_status === "7");
   ok(settled, "the link's lastStatus is the state we set, so the Business Rule's echo is a no-op…");
-  const before = await activities(caseA3);
+  // The outbound path writes the link's last_status and then, separately, its
+  // timeline row. Counting the timeline the moment last_status settles races
+  // that second write: it landed after the count on CI run 44989… and the
+  // echo — which added nothing — was blamed for it (the same race section 8
+  // already polls for). Wait until the timeline has stopped growing.
+  let before = await activities(caseA3);
+  for (let quiet = 0, i = 0; quiet < 3 && i < 40; i++) {
+    await new Promise((r) => setTimeout(r, 250));
+    const now = await activities(caseA3);
+    quiet = now.length === before.length ? quiet + 1 : 0;
+    before = now;
+  }
   const echo = await anon(`/api/integrations/tickets/webhook/servicenow`, { body: { sys_id: sysId, number, state: "7", updated_by: "exsiem" }, headers: { "x-webhook-token": TOKEN_SN } });
+  // …and give a write the echo might (wrongly) cause the same time to appear.
+  await new Promise((r) => setTimeout(r, 750));
   ok(echo.status === 202 && (await activities(caseA3)).length === before.length, "…and it is");
 }
 
