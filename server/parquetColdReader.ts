@@ -19,6 +19,7 @@
 import parquet from "@dsnp/parquetjs";
 import fs from "node:fs/promises";
 import path from "node:path";
+import os from "node:os";
 import { Worker } from "node:worker_threads";
 import { fileURLToPath } from "node:url";
 import { createChildLogger } from "./logger";
@@ -322,7 +323,6 @@ const WORKER_POOL_THRESHOLD = parseInt(process.env.COLD_WORKER_THRESHOLD || "100
 
 function cpuCount(): number {
   try {
-    const os = require("node:os") as typeof import("node:os");
     return (os as any).availableParallelism?.() ?? os.cpus().length ?? 4;
   } catch { return 4; }
 }

@@ -1707,7 +1707,7 @@ keys (see [Required Variables](#required-variables)).
 | Variable | Default | Description |
 |---|---|---|
 | `EXSIEM_COLD_MASTER_KEY` | *(unset)* | The 64-hex-character master key, given inline. |
-| `EXSIEM_COLD_MASTER_KEY_FILE` | *(unset)* | A file holding the key instead, read once at boot (`/etc/exsiem/cold-master.key`). |
+| `EXSIEM_COLD_MASTER_KEY_FILE` | *(unset)* | A file holding the key instead, read once at boot (`/etc/exsiem/cold-master.key`). | Until 2026-11-21 this setting did not work in the built server: the file was read with `require()`, which an ES-module bundle does not have, so a deployment configured with only the file had no key and encrypted cold buckets refused to write. `tests/no-bare-require-in-es-modules.test.ts` now loads the key from a real bundle under plain node.
 | `EXSIEM_COLD_MASTER_KEY_RING` | *(unset)* | Retired keys after a rotation, as JSON `{"<keyId>":"<64 hex>", …}`: objects written under an older key stay readable (the reader tries the primary, then each of these). Losing an entry loses every object written under it — `exsiem-recovery` carries this value with `.env` and its restore decrypts every local cold object to prove the ring is complete. |
 
 ## Dashboard Rollups

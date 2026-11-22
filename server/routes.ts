@@ -8529,7 +8529,7 @@ Be specific, actionable, and concise. Use security terminology.`;
           if (!gcpServiceAccountJson) {
             throw new Error('GCP service account JSON is required');
           }
-          const { Storage } = require('@google-cloud/storage');
+          const { Storage } = await import('@google-cloud/storage');
           const credentials = JSON.parse(gcpServiceAccountJson);
           const gcsClient = new Storage({ credentials });
           
@@ -9236,7 +9236,7 @@ Be specific, actionable, and concise. Use security terminology.`;
           if (!bucket.gcpServiceAccountKey) {
             throw new Error('GCP service account JSON is not configured');
           }
-          const { Storage } = require('@google-cloud/storage');
+          const { Storage } = await import('@google-cloud/storage');
           // gcpServiceAccountKey is stored encrypted at rest; decrypt before parsing
           // (parsing the ciphertext threw, so this test always reported failure).
           const gcpJson = decryptField(bucket.gcpServiceAccountKey);
@@ -9331,7 +9331,7 @@ Be specific, actionable, and concise. Use security terminology.`;
           if (!gcpServiceAccountJson) {
             throw new Error('GCP service account JSON is required');
           }
-          const { Storage } = require('@google-cloud/storage');
+          const { Storage } = await import('@google-cloud/storage');
           const credentials = JSON.parse(gcpServiceAccountJson);
           const gcsClient = new Storage({ credentials });
           

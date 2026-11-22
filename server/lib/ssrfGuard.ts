@@ -5,6 +5,7 @@ import { request as httpRequest } from "http";
 import { Readable } from "stream";
 import type { LookupFunction } from "net";
 import { isIP } from "net";
+import ipaddr from "ipaddr.js";
 import { egressProxyFor, egressConfigured, applyEgressProxy, tunnelAgentFor } from "./egressProxy";
 
 const dnsLookup = promisify(lookup);
@@ -141,9 +142,6 @@ export function clusterCidrAllows(ip: string): boolean {
   const raw = process.env.EXSIEM_CLUSTER_PRIVATE_CIDRS ?? "";
   if (!raw.trim()) return false;
   if (!_clusterCidrCache || _clusterCidrCache.raw !== raw) {
-    // Lazy require so a missing optional dep never breaks module load.
-    let ipaddr: any;
-    try { ipaddr = require("ipaddr.js"); } catch { return false; }
     const nets: Array<[any, number]> = [];
     for (const part of raw.split(",").map((s) => s.trim()).filter(Boolean)) {
       try { nets.push(ipaddr.parseCIDR(part)); } catch { /* skip malformed entry */ }
@@ -151,8 +149,6 @@ export function clusterCidrAllows(ip: string): boolean {
     _clusterCidrCache = { raw, nets };
   }
   if (_clusterCidrCache.nets.length === 0) return false;
-  let ipaddr: any;
-  try { ipaddr = require("ipaddr.js"); } catch { return false; }
   const h = ip.trim().replace(/^\[|\]$/g, "");
   let addr: any;
   try { addr = ipaddr.parse(h); } catch { return false; }

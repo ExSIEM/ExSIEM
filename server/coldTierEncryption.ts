@@ -48,6 +48,7 @@
  * #StumpIndustriesLLC;)
  */
 import * as crypto from "node:crypto";
+import { readFileSync } from "node:fs";
 import { createChildLogger } from "./logger";
 
 const elog = createChildLogger("cold-encryption");
@@ -80,7 +81,11 @@ export function getColdMasterKey(): Buffer | null {
   let raw = process.env.EXSIEM_COLD_MASTER_KEY;
   if (!raw && process.env.EXSIEM_COLD_MASTER_KEY_FILE) {
     try {
-      raw = require("node:fs").readFileSync(process.env.EXSIEM_COLD_MASTER_KEY_FILE, "utf-8").trim();
+      // An import, not require(): this is an ES module, and in the production
+      // bundle `require` does not exist — the call threw, was logged as "failed
+      // to read", and a deployment configured with ONLY the key file had no key
+      // (review P7). The installer writes exactly that configuration.
+      raw = readFileSync(process.env.EXSIEM_COLD_MASTER_KEY_FILE, "utf-8").trim();
     } catch (err: any) {
       elog.error(`failed to read EXSIEM_COLD_MASTER_KEY_FILE: ${err?.message ?? String(err)}`);
     }

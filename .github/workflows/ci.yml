@@ -3269,6 +3269,8 @@ jobs:
         run: npx tsx tests/ai-model-names-are-unique-per-tenant.test.ts
       - name: 'The build states its own heap, so a first install on a 2 GB host does not die with "Reached heap limit" (the web build is run here with the inherited heap starved to 768 MB)'
         run: npx tsx tests/build-does-not-depend-on-the-hosts-memory.test.ts
+      - name: 'No bare require() in the server ES modules, and the cold-storage key file loads from a real ESM bundle (the production bundle has no require: the key FILE setting returned no key, the Google Cloud storage routes threw, and the cluster-CIDR allow-list was always false)'
+        run: npx tsx tests/no-bare-require-in-es-modules.test.ts
       - name: The small-first AI router escalates past a failing model (timeout, error, empty, invalid) and marks total failure
         run: npx tsx tests/ai-router-escalation-recovers.test.ts
 

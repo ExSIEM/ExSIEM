@@ -1,3 +1,4 @@
+import { createHash } from 'crypto';
 import { aiLog, performanceLog, errorLog, auditLog } from '../logger';
 
 export interface AIOperationContext {
@@ -436,7 +437,7 @@ export const DashboardGenerationLogger = {
       queryType: 'dashboard_creation',
       metadata: {
         promptLength: prompt.length,
-        promptHash: require('crypto').createHash('sha256').update(prompt).digest('hex').substring(0, 16)
+        promptHash: createHash('sha256').update(prompt).digest('hex').substring(0, 16)
       },
       userId: user?.id,
       tenantId

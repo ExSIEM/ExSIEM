@@ -1,5 +1,5 @@
 import fs from 'fs/promises';
-import { constants as fsConstants } from 'fs';
+import { constants as fsConstants, writeFileSync, unlinkSync } from 'fs';
 import path from 'path';
 import { promisify } from 'util';
 import { execFile } from 'child_process';
@@ -75,8 +75,8 @@ export class LogManager {
     const LOCAL_LOG = path.join(process.cwd(), 'logs');
     try {
       const testFile = path.join(VAR_LOG, '.lm-write-test');
-      require('fs').writeFileSync(testFile, '');
-      require('fs').unlinkSync(testFile);
+      writeFileSync(testFile, '');
+      unlinkSync(testFile);
       this.logsDir = VAR_LOG;
     } catch {
       this.logsDir = LOCAL_LOG;
