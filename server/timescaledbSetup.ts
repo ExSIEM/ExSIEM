@@ -1,11 +1,27 @@
 /**
- * TimescaleDB Hypertable Setup
+ * TimescaleDB hypertable setup — OPT-IN (ENABLE_TIMESCALEDB_HYPERTABLE=true).
  *
- * Converts security_logs to a hypertable on first run.
- * Safe to call on every startup — all operations are idempotent.
- * Gracefully no-ops if TimescaleDB extension is not installed.
+ * What it does when asked: converts security_logs to a hypertable (day chunks,
+ * compression after a day). What it never does unasked: anything.
  *
- * #StumpIndustriesLLC;)
+ * Why it is opt-in (2026-11-21). This ran on every start and was meant to
+ * convert the log table wherever TimescaleDB was preloaded — which the Ubuntu
+ * installer arranges on every install — and then to install a retention policy
+ * that DROPS events older than TIMESCALEDB_RETENTION_DAYS, default 365,
+ * whatever the tenants' own retention settings say. It never did, by accident:
+ * it read the driver's result as an array when it is `{ rows }`, so it always
+ * saw an empty preload list, logged that TimescaleDB "is not in
+ * shared_preload_libraries" on hosts where it was, and returned. A one-line
+ * fix to that read would have switched on a table rewrite and a delete policy
+ * on every Ubuntu install at its next restart. So the read is fixed AND the
+ * feature now waits to be asked, and the delete policy has no default.
+ *
+ * It also cannot coexist with native partitioning of the same table
+ * (PG_PARTITION_SECURITY_LOGS): one or the other.
+ *
+ * Not exercised against a real TimescaleDB in this change — none is available
+ * where it was written. The decision (timescaleDecision) and the order of
+ * operations are gated by tests/timescaledb-is-opt-in.test.ts.
  */
 
 import { db } from "./db";
@@ -14,14 +30,63 @@ import { createChildLogger } from "./logger";
 
 const log = createChildLogger("timescaledb");
 
+/** The driver returns `{ rows }`; older call sites assumed a bare array. Accept both. */
+function rowsOf<T>(r: unknown): T[] {
+  const x = r as any;
+  return Array.isArray(x) ? x : Array.isArray(x?.rows) ? x.rows : [];
+}
+
+/**
+ * What the environment asks for. Pure, so the gate can drive it.
+ *   enabled        only on ENABLE_TIMESCALEDB_HYPERTABLE=true
+ *   retentionDays  only when TIMESCALEDB_RETENTION_DAYS is set to a positive
+ *                  whole number — there is NO default. A policy that deletes
+ *                  events is something an operator states, not something a
+ *                  missing setting implies.
+ */
+export function timescaleDecision(env: Record<string, string | undefined> = process.env): { enabled: boolean; retentionDays: number | null } {
+  const enabled = (env.ENABLE_TIMESCALEDB_HYPERTABLE ?? "").trim().toLowerCase() === "true";
+  const raw = (env.TIMESCALEDB_RETENTION_DAYS ?? "").trim();
+  const n = /^\d+$/.test(raw) ? parseInt(raw, 10) : 0;
+  return { enabled, retentionDays: n > 0 ? n : null };
+}
+
+/**
+ * Not enabled. Say nothing on an ordinary install — but if an EARLIER version
+ * did convert this table and left a policy that drops data, the operator
+ * should hear about it, because nothing else in the product knows it is there.
+ * Reads only; changes nothing.
+ */
+async function reportExistingHypertable(): Promise<void> {
+  try {
+    const ext = rowsOf<{ x: number }>(await db.execute(sql`SELECT 1 AS x FROM pg_extension WHERE extname = 'timescaledb'`));
+    if (ext.length === 0) return;                      // never created in this database: nothing to report
+    const libs = rowsOf<{ libs: string | null }>(await db.execute(sql`SELECT current_setting('shared_preload_libraries', true) AS libs`))[0]?.libs ?? "";
+    if (!/(^|[,\s])timescaledb([,\s]|$)/.test(libs)) return;   // touching its catalog unloaded raises a backend-killing FATAL
+    const jobs = rowsOf<{ proc_name: string; config: unknown }>(await db.execute(sql`
+      SELECT proc_name, config FROM timescaledb_information.jobs WHERE hypertable_name = 'security_logs' AND proc_name = 'policy_retention'
+    `));
+    if (jobs.length > 0) {
+      log.warn(
+        "security_logs is a TimescaleDB hypertable with a RETENTION POLICY that drops old events " +
+        `(${JSON.stringify(jobs[0].config)}), installed by an earlier ExSIEM version. It runs inside the database, ` +
+        "independently of the retention settings in ExSIEM. If that is not what you want: " +
+        "SELECT remove_retention_policy('security_logs');",
+      );
+    }
+  } catch { /* a report, never a reason to fail startup */ }
+}
+
 export async function setupTimescaleDB(): Promise<void> {
+  const want = timescaleDecision();
+  if (!want.enabled) { await reportExistingHypertable(); return; }
   try {
     // 1. Check if TimescaleDB extension is available
     const available = await db.execute(sql`
       SELECT default_version FROM pg_available_extensions WHERE name = 'timescaledb'
     `);
-    const availableRows = available as unknown as { default_version: string }[];
-    if (!availableRows || availableRows.length === 0) {
+    const availableRows = rowsOf<{ default_version: string }>(available);
+    if (availableRows.length === 0) {
       log.info("TimescaleDB not available, skipping hypertable setup");
       return;
     }
@@ -39,8 +104,7 @@ export async function setupTimescaleDB(): Promise<void> {
     const preload = await db.execute(sql`
       SELECT current_setting('shared_preload_libraries', true) AS libs
     `);
-    const preloadRows = preload as unknown as { libs: string | null }[];
-    const libs = preloadRows?.[0]?.libs ?? "";
+    const libs = rowsOf<{ libs: string | null }>(preload)[0]?.libs ?? "";
     if (!/(^|[,\s])timescaledb([,\s]|$)/.test(libs)) {
       log.warn(
         "TimescaleDB is installed but not in shared_preload_libraries — skipping hypertable setup. " +
@@ -57,8 +121,7 @@ export async function setupTimescaleDB(): Promise<void> {
     const existing = await db.execute(sql`
       SELECT * FROM timescaledb_information.hypertables WHERE hypertable_name = 'security_logs'
     `);
-    const existingRows = existing as unknown as { hypertable_name: string }[];
-    const isNewHypertable = !existingRows || existingRows.length === 0;
+    const isNewHypertable = rowsOf<{ hypertable_name: string }>(existing).length === 0;
 
     if (isNewHypertable) {
       // 4a. Convert to hypertable
@@ -87,20 +150,17 @@ export async function setupTimescaleDB(): Promise<void> {
       SELECT add_reorder_policy('security_logs', 'idx_security_logs_tenant_timestamp', if_not_exists => true)
     `).catch(() => {}); // reorder policy not available in all TimescaleDB versions
 
-    // 7. Add retention policy if configured
-    const retentionDays = parseInt(process.env.TIMESCALEDB_RETENTION_DAYS ?? "365", 10);
-    if (retentionDays > 0) {
-      // ${retentionDays} in a Drizzle sql`` template is a BOUND PARAMETER, but
-      // the old form placed it inside the string literal 'INTERVAL '${x} days'',
-      // i.e. '$1 days' — the $1 sits inside a quoted literal, so Postgres sees 0
-      // parameters while Bind supplies 1 and the statement throws ("bind message
-      // supplies 1 parameters, but prepared statement requires 0"). The .catch
-      // swallowed it, so the retention policy was NEVER installed (unbounded
-      // hypertable growth) while startup still logged retention as active. Keep
-      // the value parameterized but OUTSIDE the literal: INTERVAL '1 day' * $1.
+    // 7. A retention policy ONLY when the operator set one. It used to default
+    // to 365 days: enabling compression also meant agreeing, unasked, to have
+    // every event older than a year dropped by the database.
+    const retentionDays = want.retentionDays;
+    if (retentionDays !== null) {
+      // Parameterized OUTSIDE the literal (INTERVAL '1 day' * $1): inside it,
+      // '$1 days' is a quoted string, the statement takes 0 parameters and the
+      // bind of 1 throws.
       await db.execute(sql`
         SELECT add_retention_policy('security_logs', INTERVAL '1 day' * ${retentionDays}, if_not_exists => true)
-      `).catch(() => {});
+      `).catch((e: any) => log.warn(`TimescaleDB retention policy was NOT installed: ${e?.message ?? String(e)}`));
     }
 
     // 8. Log completion
@@ -108,7 +168,7 @@ export async function setupTimescaleDB(): Promise<void> {
       isNew: isNewHypertable,
       chunkInterval: "1 day",
       compression: "after 1 day",
-      retention: retentionDays + "d",
+      retention: retentionDays === null ? "none (TIMESCALEDB_RETENTION_DAYS not set)" : retentionDays + "d",
     });
   } catch (err: unknown) {
     const error = err instanceof Error ? err : new Error(String(err));

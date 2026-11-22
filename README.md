@@ -644,7 +644,7 @@ The same fourteen steps on both families; where the tool differs, both are named
 2. Installs the base tools it shells out to (`git`, `rsync`, `curl`, `sudo`, `openssl`, `logrotate`, a cron daemon, …) with `apt` or `dnf`, then refreshes and upgrades the system's packages
 3. Installs **Node.js 22** — Ubuntu: NodeSource's signed apt repository, falling back to Snap, then a checksummed nodejs.org build. RHEL family: the distribution's own package, falling back to the same checksummed build
 4. Installs **PM2** globally for process management
-5. Installs **PostgreSQL** — Ubuntu: the release's own major (14 on 22.04, 16 on 24.04, 18 on 26.04) and attempts **TimescaleDB** for it, non-fatally: a channel or package that is missing is reported by name, and if the library will not load `postgresql.conf` is restored and PostgreSQL restarted. RHEL family: PostgreSQL 16 from AppStream, a new UTF8 cluster in `/var/lib/pgsql/data` that takes password logins on the loopback, and no TimescaleDB
+5. Installs **PostgreSQL** — Ubuntu: the release's own major (14 on 22.04, 16 on 24.04, 18 on 26.04) and attempts **TimescaleDB** for it, non-fatally: a channel or package that is missing is reported by name, and if the library will not load `postgresql.conf` is restored and PostgreSQL restarted. Installing it changes nothing about how logs are stored: converting the log table to a hypertable is opt-in (`ENABLE_TIMESCALEDB_HYPERTABLE=true`), and no policy that drops old events is installed unless `TIMESCALEDB_RETENTION_DAYS` is set ([reference](docs/CONFIGURATION.md)). RHEL family: PostgreSQL 16 from AppStream, a new UTF8 cluster in `/var/lib/pgsql/data` that takes password logins on the loopback, and no TimescaleDB
 6. Creates the PostgreSQL user and database; applies performance tuning to `postgresql.conf` and a restart-on-crash drop-in to PostgreSQL's systemd unit
 7. Creates a dedicated `exsiem` system user and sets up `/opt/exsiem`
 8. Copies app files, installs dependencies, builds, and applies the database schema and migrations
@@ -3450,7 +3450,11 @@ the run then fails with the reason, never with a guess. One slip is read rather
 refused: a final answer that says everything and stops a closing bracket or two
 short (the smallest model did this in four scheduled live runs out of five) is
 taken as the finish it is — only brackets the text itself leaves open are
-supplied, never content, and a tool call is never repaired this way.
+supplied, never content, and a tool call is never repaired this way. And a model that
+asks for the same call twice in a row is told its result is already there and to
+finish, instead of spending the rest of the run's steps on it; if it still will
+not, the run ends as failed with what it answered — never with a summary it did
+not write.
 
 The step's output (also `{{agent.*}}`) carries `status` (`completed`,
 `limit_reached`, `stopped`, `no_model`, `failed`), `stoppedBecause`, the
