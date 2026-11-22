@@ -128,7 +128,10 @@ ok(/if \(msg\?\.type === "DECEPTION_ROUTES_INVALIDATE"\) \{/.test(cl),
   // Anchored on the try/catch AROUND the send, on comment-stripped source. The
   // old pattern was the block comment inside the catch — delete the sentence and
   // it went red with the guard intact; delete the guard and it stayed green.
-  ok(/try \{ w\.send\(\{ type: "DECEPTION_ROUTES_INVALIDATE" \}\); \}\s*catch\s*\{/.test(stripComments(blk)),
+  // The guard is sendToWorker now: a try/catch around send() never caught a
+  // closed channel (Node reports that as an 'error' event, which was the
+  // primary's uncaught exception — tests/a-dying-worker-cannot-take-the-primary-down.test.ts).
+  ok(/sendToWorker\(w, \{ type: "DECEPTION_ROUTES_INVALIDATE" \}\);/.test(stripComments(blk)),
     "…tolerating a worker that is going away");
 }
 
