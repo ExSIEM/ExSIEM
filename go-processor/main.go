@@ -133,8 +133,12 @@ var (
 	statCommitErrors atomic.Int64
 	// statSkipped counts messages with no line/tenant; statDetectionPublishErrors
 	// counts detections that were counted but never reached the topic.
+	// statDetectionPublishErrors counts publish ATTEMPTS that failed; a failed
+	// detection is kept and retried (detectionOutbox), and statDetectionsPending
+	// is how many are waiting now.
 	statSkipped                atomic.Int64
 	statDetectionPublishErrors atomic.Int64
+	statDetectionsPending      atomic.Int64
 	startTime                  = time.Now()
 )
 
@@ -142,10 +146,22 @@ var (
 
 type processor struct {
 	cfg      *config.Config
-	chWriter *writer.BatchWriter
+	chWriter rowWriter
 	kafka    *kafka.Reader
-	producer *kafka.Writer
+	producer messageWriter
+	outbox   *detectionOutbox
 	rng      *rand.Rand
+}
+
+// rowWriter is the one method of *writer.BatchWriter the processor uses.
+type rowWriter interface {
+	WriteAcked(row writer.LogRow, ack writer.Ack)
+}
+
+// messageWriter is the one method of *kafka.Writer the processor uses, so a
+// test can stand in a broker that refuses a topic.
+type messageWriter interface {
+	WriteMessages(ctx context.Context, msgs ...kafka.Message) error
 }
 
 // processMessage handles one fetched message. done marks its offset
@@ -224,8 +240,18 @@ func (p *processor) processMessage(msg kafka.Message, done func()) {
 	}
 
 	// Write to ClickHouse (batched). The offset becomes committable only when
-	// the row is durable: inserted, or fsynced to the spool.
-	p.chWriter.WriteAcked(row, writer.Ack(done))
+	// the row is durable: inserted, or fsynced to the spool — AND, when the
+	// line matched a detection, only once that detection is on its topic too.
+	// The row alone used to settle the offset: with ClickHouse healthy and the
+	// detection topic unavailable, the publish failed, a counter went up, the
+	// offset was committed, and the detection was gone for good — the log
+	// stored, the alert for it never raised, and nothing left to retry from.
+	rowDone := done
+	detectionDone := func() {}
+	if len(detections) > 0 {
+		rowDone, detectionDone = bothDone(done)
+	}
+	p.chWriter.WriteAcked(row, writer.Ack(rowDone))
 	statProcessed.Add(1)
 
 	// Emit detection events if MITRE patterns matched
@@ -242,9 +268,29 @@ func (p *processor) processMessage(msg kafka.Message, done func()) {
 			SourceIPs:    nonEmpty(parsed.SourceIP),
 			TriggeredAt:  time.Now().UTC().Format(time.RFC3339),
 		}
-		p.publishDetection(detection)
+		p.publishDetection(detection, detectionDone)
 		statDetected.Add(1)
 	}
+}
+
+// bothDone splits one done callback into two: done runs once BOTH have been
+// called. Each half is safe to call from any goroutine and more than once.
+func bothDone(done func()) (first, second func()) {
+	var mu sync.Mutex
+	a, b, fired := false, false, false
+	settle := func(which *bool) {
+		mu.Lock()
+		*which = true
+		fire := a && b && !fired
+		if fire {
+			fired = true
+		}
+		mu.Unlock()
+		if fire {
+			done()
+		}
+	}
+	return func() { settle(&a) }, func() { settle(&b) }
 }
 
 // punt forwards an unparseable-here line to the Node full-parse lane.
@@ -266,21 +312,110 @@ func (p *processor) punt(raw RawLogMessage) bool {
 	return true
 }
 
-func (p *processor) publishDetection(d DetectionMessage) {
+// writeDetection makes one attempt to put a detection on its topic.
+func (p *processor) writeDetection(d DetectionMessage) error {
 	b, err := json.Marshal(d)
 	if err != nil {
-		return
+		return err
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
-	if err := p.producer.WriteMessages(ctx, kafka.Message{
+	return p.producer.WriteMessages(ctx, kafka.Message{
 		Topic: "exsiem.detections",
 		Key:   []byte(d.TenantID),
 		Value: b,
-	}); err != nil {
-		// statDetected was already incremented: without this counter a lost
-		// detection looked delivered.
+	})
+}
+
+// publishDetection publishes a detection and calls ack once the broker has it.
+// A failed publish is not dropped: the detection goes to the outbox, which
+// retries it until it is delivered, and ack — and with it the source offset —
+// waits for that. If the processor stops first, the offset was never
+// committed, so the line is redelivered and its detection raised again
+// (at-least-once, like the row).
+func (p *processor) publishDetection(d DetectionMessage, ack func()) {
+	// Behind an existing backlog the detection queues rather than overtaking
+	// it, and the topic that just failed is not tried once per line.
+	if p.outbox.Len() == 0 {
+		if err := p.writeDetection(d); err == nil {
+			ack()
+			return
+		}
 		statDetectionPublishErrors.Add(1)
+	}
+	p.outbox.Add(d, ack)
+}
+
+// detectionOutbox holds detections whose publish failed, oldest first, and
+// retries them. It is bounded by the offset tracker, not by a size of its own:
+// every entry holds an uncommitted offset, and a worker stops fetching at
+// maxUncommittedPerWorker — so a detection topic that stays down slows intake
+// to a stop (Kafka keeps the lines) instead of losing detections or growing
+// without limit.
+type detectionOutbox struct {
+	mu    sync.Mutex
+	items []pendingDetection
+	write func(DetectionMessage) error
+}
+
+type pendingDetection struct {
+	d   DetectionMessage
+	ack func()
+}
+
+func newDetectionOutbox(write func(DetectionMessage) error) *detectionOutbox {
+	return &detectionOutbox{write: write}
+}
+
+func (o *detectionOutbox) Len() int {
+	o.mu.Lock()
+	defer o.mu.Unlock()
+	return len(o.items)
+}
+
+func (o *detectionOutbox) Add(d DetectionMessage, ack func()) {
+	o.mu.Lock()
+	o.items = append(o.items, pendingDetection{d: d, ack: ack})
+	statDetectionsPending.Store(int64(len(o.items)))
+	o.mu.Unlock()
+}
+
+// Flush retries the waiting detections in order and stops at the first that
+// still fails (the topic is still unavailable; the rest would fail the same
+// way). It returns how many are left.
+func (o *detectionOutbox) Flush() int {
+	for {
+		o.mu.Lock()
+		if len(o.items) == 0 {
+			statDetectionsPending.Store(0)
+			o.mu.Unlock()
+			return 0
+		}
+		next := o.items[0]
+		o.mu.Unlock()
+		if err := o.write(next.d); err != nil {
+			statDetectionPublishErrors.Add(1)
+			return o.Len()
+		}
+		o.mu.Lock()
+		o.items = o.items[1:]
+		statDetectionsPending.Store(int64(len(o.items)))
+		o.mu.Unlock()
+		next.ack()
+	}
+}
+
+// Run retries on an interval until ctx ends.
+func (o *detectionOutbox) Run(ctx context.Context, every time.Duration) {
+	t := time.NewTicker(every)
+	defer t.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-t.C:
+			o.Flush()
+		}
 	}
 }
 
@@ -390,6 +525,11 @@ func main() {
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 
+	// One outbox for every worker: detections whose publish failed, retried
+	// every two seconds until the topic takes them.
+	outbox := newDetectionOutbox((&processor{producer: producer}).writeDetection)
+	go outbox.Run(ctx, 2*time.Second)
+
 	// Shutdown order (AGT-08): stop fetching (cancel), drain the writer so every
 	// durable row is acked, THEN make the final commit and close the readers.
 	var fetchWG, wg sync.WaitGroup
@@ -421,6 +561,7 @@ func main() {
 				chWriter: chWriter,
 				kafka:    reader,
 				producer: producer,
+				outbox:   outbox,
 				rng:      rand.New(rand.NewSource(time.Now().UnixNano() + int64(workerID))),
 			}
 
@@ -588,6 +729,7 @@ func main() {
 				"kafka_read_errors":        statKafkaErrors.Load(),
 				"skipped_empty":            statSkipped.Load(),
 				"detection_publish_errors": statDetectionPublishErrors.Load(),
+				"detections_pending":       statDetectionsPending.Load(),
 				"spooled":                  stats["spooled"],
 				"spool_replayed":           stats["spool_replayed"],
 				"spool_dropped":            stats["spool_dropped"],
@@ -621,6 +763,11 @@ func main() {
 	cancel()
 	fetchWG.Wait()   // every worker has stopped fetching
 	chWriter.Close() // insert (or spool) everything buffered; acks fire
+	// One last try for detections still waiting. Whatever is left keeps its
+	// offset uncommitted, so its line is redelivered to the next start.
+	if left := outbox.Flush(); left > 0 {
+		fmt.Printf("%d detection(s) could not be published before shutdown; their lines will be redelivered.\n", left)
+	}
 	close(drained)
 	wg.Wait() // final commits, readers closed
 	fmt.Printf("Done. Total processed: %d, detected: %d\n", statProcessed.Load(), statDetected.Load())

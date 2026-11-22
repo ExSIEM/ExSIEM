@@ -3273,6 +3273,8 @@ jobs:
         run: npx tsx tests/build-does-not-depend-on-the-hosts-memory.test.ts
       - name: 'No bare require() in the server ES modules, and the cold-storage key file loads from a real ESM bundle (the production bundle has no require: the key FILE setting returned no key, the Google Cloud storage routes threw, and the cluster-CIDR allow-list was always false)'
         run: npx tsx tests/no-bare-require-in-es-modules.test.ts
+      - name: 'The Go processor image is built and run on branches still in security support, go.mod requires the same Go release, and CI builds, scans and records the image (it was golang:1.22 on alpine:3.20, both out of support; goes red on the day support for the pinned branches ends)'
+        run: npx tsx tests/go-processor-builds-on-supported-branches.test.ts
       - name: The small-first AI router escalates past a failing model (timeout, error, empty, invalid) and marks total failure
         run: npx tsx tests/ai-router-escalation-recovers.test.ts
 
@@ -4860,6 +4862,35 @@ jobs:
       - run: go build ./...
       - name: Tests (parser routing + bench compile; CH integration skips without DSN)
         run: go test ./...
+      # The race detector over the offset tracker, the detection outbox and the
+      # writer's acks: all three are called from several goroutines.
+      - name: Tests under the race detector
+        run: go test -race -count=1 . ./internal/writer/
+      # Known vulnerabilities REACHABLE from this module's code, in the standard
+      # library of the toolchain above and in every dependency. Exits non-zero
+      # when one is found.
+      - name: govulncheck (reachable known vulnerabilities fail the build)
+        run: |
+          go install golang.org/x/vuln/cmd/govulncheck@v1.1.4
+          "$(go env GOPATH)/bin/govulncheck" ./...
+      # The image is BUILT, from the Dockerfile as committed: a base tag that
+      # does not exist, or a module that no longer builds on it, fails here and
+      # not at a deployment. The digests of what was built and of the two bases
+      # go to the job summary, so a tested image can be named exactly.
+      - name: Build the processor image and record its digests
+        run: |
+          docker build --pull -t exsiem-processor:ci .
+          docker run --rm --entrypoint /bin/sh exsiem-processor:ci -c 'cat /etc/alpine-release; id -u; test -x /exsiem-processor && test -w /var/lib/exsiem-processor/spool'
+          {
+            echo "### go-processor image"
+            echo "- built image: \`$(docker image inspect --format '{{.Id}}' exsiem-processor:ci)\`"
+            echo "- Alpine in the runtime stage: \`$(docker run --rm --entrypoint cat exsiem-processor:ci /etc/alpine-release)\`"
+            for base in $(sed -n 's/^FROM \([^ ]*\).*/\1/p' Dockerfile); do
+              docker pull -q "$base" >/dev/null
+              echo "- base \`$base\`: \`$(docker image inspect --format '{{index .RepoDigests 0}}' "$base")\`"
+            done
+            echo "- Go toolchain: \`$(go version)\`"
+          } >> "$GITHUB_STEP_SUMMARY"
 
   # ── 2.1402.0 audit (assessment 110): native agent gates needing Go + clang ──
   # These drive `go test` / `go generate` / cross-builds themselves; on a host

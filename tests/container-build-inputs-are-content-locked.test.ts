@@ -136,8 +136,8 @@ const TAG_ONLY_BASELINE = new Set([
   "deploy/Dockerfile: node:22-alpine AS builder",
   "deploy/Dockerfile: node:22-alpine AS production",
   "deploy/Dockerfile.ai-service: python:3.11-slim AS base",
-  "go-processor/Dockerfile: golang:1.22-alpine AS builder",
-  "go-processor/Dockerfile: alpine:3.20",
+  "go-processor/Dockerfile: golang:1.27-alpine3.24 AS builder",
+  "go-processor/Dockerfile: alpine:3.24",
 ]);
 {
   const stageNames = new Map<string, Set<string>>();

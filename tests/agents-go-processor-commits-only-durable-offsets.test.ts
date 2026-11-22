@@ -51,8 +51,11 @@ ok(worker.includes("reader.FetchMessage(ctx)") && !worker.includes("ReadMessage(
 ok(!/CommitInterval\s*:/.test(worker.replace(/\/\/[^\n]*/g, "")), "the raw-logs reader has no CommitInterval (nothing is committed on a timer)");
 ok(/p\.processMessage\(msg, tracker\.Track\(msg\)\)/.test(worker), "every fetched message is registered with the offset tracker");
 ok(/reader\.CommitMessages\(cctx, msgs\.\.\.\)/.test(worker) && /msgs := tracker\.Commit\(\)/.test(worker), "only the tracker's contiguous done prefix is committed");
-ok(/p\.chWriter\.WriteAcked\(row, writer\.Ack\(done\)\)/.test(main) && !/p\.chWriter\.Write\(row\)/.test(main), "a stored row's offset is acked by the writer, not on hand-off");
-ok(/fetchWG\.Wait\(\)[\s\S]{0,200}chWriter\.Close\(\)[\s\S]{0,80}close\(drained\)[\s\S]{0,80}wg\.Wait\(\)/.test(main), "shutdown drains the writer before the final commit");
+ok(/p\.chWriter\.WriteAcked\(row, writer\.Ack\(rowDone\)\)/.test(main) && /rowDone := done\b/.test(main) && !/p\.chWriter\.Write\(row\)/.test(main), "a stored row's offset is acked by the writer, not on hand-off");
+ok(/rowDone, detectionDone = bothDone\(done\)/.test(main) && /p\.publishDetection\(detection, detectionDone\)/.test(main),
+  "…and when the line raised a detection, only once the detection is published as well (go-processor/detections_test.go drives it)");
+ok(/fetchWG\.Wait\(\)[\s\S]{0,200}chWriter\.Close\(\)[\s\S]{0,500}outbox\.Flush\(\)[\s\S]{0,300}close\(drained\)[\s\S]{0,80}wg\.Wait\(\)/.test(main),
+  "shutdown drains the writer, makes a last attempt at the waiting detections, and only then makes the final commit");
 ok(/if w\.spill\(rows, err\) \{\s*runAcks\(acks\)/.test(writer) && /w\.unacked\.Add/.test(writer), "spooled rows are acked; dropped rows are not");
 ok(/func writeFileSync[\s\S]{0,400}f\.Sync\(\)/.test(writer) && /syncDir\(w\.spoolDir\)/.test(writer), "the spool file and its directory are fsynced before the rows count as durable");
 
@@ -78,8 +81,8 @@ if (!goAvailable) {
   const go = (dir: string, args: string[]) => wrapper
     ? spawnSync(wrapper, [dir, ...args], { encoding: "utf8", timeout: 600000 })
     : spawnSync("go", args, { cwd: dir, encoding: "utf8", timeout: 600000 });
-  const a = go(GP, ["test", "-count=1", "-run", "TestOffsetTracker|TestWriterStalled|TestCustomParsersReader", "."]);
-  ok(a.status === 0 && /^ok\s/m.test(a.stdout), `go test (main): offset tracker, stall, dialer${a.status === 0 ? "" : `\n${a.stdout}${a.stderr}`}`);
+  const a = go(GP, ["test", "-count=1", "-run", "TestOffsetTracker|TestWriterStalled|TestCustomParsersReader|TestOffsetWaitsForTheDetection|TestALineWithNoDetection|TestHeldDetections|TestBothDone", "."]);
+  ok(a.status === 0 && /^ok\s/m.test(a.stdout), `go test (main): offset tracker, detection outbox, stall, dialer${a.status === 0 ? "" : `\n${a.stdout}${a.stderr}`}`);
   const b = go(GP, ["test", "-count=1", "-run", "TestAcksOnlyDurableRows|TestWriteAckedCarriesAcks|TestPendingSince|TestCheckSpoolDir|TestRedactDSN", "./internal/writer/"]);
   ok(b.status === 0 && /^ok\s/m.test(b.stdout), `go test (writer): durable acks, spool check, DSN redaction${b.status === 0 ? "" : `\n${b.stdout}${b.stderr}`}`);
 }

@@ -503,7 +503,7 @@ What is content-locked and what is not (2.1402.0 audit, RG-11):
 | `deploy/ai-service/` Python | `requirements.lock`, every direct and transitive artifact by SHA-256, installed with `pip install --require-hashes --no-deps` | — |
 | `Dockerfile.art-runner` Python | `art-runner/requirements.lock`, the same way | — |
 | GitHub Actions | pinned to commit SHAs (`tests/workflow-actions-sha-pinned.test.ts`) | — |
-| Dockerfile base images (`node:22-alpine`, `python:3.11-slim`, `ubuntu:22.04`, `golang:1.22-alpine`, `alpine:3.20`) | tags | `FROM node:22-alpine@sha256:…` |
+| Dockerfile base images (`node:22-alpine`, `python:3.11-slim`, `ubuntu:22.04`, `golang:1.27-alpine3.24`, `alpine:3.24`) | tags | `FROM node:22-alpine@sha256:…` |
 | Compose images (`postgres:16-alpine`, `redis:7-alpine`, `nginx:alpine`, `caddy:2-alpine`, `clickhouse/clickhouse-server:24.3-alpine`) | channel/version tags | `image: postgres:16-alpine@sha256:…` |
 
 A tag is a mutable pointer. `redis:7-alpine` today and `redis:7-alpine` next
