@@ -114,10 +114,9 @@ function headersCacheDigest(h?: Record<string, string>): string {
   return JSON.stringify(Object.keys(h).sort().map((k) => [k, h[k]]));
 }
 
-const LOCAL_MODEL_TYPES = new Set([
-  'local', 'ollama', 'vllm', 'llamafile', 'gguf',
-  'transformers', 'onnx', 'tensorrt',
-]);
+// The default-selection rule (local first, credentials, priority) lives in one
+// module so the task-assignment seeding cannot disagree with the fallback.
+import { LOCAL_MODEL_TYPES, hasUsableCredentials as modelHasUsableCredentials, orderModelsForDefault } from "./aiModelSelection";
 
 /**
  * An anthropic row talks to the native Messages API unless the operator pointed
@@ -532,9 +531,7 @@ export class AIModelProvider {
 
   /** A model is usable if it has an API key OR is a local self-hosted runtime with an endpoint. */
   private hasUsableCredentials(model: AiModel): boolean {
-    if (model.apiKey && model.apiKey.length > 0) return true;
-    if (LOCAL_MODEL_TYPES.has(model.modelType) && model.endpoint) return true;
-    return false;
+    return modelHasUsableCredentials(model);
   }
 
   private getThreatAnalysisTask(threatScore?: number): AiTaskType {
@@ -670,15 +667,7 @@ export class AIModelProvider {
       // models in the default fallback. Explicit per-task assignments still take
       // precedence (getClientForTask checks those first). Override with
       // EXSIEM_PREFER_LOCAL_AI=false to fall back strictly by priority.
-      const preferLocal = process.env.EXSIEM_PREFER_LOCAL_AI !== "false";
-      enabledModels.sort((a, b) => {
-        if (preferLocal) {
-          const aLocal = LOCAL_MODEL_TYPES.has(a.modelType) ? 0 : 1;
-          const bLocal = LOCAL_MODEL_TYPES.has(b.modelType) ? 0 : 1;
-          if (aLocal !== bLocal) return aLocal - bLocal;
-        }
-        return (a.priority || 999) - (b.priority || 999);
-      });
+      enabledModels = orderModelsForDefault(enabledModels);
 
       if (enabledModels.length > 0) {
         const model = enabledModels[0];

@@ -3267,6 +3267,8 @@ jobs:
         run: npx tsx tests/keyword-search-index-is-a-superset.test.ts
       - name: 'An AI model name is unique per tenant and endpoint, not across the installation (two tenants register the same model through the real storage layer; one tenant, two servers; a true duplicate is still one row; NULL tenant and endpoint still collide)'
         run: npx tsx tests/ai-model-names-are-unique-per-tenant.test.ts
+      - name: 'The default AI destination is one rule (the automatic task assignment picks the model the fallback would - local first when local is preferred, usable credentials - so seeding moves no task to a hosted provider; two seeders at once create each assignment once; a failed insert is reported)'
+        run: npx tsx tests/ai-default-destination-is-one-rule.test.ts
       - name: 'The build states its own heap, so a first install on a 2 GB host does not die with "Reached heap limit" (the web build is run here with the inherited heap starved to 768 MB)'
         run: npx tsx tests/build-does-not-depend-on-the-hosts-memory.test.ts
       - name: 'No bare require() in the server ES modules, and the cold-storage key file loads from a real ESM bundle (the production bundle has no require: the key FILE setting returned no key, the Google Cloud storage routes threw, and the cluster-CIDR allow-list was always false)'

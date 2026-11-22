@@ -47,7 +47,7 @@ const ok = (c: any, m: string) => {
 };
 
 const T = "tenant-a";
-const model = (over: any = {}) => ({ id: "m1", name: "llama3.2:1b", isEnabled: true, priority: 5, tenantId: null, ...over });
+const model = (over: any = {}) => ({ id: "m1", name: "llama3.2:1b", isEnabled: true, priority: 5, tenantId: null, modelType: "ollama", endpoint: "http://localhost:11434", ...over });
 
 // ── 1. Every task ships with real instructions ───────────────────────────────
 console.log("\n1. every declared task type has a prompt, and it is a prompt");

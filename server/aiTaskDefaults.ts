@@ -35,6 +35,7 @@
  */
 
 import { AI_TASK_TYPES, type AiTaskType } from "@shared/schema";
+import { hasUsableCredentials, orderModelsForDefault, preferLocalAi } from "./aiModelSelection";
 
 /** Every task the assignment surface can hold, with the instructions it ships with. */
 export const DEFAULT_TASK_SYSTEM_PROMPTS: Record<AiTaskType, string> = {
@@ -94,6 +95,10 @@ export interface AssignableModel {
   /** Ascending rank, 1 = best. Written by discovery and by the priority election. */
   priority?: number | null;
   tenantId?: string | null;
+  /** What decides the destination: a local runtime or a hosted provider. */
+  modelType?: string | null;
+  apiKey?: string | null;
+  endpoint?: string | null;
 }
 
 export interface PlannedAssignment {
@@ -127,17 +132,24 @@ export function planDefaultTaskAssignments(args: {
   models: AssignableModel[];
   existingTaskTypes: Iterable<string>;
   taskTypes?: readonly AiTaskType[];
+  /** Defaults to EXSIEM_PREFER_LOCAL_AI, as the fallback does. */
+  preferLocal?: boolean;
 }): PlannedAssignment[] {
   const { tenantId } = args;
   const already = new Set<string>(args.existingTaskTypes);
   const tasks = args.taskTypes ?? AI_TASK_TYPES;
 
-  const usable = args.models
-    .filter((m) => m?.isEnabled === true && !!m.id)
-    .filter((m) => (m.tenantId ?? null) === null || m.tenantId === tenantId)
-    .sort((a, b) =>
-      ((a.priority ?? 999) - (b.priority ?? 999)) ||
-      String(a.name ?? a.id).localeCompare(String(b.name ?? b.id)));
+  // The SAME rule the fallback uses (aiModelSelection): usable credentials,
+  // local runtimes first when EXSIEM_PREFER_LOCAL_AI is on, then priority. An
+  // assignment outranks the fallback, so if this chose differently, seeding
+  // would move every task to another model — and with a hosted model at a
+  // better priority than a local one, to another DESTINATION (review A1).
+  const usable = orderModelsForDefault(
+    args.models
+      .filter((m) => m?.isEnabled === true && !!m.id)
+      .filter((m) => (m.tenantId ?? null) === null || m.tenantId === tenantId)
+      .filter((m) => hasUsableCredentials(m)),
+    args.preferLocal ?? preferLocalAi());
 
   const best = usable[0];
   if (!best) return [];
@@ -167,39 +179,56 @@ export function planDefaultTaskAssignments(args: {
 export async function ensureDefaultTaskAssignments(tenantId: string): Promise<{
   created: number;
   skippedExisting: number;
+  /** Rows that should have been created and were not. Never silently zero. */
+  failed: number;
+  error?: string;
   reason?: "no-usable-model";
 }> {
-  const { storage } = await import("./storage");
-  const [existing, models] = await Promise.all([
-    storage.getAiTaskAssignments(tenantId),
-    storage.getAiModels(tenantId),
+  const [{ storage }, { db }, { sql, eq }, { aiTaskAssignments }] = await Promise.all([
+    import("./storage"), import("./db"), import("drizzle-orm"), import("@shared/schema"),
   ]);
-  const existingTaskTypes = existing.map((a: any) => String(a?.taskType));
-  const planned = planDefaultTaskAssignments({
-    tenantId,
-    models: models as AssignableModel[],
-    existingTaskTypes,
-  });
+  const models = (await storage.getAiModels(tenantId)) as AssignableModel[];
 
-  if (planned.length === 0) {
-    const anyUsable = (models as AssignableModel[]).some(
-      (m) => m?.isEnabled === true && ((m.tenantId ?? null) === null || m.tenantId === tenantId));
-    return {
-      created: 0,
-      skippedExisting: existingTaskTypes.length,
-      ...(anyUsable ? {} : { reason: "no-usable-model" as const }),
-    };
-  }
-
-  let created = 0;
-  for (const row of planned) {
-    try {
-      await storage.createAiTaskAssignment(row as any);
-      created++;
-    } catch {
-      // A concurrent boot or a second worker got there first. The row exists,
-      // which is the outcome we wanted — counting it as created would overstate.
+  // One seeder per tenant at a time, across workers and nodes. Two that both
+  // read "no assignments" used to each insert the full default set — the
+  // schema allows several assignments per task (that is how fallbacks are
+  // configured), so nothing stopped the duplicates (review A2). The lock is
+  // held for the transaction; the task list is read INSIDE it, so the second
+  // seeder sees what the first wrote and plans nothing.
+  let outcome = { created: 0, skippedExisting: 0, failed: 0 } as Awaited<ReturnType<typeof ensureDefaultTaskAssignments>>;
+  await db.transaction(async (tx: any) => {
+    await tx.execute(sql`SELECT pg_advisory_xact_lock(hashtextextended(${"exsiem:ai-task-seed:" + tenantId}, 0))`);
+    const existing = await tx.select({ taskType: aiTaskAssignments.taskType }).from(aiTaskAssignments).where(eq(aiTaskAssignments.tenantId, tenantId));
+    const existingTaskTypes = existing.map((a: any) => String(a?.taskType));
+    const planned = planDefaultTaskAssignments({ tenantId, models, existingTaskTypes });
+    if (planned.length === 0) {
+      const anyUsable = planDefaultTaskAssignments({ tenantId, models, existingTaskTypes: [] }).length > 0;
+      outcome = { created: 0, skippedExisting: existingTaskTypes.length, failed: 0, ...(anyUsable ? {} : { reason: "no-usable-model" as const }) };
+      return;
     }
+    let created = 0, failed = 0, error: string | undefined;
+    for (const row of planned) {
+      // A savepoint per row: one row that will not insert must not cost the
+      // others, and must not be mistaken for "already there". With the lock
+      // held there is no concurrent seeder to have got there first, so an
+      // insert that fails here is a database write that failed — it used to be
+      // swallowed, and a seeding where EVERY insert failed reported
+      // { created: 0, skippedExisting: 0 } as if there had been nothing to do.
+      try {
+        await tx.transaction(async (sp: any) => { await sp.insert(aiTaskAssignments).values(row as any); });
+        created++;
+      } catch (e: any) {
+        failed++;
+        // The driver's own message, not the ORM's wrapper (which is the whole
+        // statement, prompt included).
+        error ??= String(e?.cause?.message ?? e?.message ?? e).slice(0, 300);
+      }
+    }
+    outcome = { created, skippedExisting: existingTaskTypes.length, failed, ...(error ? { error } : {}) };
+  });
+  if (outcome.failed > 0) {
+    const { createChildLogger } = await import("./logger");
+    createChildLogger("ai-task-defaults").error(`task assignment seeding for tenant ${tenantId}: ${outcome.failed} assignment(s) could NOT be written (${outcome.error}); ${outcome.created} created`);
   }
-  return { created, skippedExisting: existingTaskTypes.length };
+  return outcome;
 }
