@@ -51,6 +51,20 @@ function createSpool(options = {}) {
   let seq = 0;
   let cursor = null; // { file, events, offset } — oldest segment mid-replay
 
+  // What the disk refused to do. Each of these used to be an empty `catch {}`
+  // followed by treating the segment as gone — a read that fails is not an
+  // empty file, and a delete that fails has not happened.
+  //   unreadable: the last read threw something other than ENOENT. The segment
+  //     stays where it is and is retried with a backoff.
+  //   undeleted: fully delivered (or held nothing usable) but the file would
+  //     not go away. Never replayed again by this process, still counted in
+  //     sizeBytes(), and every later operation retries the delete.
+  const unreadable = new Map(); // name -> { error, failures, retryAt }
+  const undeleted = new Map();  // name -> error
+  let lastError = null;
+  const errText = (e) => (e && e.code ? (e.message && !String(e.message).startsWith(e.code) ? `${e.code}: ${e.message}` : String(e.message || e.code)) : String((e && e.message) || e));
+  const isGone = (e) => !!e && e.code === "ENOENT";
+
   function scan() {
     segments = [];
     sizes.clear();
@@ -89,12 +103,57 @@ function createSpool(options = {}) {
     }
   }
 
-  function removeSegment(file) {
-    try { fs.unlinkSync(path.join(dir, file)); } catch {}
+  // Drop a segment from every in-memory view. The file is not touched.
+  function forget(file) {
     sizes.delete(file);
+    unreadable.delete(file);
+    undeleted.delete(file);
     segments = segments.filter((s) => s !== file);
     if (cursor && cursor.file === file) cursor = null;
     if (activeSegment === file) activeSegment = null;
+  }
+
+  // Delete a segment's file; returns whether it is gone.
+  //
+  // `finished` = nothing left to replay (every event acknowledged, or none
+  // usable). If the file will not go away it is emptied if possible, so a
+  // restart cannot replay delivered events; its bytes stay counted and it is
+  // never offered for replay again.
+  //
+  // Not finished = an eviction of undelivered events. If that delete fails the
+  // segment is left exactly as it was: nothing was freed, so nothing is lost.
+  function removeSegment(file, finished) {
+    const p = path.join(dir, file);
+    try { fs.unlinkSync(p); forget(file); return true; } catch (e) {
+      if (isGone(e)) { forget(file); return true; }
+      lastError = `delete ${file}: ${errText(e)}`;
+      if (!finished) return false;
+      let emptied = false;
+      try { fs.truncateSync(p, 0); emptied = true; } catch {}
+      undeleted.set(file, errText(e));
+      if (emptied) sizes.set(file, 0);
+      unreadable.delete(file);
+      segments = segments.filter((s) => s !== file);
+      if (cursor && cursor.file === file) cursor = null;
+      if (activeSegment === file) activeSegment = null;
+      return false;
+    }
+  }
+
+  function retryDeletes() {
+    if (undeleted.size === 0) return;
+    for (const file of [...undeleted.keys()]) {
+      try { fs.unlinkSync(path.join(dir, file)); forget(file); } catch (e) {
+        if (isGone(e)) forget(file); else lastError = `delete ${file}: ${errText(e)}`;
+      }
+    }
+  }
+
+  // Bytes in segments that can still be replayed or evicted.
+  function replayableBytes() {
+    let total = 0;
+    for (const s of segments) total += sizes.get(s) || 0;
+    return total;
   }
 
   function rollSegment() {
@@ -107,10 +166,14 @@ function createSpool(options = {}) {
   // many events were dropped in the process.
   function enforceBound() {
     let dropped = 0;
-    while (segments.length > 0 && totalBytes() > maxDiskBytes) {
+    retryDeletes();
+    // Bounded on what eviction can free; stops if a delete fails instead of
+    // "evicting" segment after segment from its own view while freeing nothing.
+    while (segments.length > 0 && replayableBytes() > maxDiskBytes) {
       const oldest = segments[0];
-      dropped += countEvents(oldest);
-      removeSegment(oldest);
+      const held = countEvents(oldest);
+      if (!removeSegment(oldest, false)) break;
+      dropped += held;
     }
     return dropped;
   }
@@ -144,9 +207,7 @@ function createSpool(options = {}) {
         try { lines.push(JSON.stringify(event)); } catch {} // unserializable — skip
       }
       if (lines.length === 0) return { appended: 0, dropped: 0 };
-      const chunk = lines.join("\n") + "\n";
-      const chunkBytes = Buffer.byteLength(chunk);
-
+      retryDeletes();
       // 0o700 dir / 0o600 files: spool segments hold raw buffered events (syslog,
       // tailed files, auth logs, detection payloads) that can contain secrets —
       // they must not be world-readable on a multi-user host (matches the mTLS
@@ -155,16 +216,37 @@ function createSpool(options = {}) {
       // Segments never grow past min(segment cap, disk cap): keeping every
       // segment at or under the disk bound keeps drop-oldest granular.
       const cap = Math.min(segmentMaxBytes, maxDiskBytes);
-      if (!activeSegment || ((sizes.get(activeSegment) || 0) > 0 && (sizes.get(activeSegment) || 0) + chunkBytes > cap)) {
-        rollSegment();
+
+      // Write in cap-sized runs, split at EVENT boundaries — the server spool's
+      // rule. This used to write the whole batch as ONE segment whatever its
+      // size and then evict whole segments: a batch larger than the disk cap
+      // was written, found to be over the cap, and evicted together with
+      // everything older, leaving the spool empty (one buffered event plus a
+      // batch of 15 → 16 dropped, 0 bytes kept). Split, the oldest runs are
+      // evicted and the newest that fit are kept.
+      let i = 0;
+      while (i < lines.length) {
+        const nextBytes = Buffer.byteLength(lines[i]) + 1;
+        const used = activeSegment ? (sizes.get(activeSegment) || 0) : 0;
+        if (!activeSegment || (used > 0 && used + nextBytes > cap)) rollSegment();
+        const room = cap - (sizes.get(activeSegment) || 0);
+        const run = [];
+        let runBytes = 0;
+        while (i < lines.length) {
+          const lineBytes = Buffer.byteLength(lines[i]) + 1;
+          if (run.length > 0 && runBytes + lineBytes > room) break; // always at least one: an oversize event gets its own segment
+          run.push(lines[i]);
+          runBytes += lineBytes;
+          i++;
+        }
+        const segPath = path.join(dir, activeSegment);
+        const existedBefore = fs.existsSync(segPath);
+        fs.appendFileSync(segPath, run.join("\n") + "\n", { encoding: "utf8", mode: 0o600 });
+        // appendFileSync's mode only applies on creation; ensure perms on a segment
+        // created before this fix (or under a permissive umask) are tightened.
+        if (!existedBefore) { try { fs.chmodSync(segPath, 0o600); } catch {} }
+        sizes.set(activeSegment, (sizes.get(activeSegment) || 0) + runBytes);
       }
-      const segPath = path.join(dir, activeSegment);
-      const existedBefore = fs.existsSync(segPath);
-      fs.appendFileSync(segPath, chunk, { encoding: "utf8", mode: 0o600 });
-      // appendFileSync's mode only applies on creation; ensure perms on a segment
-      // created before this fix (or under a permissive umask) are tightened.
-      if (!existedBefore) { try { fs.chmodSync(segPath, 0o600); } catch {} }
-      sizes.set(activeSegment, (sizes.get(activeSegment) || 0) + chunkBytes);
       return { appended: lines.length, dropped: enforceBound() };
     },
 
@@ -177,24 +259,38 @@ function createSpool(options = {}) {
      */
     nextBatch(limit) {
       const max = limit > 0 ? limit : 100;
+      retryDeletes();
       while (!cursor) {
-        if (segments.length === 0) return null;
-        const oldest = segments[0];
+        // Oldest first — but a segment whose last read failed waits out its
+        // backoff and does not hold up the ones behind it.
+        const now = Date.now();
+        const next = segments.find((s) => { const u = unreadable.get(s); return !u || u.retryAt <= now; });
+        if (next === undefined) return null;
         // Seal the segment we're about to replay so later appends open a new
         // file instead of racing the read below.
-        if (activeSegment === oldest) activeSegment = null;
-        let text = "";
-        try { text = fs.readFileSync(path.join(dir, oldest), "utf8"); } catch {}
+        if (activeSegment === next) activeSegment = null;
+        let text;
+        try { text = fs.readFileSync(path.join(dir, next), "utf8"); } catch (e) {
+          // Gone is gone. Anything else is the disk failing to answer, NOT an
+          // empty segment: this used to continue with "" and delete a valid
+          // segment for holding "no events". Keep it; try again later.
+          if (isGone(e)) { forget(next); continue; }
+          const failures = ((unreadable.get(next) || {}).failures || 0) + 1;
+          unreadable.set(next, { error: errText(e), failures, retryAt: now + Math.min(60000, 1000 * 2 ** Math.min(failures - 1, 6)) });
+          lastError = `read ${next}: ${errText(e)}`;
+          continue;
+        }
+        unreadable.delete(next);
         const events = [];
         for (const line of text.split("\n")) {
           if (!line.trim()) continue;
           try { events.push(JSON.parse(line)); } catch {} // corrupt/partial — skip
         }
         if (events.length === 0) {
-          removeSegment(oldest); // nothing usable in it — move on
+          removeSegment(next, true); // nothing usable in it — move on
           continue;
         }
-        cursor = { file: oldest, events, offset: 0 };
+        cursor = { file: next, events, offset: 0 };
       }
 
       const slice = cursor.events.slice(cursor.offset, cursor.offset + max);
@@ -206,7 +302,7 @@ function createSpool(options = {}) {
           if (acked || !cursor || cursor.file !== file) return;
           acked = true;
           cursor.offset += slice.length;
-          if (cursor.offset >= cursor.events.length) removeSegment(file);
+          if (cursor.offset >= cursor.events.length) removeSegment(file, true);
         },
       };
     },
@@ -220,6 +316,19 @@ function createSpool(options = {}) {
     setMaxDiskMb(mb) {
       maxDiskBytes = mbToBytes(mb);
       return maxDiskBytes > 0 ? enforceBound() : 0;
+    },
+
+    /** What the disk has refused to do, so it can be reported instead of hidden. */
+    health() {
+      let undeletedBytes = 0;
+      for (const f of undeleted.keys()) undeletedBytes += sizes.get(f) || 0;
+      return { unreadableSegments: unreadable.size, undeletedSegments: undeleted.size, undeletedBytes, lastError };
+    },
+
+    /** Retry unreadable segments now instead of waiting out their backoff. */
+    retryNow() {
+      for (const u of unreadable.values()) u.retryAt = 0;
+      retryDeletes();
     },
   };
 }

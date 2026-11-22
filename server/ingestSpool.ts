@@ -84,6 +84,20 @@ export interface IngestSpool<T = unknown> {
   append(events: T[]): SpoolAppendResult;
   nextBatch(limit?: number): SpoolBatch<T> | null;
   setMaxDiskMb(mb: number): number;
+  /** What the disk has refused to do, so it can be surfaced instead of hidden. */
+  health(): SpoolHealth;
+  /** Retry unreadable segments now instead of waiting out their backoff. */
+  retryNow(): void;
+}
+
+export interface SpoolHealth {
+  /** Segments whose last read failed. They are kept and retried; nothing is deleted. */
+  unreadableSegments: number;
+  /** Delivered (or empty) segments whose file could not be removed. Still counted in sizeBytes(). */
+  undeletedSegments: number;
+  undeletedBytes: number;
+  /** The most recent I/O error, or null. */
+  lastError: string | null;
 }
 
 function mbToBytes(mb: number | undefined): number {
@@ -118,6 +132,26 @@ export function createIngestSpool<T = unknown>(options: IngestSpoolOptions): Ing
   let seq = 0;
   let cursor: { file: string; events: T[]; offset: number } | null = null;
 
+  // ── What the disk refused to do (security review 2026-11-21: P4, P8) ──────
+  // Every one of these used to be a bare `catch {}` that then treated the
+  // segment as gone. A read that fails is not an empty file, and a delete that
+  // fails has not happened.
+  //
+  // unreadable: the last read threw something other than ENOENT. The segment
+  //   stays exactly where it is and is retried with a backoff; the ones behind
+  //   it are not held up.
+  // undeleted: the segment was fully delivered (or held nothing usable) and its
+  //   file would not go away. It is never replayed again by this process, its
+  //   bytes stay in sizeBytes(), and every later operation retries the delete.
+  const unreadable = new Map<string, { error: string; failures: number; retryAt: number }>();
+  const undeleted = new Map<string, string>();
+  let lastError: string | null = null;
+  const errText = (e: unknown): string => {
+    const x = e as { code?: string; message?: string };
+    return x?.code ? `${x.code}${x.message && !String(x.message).startsWith(x.code) ? `: ${x.message}` : ""}` : String(x?.message ?? e);
+  };
+  const isGone = (e: unknown): boolean => (e as { code?: string })?.code === "ENOENT";
+
   function scan(): void {
     segments = [];
     sizes.clear();
@@ -146,12 +180,61 @@ export function createIngestSpool<T = unknown>(options: IngestSpoolOptions): Ing
     } catch { return 0; }
   }
 
-  function removeSegment(file: string): void {
-    try { fs.unlinkSync(path.join(dir, file)); } catch { /* already gone */ }
+  /** Drop a segment from every in-memory view. The file is not touched. */
+  function forget(file: string): void {
     sizes.delete(file);
+    unreadable.delete(file);
+    undeleted.delete(file);
     segments = segments.filter((s) => s !== file);
     if (cursor && cursor.file === file) cursor = null;
     if (activeSegment === file) activeSegment = null;
+  }
+
+  /**
+   * Delete a segment's file. Returns whether it is gone.
+   *
+   * `finished` says the segment has nothing left to replay — every event in it
+   * was acknowledged, or it held none. If its file will not go away it is
+   * emptied if possible (so a restart cannot replay delivered events), kept in
+   * the byte accounting, and never offered for replay again.
+   *
+   * Not `finished` means an eviction: the segment still holds undelivered
+   * events. If it cannot be deleted it is simply left as it was — still
+   * replayable — because nothing was freed and nothing should be lost for it.
+   */
+  function removeSegment(file: string, finished: boolean): boolean {
+    const p = path.join(dir, file);
+    try { fs.unlinkSync(p); forget(file); return true; }
+    catch (e) {
+      if (isGone(e)) { forget(file); return true; }
+      lastError = `delete ${file}: ${errText(e)}`;
+      if (!finished) return false;
+      let emptied = false;
+      try { fs.truncateSync(p, 0); emptied = true; } catch { /* reported above; retried below */ }
+      undeleted.set(file, errText(e));
+      if (emptied) sizes.set(file, 0);
+      unreadable.delete(file);
+      segments = segments.filter((s) => s !== file);
+      if (cursor && cursor.file === file) cursor = null;
+      if (activeSegment === file) activeSegment = null;
+      return false;
+    }
+  }
+
+  /** Try again to remove files an earlier delete left behind. */
+  function retryDeletes(): void {
+    if (undeleted.size === 0) return;
+    for (const file of [...undeleted.keys()]) {
+      try { fs.unlinkSync(path.join(dir, file)); forget(file); }
+      catch (e) { if (isGone(e)) forget(file); else lastError = `delete ${file}: ${errText(e)}`; }
+    }
+  }
+
+  /** Bytes in segments that can still be replayed or evicted — what the disk bound governs. */
+  function replayableBytes(): number {
+    let total = 0;
+    for (const s of segments) total += sizes.get(s) || 0;
+    return total;
   }
 
   function rollSegment(): void {
@@ -164,25 +247,47 @@ export function createIngestSpool<T = unknown>(options: IngestSpoolOptions): Ing
   // events were dropped (the only sanctioned loss — physically out of disk).
   function enforceBound(): number {
     let dropped = 0;
-    while (segments.length > 0 && totalBytes() > maxDiskBytes) {
+    retryDeletes();
+    // The bound is on what eviction can actually free. A delivered segment
+    // whose file is stuck is not something evicting VALID events can fix, and
+    // if a delete fails here the loop stops: it used to carry on, "evicting"
+    // segment after segment from its own view while freeing nothing.
+    while (segments.length > 0 && replayableBytes() > maxDiskBytes) {
       const oldest = segments[0];
-      dropped += countEvents(oldest);
-      removeSegment(oldest);
+      const held = countEvents(oldest);
+      if (!removeSegment(oldest, false)) break;
+      dropped += held;
     }
     return dropped;
   }
 
-  function writeChunk(segPath: string, chunk: string): void {
-    if (fsyncMode === "always") {
-      const fd = fs.openSync(segPath, "a", 0o600);
-      try {
-        fs.writeSync(fd, chunk, null, "utf8");
-        fs.fsyncSync(fd);
-      } finally {
-        fs.closeSync(fd);
+  /**
+   * Append one run of whole records to a segment — all of it, or none of it.
+   *
+   * writeSync may write FEWER bytes than it was given and say so in its return
+   * value. That value used to be ignored (review P5): a 9-byte write of a
+   * 27-byte batch was reported as three events spooled, and one replayed. The
+   * loop below writes until every byte is down. If a write fails part-way the
+   * file is cut back to the length it had before this run, so no torn record
+   * is left behind the events already there, and the error reaches append(),
+   * which reports the run as not written.
+   */
+  function writeChunk(segPath: string, chunk: string, lengthBefore: number): void {
+    const buf = Buffer.from(chunk, "utf8");
+    const fd = fs.openSync(segPath, "a", 0o600);
+    try {
+      let off = 0;
+      while (off < buf.length) {
+        const n = fs.writeSync(fd, buf, off, buf.length - off);
+        if (!(n > 0)) throw Object.assign(new Error("write returned 0 bytes"), { code: "EIO" });
+        off += n;
       }
-    } else {
-      fs.appendFileSync(segPath, chunk, { encoding: "utf8", mode: 0o600 });
+      if (fsyncMode === "always") fs.fsyncSync(fd);
+    } catch (e) {
+      try { fs.ftruncateSync(fd, lengthBefore); } catch { /* best effort: a torn tail line is skipped on replay */ }
+      throw e;
+    } finally {
+      fs.closeSync(fd);
     }
   }
 
@@ -218,6 +323,7 @@ export function createIngestSpool<T = unknown>(options: IngestSpoolOptions): Ing
       // Nothing serializable: the whole input is accounted for (all of it was
       // unserializable), so there is no remainder to retry.
       if (lines.length === 0) return { appended: 0, dropped: 0, unserializable, consumed: events.length };
+      retryDeletes();
 
       // append() is a TOTAL function — it must NEVER throw. A physically full or
       // read-only disk (ENOSPC/EROFS/EDQUOT/EACCES) makes mkdir/write throw, and
@@ -283,7 +389,7 @@ export function createIngestSpool<T = unknown>(options: IngestSpoolOptions): Ing
           const runBytesActual = Buffer.byteLength(runChunk);
           const segPath = path.join(dir, activeSegment as string);
           const existedBefore = fs.existsSync(segPath);
-          writeChunk(segPath, runChunk);
+          writeChunk(segPath, runChunk, sizes.get(activeSegment as string) || 0);
           if (!existedBefore) { try { fs.chmodSync(segPath, 0o600); } catch { /* best effort */ } }
           sizes.set(activeSegment as string, (sizes.get(activeSegment as string) || 0) + runBytesActual);
           written += run.length;
@@ -294,7 +400,7 @@ export function createIngestSpool<T = unknown>(options: IngestSpoolOptions): Ing
         // Roll back any segment we opened this call but never wrote to, so it
         // does not linger as a phantom 0-byte entry in the in-memory view.
         for (const seg of openedThisCall) {
-          if (!fs.existsSync(path.join(dir, seg))) removeSegment(seg);
+          if (!fs.existsSync(path.join(dir, seg))) forget(seg);
         }
         // A partial write is still durable for what reached the disk: report it
         // honestly rather than claiming nothing was accepted, which would make
@@ -315,21 +421,37 @@ export function createIngestSpool<T = unknown>(options: IngestSpoolOptions): Ing
 
     nextBatch(limit?: number): SpoolBatch<T> | null {
       const max = limit && limit > 0 ? limit : 100;
+      retryDeletes();
       while (!cursor) {
-        if (segments.length === 0) return null;
-        const oldest = segments[0];
+        // Oldest first — but a segment whose last read failed waits out its
+        // backoff, and does not hold up the ones behind it.
+        const now = Date.now();
+        const next = segments.find((s) => { const u = unreadable.get(s); return !u || u.retryAt <= now; });
+        if (next === undefined) return null;
         // Seal the segment we're about to replay so later appends open a new file
         // instead of racing the read below.
-        if (activeSegment === oldest) activeSegment = null;
-        let text = "";
-        try { text = fs.readFileSync(path.join(dir, oldest), "utf8"); } catch { /* vanished */ }
+        if (activeSegment === next) activeSegment = null;
+        let text: string;
+        try { text = fs.readFileSync(path.join(dir, next), "utf8"); }
+        catch (e) {
+          // Gone is gone. Anything else (EIO, EACCES, EMFILE, a stale handle) is
+          // the disk failing to answer, NOT an empty segment: this used to fall
+          // through with "" and delete a valid segment for holding "no events"
+          // (review P4). Keep it; try again later.
+          if (isGone(e)) { forget(next); continue; }
+          const failures = (unreadable.get(next)?.failures ?? 0) + 1;
+          unreadable.set(next, { error: errText(e), failures, retryAt: now + Math.min(60_000, 1_000 * 2 ** Math.min(failures - 1, 6)) });
+          lastError = `read ${next}: ${errText(e)}`;
+          continue;
+        }
+        unreadable.delete(next);
         const events: T[] = [];
         for (const line of text.split("\n")) {
           if (!line.trim()) continue;
           try { events.push(JSON.parse(line) as T); } catch { /* corrupt/partial — skip */ }
         }
-        if (events.length === 0) { removeSegment(oldest); continue; }
-        cursor = { file: oldest, events, offset: 0 };
+        if (events.length === 0) { removeSegment(next, true); continue; }
+        cursor = { file: next, events, offset: 0 };
       }
 
       const active = cursor;
@@ -342,7 +464,7 @@ export function createIngestSpool<T = unknown>(options: IngestSpoolOptions): Ing
           if (acked || !cursor || cursor.file !== file) return;
           acked = true;
           cursor.offset += slice.length;
-          if (cursor.offset >= cursor.events.length) removeSegment(file);
+          if (cursor.offset >= cursor.events.length) removeSegment(file, true);
         },
       };
     },
@@ -350,6 +472,17 @@ export function createIngestSpool<T = unknown>(options: IngestSpoolOptions): Ing
     setMaxDiskMb(mb: number): number {
       maxDiskBytes = mbToBytes(mb);
       return maxDiskBytes > 0 ? enforceBound() : 0;
+    },
+
+    health(): SpoolHealth {
+      let undeletedBytes = 0;
+      for (const f of undeleted.keys()) undeletedBytes += sizes.get(f) || 0;
+      return { unreadableSegments: unreadable.size, undeletedSegments: undeleted.size, undeletedBytes, lastError };
+    },
+
+    retryNow(): void {
+      for (const u of unreadable.values()) u.retryAt = 0;
+      retryDeletes();
     },
   };
 }

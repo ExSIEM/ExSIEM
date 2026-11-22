@@ -1472,7 +1472,7 @@ so the shipper re-sends. Loss is counted in `exsiem_forward_buffer_dropped_total
 | `INGEST_SPOOL_DIR` | `.ingest-spool` under the working directory | Where spool segments are written. Put it on a disk that survives a restart — the segments hold events that were already acknowledged to the sender. **Both** Compose stacks set `/var/lib/exsiem/ingest-spool` on a named volume — `ingest_spool` in `deploy/docker-compose.yml`, `exsiem_ingest_spool` in the root quick-start `docker-compose.yml` — so a recreate or an image update no longer discards them with the container's writable layer. The root stack set nothing until 2.1340.0, and since it runs `NODE_ENV=production` (which turns the spool on) the default resolved to `/app/.ingest-spool` inside that layer: acknowledged events died on the next `up --force-recreate` (audit M-08). A bare-metal install spools under its install directory, which survives a restart, so it needs no value. |
 | `INGEST_SPOOL_MAX_DISK_MB` | `10240` | Disk the spool may occupy before the oldest segments are evicted (evictions are counted and reported). |
 | `INGEST_SPOOL_SEGMENT_MB` | `64` | Size at which a spool segment is rolled. |
-| `INGEST_SPOOL_FSYNC` | `os` | `always` fsyncs every append (durable through a power loss, at a throughput cost); `os` leaves it to the kernel's writeback. |
+| `INGEST_SPOOL_FSYNC` | `os` | `always` fsyncs every append (durable through a power loss, at a throughput cost); `os` leaves it to the kernel's writeback. | In either mode a write is completed or reported as not written — a short write is never counted as spooled — and a segment the disk will not read or delete is kept, retried and logged (`ingest spool I/O problem`), not treated as empty.
 
 ## What a planned stop writes down
 

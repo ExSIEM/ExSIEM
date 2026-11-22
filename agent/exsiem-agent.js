@@ -1520,6 +1520,7 @@ function spoolFailedBatch(batch) {
 
 // Replay spooled segments oldest-first, a bounded number of batches per
 // cycle. Each segment is deleted only after every event in it got a 2xx.
+let lastSpoolHealthError = null;
 async function drainSpool() {
   if (logSpool.hasData()) {
     for (let i = 0; i < MAX_SPOOL_BATCHES_PER_FLUSH && !shuttingDown; i++) {
@@ -1534,6 +1535,15 @@ async function drainSpool() {
       next.ack();
       stats.totalSent += next.events.length;
     }
+  }
+  // A segment the disk would not read, or would not delete, is kept and
+  // retried — and said out loud, once per distinct error, instead of being
+  // counted as "nothing to send".
+  const spoolHealth = logSpool.health();
+  if (spoolHealth.lastError && spoolHealth.lastError !== lastSpoolHealthError && (spoolHealth.unreadableSegments || spoolHealth.undeletedSegments)) {
+    lastSpoolHealthError = spoolHealth.lastError;
+    stats.lastError = `spool: ${spoolHealth.lastError}`;
+    console.error(`[queue] Disk spool I/O problem — ${spoolHealth.unreadableSegments} segment(s) unreadable (kept, will be retried), ${spoolHealth.undeletedSegments} delivered segment(s) not yet deleted (${spoolHealth.undeletedBytes} bytes): ${spoolHealth.lastError}`);
   }
   if (spoolMode && !logSpool.hasData()) {
     spoolMode = false;

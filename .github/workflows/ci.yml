@@ -682,6 +682,8 @@ jobs:
         run: npx tsx tests/policy-store-outage-keeps-enforcing.test.ts
       - name: Ingest spool reports exact durability and honours segmentMaxBytes
         run: npx tsx tests/ingest-spool-accounting.test.ts
+      - name: 'The spools keep their events through I/O failures (server and agent: a read that fails does not delete the segment; a delete that fails stays in the accounting and is retried; a short write is finished or acknowledged as nothing; one oversized batch does not empty the agent spool)'
+        run: npx tsx tests/spool-survives-io-failures.test.ts
       - name: Offense triage context (risk seed, detection category, IOC count, MITRE techniques on correlation alerts)
         run: npx tsx tests/offense-triage-context.test.ts
       - name: Artifacts list pages past 2000 rows (no hard stop at the storage window)

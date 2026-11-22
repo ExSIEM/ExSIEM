@@ -439,6 +439,7 @@ class BatchLogWriter {
 
   // Lazily-created durable spool (per-worker dir to avoid SO_REUSEPORT races).
   private spool: IngestSpool<BatchLogEntry> | null = null;
+  private lastSpoolHealthError: string | null = null;
   private getSpool(): IngestSpool<BatchLogEntry> | null {
     if (!SPOOL_ENABLED) return null;
     if (!this.spool) {
@@ -1334,6 +1335,14 @@ class BatchLogWriter {
       batches++;
     }
     if (replayed > 0) writerLog.info(`[BatchWriter] replayed ${replayed} spooled events into storage`);
+    // A segment the disk would not read, or would not delete, is kept and
+    // retried by the spool; say so — once per distinct error — rather than let
+    // "nothing left to replay" stand for it.
+    const health = spool.health();
+    if (health.lastError && health.lastError !== this.lastSpoolHealthError && (health.unreadableSegments > 0 || health.undeletedSegments > 0)) {
+      this.lastSpoolHealthError = health.lastError;
+      writerLog.error(`[BatchWriter] ingest spool I/O problem — ${health.unreadableSegments} segment(s) unreadable (kept, will be retried), ${health.undeletedSegments} delivered segment(s) not yet deleted (${health.undeletedBytes} bytes): ${health.lastError}`);
+    }
     return { replayed };
   }
 
