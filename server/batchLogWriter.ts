@@ -31,7 +31,9 @@ import { logIngestionSources } from "@shared/schema";
 import { eq, and, sql, inArray } from "drizzle-orm";
 import { createIngestSpool, type IngestSpool, type FsyncPolicy } from "./ingestSpool";
 import { createSpoolOwnership, spoolOwnerFromEnv, spoolLeaseTtlMs } from "./spoolOwnership";
+import { createIngestJournal, type IngestJournal, type IngestJournalStats } from "./ingestJournal";
 import path from "path";
+import fs from "node:fs";
 import { foldLogCategory } from "@shared/logCategory";
 import { noteStoredLogs, startObservedValuesWriter, stopObservedValuesWriter } from "./observedValues";
 
@@ -129,6 +131,13 @@ const SPOOL_DIR = process.env.INGEST_SPOOL_DIR || path.join(process.cwd(), ".ing
 const SPOOL_MAX_DISK_MB = parseInt(process.env.INGEST_SPOOL_MAX_DISK_MB ?? "10240", 10); // 10 GB
 const SPOOL_SEGMENT_MB = parseInt(process.env.INGEST_SPOOL_SEGMENT_MB ?? "64", 10);
 const SPOOL_FSYNC: FsyncPolicy = process.env.INGEST_SPOOL_FSYNC === "always" ? "always" : "os";
+// Write-ahead journal for entries waiting in the lanes (ingestJournal.ts). On
+// wherever the spool is on — it hands what a killed process left to the spool —
+// unless INGEST_JOURNAL=off. FAST_LANE trades durability for throughput already
+// and does not journal.
+const JOURNAL_ENABLED = SPOOL_ENABLED && process.env.INGEST_JOURNAL !== "off" && process.env.SYSLOG_FAST_LANE !== "true";
+const JOURNAL_MAX_DISK_MB = parseInt(process.env.INGEST_JOURNAL_MAX_DISK_MB ?? "2048", 10);
+
 
 // Adaptive batching: don't flush tiny batches. Wait until MIN_BATCH_SIZE is
 // reached OR MAX_WAIT_MS passes since the last actual flush, whichever comes first.
@@ -285,6 +294,12 @@ interface BatchWriterStats {
    *  permanent loss — retrying cannot help — and previously invisible: append()
    *  skipped them and reported success for the rest. (EX63-009) */
   spoolDroppedUnserializable: number;
+  /** Journal segments a process left behind (it was killed) that were handed to the spool for replay. */
+  journalSegmentsRecovered: number;
+  /** Bytes of accepted-but-not-yet-stored events held in the write-ahead journal. */
+  journalBytes: number;
+  /** Events that could not be journaled (journal full or unwritable). Still processed, but a kill would lose them. */
+  journalUnjournaled: number;
   spoolBytes: number;
   spoolEnabled: boolean;
 }
@@ -427,6 +442,9 @@ class BatchLogWriter {
     totalSpooled: 0,
     spoolDroppedDiskFull: 0,
     spoolDroppedUnserializable: 0,
+    journalSegmentsRecovered: 0,
+    journalBytes: 0,
+    journalUnjournaled: 0,
     spoolBytes: 0,
     spoolEnabled: SPOOL_ENABLED,
     flushErrors: 0,
@@ -437,6 +455,74 @@ class BatchLogWriter {
     sourceHealthKeysDropped: 0,
     clickhouseLastFailureAt: 0,
   };
+
+  // ── Write-ahead journal ────────────────────────────────────────────────────
+  // An entry in a lane is in memory only until its insert returns. A killed
+  // process (SIGKILL, the OOM killer) used to take every lane with it. Each
+  // queued entry is journaled, and marked done when it is stored or spooled;
+  // what a dead process left is adopted by the spool on the next start and
+  // replayed through the usual idempotent path (the entry already has its id).
+  private journal: IngestJournal<BatchLogEntry> | null | undefined;
+  private journalTokens = new WeakMap<object, number>();
+  private journalToAdopt: string[] = [];
+  private getJournal(): IngestJournal<BatchLogEntry> | null {
+    if (this.journal !== undefined) return this.journal;
+    this.journal = null;
+    if (!JOURNAL_ENABLED) return null;
+    const spool = this.getSpool();
+    if (!spool) return null;
+    const wid = parseInt(process.env.WORKER_INDEX ?? "0", 10) || 0;
+    const ownership = createSpoolOwnership({
+      root: path.join(SPOOL_DIR, "journal"), owner: spoolOwnerFromEnv(), workerId: wid, ttlMs: spoolLeaseTtlMs(),
+      log: { info: (m) => writerLog.info(m), warn: (m) => writerLog.warn(m) },
+    });
+    const journal = createIngestJournal<BatchLogEntry>({ dir: ownership.dir, maxDiskMb: JOURNAL_MAX_DISK_MB, fsync: SPOOL_FSYNC });
+    this.journal = journal;
+    // A journal directory whose instance is gone (shared volume) goes straight
+    // to this spool: its segments are spool segments.
+    ownership.start(spool);
+    this.journalToAdopt = journal.takeLeftovers();
+    if (this.journalToAdopt.length) {
+      writerLog.warn(`[BatchWriter] ${this.journalToAdopt.length} journal segment(s) were left by a process that did not stop cleanly — replaying the events it had accepted and not yet stored`);
+    }
+    this.adoptJournalFiles();
+    const t = setInterval(() => {
+      // No in-process "stale" retry here: an entry that is neither stored nor
+      // spooled is still in its lane, being retried on every tick, and handing
+      // a second copy to the spool would store it twice in ClickHouse. What
+      // this process never manages to store stays journaled for the next start.
+      this.adoptJournalFiles();
+      const st = journal.stats();
+      if (st.lastError && st.lastError !== this.lastJournalError) writerLog.warn(`[BatchWriter] ingest journal: ${st.lastError} (${st.unjournaled} event(s) not journaled so far; they are still processed)`);
+      this.lastJournalError = st.lastError;
+    }, 30_000);
+    t.unref?.();
+    return journal;
+  }
+  private lastJournalError: string | null = null;
+  /** Hand journal files to the spool. One that does not fit yet stays on disk and is tried again. */
+  private adoptJournalFiles(): void {
+    const spool = this.getSpool();
+    if (!spool || this.journalToAdopt.length === 0) return;
+    const waiting: string[] = [];
+    let adopted = 0;
+    for (const f of this.journalToAdopt) {
+      if (spool.adoptSegment(f)) adopted++;
+      else if (fs.existsSync(f)) waiting.push(f);
+    }
+    this.journalToAdopt = waiting;
+    if (adopted) this.stats.journalSegmentsRecovered += adopted;
+  }
+  private journalDone(entries: readonly object[]): void {
+    const j = this.journal;
+    if (!j) return;
+    for (const e of entries) {
+      const t = this.journalTokens.get(e);
+      if (t !== undefined) { j.done(t); this.journalTokens.delete(e); }
+    }
+  }
+  /** What the journal holds, for the health surface. */
+  journalStats(): IngestJournalStats | null { return this.journal ? this.journal.stats() : null; }
 
   // Lazily-created durable spool (per-worker dir to avoid SO_REUSEPORT races).
   private spool: IngestSpool<BatchLogEntry> | null = null;
@@ -498,6 +584,8 @@ class BatchLogWriter {
     // spool, which has a per-tenant drop counter to record them against): this
     // returns a single boolean and it must not say "durable" about a batch that
     // lost an event.
+    // In the spool is durable: the journal's copy of these is no longer needed.
+    if (appended === entries.length) this.journalDone(entries);
     return appended === entries.length;
   }
 
@@ -567,6 +655,9 @@ class BatchLogWriter {
       if (lane.timer.unref) lane.timer.unref();
     }
     writerLog.info("[BatchWriter] Started — flush intervals: critical=10ms high=25ms medium=50ms low=100ms");
+    // Before anything is queued: what a killed process left in its journal goes
+    // to the spool now, so the boot replay that follows start() stores it.
+    this.getJournal();
     // The host and user names Log Search suggests (server/observedValues.ts):
     // written on their own interval, never inside a flush.
     startObservedValuesWriter();
@@ -696,6 +787,11 @@ class BatchLogWriter {
     if (!FAST_LANE && this.preWriteCallback) this.preWriteCallback(entry);
 
     lane.buffer.push(entry);
+    const journal = this.getJournal();
+    if (journal) {
+      const token = journal.append([entry])[0];
+      if (token >= 0) this.journalTokens.set(entry, token);
+    }
     this.stats.totalEnqueued++;
     this.stats.queueDepths[priority] = lane.buffer.length;
     this.epsBuckets[this.currentBucket]++;
@@ -832,7 +928,13 @@ class BatchLogWriter {
           // Data is in CH but PG metadata lost — requeue with pgOnly flag so retry
           // writes to PG only and doesn't re-send to CH (no duplicates)
           writerLog.warn(`[BatchWriter] PG metadata sync failed after CH success (${priority}), requeueing for PG-only retry: ${pgErr?.message}`);
-          let retryEntries: BatchLogEntry[] = pgBatch.map(log => ({ ...log, _pgOnly: true, priority }));
+          let retryEntries: BatchLogEntry[] = pgBatch.map((log, i) => {
+            const copy = { ...log, _pgOnly: true, priority } as BatchLogEntry;
+            // The copy is what stays queued, so it carries the journal token.
+            const t = this.journalTokens.get(batch[i]);
+            if (t !== undefined) { this.journalTokens.set(copy, t); this.journalTokens.delete(batch[i]); }
+            return copy;
+          });
           // Bounded. This prepend used to be uncapped and skipped the spool: with
           // Postgres down and ClickHouse up, every flush swapped the whole lane out,
           // enqueue() refilled it during the await, PG failed again and the lot was
@@ -843,6 +945,7 @@ class BatchLogWriter {
           const headroom = Math.max(0, lane.maxSize - lane.buffer.length);
           if (retryEntries.length > headroom) {
             const released = retryEntries.length - headroom;
+            this.journalDone(retryEntries.slice(0, released));   // in ClickHouse: nothing left to recover
             retryEntries = retryEntries.slice(released);
             this.stats.pgMetadataRetriesReleased += released;
             writerLog.warn(`[BatchWriter] released ${released} PG-only retry row(s) (${priority}) — rows are in ClickHouse, PG metadata for them is lost; lane at capacity`);
@@ -867,6 +970,7 @@ class BatchLogWriter {
       const elapsed = Date.now() - t0;
 
       this.stats.totalWritten += batch.length;
+      this.journalDone(batch);
       this.stats.totalBatches++;
       this.stats.lastFlushMs = elapsed;
 
@@ -1078,6 +1182,10 @@ class BatchLogWriter {
     // this map — draining after them, not before, is what makes it complete.
     await this.flushSourceHealth().catch((e: any) =>
       writerLog.warn(`source-health drain failed on shutdown: ${e?.message ?? String(e)}`));
+    // Everything that was stored is done in the journal; close its open segment
+    // so a clean stop leaves nothing for the next start to replay. Entries the
+    // drain could not store stay journaled.
+    this.journal?.checkpoint();
   }
 
   /**
@@ -1196,6 +1304,9 @@ class BatchLogWriter {
   getStats(): BatchWriterStats {
     // Refresh live spool depth (cheap — cached in the spool, no fs touch).
     this.stats.spoolBytes = this.spool ? this.spool.sizeBytes() : 0;
+    const js = this.journal ? this.journal.stats() : null;
+    this.stats.journalBytes = js ? js.bytes : 0;
+    this.stats.journalUnjournaled = js ? js.unjournaled : 0;
     // Skipped flush ticks are the earliest honest signal that the write path is
     // slower than its own cadence. Surfaced rather than kept internal: a lane
     // silently skipping ticks looks identical to a healthy idle lane from the

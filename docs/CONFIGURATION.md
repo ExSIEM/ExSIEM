@@ -497,9 +497,12 @@ of this table listed `SLACK_WEBHOOK_URL`, `DISCORD_WEBHOOK_URL`,
 
 ## Log gate and the detection rules
 
-The log gate decides what is stored: built-in noise patterns, a tenant's own
-keep/drop rules (Log Sources → Stored & Dropped), a security-relevance score, a
-duplicate window and per-source rate limits. The score is a heuristic. The
+**By default the log gate stores every accepted event** (`LOG_GATE_REDUCTION`,
+below): it parses, scores and classifies, and obeys a tenant's own keep/drop
+rules (Log Sources → Stored & Dropped), but discards nothing on its own
+judgement. The rest of this section describes what it does once reduction is
+switched on: built-in noise patterns, a security-relevance score, a duplicate
+window and per-source rate limits then decide what is stored. The score is a heuristic. The
 detection rules are the exact statement of what is wanted — so before the gate
 drops an event for its score, it asks the rule engine whether an **enabled rule
 of that tenant matches it**, and stores it if one does (the stored reason reads
@@ -507,7 +510,8 @@ of that tenant matches it**, and stores it if one does (the stored reason reads
 
 | Variable | Default | Description |
 |---|---|---|
-| `LOG_GATE_MIN_SCORE` | `1` | Events whose security-relevance score is below this are dropped, unless a rule matches them (next row). Sign-in events, error-level events and the security categories all score 2 or more. |
+| `LOG_GATE_REDUCTION` | off | **Off (the default): every accepted event is stored.** The gate still parses, scores and classifies, and Log Sources → Stored & Dropped still shows its verdicts, but none of its own heuristics discards anything. `on` lets the gate cut volume on its own judgement, as it did by default before 2026-11-22: it then drops lines matching a built-in noise pattern (health probes, NTP sync, log rotation, routine systemd and cron session lines), info-level events scoring below `LOG_GATE_MIN_SCORE` that no enabled rule matches, events whose parsed text repeats inside `LOG_GATE_DEDUP_TTL`, events from a source over its rate, and unknown-format lines an AI model votes against. Each of those is a log a sender delivered and ExSIEM did not keep — an info line with no security keyword is often exactly what an investigation later needs — so turn it on only when storage matters more than completeness, and expect storage to grow when it is off. Three things drop in **both** modes, because none is the gate's judgement: a **drop rule you wrote** (Log Sources → Stored & Dropped), an empty line, and a byte-identical record of a kind rules count (a sign-in failure, say) sent again inside the dedup window — a sender's retry, which must not be counted twice. |
+| `LOG_GATE_MIN_SCORE` | `1` | **Only with `LOG_GATE_REDUCTION=on`.** Events whose security-relevance score is below this are dropped, unless a rule matches them (next row). Sign-in events, error-level events and the security categories all score 2 or more. |
 | `LOG_GATE_KEEP_RULE_MATCHES` | on | `off` returns to score-only gating: an event a rule matches is dropped whenever its score is below `LOG_GATE_MIN_SCORE`, and the rule cannot fire on it. Leave it on unless a broad rule of your own is keeping far more than you want stored — and then narrow or disable that rule instead. |
 
 What follows from it:
@@ -1474,6 +1478,9 @@ so the shipper re-sends. Loss is counted in `exsiem_forward_buffer_dropped_total
 | `INGEST_SPOOL_MAX_DISK_MB` | `10240` | Disk the spool may occupy before the oldest segments are evicted (evictions are counted and reported). |
 | `INGEST_SPOOL_SEGMENT_MB` | `64` | Size at which a spool segment is rolled. |
 | `INGEST_SPOOL_FSYNC` | `os` | `always` fsyncs every append (durable through a power loss, at a throughput cost); `os` leaves it to the kernel's writeback. | In either mode a write is completed or reported as not written — a short write is never counted as spooled — and a segment the disk will not read or delete is kept, retried and logged (`ingest spool I/O problem`), not treated as empty.
+| `INGEST_JOURNAL` | on wherever the spool is on | The write-ahead journal. Every syslog line is written to it as it is accepted, and every parsed event as it is queued for storage; each is forgotten once it is stored (or spooled). What a **killed** process leaves there — `SIGKILL`, the kernel's out-of-memory killer, a crash — is replayed by the next start, where before it was lost (syslog has no retry: the sender believes the line delivered). It also holds, for another try, lines whose batch could not be processed at the time (parser queue shed, a failed tenant lookup) and lines over a source's rate cap (`burst_limit`, 5,000 a second by default) — those used to be counted and dropped. Delivery is at-least-once: a kill can store again the events of the last quarter second. Lives in `INGEST_SPOOL_DIR/journal` and `INGEST_SPOOL_DIR/syslog-journal`. Not covered: a power cut unless `INGEST_SPOOL_FSYNC=always`, and lines accepted in the same event-loop turn as the kill. `off` returns to the old behaviour; `SYSLOG_FAST_LANE=true` does not journal. |
+| `INGEST_JOURNAL_MAX_DISK_MB` | `2048` | Disk each journal may use, per worker. Past it, new events are **not journaled** (they are still processed, and the node says so in its log and in the writer's `journalUnjournaled` count) until earlier ones are stored. Nothing already journaled is deleted to make room. |
+| `SYSLOG_JOURNAL_RETRY_MS` | `60000` | How long a journaled syslog line may stay unprocessed before it is tried again (a shed batch, a failed lookup, a line over its source's rate cap). The wait doubles, up to 10 minutes, while lines keep coming back. |
 | `EXSIEM_SPOOL_OWNER` | *(unset)* | A name for this server instance, stable for as long as the instance is — set it when **several instances share one spool volume**. The Helm chart sets it to the pod name; a single host, Compose, and a bare-metal cluster (each node on its own disk) leave it unset and nothing changes for them. With it, the spool lives in `INGEST_SPOOL_DIR/owners/<owner>/w<N>` instead of `INGEST_SPOOL_DIR/w<N>`. Without it, replicas on a shared volume all opened the same `w0`, and two of them replayed and delivered the same events. An instance that is gone leaves its directory to be adopted: each owner renews a lease file, and once a lease is older than `EXSIEM_SPOOL_LEASE_TTL_SEC` a running instance claims that directory (an atomic rename — exactly one instance gets it) and replays its segments. Adoption never evicts: segments that do not fit under `INGEST_SPOOL_MAX_DISK_MB` stay on disk where they are and are taken as the spool drains. A backlog written before owners existed (`INGEST_SPOOL_DIR/w<N>`) is adopted once nothing in it has changed for 10 minutes. Delivery across an adoption is at-least-once. |
 | `EXSIEM_SPOOL_LEASE_TTL_SEC` | `60` | How long an instance's spool lease may go unrenewed before another instance adopts its backlog (it is renewed four times per period). Only read when `EXSIEM_SPOOL_OWNER` is set. Minimum 10. |
 

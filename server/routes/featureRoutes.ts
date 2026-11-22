@@ -609,7 +609,7 @@ router.get("/gate-verdicts", apiLimiter, isAuthenticated, requireAdmin, enforceT
   res.json({
     ...v,
     // Settings the verdicts depend on, so the page can explain them truthfully.
-    gate: { enabled: g.gateEnabled !== false, minScore: g.minScore, keepsRuleMatches: process.env.LOG_GATE_KEEP_RULE_MATCHES !== "off" },
+    gate: { enabled: g.gateEnabled !== false, minScore: g.minScore, keepsRuleMatches: process.env.LOG_GATE_KEEP_RULE_MATCHES !== "off", reduction: g.reductionEnabled === true },
   });
 });
 

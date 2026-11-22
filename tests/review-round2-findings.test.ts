@@ -219,7 +219,7 @@ async function main() {
     ok(/_client = client;[\s\S]{0,300}client\.on\("error", \(err: any\) => \{/.test(le), "the pinned leader connection has an error listener (a PG restart demotes instead of crashing the worker)");
     const sy = strip(read("server/syslogServer.ts"));
     const stop = sy.slice(sy.indexOf("export async function stopSyslogServer("));
-    ok(stop.indexOf("s.end(); s.destroy();") < stop.indexOf("clearTimeout(_accTimer)") && stop.indexOf("clearTimeout(_accTimer)") < stop.indexOf("processBatch(lines, ip)") && stop.indexOf("processBatch(lines, ip)") < stop.indexOf("pool.destroy()"),
+    ok(stop.indexOf("s.end(); s.destroy();") < stop.indexOf("clearTimeout(_accTimer)") && stop.indexOf("clearTimeout(_accTimer)") < stop.indexOf("processBatch(lines, ip, stopTokens.get(ip))") && stop.indexOf("processBatch(lines, ip, stopTokens.get(ip))") < stop.indexOf("pool.destroy()"),
       "syslog stop: end TCP sessions → drain the buffer through the live pool → destroy the pool (in that order)");
   }
 

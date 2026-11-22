@@ -368,9 +368,10 @@ stdout stays pipeable.
 `--stats-interval 0` turns the periodic line off; `--quiet` silences the console
 entirely (`--log-file` still records).
 
-**Expect the SIEM's stored count to be lower than the sent count.** That is the
-log gate doing its job — dedup, noise filtering, per-source rate limits — not
-lost data. `./watch_seclogs` shows what actually landed.
+**By default the SIEM stores every event it accepts.** With
+`LOG_GATE_REDUCTION=on` expect the stored count to be lower than the sent count:
+that is the log gate cutting volume — dedup, noise filtering, per-source rate
+limits — as it was asked to. `./watch_seclogs` shows what actually landed.
 
 ---
 
@@ -473,7 +474,7 @@ replays the same events (timestamps excepted, since those are the measurement).
 | `errors N (ECONNREFUSED)` | Nothing is listening. The tool prints the hint; check the port and firewall |
 | `dropped` climbing | Local backpressure. Raise `--max-inflight`, add `--workers`, or lower `--eps` |
 | `mtu-clipped` climbing | Events longer than `--mtu`. Raise it, or accept the clipping (real syslog clips too) |
-| Sent ≫ stored | Usually the log gate (by design). Compare against `/api/system/gate-stats` before assuming loss |
+| Sent ≫ stored | With `LOG_GATE_REDUCTION=on`, the log gate (by design) — compare against `/api/system/gate-stats`. With it off (the default) the gate drops nothing on its own judgement, so look for a drop rule, a rejected batch or backpressure |
 | Sent ≫ received at the sink | Receiver-side UDP loss — raise `net.core.rmem_max` or switch to TCP |
 | `reconnects` climbing | The TCP peer is restarting or resetting; check the SIEM's own logs |
 | Filters return nothing | `--families`/`--parsers` matched no source. `--list-parsers` shows what exists |

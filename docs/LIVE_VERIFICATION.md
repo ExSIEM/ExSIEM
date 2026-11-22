@@ -90,7 +90,7 @@ here and asserted by gate invariant **#697**:
 - **`/api/logs/ingest` returns HTTP 200 even when the gate drops the event**, with
   `{accepted:0, rejected:1}`. The tools count the `accepted` field, not the HTTP
   status.
-- **The ingest gate dedups identical text for 60s.** Each run tags its events with
+- **With `LOG_GATE_REDUCTION=on`, the ingest gate dedups identical text for 60s** (by default it stores every accepted event, and only a byte-identical record of a counted kind sent again is treated as a retry). Each run tags its events with
   a unique per-run marker so a re-run is not silently deduped against the last.
 - **An ungrouped `threshold:1` rule has a 5-minute global per-window cooldown.** The
   e2e tool resets `last_triggered` for the "Failed Login Attempt" rule at setup so

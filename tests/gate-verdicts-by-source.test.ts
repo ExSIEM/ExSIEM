@@ -23,6 +23,12 @@ import { fileURLToPath } from "node:url";
 import { requireLiveDb } from "./_require-live-db";
 import { gateDropClass, recordGateVerdict, getGateVerdicts, _resetGateVerdictsForTest, GATE_DROP_CLASSES } from "../server/gateVerdicts";
 
+// This file pins what the gate does when volume reduction is switched ON
+// (LOG_GATE_REDUCTION=on). Off — the default — the gate's own heuristics drop
+// nothing; tests/the-gate-keeps-every-accepted-log.test.ts pins that.
+process.env.LOG_GATE_REDUCTION = "on";
+
+
 let passed = 0, failed = 0;
 function ok(cond: unknown, msg: string): void {
   if (cond) { passed++; console.log(`  ✓ ${msg}`); } else { failed++; console.log(`  ✗ FAIL: ${msg}`); }

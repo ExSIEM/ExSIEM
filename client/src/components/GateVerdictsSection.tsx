@@ -34,7 +34,7 @@ interface SourceRow {
 }
 interface VerdictsResponse {
   sources: SourceRow[]; totalSources: number; windowMs: number;
-  gate: { enabled: boolean; minScore: number; keepsRuleMatches: boolean };
+  gate: { enabled: boolean; minScore: number; keepsRuleMatches: boolean; reduction?: boolean };
 }
 interface GateRule {
   id: string; name: string; description?: string | null; type: "keep" | "drop"; pattern: string;
@@ -121,6 +121,14 @@ export function GateVerdictsSection() {
 
   return (
     <div className="space-y-4">
+      {/* Which mode the numbers below were produced in. Off is the default:
+          the gate keeps every accepted event, so "dropped" can only be a drop
+          rule, an empty line or a sender's retry. */}
+      <p className="text-sm text-muted-foreground" data-testid="text-gate-reduction-mode">
+        {data.gate.reduction
+          ? "Volume reduction is on (LOG_GATE_REDUCTION=on): the gate also drops built-in noise patterns, low-score events no rule matches, repeated text and over-rate sources."
+          : "Every accepted event is stored. Only a drop rule below, an empty line, or a byte-identical record sent again is not. Volume reduction (LOG_GATE_REDUCTION) is off."}
+      </p>
       <div className="grid grid-cols-2 md:grid-cols-4 gap-4">
         <Card><CardContent className="pt-6">
           <div className="text-2xl font-bold" data-testid="text-gate-seen">{formatNumber(seen)}</div>

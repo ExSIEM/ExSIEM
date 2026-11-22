@@ -3219,6 +3219,12 @@ jobs:
       - name: "The gate's verdicts are kept by source, with the dropped lines"
         run: npx tsx tests/gate-verdicts-by-source.test.ts
 
+      # The gate cut volume on its own judgement BY DEFAULT: noise patterns,
+      # low-score info events, repeated text, over-rate sources. Each was a log
+      # a sender delivered and ExSIEM did not keep. Reduction is opt-in now.
+      - name: "By default the log gate stores every accepted event (LOG_GATE_REDUCTION is opt-in; a drop rule, an empty line and a byte-identical retry are all that still drop)"
+        run: npx tsx tests/the-gate-keeps-every-accepted-log.test.ts
+
       # A vendor's own verdict used to be stored and raise nothing: Prisma Cloud
       # alerts, Mimecast URL Protect and Impersonation Protect, and a burst of
       # firewall denies from one inside host. Real records through real ingest;
@@ -3281,6 +3287,8 @@ jobs:
         run: npx tsx tests/spool-directories-have-one-owner.test.ts
       - name: 'A message sent to a worker that has just died cannot kill the cluster primary (send() on a closed channel does not throw — it raised an uncaught ERR_IPC_CHANNEL_CLOSED in the primary, and one killed worker took the node down)'
         run: npx tsx tests/a-dying-worker-cannot-take-the-primary-down.test.ts
+      - name: 'The write-ahead journal keeps exactly what was accepted and not yet durable (a real SIGKILLed process leaves every undone item on disk; done means deleted; the disk bound never evicts)'
+        run: npx tsx tests/ingest-journal.test.ts
       - name: The small-first AI router escalates past a failing model (timeout, error, empty, invalid) and marks total failure
         run: npx tsx tests/ai-router-escalation-recovers.test.ts
 
@@ -3741,6 +3749,12 @@ jobs:
           EXSIEM_TEST_PORT: "5098"
       - name: 'A node heals itself, live (two workers on a real PostgreSQL: ingest workers start as soon as the API worker listens, not after a 60 s fallback; a SIGKILLed ingest worker and a SIGKILLed API worker are replaced in their slot; a worker stopped cleanly loses nothing and is replaced too; two nodes with leader election — the leader is killed and the other takes over)'
         run: npx tsx tests/a-node-heals-itself-live.test.ts
+        timeout-minutes: 12
+      - name: 'A killed node loses no accepted lines, live (SIGKILL with 200 entries waiting on a blocked database, and with 200 lines still unparsed: the next start stores all of them once; with the journal off the same kill loses them; a clean stop leaves the journal empty)'
+        run: npx tsx tests/a-killed-node-loses-no-accepted-lines.test.ts
+        timeout-minutes: 15
+      - name: 'A burst over a source rate cap is held, not dropped, live (20,000 lines in one second from one source are all stored once; with the journal off only the 5,000 under the cap are)'
+        run: npx tsx tests/a-burst-over-the-source-rate-is-held-not-dropped.test.ts
         timeout-minutes: 12
       - name: Reset DB for E2E (the integration test already consumed first-user registration)
         run: |
@@ -4872,6 +4886,34 @@ jobs:
       # writer's acks: all three are called from several goroutines.
       - name: Tests under the race detector
         run: go test -race -count=1 . ./internal/writer/
+      # Nothing in CI used to talk to a ClickHouse: the integration test skipped
+      # without a DSN, here as everywhere. The client was then moved 21 releases
+      # in one step on the strength of "it compiles". This starts the server
+      # version the product's own compose file pins, loads the shipped schema,
+      # and runs the real writer against it — and fails if the test skipped.
+      - name: Start ClickHouse at the version the product pins, and load the shipped schema
+        run: |
+          image="$(sed -n 's/^ *image: *\(clickhouse\/clickhouse-server:[^ ]*\).*/\1/p' ../docker-compose.clickhouse-only.yml | head -1)"
+          test -n "$image" || { echo "::error::could not read the ClickHouse image from docker-compose.clickhouse-only.yml"; exit 1; }
+          echo "ClickHouse image: $image"
+          docker run -d --name exsiem-ch -p 127.0.0.1:9000:9000 --ulimit nofile=262144:262144 \
+            -e CLICKHOUSE_DB=exsiem -e CLICKHOUSE_USER=exsiem -e CLICKHOUSE_PASSWORD=ci-only -e CLICKHOUSE_DEFAULT_ACCESS_MANAGEMENT=1 "$image"
+          up=0
+          for _ in $(seq 1 60); do
+            if docker exec exsiem-ch clickhouse-client --user exsiem --password ci-only -q 'SELECT 1' >/dev/null 2>&1; then up=1; break; fi
+            sleep 2
+          done
+          [ "$up" = 1 ] || { docker logs exsiem-ch | tail -40; echo "::error::ClickHouse did not come up"; exit 1; }
+          docker exec -i exsiem-ch clickhouse-client --user exsiem --password ci-only --database exsiem --multiquery < ../clickhouse/001_init.sql
+          [ "$(docker exec exsiem-ch clickhouse-client --user exsiem --password ci-only --database exsiem -q 'EXISTS TABLE security_logs')" = 1 ]
+      - name: The real writer against that ClickHouse (rows in, acks fire, the same rows read back; a skip is a failure)
+        env:
+          EXSIEM_CH_TEST_DSN: clickhouse://exsiem:ci-only@127.0.0.1:9000/exsiem
+        run: |
+          go test ./internal/writer/ -run 'TestLive' -count=1 -v 2>&1 | tee /tmp/ch-live.log
+          grep -q -- '--- PASS: TestLiveInsertAckAndReadBack' /tmp/ch-live.log
+          grep -q -- '--- PASS: TestLiveSizeTriggeredFlush' /tmp/ch-live.log
+          if grep -q -- '--- SKIP' /tmp/ch-live.log; then echo "::error::the live ClickHouse test skipped"; exit 1; fi
       # Known vulnerabilities REACHABLE from this module's code, in the standard
       # library of the toolchain above and in every dependency. Exits non-zero
       # when one is found. The scanner must be new enough to read the standard

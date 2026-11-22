@@ -89,6 +89,35 @@ ok(/go-version-file: go-processor\/go\.mod/.test(job), "the go-processor job tak
 ok(/docker build --pull -t exsiem-processor:ci \./.test(job), "…builds the image from the committed Dockerfile");
 ok(/govulncheck@v[\d.]+\n\s+"\$\(go env GOPATH\)\/bin\/govulncheck" \.\/\.\.\./.test(job), "…runs govulncheck over the module, failing on a reachable vulnerability");
 ok(/RepoDigests/.test(job) && /GITHUB_STEP_SUMMARY/.test(job), "…and records the digests of the built image and its bases");
+// The writer is exercised against a real ClickHouse, at the version the product
+// ships, and a skipped test fails the job (it skipped everywhere until
+// 2026-11-22, so the client library had only ever been compiled).
+const goTest = readFileSync(join(root, "go-processor", "internal", "writer", "clickhouse_live_test.go"), "utf8");
+ok(/EXSIEM_CH_TEST_DSN: clickhouse:\/\//.test(job) && /docker-compose\.clickhouse-only\.yml/.test(job) && /clickhouse\/001_init\.sql/.test(job),
+  "…starts ClickHouse at the version docker-compose.clickhouse-only.yml pins, with the shipped schema");
+ok(/--- PASS: TestLiveInsertAckAndReadBack/.test(job) && /--- SKIP/.test(job) && /func TestLiveInsertAckAndReadBack/.test(goTest) && /uniqExact\(id\)/.test(goTest),
+  "…and runs the real writer against it, reading the rows back, where a skip is a failure");
+
+console.log("\n=== the agent add-ons are built on a supported Go too ===");
+{
+  // They were built with Go 1.25.0 while the processor was being moved off
+  // 1.22: the same finding, one directory over, and nothing compared it either.
+  const addons = readFileSync(join(root, ".github", "workflows", "agent-addons.yml"), "utf8");
+  const v = /^\s*GO_VERSION:\s*"(\d+\.\d+)\.(\d+)"/m.exec(addons);
+  const rel = v?.[1] ?? "";
+  const ends = SUPPORT.go[rel];
+  ok(ends !== undefined && today < ends,
+    ends === undefined
+      ? `agent-addons.yml builds with Go ${v ? `${v[1]}.${v[2]}` : "?"}, which is not a release this gate knows to be supported`
+      : `agent-addons.yml builds with Go ${v![1]}.${v![2]}, supported until ${ends}${today < ends ? "" : " — that has passed: move GO_VERSION"}`);
+  ok(v !== null && Number(v[2]) > 0, `…a patch release of it, not the unpatched .0  [${v ? `${v[1]}.${v[2]}` : "absent"}]`);
+  for (const mod of ["ebpf-linux", "etw-windows"]) {
+    const need = /^go (\d+)\.(\d+)/m.exec(readFileSync(join(root, "agent-addons", mod, "go.mod"), "utf8"));
+    const [maj, min] = rel.split(".").map(Number);
+    ok(need !== null && (Number(need[1]) < maj || (Number(need[1]) === maj && Number(need[2]) <= min)),
+      `…which is at least what agent-addons/${mod}/go.mod requires  [go ${need ? `${need[1]}.${need[2]}` : "?"}]`);
+  }
+}
 
 console.log(`\n${passed} passed, ${failed} failed`);
 process.exit(failed ? 1 : 0);

@@ -59,6 +59,11 @@ import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { freePort } from "./_free-port";
 
+// This file pins what the gate does when volume reduction is switched ON
+// (LOG_GATE_REDUCTION=on). Off — the default — the gate's own heuristics drop
+// nothing; tests/the-gate-keeps-every-accepted-log.test.ts pins that.
+process.env.LOG_GATE_REDUCTION = "on";
+
 const ROOT = join(dirname(fileURLToPath(import.meta.url)), "..");
 const require_ = createRequire(import.meta.url);
 

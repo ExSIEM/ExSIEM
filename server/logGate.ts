@@ -51,6 +51,31 @@ const DEDUP_HIGH_SCORE = 6;
 // The engine installs the probe when it loads (server/realtimePipeline.ts);
 // until then, and with LOG_GATE_KEEP_RULE_MATCHES=off, the score decides alone.
 const KEEP_RULE_MATCHES = process.env.LOG_GATE_KEEP_RULE_MATCHES !== 'off';
+/**
+ * Volume reduction is OPT-IN (LOG_GATE_REDUCTION=on).
+ *
+ * The gate used to discard, by default and on its own judgement: lines matching
+ * a built-in noise pattern, events scoring below LOG_GATE_MIN_SCORE that no
+ * rule wanted, repeats inside the dedup window, events from a source over its
+ * rate, and unknown-format lines an AI model voted against. Each of those is an
+ * accepted log that was never stored — and a SIEM that is asked afterwards
+ * "what did that host send" must be able to answer. An info line with no
+ * security keyword is exactly what an investigation ends up needing.
+ *
+ * Off (the default), none of those heuristics drops anything: the gate still
+ * parses, scores, classifies and records its verdicts, and every accepted
+ * event is stored. Two things still drop, because neither is the gate's
+ * judgement: a drop rule a tenant wrote (gate_rules — an explicit instruction),
+ * and an empty line (there is nothing to store).
+ *
+ * On, the gate behaves as it did before. Storage is the trade: see
+ * docs/CONFIGURATION.md.
+ */
+// Read on each call, not once at load: a string compare, and it lets a test
+// (or a future runtime setting) choose the mode after this module is imported.
+const reductionOn = (): boolean => process.env.LOG_GATE_REDUCTION === 'on';
+/** Whether the gate's own heuristics may discard events (LOG_GATE_REDUCTION=on). */
+export function gateReductionEnabled(): boolean { return reductionOn(); }
 /** 0 = no enabled rule matches; 1 = a single-event rule does; 2 = a rule that counts events does. */
 export type RuleInterest = 0 | 1 | 2;
 export interface GateRuleEvent {
@@ -376,7 +401,7 @@ function gateLogSyncInner(
   }
 
   // Layer 1: noise (pre-computed by worker)
-  if (entry.isNoise) {
+  if (reductionOn() && entry.isNoise) {
     gateStats.droppedNoise++;
     return { action: 'drop', reason: 'noise-pattern', level: entry.effectiveLevel as any, category: entry.effectiveCategory, message: entry.raw, parsedFields: {}, isDuplicate: false };
   }
@@ -401,7 +426,7 @@ function gateLogSyncInner(
     // Asked only when a score-based drop or a duplicate drop is on the table.
     let interest: RuleInterest | undefined;
     const wanted = (): RuleInterest => interest ??= ruleInterest(tenantId, entry.source, entry.effectiveLevel, entry.effectiveCategory, entry.parsedMessage, String(entry.raw), entry.parsedFields, entry.parserUsed);
-    if (entry.score < MIN_SCORE && wanted() === 0) {
+    if (reductionOn() && entry.score < MIN_SCORE && wanted() === 0) {
       gateStats.droppedLowScore++;
       return { action: 'drop', reason: `low-score:${entry.score}`, level: entry.effectiveLevel as any, category: entry.effectiveCategory, message: entry.parsedMessage, parsedFields: entry.parsedFields, parserUsed: entry.parserUsed, isDuplicate: false };
     }
@@ -411,8 +436,13 @@ function gateLogSyncInner(
     // event within the TTL window). The main gateLog() path already does this;
     // this precomputed worker fast-path was dropping the arg, reintroducing the
     // cross-tenant data-loss / detection-evasion the key design guards against.
+    const countedSync = countsTowardDetection(entry.effectiveCategory, entry.parsedFields?.action);
     let dupKey = dedupKeyFor(entry.parsedMessage, entry.score, tenantId, entry.source,
-      countsTowardDetection(entry.effectiveCategory, entry.parsedFields?.action) ? `\0${String(entry.raw).substring(0, 4000)}` : undefined);
+      countedSync ? `\0${String(entry.raw).substring(0, 4000)}` : undefined);
+    // With reduction off the only repeat is a byte-identical RECORD of a kind
+    // rules count — a sender's retry, which must not be counted twice. Different
+    // events that merely share their parsed text are all stored.
+    if (!reductionOn() && !countedSync) dupKey = undefined;
     // The window is keyed on the PARSED text, and two different events can share
     // it (every Sysmon process creation reads "Process Create"). When a rule wants
     // this event, "the same" means the same record: one rule-matched event must
@@ -427,11 +457,11 @@ function gateLogSyncInner(
     // Layer 4: source rate limit (tenant-scoped key — a source string collides across
     // tenants, so an unkeyed limiter let one tenant's flood block another's events)
     const rateResult = checkSourceRate(entry.source, tenantId);
-    if (rateResult.verdict === 'block') {
+    if (reductionOn() && rateResult.verdict === 'block') {
       gateStats.droppedRateLimit++;
       return { action: 'drop', reason: `rate-blocked:${rateResult.currentEps}eps`, level: entry.effectiveLevel as any, category: entry.effectiveCategory, message: entry.parsedMessage, parsedFields: entry.parsedFields, isDuplicate: false };
     }
-    if (entry.score < rateResult.minScore && wanted() === 0) {
+    if (reductionOn() && entry.score < rateResult.minScore && wanted() === 0) {
       gateStats.droppedRateLimit++;
       return { action: 'drop', reason: `rate-tighten:score=${entry.score}<${rateResult.minScore}`, level: entry.effectiveLevel as any, category: entry.effectiveCategory, message: entry.parsedMessage, parsedFields: entry.parsedFields, isDuplicate: false };
     }
@@ -649,8 +679,9 @@ async function flushAIBatch(): Promise<void> {
       }
 
       p.resolve({
-        action: v.keep ? 'store' : 'drop',
-        reason: `ai-gate:${v.reason}`,
+        // A model's vote against a line only discards it when reduction is on.
+        action: v.keep || !reductionOn() ? 'store' : 'drop',
+        reason: v.keep || reductionOn() ? `ai-gate:${v.reason}` : `ai-gate:kept:${v.reason}`,
         level: p.level,
         category: v.category ?? 'unknown',
         message: p.raw,
@@ -1022,6 +1053,7 @@ export function getGateStats() {
     ...gateStats,
     dropRatePct: gateStats.total > 0 ? +((dropped / gateStats.total) * 100).toFixed(1) : 0,
     gateEnabled: GATE_ENABLED,
+    reductionEnabled: reductionOn(),
     minScore: MIN_SCORE,
     dedupTtlSec: DEDUP_TTL_MS / 1_000,
     // Per-source sticky-parser cache counters (main-thread module instance;
@@ -1092,7 +1124,7 @@ async function gateLogInner(
   // pathological single line cannot pin the event loop even if a future pattern
   // regresses to a super-linear shape. Noise markers appear early in a line anyway.
   const noiseText = text.length > SCORE_MAX_LEN ? text.slice(0, SCORE_MAX_LEN) : text;
-  for (const re of NOISE_PATTERNS) {
+  for (const re of reductionOn() ? NOISE_PATTERNS : []) {
     if (re.test(noiseText)) {
       gateStats.droppedNoise++;
       return { action: 'drop', reason: 'noise-pattern', level, category, message: text, parsedFields: {}, isDuplicate: false };
@@ -1188,7 +1220,7 @@ async function gateLogInner(
     const curated = opts?.curated === true;
     let interest: RuleInterest | undefined;
     const wanted = (): RuleInterest => interest ??= ruleInterest(tenantId, source, effectiveLevel, effectiveCategory, parsed!.message, text, parsedFields, parsed!.parserUsed);
-    if (score < MIN_SCORE && !curated && wanted() === 0) {
+    if (reductionOn() && score < MIN_SCORE && !curated && wanted() === 0) {
       gateStats.droppedLowScore++;
       return {
         action: 'drop', reason: `low-score:${score}`,
@@ -1200,8 +1232,11 @@ async function gateLogInner(
     // ── Deduplication ────────────────────────────────────────────────────
     // Checked here; the window is OPENED only on the store verdict below and
     // handed to the caller, who releases it if persistence refuses (ING-01).
+    const countedAsync = opts?.counted || countsTowardDetection(effectiveCategory, parsed.action);
     let dupKey = dedupKeyFor(parsed.message, score, tenantId, source,
-      opts?.counted || countsTowardDetection(effectiveCategory, parsed.action) ? `${opts?.identity ?? ""}\0${text.substring(0, 4000)}` : undefined);
+      countedAsync ? `${opts?.identity ?? ""}\0${text.substring(0, 4000)}` : undefined);
+    // Reduction off: only a byte-identical record of a counted kind is a repeat (see gateLogSync).
+    if (!reductionOn() && !countedAsync) dupKey = undefined;
     // A rule-matched event is a repeat only of the same RECORD (see gateLogSync).
     const recordKey = () => dedupKeyFor(parsed!.message, score, tenantId, source, `${opts?.identity ?? ""}\0${text.substring(0, 4000)}`);
     if (dupKey !== undefined && isWithinDedupWindow(dupKey) && wanted() === 1) dupKey = recordKey();
@@ -1216,7 +1251,7 @@ async function gateLogInner(
 
     // ── Layer 4: Source rate limit (tenant-scoped key) ─────────────────────
     const rateResult = checkSourceRate(source, tenantId);
-    if (rateResult.verdict === 'block') {
+    if (reductionOn() && rateResult.verdict === 'block') {
       gateStats.droppedRateLimit++;
       return { action: 'drop', reason: `rate-blocked:${rateResult.currentEps}eps`, level: effectiveLevel, category: effectiveCategory, message: parsed.message, parsedFields, isDuplicate: false };
     }
@@ -1224,7 +1259,7 @@ async function gateLogInner(
     // file is still a runaway source. `rate-tighten` is score-based, so it would
     // silently reinstate the exemption's opposite the moment a backfill or a
     // rotation recovery bursts; curated input skips it.
-    if (score < rateResult.minScore && !curated && wanted() === 0) {
+    if (reductionOn() && score < rateResult.minScore && !curated && wanted() === 0) {
       gateStats.droppedRateLimit++;
       return { action: 'drop', reason: `rate-tighten:${rateResult.verdict}:score=${score}<${rateResult.minScore}`, level: effectiveLevel, category: effectiveCategory, message: parsed.message, parsedFields, isDuplicate: false };
     }

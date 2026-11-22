@@ -26,6 +26,10 @@
 
 import dgram from "dgram";
 import { readFileSync } from "fs";
+import fs from "node:fs";
+import path from "node:path";
+import { createIngestJournal, readJournalSegment, type IngestJournal } from "./ingestJournal";
+import { createSpoolOwnership, spoolOwnerFromEnv, spoolLeaseTtlMs } from "./spoolOwnership";
 import os from "os";
 import { fileURLToPath } from "url";
 import { createChildLogger } from "./logger";
@@ -209,6 +213,10 @@ export const syslogDropStats = {
   ipConnectionLimited:   0,
   queueOverflowDropped:  0,
   untrustedSourceDropped: 0,
+  /** Lines whose batch could not be processed this time and stayed journaled for another try (not a loss). */
+  deferredForRetry:      0,
+  /** Lines fed back from the journal — after a kill, or after a deferral. */
+  journalReplayed:       0,
 };
 
 // ── Per-source queue fairness + poison-line quarantine ──────────────────────
@@ -353,7 +361,8 @@ export function getSyslogFairnessStats() {
 // multi-line event joining, and parser-pin validation (a pinned source whose
 // traffic stops matching its pin is counted + logged, feeding the drift story).
 export const sourceEnforcementStats = {
-  perSourceRateDropped: 0,   // lines over the source's own maxEventsPerSecond/burstLimit
+  perSourceRateDropped: 0,   // lines over the source's own maxEventsPerSecond/burstLimit, with no journal to hold them
+  perSourceRateDeferred: 0,  // …held in the journal instead, and processed when the retry runs
   pinMismatches: 0,          // parsed lines that violated the source's parserType pin
   multilineJoins: 0,         // continuation lines folded into a previous event
 };
@@ -791,7 +800,37 @@ export async function gateSyslogEntries(entries: WorkerEntry[], tenantId: string
   return batch;
 }
 
-async function processBatch(rawLinesIn: string[], sourceIp: string): Promise<void> {
+/**
+ * One batch of accepted lines, and what becomes of its journal entries.
+ *
+ * The lines were journaled when they were accepted (rawJournal). They are
+ * marked done when the batch ran to its end — stored, or deliberately not kept
+ * (an untrusted sender, a configured rate cap, a gate rule). They are NOT
+ * marked done when the batch could not be processed THIS time: shed under
+ * load, the tenant lookup failing, the parser pool erroring, anything thrown.
+ * Those used to be counted and discarded. Now they stay in the journal and
+ * come back for another try (replayRawJournal), and survive a restart.
+ */
+async function processBatch(rawLinesIn: string[], sourceIp: string, tokens?: number[]): Promise<void> {
+  const ctl = { retry: false, deferTail: 0 };
+  try {
+    await processBatchInner(rawLinesIn, sourceIp, ctl, tokens !== undefined);
+  } catch (err) {
+    ctl.retry = true;
+    throw err;
+  } finally {
+    if (tokens && !ctl.retry) {
+      // The tail a source's rate cap held back stays journaled; the rest is settled.
+      const settled = Math.max(0, tokens.length - ctl.deferTail);
+      rawJournal()?.doneMany(settled === tokens.length ? tokens : tokens.slice(0, settled));
+      syslogDropStats.deferredForRetry += tokens.length - settled;
+    } else if (tokens && ctl.retry) {
+      syslogDropStats.deferredForRetry += tokens.length;
+    }
+  }
+}
+
+async function processBatchInner(rawLinesIn: string[], sourceIp: string, ctl: { retry: boolean; deferTail: number }, journaled: boolean): Promise<void> {
   let rawLines = rawLinesIn;
   // Two-tier weighted backpressure (see the fairness block above). Track this
   // source's recent rate FIRST so the shed decision sees its own contribution.
@@ -802,6 +841,7 @@ async function processBatch(rawLinesIn: string[], sourceIp: string): Promise<voi
       // Hard threshold: OOM protection — shed regardless of source (old behavior).
       _attributeShed(sourceIp, rawLines.length);
       syslogFairnessStats.shedHard++;
+      ctl.retry = true;
       return;
     }
     if (depth >= SYSLOG_QUEUE_SHED_AT && srcEps > SYSLOG_FAIR_EPS) {
@@ -809,6 +849,7 @@ async function processBatch(rawLinesIn: string[], sourceIp: string): Promise<voi
       // batch rides through the pressure the heavy source created.
       _attributeShed(sourceIp, rawLines.length);
       syslogFairnessStats.shedHeavy++;
+      ctl.retry = true;
       return;
     }
   }
@@ -822,7 +863,12 @@ async function processBatch(rawLinesIn: string[], sourceIp: string): Promise<voi
     if (limit > 0 && srcEps > limit) {
       const overage = Math.min(rawLines.length, srcEps - limit);
       if (overage > 0) {
-        sourceEnforcementStats.perSourceRateDropped += overage;
+        // Over the source's own ceiling (5,000 lines in a second by default).
+        // Journaled lines are HELD, not dropped: they stay in the journal and
+        // come back when the retry runs, so the cap smooths a burst instead of
+        // deleting its tail. Without the journal they are dropped, as before.
+        if (journaled) { ctl.deferTail = overage; sourceEnforcementStats.perSourceRateDeferred += overage; }
+        else sourceEnforcementStats.perSourceRateDropped += overage;
         rawLines = rawLines.slice(0, rawLines.length - overage);
         if (rawLines.length === 0) return;
       }
@@ -864,6 +910,7 @@ async function processBatch(rawLinesIn: string[], sourceIp: string): Promise<voi
   const tenantId = srcCfg?.tenantId || await getOrResolveTenantId();
   if (!tenantId) {
     syslogDropStats.tenantLookupFailed += rawLines.length;
+    ctl.retry = true;       // a lookup that failed now may succeed in a minute
     return;
   }
 
@@ -899,6 +946,7 @@ async function processBatch(rawLinesIn: string[], sourceIp: string): Promise<voi
       }
     } catch {
       syslogDropStats.tenantLookupFailed += rawLines.length;
+      ctl.retry = true;
       return;
     }
 
@@ -925,6 +973,7 @@ async function processBatch(rawLinesIn: string[], sourceIp: string): Promise<voi
     _dbgEnqueued += batch.length;
     const { dropped } = batchLogWriter.enqueueMany(batch);
     syslogDropStats.batchWriterDropped += dropped;
+    if (dropped > 0) ctl.retry = true;
     return;
   }
 
@@ -956,6 +1005,7 @@ async function processBatch(rawLinesIn: string[], sourceIp: string): Promise<voi
   } catch (err) {
     sysLog.error(`[Syslog] Worker error: ${(err as any)?.message}`);
     syslogDropStats.tenantLookupFailed += rawLines.length;
+    ctl.retry = true;
     return;
   }
 
@@ -964,6 +1014,9 @@ async function processBatch(rawLinesIn: string[], sourceIp: string): Promise<voi
     _dbgEnqueued += batch.length;
     const { dropped } = batchLogWriter.enqueueMany(batch);
     syslogDropStats.batchWriterDropped += dropped;
+    // The writer could neither queue nor spool some of it (no disk): keep the
+    // lines journaled rather than call the batch finished.
+    if (dropped > 0) ctl.retry = true;
   }
   } finally {
     _dbgPending--;
@@ -1030,12 +1083,90 @@ function admitTenantBatch(tenantId: string, batchSize: number): number {
 // avoid the N×Piscina overhead when 500+ sources send simultaneously.
 const DRAIN_MS = parseInt(process.env.SYSLOG_DRAIN_MS ?? "10", 10);
 const _accBuf  = new Map<string, string[]>();
+const _accTok  = new Map<string, number[]>();     // journal tokens, in step with _accBuf
 let   _accTimer: ReturnType<typeof setTimeout> | null = null;
 
+// ── Write-ahead journal for accepted lines (ingestJournal.ts) ────────────────
+// A line is in memory from the moment it is accepted until the writer has it:
+// in this buffer, in the parser pool, in the gate. A killed process lost all of
+// that, and syslog has no retry — the sender believes the line delivered. Each
+// accepted line is journaled here first.
+interface JournaledLine { ip: string; l: string }
+const RAW_JOURNAL_ENABLED =
+  (process.env.INGEST_SPOOL_ENABLED === "true" || (process.env.INGEST_SPOOL_ENABLED === undefined && process.env.NODE_ENV === "production"))
+  && process.env.INGEST_JOURNAL !== "off" && !FAST_LANE;
+let _rawJournal: IngestJournal<JournaledLine> | null | undefined;
+function rawJournal(): IngestJournal<JournaledLine> | null {
+  if (_rawJournal !== undefined) return _rawJournal;
+  _rawJournal = null;
+  if (!RAW_JOURNAL_ENABLED) return null;
+  const base = process.env.INGEST_SPOOL_DIR || path.join(process.cwd(), ".ingest-spool");
+  const ownership = createSpoolOwnership({
+    root: path.join(base, "syslog-journal"), owner: spoolOwnerFromEnv(), workerId: parseInt(process.env.WORKER_INDEX ?? "0", 10) || 0, ttlMs: spoolLeaseTtlMs(),
+    log: { info: (m) => sysLog.info(m), warn: (m) => sysLog.warn(m) },
+  });
+  const journal = createIngestJournal<JournaledLine>({
+    dir: ownership.dir, fsync: process.env.INGEST_SPOOL_FSYNC === "always" ? "always" : "os",
+    // Lines are done within milliseconds of being accepted; a short segment
+    // keeps what a kill replays twice down to the last quarter second.
+    segmentMaxAgeMs: 250,
+    maxDiskMb: parseInt(process.env.INGEST_JOURNAL_MAX_DISK_MB ?? "2048", 10),
+  });
+  _rawJournal = journal;
+  // A journal whose instance is gone (shared volume) is replayed here.
+  ownership.start({ hasRoomFor: () => true, adoptSegment: (file) => replayRawJournalFile(file) });
+  const left = journal.takeLeftovers();
+  if (left.length) sysLog.warn(`[Syslog] ${left.length} journal segment(s) were left by a process that did not stop cleanly — replaying the lines it had accepted and not yet handed on`);
+  for (const f of left) replayRawJournalFile(f);
+  const t = setInterval(() => {
+    // Lines whose batch could not be processed (shed, a failed lookup, a
+    // parser-pool error) come back here, with a delay that grows while they
+    // keep failing.
+    for (const f of journal.takeStale(RAW_JOURNAL_RETRY_MS)) replayRawJournalFile(f);
+    const st = journal.stats();
+    if (st.lastError && st.lastError !== _rawJournalLastError) sysLog.warn(`[Syslog] line journal: ${st.lastError} (${st.unjournaled} line(s) not journaled so far; they are still processed)`);
+    _rawJournalLastError = st.lastError;
+  }, Math.min(15_000, RAW_JOURNAL_RETRY_MS));
+  t.unref?.();
+  return journal;
+}
+const RAW_JOURNAL_RETRY_MS = Math.max(1_000, parseInt(process.env.SYSLOG_JOURNAL_RETRY_MS ?? "60000", 10));
+let _rawJournalLastError: string | null = null;
+
+/** Feed a journal file's lines back through the normal path (which journals them afresh), then delete it. */
+function replayRawJournalFile(file: string): boolean {
+  try {
+    const byIp = new Map<string, string[]>();
+    for (const it of readJournalSegment<JournaledLine>(file)) {
+      if (!it || typeof it.l !== "string" || typeof it.ip !== "string") continue;
+      const a = byIp.get(it.ip); if (a) a.push(it.l); else byIp.set(it.ip, [it.l]);
+    }
+    let n = 0;
+    for (const [ip, lines] of byIp) { n += lines.length; addToAccBuf(lines, ip); }
+    // The lines are in the current journal segment now; only then does the old file go.
+    rawJournal()?.flush();
+    fs.unlinkSync(file);
+    syslogDropStats.journalReplayed += n;
+    return true;
+  } catch (e: any) {
+    sysLog.warn(`[Syslog] could not replay journal file ${file}: ${e?.code ?? e?.message} — it stays on disk`);
+    return false;
+  }
+}
+
+/** The line journal's state, for health and tests. */
+export function getSyslogJournalStats() { return _rawJournal ? _rawJournal.stats() : null; }
+
 function addToAccBuf(lines: string[], sourceIp: string): void {
+  const journal = rawJournal();
+  const tokens = journal ? journal.append(lines.map((l) => ({ ip: sourceIp, l }))) : null;
   const existing = _accBuf.get(sourceIp);
   if (existing) { for (const l of lines) existing.push(l); }
   else           { _accBuf.set(sourceIp, lines); }  // no slice — caller doesn't reuse the array
+  if (tokens) {
+    const t = _accTok.get(sourceIp);
+    if (t) { for (const k of tokens) t.push(k); } else _accTok.set(sourceIp, tokens);
+  }
   if (!_accTimer) _accTimer = setTimeout(drainAccBuf, DRAIN_MS);
 }
 
@@ -1043,7 +1174,9 @@ function drainAccBuf(): void {
   _accTimer = null;
   if (_accBuf.size === 0) return;
   const snapshot = [..._accBuf.entries()];
+  const tokens = new Map(_accTok);
   _accBuf.clear();
+  _accTok.clear();
 
   // Process each source IP's buffer with ITS OWN IP. The old FAST_LANE path merged
   // ALL source-IP buffers into one processBatch(allLines, snapshot[0][0]) call to save
@@ -1053,8 +1186,9 @@ function drainAccBuf(): void {
   // corrupting source attribution / geo for all of them. Correct attribution outranks
   // the per-batch overhead; keep one processBatch call per source IP.
   for (const [ip, lines] of snapshot) {
-    processBatch(lines, ip).catch((err: any) => {
-      sysLog.error(`[Syslog] processBatch error from ${ip}: ${err?.message ?? err}`);
+    processBatch(lines, ip, tokens.get(ip)).catch((err: any) => {
+      // Not lost: the batch's lines stay in the journal and are tried again.
+      sysLog.error(`[Syslog] processBatch error from ${ip}: ${err?.message ?? err}${tokens.get(ip) ? " — its lines stay journaled and will be retried" : ""}`);
     });
   }
 }
@@ -1158,6 +1292,9 @@ export function startSyslogServer(): void {
     sysLog.info(`[Syslog] listeners not started — SYSLOG_ENABLED=false`);
     return;
   }
+  // Open the line journal first: lines a killed process had accepted and not
+  // yet handed on are replayed before new ones arrive behind them.
+  rawJournal();
   // Double-start guard: the UDP socket binds with reuseAddr/reusePort, so a
   // second start would bind a SECOND listener in this process and every
   // datagram would be ingested once per listener (duplicate logs), not fail
@@ -1320,12 +1457,17 @@ export async function stopSyslogServer(): Promise<void> {
   if (_accTimer) { clearTimeout(_accTimer); _accTimer = null; }
   if (_accBuf.size > 0) {
     const snapshot = [..._accBuf.entries()];
+    const stopTokens = new Map(_accTok);
     _accBuf.clear();
+    _accTok.clear();
     await Promise.allSettled(snapshot.map(([ip, lines]) =>
-      processBatch(lines, ip).catch((err: any) => {
+      processBatch(lines, ip, stopTokens.get(ip)).catch((err: any) => {
         sysLog.error(`[Syslog] processBatch error during shutdown drain from ${ip}: ${err?.message ?? err}`);
       }),
     ));
   }
+  // Whatever the drain above could not finish is still journaled; make sure it
+  // is on disk before the pool goes, so the next start finds it.
+  _rawJournal?.checkpoint();
   await pool.destroy().catch(() => {});
 }

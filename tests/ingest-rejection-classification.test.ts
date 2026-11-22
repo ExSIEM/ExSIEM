@@ -22,6 +22,12 @@ if (!process.env.SESSION_SECRET) process.env.SESSION_SECRET = randomBytes(48).to
 // The route corpus (routes.ts + server/routes/*.ts), not routes.ts alone: the
 // handlers this file pins can move to a split module without warning.
 import { readRouteSource } from "./_route-source";
+
+// This file pins what the gate does when volume reduction is switched ON
+// (LOG_GATE_REDUCTION=on). Off — the default — the gate's own heuristics drop
+// nothing; tests/the-gate-keeps-every-accepted-log.test.ts pins that.
+process.env.LOG_GATE_REDUCTION = "on";
+
 // Dynamic imports AFTER the env placeholders above — static imports hoist over
 // the assignments and server/db throws at load when DATABASE_URL is unset.
 const { processIngestedLogs } = await import("../server/routes");

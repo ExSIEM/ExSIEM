@@ -81,9 +81,14 @@ concurrency:
   cancel-in-progress: true
 
 env:
-  # Full toolchain version, matching both add-ons' go.mod: a bare "1.24" made a
-  # Go 1.22 bootstrap try to download a "go1.24" toolchain that does not exist.
-  GO_VERSION: "1.25.0"
+  # The toolchain both add-ons are BUILT with — a full version (a bare "1.24"
+  # made a Go 1.22 bootstrap try to download a "go1.24" toolchain that does not
+  # exist), and a release Go still supports. It was 1.25.0: out of support since
+  # 1.27 shipped, and a .0 with none of its branch's security fixes. The add-ons'
+  # go.mod files state the MINIMUM they need (go 1.25.0); this must be at least
+  # that. tests/go-processor-builds-on-supported-branches.test.ts holds it to a
+  # supported release and goes red when that release's support ends.
+  GO_VERSION: "1.27.4"
 
 jobs:
   # ── Linux eBPF sidecar: compile the BPF object (clang) + Go build/test ──────

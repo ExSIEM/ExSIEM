@@ -45,6 +45,12 @@ process.env.INGEST_AUTH_CACHE_TTL_MS = "0";
 import express from "express";
 import { createHash } from "node:crypto";
 
+// This file pins what the gate does when volume reduction is switched ON
+// (LOG_GATE_REDUCTION=on). Off — the default — the gate's own heuristics drop
+// nothing; tests/the-gate-keeps-every-accepted-log.test.ts pins that.
+process.env.LOG_GATE_REDUCTION = "on";
+
+
 let passed = 0, failed = 0;
 const fails: string[] = [];
 const ok = (c: any, m: string) => { if (c) { passed++; console.log(`  ✓ ${m}`); } else { failed++; fails.push(m); console.log(`  ✗ FAIL: ${m}`); } };

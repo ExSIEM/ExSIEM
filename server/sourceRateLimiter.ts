@@ -55,6 +55,8 @@ function startEviction(): void {
       if (b.lastSeen < cutoff) sourceBuckets.delete(k);
     }
   }, 5_000);
+  // Housekeeping only: it must never be the thing that keeps a finished process open.
+  evictTimer.unref?.();
 }
 
 export interface RateResult {

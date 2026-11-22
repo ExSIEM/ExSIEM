@@ -213,6 +213,7 @@ export function normalizeRelayedSyslog(
 
 // ── Layer 1: noise patterns (kept in sync with logGate.ts) ───────────────────
 
+const GATE_REDUCTION = process.env.LOG_GATE_REDUCTION === 'on';
 const NOISE_PATTERNS: RegExp[] = [
   /(?:GET|HEAD)\s+\/(?:health(?:z|check)?|ping|ready(?:z)?|live(?:ness)?|startup|status)(?:[/?][^\s]*)?\s+HTTP\/\d/i,
   // First group uses [^\]]* (not .*) so the two greedy stars can't overlap — the old
@@ -403,7 +404,9 @@ export default function({ lines, sourceIp, fastLane, srcTzOffsetMin }: { lines: 
     // so a pathological ~64 KB line can't pin the worker even if a pattern regresses.
     const _noiseText = syslog.raw.length > SCORE_MAX_LEN ? syslog.raw.slice(0, SCORE_MAX_LEN) : syslog.raw;
     let isNoise = false;
-    for (const re of NOISE_PATTERNS) {
+    // Only when the gate may discard on its own judgement (LOG_GATE_REDUCTION=on,
+    // see logGate.ts). Otherwise a "noise" line is parsed and stored like any other.
+    for (const re of GATE_REDUCTION ? NOISE_PATTERNS : []) {
       if (re.test(_noiseText)) { isNoise = true; break; }
     }
 

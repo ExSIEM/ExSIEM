@@ -39,6 +39,12 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { randomUUID } from "node:crypto";
 
+// This file pins what the gate does when volume reduction is switched ON
+// (LOG_GATE_REDUCTION=on). Off — the default — the gate's own heuristics drop
+// nothing; tests/the-gate-keeps-every-accepted-log.test.ts pins that.
+process.env.LOG_GATE_REDUCTION = "on";
+
+
 // The tailer reads these ONCE at import, so they are set before the dynamic import.
 const DIR = mkdtempSync(join(tmpdir(), "ft-gate-"));
 process.env.FILE_WATCH_ALLOWED_ROOTS = DIR;

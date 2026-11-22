@@ -1,0 +1,190 @@
+/** ExSIEM — release regression test. */
+/**
+ * A node that is killed outright loses none of the lines it had accepted.
+ *
+ * WHY. A syslog line ExSIEM has accepted is in memory until it is stored: in
+ * the accept buffer, in the parser pool, in the writer's lane waiting for the
+ * next insert. A clean stop drains all of that. A SIGKILL — or the kernel's
+ * out-of-memory killer, or a crash that skips the handlers — does not, and
+ * syslog has no retry: the sender was told nothing and believes the line
+ * delivered. Those lines were simply gone.
+ *
+ * Now every accepted line is written to a journal first, and every entry
+ * queued for storage to another (server/ingestJournal.ts); what a dead process
+ * left there is replayed by the next start.
+ *
+ * WHAT IS PINNED, against a real built server, a real database and real kills:
+ *   1. entries waiting in the writer's lanes: the database is made to block
+ *      (a table lock), 200 lines are accepted, the node is SIGKILLed with
+ *      every one of them unstored, and the next start stores all 200 — once
+ *      each;
+ *   2. lines still in the accept buffer: the node is made to hold lines for
+ *      seconds before parsing them, is SIGKILLed with 200 in hand, and the
+ *      next start stores all 200;
+ *   3. the control: the same kill with the journal switched off loses them —
+ *      which is what every node did before, and why the two above mean
+ *      something;
+ *   4. a clean stop still leaves nothing behind in the journal.
+ *
+ * The lines are ordinary info lines with no security keyword: that they are
+ * stored at all also shows the gate keeping what it is given.
+ *
+ * Not covered: a power cut (INGEST_SPOOL_FSYNC=always is for that), and lines
+ * accepted in the same event-loop turn as the kill.
+ *
+ * Run: npx tsx --env-file=.env tests/a-killed-node-loses-no-accepted-lines.test.ts
+ *      (needs dist/index.js — `npm run build` — and the database)
+ */
+import { spawn, type ChildProcess } from "node:child_process";
+import { existsSync, mkdtempSync, readdirSync, rmSync, statSync } from "node:fs";
+import { createConnection } from "node:net";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import pg from "pg";
+
+let passed = 0, failed = 0;
+const ok = (c: boolean, m: string) => { if (c) { passed++; console.log(`  ✓ ${m}`); } else { failed++; console.log(`  ✗ FAIL: ${m}`); } };
+const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
+const root = join(import.meta.dirname, "..");
+const run = Date.now().toString(36);
+
+if (!process.env.DATABASE_URL) { console.error("DATABASE_URL must be set"); process.exit(2); }
+if (!existsSync(join(root, "dist/index.js"))) { console.error("dist/index.js is missing — run `npm run build` first"); process.exit(2); }
+
+const sqlPool = new pg.Pool({ connectionString: process.env.DATABASE_URL, max: 3 });
+const q = async (text: string, params: any[] = []) => (await sqlPool.query(text, params)).rows;
+const stored = async (marker: string) => Number((await q(`SELECT count(DISTINCT message)::int AS n FROM security_logs WHERE message LIKE $1`, [`%${marker} %`]))[0].n);
+const storedRows = async (marker: string) => Number((await q(`SELECT count(*)::int AS n FROM security_logs WHERE message LIKE $1`, [`%${marker} %`]))[0].n);
+
+const children: ChildProcess[] = [];
+function boot(port: number, spool: string, extra: Record<string, string> = {}): ChildProcess {
+  const c = spawn(process.execPath, ["dist/index.js"], {
+    cwd: root, stdio: "ignore", detached: true,
+    env: { ...process.env, NODE_ENV: "production", PORT: String(port), EXSIEM_OFFLINE: "true", CLUSTER_WORKERS: "1",
+           BEATS_ENABLED: "false", NETFLOW_PORT: String(port + 1), IPFIX_PORT: String(port + 2), SYSLOG_PORT: String(port + 3),
+           INGEST_SPOOL_DIR: spool, ...extra },
+  });
+  children.push(c);
+  return c;
+}
+const killNode = (c: ChildProcess, sig: NodeJS.Signals = "SIGKILL") => { try { process.kill(-c.pid!, sig); } catch { /* gone */ } };
+const gone = (c: ChildProcess) => new Promise<void>((r) => { if (c.exitCode !== null || c.signalCode !== null) r(); else c.once("exit", () => r()); });
+const healthy = async (port: number) => { try { return (await fetch(`http://127.0.0.1:${port}/api/health`, { signal: AbortSignal.timeout(3000) })).ok; } catch { return false; } };
+async function until(fn: () => Promise<boolean> | boolean, ms: number, every = 500): Promise<number> {
+  const t0 = Date.now();
+  while (Date.now() - t0 < ms) { if (await fn()) return Date.now() - t0; await sleep(every); }
+  return -1;
+}
+const listening = (port: number) => new Promise<boolean>((res) => {
+  const s = createConnection({ host: "127.0.0.1", port });
+  s.once("connect", () => { s.destroy(); res(true); });
+  s.once("error", () => res(false));
+});
+/** Send lines over one TCP connection and close it; resolves once the server has had time to read them. */
+async function send(port: number, marker: string, count: number): Promise<number> {
+  await until(() => listening(port), 60_000, 300);
+  return new Promise<number>((res) => {
+    const s = createConnection({ host: "127.0.0.1", port });
+    let sent = 0;
+    s.once("error", () => res(sent));
+    s.once("connect", () => {
+      for (let i = 0; i < count; i++) { s.write(`<14>${new Date().toISOString()} kill-host batchd[311]: ${marker} worker finished batch ${i}\n`); sent++; }
+      s.end(() => res(sent));
+    });
+  });
+}
+/** Bytes under a directory, recursively. */
+function bytesUnder(d: string): number {
+  if (!existsSync(d)) return 0;
+  let n = 0;
+  for (const e of readdirSync(d, { withFileTypes: true })) { const f = join(d, e.name); n += e.isDirectory() ? bytesUnder(f) : statSync(f).size; }
+  return n;
+}
+const waitStored = async (marker: string, want: number, ms = 90_000) => { await until(async () => (await stored(marker)) >= want, ms, 1000); return stored(marker); };
+
+const base = mkdtempSync(join(tmpdir(), "exsiem-kill-"));
+const PORT = 5710 + Math.floor(Math.random() * 40) * 5;
+const SYSLOG = PORT + 3;
+const N = 200;
+
+try {
+  console.log(`\n=== 1. killed with ${N} entries waiting in the writer's lanes ===`);
+  {
+    const spool = join(base, "lanes");
+    const m = `kill-${run}-lanes`;
+    const node = boot(PORT, spool);
+    ok((await until(() => healthy(PORT), 120_000)) >= 0, "the node is up");
+    // Make every insert wait: nothing accepted from here on can be stored.
+    const lock = new pg.Client({ connectionString: process.env.DATABASE_URL });
+    await lock.connect();
+    await lock.query("BEGIN");
+    await lock.query("LOCK TABLE security_logs IN ACCESS EXCLUSIVE MODE");
+    const sent = await send(SYSLOG, m, N);
+    // Accepted, parsed and queued — the journal shows them — and not one stored.
+    const journaled = await until(() => bytesUnder(join(spool, "journal")) > N * 100, 30_000, 250);
+    ok(sent === N && journaled >= 0, `${N} lines are accepted and journaled while the database blocks  [sent ${sent}, journal ${bytesUnder(join(spool, "journal"))} bytes]`);
+    killNode(node); await gone(node);
+    await lock.query("ROLLBACK"); await lock.end();
+    ok((await stored(m)) === 0, "the node is SIGKILLed with none of them stored");
+
+    const again = boot(PORT, spool);
+    ok((await until(() => healthy(PORT), 120_000)) >= 0, "a new node starts on the same spool directory");
+    const n = await waitStored(m, N);
+    ok(n === N, `it stores all ${N} lines the dead node had accepted  [${n}/${N}]`);
+    await sleep(3000);
+    ok((await storedRows(m)) === N, `…once each  [${await storedRows(m)} rows]`);
+
+    console.log("\n=== 4. a clean stop leaves nothing in the journal ===");
+    const m4 = `kill-${run}-clean`;
+    await send(SYSLOG, m4, 50);
+    ok((await waitStored(m4, 50)) === 50, "50 more lines are stored");
+    killNode(again, "SIGTERM"); await gone(again);
+    const left = bytesUnder(join(spool, "journal")) + bytesUnder(join(spool, "syslog-journal"));
+    ok(left === 0, `after SIGTERM both journals are empty  [${left} bytes]`);
+  }
+
+  console.log(`\n=== 2. killed with ${N} lines still in the accept buffer ===`);
+  {
+    const spool = join(base, "accept");
+    const m = `kill-${run}-accept`;
+    // Lines are held 20 s before they are parsed: the kill lands long before.
+    const node = boot(PORT, spool, { SYSLOG_DRAIN_MS: "20000" });
+    ok((await until(() => healthy(PORT), 120_000)) >= 0, "a node that holds accepted lines for 20 s is up");
+    const sent = await send(SYSLOG, m, N);
+    const journaled = await until(() => bytesUnder(join(spool, "syslog-journal")) > N * 60, 15_000, 200);
+    ok(sent === N && journaled >= 0, `${N} lines are accepted and journaled, unparsed  [journal ${bytesUnder(join(spool, "syslog-journal"))} bytes]`);
+    killNode(node); await gone(node);
+    ok((await stored(m)) === 0, "the node is SIGKILLed with none of them stored");
+    const again = boot(PORT, spool);
+    ok((await until(() => healthy(PORT), 120_000)) >= 0, "a new node starts on the same spool directory");
+    const n = await waitStored(m, N);
+    ok(n === N, `it stores all ${N} lines the dead node had only just accepted  [${n}/${N}]`);
+    await sleep(2000);
+    ok((await storedRows(m)) === N, `…once each  [${await storedRows(m)} rows]`);
+    killNode(again, "SIGTERM"); await gone(again);
+  }
+
+  console.log("\n=== 3. control: the same kill without the journal ===");
+  {
+    const spool = join(base, "control");
+    const m = `kill-${run}-control`;
+    const node = boot(PORT, spool, { SYSLOG_DRAIN_MS: "20000", INGEST_JOURNAL: "off" });
+    ok((await until(() => healthy(PORT), 120_000)) >= 0, "a node with INGEST_JOURNAL=off is up");
+    const sent = await send(SYSLOG, m, N);
+    await sleep(2500);
+    killNode(node); await gone(node);
+    const again = boot(PORT, spool, { INGEST_JOURNAL: "off" });
+    ok((await until(() => healthy(PORT), 120_000)) >= 0, "a new node starts");
+    await sleep(15_000);
+    const n = await stored(m);
+    ok(sent === N && n === 0, `the ${N} accepted lines are gone — this is what a kill cost before  [${n}/${N} stored]`);
+    killNode(again, "SIGTERM"); await gone(again);
+  }
+} finally {
+  for (const c of children) killNode(c);
+  await sqlPool.end().catch(() => {});
+  rmSync(base, { recursive: true, force: true });
+}
+
+console.log(`\n${passed} passed, ${failed} failed`);
+process.exit(failed ? 1 : 0);

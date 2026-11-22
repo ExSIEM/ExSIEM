@@ -260,8 +260,15 @@ try {
     const v = [await gate.gateLog(pam(1), "web-01", "info", "syslog", T2), await gate.gateLog(pam(2), "web-01", "info", "syslog", T2), await gate.gateLog(pam(2), "web-01", "info", "syslog", T2)].map((g: any) => g.action);
     ok(v.join(",") === "store,store,drop", `two PAM failures a second apart are both kept; the same line again is a duplicate  [${v.join(",")}]`);
     const noise = (sec: number) => `<30>Jul  2 10:00:0${sec} web-01 cron[991]: (root) CMD (run-parts /etc/cron.hourly)`;
+    // By default the gate keeps every accepted line, so two cron lines a second
+    // apart are two stored events…
     const nv = [await gate.gateLog(noise(1), "web-01", "info", "syslog", T2), await gate.gateLog(noise(2), "web-01", "info", "syslog", T2)].map((g: any) => `${g.action}:${g.reason}`);
-    ok(!(nv[0].startsWith("store") && nv[1].startsWith("store")), `ordinary repeated lines are still collapsed or dropped as before  [${nv.join(" , ")}]`);
+    ok(nv[0].startsWith("store") && nv[1].startsWith("store"), `ordinary repeated lines are both stored: the gate drops nothing on its own judgement by default  [${nv.join(" , ")}]`);
+    // …and with volume reduction switched on they are collapsed or dropped as before.
+    process.env.LOG_GATE_REDUCTION = "on";
+    const rv = [await gate.gateLog(noise(3), "web-01", "info", "syslog", T2), await gate.gateLog(noise(4), "web-01", "info", "syslog", T2)].map((g: any) => `${g.action}:${g.reason}`);
+    delete process.env.LOG_GATE_REDUCTION;
+    ok(!(rv[0].startsWith("store") && rv[1].startsWith("store")), `with LOG_GATE_REDUCTION=on they are collapsed or dropped  [${rv.join(" , ")}]`);
   }
 
   // ── 6. Parser builder: samples → draft → test → save → it parses the next line ──
