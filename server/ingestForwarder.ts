@@ -4,7 +4,8 @@ import path from "path";
 import { createChildLogger } from "./logger";
 import { workerId } from "./cluster";
 import { clusterFetch } from "./lib/clusterTls";
-import { createIngestSpool, workerSpoolDir, type IngestSpool, type FsyncPolicy } from "./ingestSpool";
+import { createIngestSpool, type IngestSpool, type FsyncPolicy } from "./ingestSpool";
+import { createSpoolOwnership, spoolOwnerFromEnv, spoolLeaseTtlMs } from "./spoolOwnership";
 
 const fwdLog = createChildLogger("ingest-forwarder");
 
@@ -106,13 +107,21 @@ function getForwardSpool(): IngestSpool<SpooledForward> | null {
   try {
     // Per-worker dir: every worker forwards (SO_REUSEPORT), so two processes must
     // never race the same segment files.
+    // …and on a volume several instances share, no two INSTANCES either: the
+    // directory carries this instance's name, and a backlog whose instance is
+    // gone is adopted here (spoolOwnership.ts).
+    const ownership = createSpoolOwnership({
+      root: path.join(FWD_SPOOL_BASE, "forward"), owner: spoolOwnerFromEnv(), workerId: workerId(), ttlMs: spoolLeaseTtlMs(),
+      log: { info: (m) => fwdLog.info(m), warn: (m) => fwdLog.warn(m) },
+    });
     fwdSpool = createIngestSpool<SpooledForward>({
-      dir: workerSpoolDir(path.join(FWD_SPOOL_BASE, "forward"), workerId()),
+      dir: ownership.dir,
       maxDiskMb: FWD_SPOOL_MAX_DISK_MB,
       segmentMaxBytes: FWD_SPOOL_SEGMENT_MB * 1024 * 1024,
       fsync: FWD_SPOOL_FSYNC,
     });
-    fwdLog.info(`Durable forward spool enabled → ${workerSpoolDir(path.join(FWD_SPOOL_BASE, "forward"), workerId())}`);
+    ownership.start(fwdSpool);
+    fwdLog.info(`Durable forward spool enabled → ${ownership.dir}`);
   } catch (e: any) {
     fwdSpool = null;
     fwdLog.warn(`Forward spool init failed (${e?.message ?? String(e)}) — overflow will be dropped and counted`);

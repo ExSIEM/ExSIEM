@@ -10894,7 +10894,10 @@ function goCaseWords(src: string, probe: string): string[] {
   // guarantee is actually in force for this role too.
   ok(/createIngestSpool/.test(fw) && /INGEST_SPOOL_ENABLED/.test(fw),
     "ingestForwarder.ts: the forward buffer is backed by the durable spool, under the documented env flag");
-  ok(/workerSpoolDir\(/.test(fw),
+  // The directory comes from spoolOwnership now: still one per worker, and —
+  // on a volume several instances share — one per INSTANCE as well.
+  ok(/createSpoolOwnership\(\{[\s\S]{0,200}workerId: workerId\(\)/.test(fw) && /dir: ownership\.dir,/.test(fw)
+    && /path\.join\(root, workerDirName\(workerId\)\)/.test(readFileSync(join(ROOT, "server/spoolOwnership.ts"), "utf8")),
     "…in a per-worker directory, so two SO_REUSEPORT workers never race one segment file");
 
   // Overflow must try disk BEFORE counting a loss, and must still count what disk
@@ -17682,7 +17685,7 @@ function goCaseWords(src: string, probe: string): string[] {
   // Order matters: the allowlist must run before the daemon is contacted, or a
   // rejected request is only rejected because nothing happened to answer.
   const allowIdx = installer.indexOf('error: "not_in_catalog"');
-  const discoverIdx = installer.indexOf("await discoverOllama()");
+  const discoverIdx = installer.indexOf("await (deps.discover ?? discoverOllama)()");
   ok(allowIdx > 0 && discoverIdx > 0 && allowIdx < discoverIdx,
     "…and the allowlist check precedes discoverOllama, so a refusal is a validation result rather than a connection failure");
 
@@ -17693,7 +17696,11 @@ function goCaseWords(src: string, probe: string): string[] {
   // A job id must not be a cross-tenant read, and must not be probeable.
   ok(/\(j\.tenantId \?\? null\) !== \(tenantId \?\? null\)\) return null/.test(installer),
     "getInstallJob returns null for a foreign tenant — the same nothing a nonexistent id returns, so an id cannot be probed for existence");
-  ok(/activeByTenant/.test(installer),
+  // The cap is a slot per tenant, taken before the first await and shared by
+  // every worker process on the host (tests/ai-model-install-means-installed.test.ts
+  // drives it; it was an in-memory table per worker, reserved after an await).
+  const takeIdx = installer.indexOf("const held = takeSlot(dir, tenantKey, job.id, job.tag);");
+  ok(takeIdx > 0 && takeIdx < discoverIdx && /flag: "wx"/.test(installer),
     "…and concurrent multi-gigabyte pulls are capped per tenant rather than per process");
 
   // Both routes are admin-gated and tenant-scoped, like the sibling discovery routes.

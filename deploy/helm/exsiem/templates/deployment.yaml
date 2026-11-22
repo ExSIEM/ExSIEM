@@ -124,6 +124,15 @@ spec:
               valueFrom:
                 fieldRef:
                   fieldPath: metadata.name
+            # Every replica mounts the SAME data volume, so each pod's ingest spool
+            # lives under its own name (spool/owners/<pod>/w<N>). Without this,
+            # worker 0 of every pod opened spool/w0 and two pods replayed — and
+            # delivered — the same segments. A pod that is gone leaves its backlog
+            # to be adopted by one that is running (server/spoolOwnership.ts).
+            - name: EXSIEM_SPOOL_OWNER
+              valueFrom:
+                fieldRef:
+                  fieldPath: metadata.name
             {{- with .Values.extraEnv }}
             {{- toYaml . | nindent 12 }}
             {{- end }}

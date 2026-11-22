@@ -29,7 +29,8 @@ import { publishLog, hasAnyLiveLogSubscribers, hasLiveLogSubscribers } from "./l
 import { db } from "./db";
 import { logIngestionSources } from "@shared/schema";
 import { eq, and, sql, inArray } from "drizzle-orm";
-import { createIngestSpool, workerSpoolDir, type IngestSpool, type FsyncPolicy } from "./ingestSpool";
+import { createIngestSpool, type IngestSpool, type FsyncPolicy } from "./ingestSpool";
+import { createSpoolOwnership, spoolOwnerFromEnv, spoolLeaseTtlMs } from "./spoolOwnership";
 import path from "path";
 import { foldLogCategory } from "@shared/logCategory";
 import { noteStoredLogs, startObservedValuesWriter, stopObservedValuesWriter } from "./observedValues";
@@ -444,12 +445,20 @@ class BatchLogWriter {
     if (!SPOOL_ENABLED) return null;
     if (!this.spool) {
       const wid = parseInt(process.env.WORKER_INDEX ?? "0", 10) || 0;
+      // On a volume several instances share (the Helm chart), the directory is
+      // this instance's own — and a backlog whose instance is gone is adopted
+      // here instead of being stranded (spoolOwnership.ts).
+      const ownership = createSpoolOwnership({
+        root: SPOOL_DIR, owner: spoolOwnerFromEnv(), workerId: wid, ttlMs: spoolLeaseTtlMs(),
+        log: { info: (m) => writerLog.info(m), warn: (m) => writerLog.warn(m) },
+      });
       this.spool = createIngestSpool<BatchLogEntry>({
-        dir: workerSpoolDir(SPOOL_DIR, wid),
+        dir: ownership.dir,
         maxDiskMb: SPOOL_MAX_DISK_MB,
         segmentMaxBytes: SPOOL_SEGMENT_MB * 1024 * 1024,
         fsync: SPOOL_FSYNC,
       });
+      ownership.start(this.spool);
     }
     return this.spool;
   }

@@ -3277,6 +3277,8 @@ jobs:
         run: npx tsx tests/go-processor-builds-on-supported-branches.test.ts
       - name: 'A model install is "installed" only when it is: EOF after one finished layer is not a completed pull, simultaneous starts begin one pull (also across worker processes), "done" requires the registered row read back, and a silent pull is stopped and frees the slot'
         run: npx tsx tests/ai-model-install-means-installed.test.ts
+      - name: 'On a volume several instances share, every spool directory has one owner: two pods never replay the same segments, a backlog whose pod is gone is adopted exactly once, and adoption never evicts (Helm replicas all opened spool/w0)'
+        run: npx tsx tests/spool-directories-have-one-owner.test.ts
       - name: The small-first AI router escalates past a failing model (timeout, error, empty, invalid) and marks total failure
         run: npx tsx tests/ai-router-escalation-recovers.test.ts
 

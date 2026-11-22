@@ -88,6 +88,16 @@ export interface IngestSpool<T = unknown> {
   health(): SpoolHealth;
   /** Retry unreadable segments now instead of waiting out their backoff. */
   retryNow(): void;
+  /** Whether `bytes` more would fit under the disk bound without evicting anything. */
+  hasRoomFor(bytes: number): boolean;
+  /**
+   * Take over a segment file another spool wrote: move it into this spool's
+   * directory, to be replayed with the rest, oldest first. Refuses — and leaves
+   * the file exactly where it is — when it is not a segment, or when taking it
+   * would push this spool over its disk bound (adopting must never be the
+   * reason anything is evicted). Returns whether the segment is now this spool's.
+   */
+  adoptSegment(srcPath: string): boolean;
 }
 
 export interface SpoolHealth {
@@ -483,6 +493,37 @@ export function createIngestSpool<T = unknown>(options: IngestSpoolOptions): Ing
     retryNow(): void {
       for (const u of unreadable.values()) u.retryAt = 0;
       retryDeletes();
+    },
+
+    hasRoomFor(bytes: number): boolean {
+      return maxDiskBytes > 0 && replayableBytes() + Math.max(0, Number(bytes) || 0) <= maxDiskBytes;
+    },
+
+    adoptSegment(srcPath: string): boolean {
+      const base = path.basename(srcPath);
+      if (maxDiskBytes <= 0 || !SEGMENT_RE.test(base)) return false;
+      try {
+        const size = fs.statSync(srcPath).size;
+        if (replayableBytes() + size > maxDiskBytes) return false;
+        fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
+        // Two spools can have rolled a segment in the same millisecond with the
+        // same sequence number. The adopted one keeps its timestamp (so it
+        // still replays in order) and takes extra digits to make the name free.
+        let name = base;
+        for (let tries = 0; sizes.has(name) || fs.existsSync(path.join(dir, name)); tries++) {
+          if (tries >= 20) return false;
+          name = base.replace(/\.ndjson$/, `${String(Math.floor(Math.random() * 1e6)).padStart(6, "0")}.ndjson`);
+        }
+        fs.renameSync(srcPath, path.join(dir, name));
+        sizes.set(name, size);
+        segments.push(name);
+        segments.sort();
+        return true;
+      } catch (e) {
+        // Gone: another process took it first, which is the outcome wanted.
+        if (!isGone(e)) lastError = `adopt ${base}: ${errText(e)}`;
+        return false;
+      }
     },
   };
 }

@@ -149,8 +149,12 @@ helm upgrade --install exsiem deploy/helm/exsiem -n siem \
 
 Any `replicaCount` is safe on first install: the migrate init container takes a
 cluster-wide advisory lock around the whole schema push, so a second pod waits
-and then finds the work recorded (`values.yaml`, EXSIEM-106-005). What must be
-set, and why:
+and then finds the work recorded (`values.yaml`, EXSIEM-106-005). Replicas share
+one data volume but not one spool: the chart gives each pod its own spool
+directory (`EXSIEM_SPOOL_OWNER`, set to the pod name), and when a pod is gone a
+running one adopts whatever it had not yet stored — after a rollout or a
+scale-down nothing is left stranded, and no two pods deliver the same spooled
+events. What must be set, and why:
 
 | Value | Why |
 |---|---|

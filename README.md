@@ -362,7 +362,9 @@ has no geo data. Turn it on with `GEOIP_PUBLIC_FALLBACK=on`, or point
 More: **[full Ubuntu / multi-node install](#install-on-ubuntu)** (manager/ingest/DB
 roles, air-gapped mode, TLS) · **[Kubernetes with Helm](DEPLOYMENT.md#kubernetes-helm)**
 (`deploy/helm/exsiem` — bring your own PostgreSQL; the three secrets, `PUBLIC_BASE_URL`,
-the web-push key pair and the data volume are what you must decide) · **[Development setup](#development-setup)** ·
+the web-push key pair and the data volume are what you must decide; each replica spools
+accepted events under its own name on that volume — `EXSIEM_SPOOL_OWNER`, set by the chart — so
+two pods never deliver the same spooled events, and a pod that is gone has its backlog adopted by one that is running) · **[Development setup](#development-setup)** ·
 **[Benchmarks](BENCHMARKS.md)** · **[What you can promise](docs/WHAT-TO-PROMISE.md)** (which
 figures transfer to your hardware, which to measure first) ·
 **[Become a design partner](docs/DESIGN-PARTNERS.md)** · **[Changelog](CHANGELOG.md)**

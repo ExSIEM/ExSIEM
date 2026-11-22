@@ -208,6 +208,10 @@ ingest:
 # what keeps acked events across a SIGTERM), backups/ (BACKUP_DIR for the
 # in-app Backup & Recovery dashboard), cold/ and frozen/ (storage tiers when
 # not on object storage) and uploads/ (mounted at /app/uploads via subPath).
+# Every pod spools under its own name on that volume (spool/owners/<pod>/),
+# so replicas never replay each other's segments; when a pod is gone, a running
+# one adopts its backlog after EXSIEM_SPOOL_LEASE_TTL_SEC (60 s) — nothing is
+# stranded by a rollout or a scale-down, as long as one replica is running.
 # With replicaCount > 1 a ReadWriteOnce claim cannot follow pods across nodes:
 # use a ReadWriteMany storageClass, or disable persistence and rely on
 # config.ingestQueueMode=pg for durability (the spool then lives in an
