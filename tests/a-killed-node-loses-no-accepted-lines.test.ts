@@ -41,6 +41,7 @@ import { createConnection } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import pg from "pg";
+import { freePort } from "./_free-port";
 
 let passed = 0, failed = 0;
 const ok = (c: boolean, m: string) => { if (c) { passed++; console.log(`  ✓ ${m}`); } else { failed++; console.log(`  ✗ FAIL: ${m}`); } };
@@ -61,7 +62,7 @@ function boot(port: number, spool: string, extra: Record<string, string> = {}): 
   const c = spawn(process.execPath, ["dist/index.js"], {
     cwd: root, stdio: "ignore", detached: true,
     env: { ...process.env, NODE_ENV: "production", PORT: String(port), EXSIEM_OFFLINE: "true", CLUSTER_WORKERS: "1",
-           BEATS_ENABLED: "false", NETFLOW_PORT: String(port + 1), IPFIX_PORT: String(port + 2), SYSLOG_PORT: String(port + 3),
+           BEATS_ENABLED: "false", NETFLOW_PORT: String(NETFLOW), IPFIX_PORT: String(IPFIX), SYSLOG_PORT: String(SYSLOG),
            INGEST_SPOOL_DIR: spool, ...extra },
   });
   children.push(c);
@@ -103,8 +104,12 @@ function bytesUnder(d: string): number {
 const waitStored = async (marker: string, want: number, ms = 90_000) => { await until(async () => (await stored(marker)) >= want, ms, 1000); return stored(marker); };
 
 const base = mkdtempSync(join(tmpdir(), "exsiem-kill-"));
-const PORT = 5710 + Math.floor(Math.random() * 40) * 5;
-const SYSLOG = PORT + 3;
+// Every listener gets a port the kernel says is unused, so a second copy of the
+// suite beside this one cannot collide with it.
+const PORT = await freePort();
+const SYSLOG = await freePort();
+const NETFLOW = await freePort();
+const IPFIX = await freePort();
 const N = 200;
 
 try {

@@ -64,6 +64,10 @@ async function main() {
     env: {
       ...process.env, NODE_ENV: "production", PORT: String(PORT),
       CLUSTER_WORKERS: "1", WEB_CONCURRENCY: "1", EXSIEM_OFFLINE: "true", COOKIE_SECURE: "false",
+      // The "stored & dropped" walk below is about the screen that shows what the
+      // gate dropped. By default the gate drops nothing, so the node under test
+      // runs with volume reduction switched on.
+      LOG_GATE_REDUCTION: "on",
       SESSION_SECRET: process.env.SESSION_SECRET ?? crypto.randomBytes(24).toString("hex"),
       FIELD_ENCRYPTION_KEY: process.env.FIELD_ENCRYPTION_KEY ?? crypto.randomBytes(32).toString("hex"),
     },

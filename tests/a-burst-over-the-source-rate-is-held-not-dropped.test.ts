@@ -29,6 +29,7 @@ import { createConnection } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import pg from "pg";
+import { freePort } from "./_free-port";
 
 let passed = 0, failed = 0;
 const ok = (c: boolean, m: string) => { if (c) { passed++; console.log(`  ✓ ${m}`); } else { failed++; console.log(`  ✗ FAIL: ${m}`); } };
@@ -49,7 +50,7 @@ function boot(port: number, spool: string, extra: Record<string, string> = {}): 
   const c = spawn(process.execPath, ["dist/index.js"], {
     cwd: root, stdio: "ignore", detached: true,
     env: { ...process.env, NODE_ENV: "production", PORT: String(port), EXSIEM_OFFLINE: "true", CLUSTER_WORKERS: "1",
-           BEATS_ENABLED: "false", NETFLOW_PORT: String(port + 1), IPFIX_PORT: String(port + 2), SYSLOG_PORT: String(port + 3),
+           BEATS_ENABLED: "false", NETFLOW_PORT: String(NETFLOW), IPFIX_PORT: String(IPFIX), SYSLOG_PORT: String(SYSLOG),
            INGEST_SPOOL_DIR: spool, ...extra },
   });
   children.push(c);
@@ -83,8 +84,12 @@ async function send(port: number, marker: string, count: number): Promise<number
 }
 
 const base = mkdtempSync(join(tmpdir(), "exsiem-burst-"));
-const PORT = 5910 + Math.floor(Math.random() * 40) * 5;
-const SYSLOG = PORT + 3;
+// Every listener gets a port the kernel says is unused, so a second copy of the
+// suite beside this one cannot collide with it.
+const PORT = await freePort();
+const SYSLOG = await freePort();
+const NETFLOW = await freePort();
+const IPFIX = await freePort();
 const PER = 5000, CONNS = 4, N = PER * CONNS;
 
 async function burst(name: string, env: Record<string, string>): Promise<{ sent: number; distinct: number; rows: number }> {
