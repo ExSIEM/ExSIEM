@@ -6755,9 +6755,40 @@ _psql_admin() {
 _sql_ident() { printf '"%s"' "${1//\"/\"\"}"; }
 _sql_lit()   { printf "'%s'" "${1//\'/\'\'}"; }
 _db_exists() { [[ "$(_psql postgres -c "SELECT 1 FROM pg_database WHERE datname = $(_sql_lit "$1")" 2>/dev/null)" == 1 ]]; }
-_drop_db() {
-    _psql_admin "SELECT pg_terminate_backend(pid) FROM pg_stat_activity WHERE datname = $(_sql_lit "$1") AND pid <> pg_backend_pid()" >/dev/null 2>&1 || true
-    _psql_admin "DROP DATABASE IF EXISTS $(_sql_ident "$1")" >/dev/null
+# ── Names for the databases a restore makes beside the live one ────────────
+# PostgreSQL silently truncates an identifier to 63 bytes. The staging database
+# used to be named "<live>_dr_staging_<ts>" whatever the live name's length —
+# and the installer accepts a 63-character name. For such a name the staging
+# identifier truncated to the LIVE name: CREATE failed ("already exists"), the
+# exit trap ran its cleanup, and the cleanup terminated the live database's
+# connections and dropped it. So:
+#   - _dr_base keeps "<base><suffix>" inside 63 bytes (a long name is shortened
+#     to 26 characters and 8 of its SHA-256, so two long names stay distinct);
+#   - a name is refused unless it is short enough, is not the live name, and
+#     does not exist yet (_dr_name_is_safe);
+#   - the cleanup drops only a database THIS run created, recognised by the OID
+#     recorded after a successful CREATE (_drop_staging_db) — never by name alone.
+DR_SUFFIX_MAX=28    # "_dr_previous_YYYYMMDD_HHMMSS"
+_dr_base() {
+    if (( ${#DBN} + DR_SUFFIX_MAX <= 63 )); then printf '%s' "$DBN"
+    else printf '%s_%s' "${DBN:0:26}" "$(printf '%s' "$DBN" | sha256sum | cut -c1-8)"; fi
+}
+_dr_name_is_safe() {  # $1 = a database name this run is about to create
+    local n="$1"
+    [[ -n "$n" && ${#n} -le 63 && "$n" =~ ^[a-z_][a-z0-9_]*$ ]] || return 1
+    [[ "$n" != "$DBN" && "${n:0:63}" != "${DBN:0:63}" ]] || return 1
+    ! _db_exists "$n"
+}
+_db_oid() { _psql postgres -c "SELECT oid FROM pg_database WHERE datname = $(_sql_lit "$1")" 2>/dev/null; }
+# Drop the staging database this run created — and only that. $1 = name, $2 = the
+# OID recorded when it was created. Anything else (no OID, the live name, a
+# database of that name with another OID) is left alone.
+_drop_staging_db() {
+    local n="$1" oid="$2"
+    [[ -n "$n" && -n "$oid" && "$n" != "$DBN" ]] || return 0
+    [[ "$(_db_oid "$n")" == "$oid" ]] || return 0
+    _psql_admin "SELECT pg_terminate_backend(pid) FROM pg_stat_activity WHERE datname = $(_sql_lit "$n") AND pid <> pg_backend_pid()" >/dev/null 2>&1 || true
+    _psql_admin "DROP DATABASE IF EXISTS $(_sql_ident "$n")" >/dev/null
 }
 
 # Every ordinary table, counted with ONLY so a partition or chunk is counted once,
@@ -7098,10 +7129,12 @@ _check_counts() {
     return 1
 }
 
-STAGING_DB=""; STAGED_COLD=""; SWAPPED=false
+STAGING_DB=""; STAGING_DB_OID=""; STAGED_COLD=""; SWAPPED=false
 _cleanup_restore() {
     if [[ "$SWAPPED" != true ]]; then
-        if [[ -n "$STAGING_DB" ]]; then _drop_db "$STAGING_DB" >/dev/null 2>&1 || true; fi
+        # STAGING_DB / STAGING_DB_OID are set only AFTER this run's CREATE DATABASE
+        # succeeded; a failed create leaves both empty and nothing is dropped.
+        _drop_staging_db "$STAGING_DB" "$STAGING_DB_OID" >/dev/null 2>&1 || true
         [[ -n "$STAGED_COLD" && -d "$STAGED_COLD" ]] && rm -rf -- "$STAGED_COLD"
     fi
     [[ -n "$STAGE" && -d "$STAGE" ]] && rm -rf -- "$STAGE"
@@ -7111,8 +7144,13 @@ _cleanup_restore() {
 # Restore the database into a NEW database and check it. $1 = database name.
 _restore_db_into() {
     local db="$1"
+    _dr_name_is_safe "$db" \
+        || die 5 "refusing to create the staging database \"$db\": the name is too long, is the live database's own name, or already exists. The live install was not touched."
     _psql_admin "CREATE DATABASE $(_sql_ident "$db")" >/dev/null \
         || die 5 "could not create the staging database $db (the role needs CREATEDB, or run on the database host). The live install was not touched."
+    # Created by this run: only now does the cleanup learn its name, and the OID
+    # that proves a database of that name is still the one made here.
+    STAGING_DB_OID=$(_db_oid "$db"); STAGING_DB="$db"
     _psql_admin "ALTER DATABASE $(_sql_ident "$db") OWNER TO $(_sql_ident "$DBU")" >/dev/null 2>&1 || true
     local ext; while read -r _ ext _; do
         # Extensions the role may not create itself (timescaledb) are created by
@@ -7190,9 +7228,11 @@ cmd_verify_or_restore() {
     fi
 
     # Stage: database and cold directory restored NEXT TO the live ones.
-    STAGING_DB="${DBN}_dr_staging_${ts}"
-    log "Restoring the database into $STAGING_DB"
-    _restore_db_into "$STAGING_DB"
+    local staging_name previous_name
+    staging_name="$(_dr_base)_dr_staging_${ts}"
+    previous_name="$(_dr_base)_dr_previous_${ts}"
+    log "Restoring the database into $staging_name"
+    _restore_db_into "$staging_name"
 
     local cold_final cold_origin key_final staged_key=""
     cold_origin=$(_m cold_dir)
@@ -7232,13 +7272,15 @@ cmd_verify_or_restore() {
     if _db_exists "$DBN"; then
         _drop_conns() { _psql_admin "SELECT pg_terminate_backend(pid) FROM pg_stat_activity WHERE datname = $(_sql_lit "$1") AND pid <> pg_backend_pid()" >/dev/null 2>&1 || true; }
         _drop_conns "$DBN"
-        _psql_admin "ALTER DATABASE $(_sql_ident "$DBN") RENAME TO $(_sql_ident "${DBN}_dr_previous_${ts}")" >/dev/null \
+        _dr_name_is_safe "$previous_name" \
+            || die 5 "cannot set the live database aside as \"$previous_name\": that name is unusable or already taken. The live install was not changed; start it again with: systemctl start $SERVICE"
+        _psql_admin "ALTER DATABASE $(_sql_ident "$DBN") RENAME TO $(_sql_ident "$previous_name")" >/dev/null \
             || die 5 "could not set the live database aside (rename $DBN). The live install was not changed; start it again with: systemctl start $SERVICE"
-        echo "${DBN}_dr_previous_${ts}" > "$pre/previous-database"
+        echo "$previous_name" > "$pre/previous-database"
     fi
     if ! _psql_admin "ALTER DATABASE $(_sql_ident "$STAGING_DB") RENAME TO $(_sql_ident "$DBN")" >/dev/null; then
         if [[ -f "$pre/previous-database" ]]; then
-            _psql_admin "ALTER DATABASE $(_sql_ident "${DBN}_dr_previous_${ts}") RENAME TO $(_sql_ident "$DBN")" >/dev/null || true
+            _psql_admin "ALTER DATABASE $(_sql_ident "$previous_name") RENAME TO $(_sql_ident "$DBN")" >/dev/null || true
         fi
         die 5 "could not rename $STAGING_DB to $DBN — the previous database was put back"
     fi

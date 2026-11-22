@@ -2238,6 +2238,8 @@ jobs:
         run: bash tests/update-rollback-lifecycle.test.sh
       - name: "Uninstall: structured verification (no eval/exit), path and ownership safety, keep-data needs a verified key backup, Docker label parsing (R09, INS-21..INS-32)"
         run: bash tests/uninstall-teardown-safety.test.sh
+      - name: 'A failed restore never drops the live database (a 63-character database name used to make the staging name truncate to the live one; the cleanup now drops only a database this run created, by OID)'
+        run: bash tests/recovery-cleanup-never-drops-the-live-database.test.sh
       - name: "Every channel enforces the same session assurance: /ws upgrade + re-check + SSE apply MFA, lifetime, SSO expiry, idle and IP binding (AC-04, AC-05)"
         run: npx tsx tests/session-assurance-every-channel.test.ts
       - name: "MCP tools and agent grants honour API-key action scopes (AC-02)"

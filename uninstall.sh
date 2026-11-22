@@ -1506,9 +1506,20 @@ db_is_remote() {
 
 # A database exsiem-recovery made for THIS install: "<DB_NAME>_dr_staging_<ts>"
 # or "<DB_NAME>_dr_previous_<ts>", ts = YYYYMMDD_HHMMSS. Nothing else.
+# For a live name too long to carry the suffix inside PostgreSQL's 63-byte
+# identifier limit, exsiem-recovery shortens the base to 26 characters and 8 of
+# its SHA-256 (_dr_base in install.sh); the same rule is applied here, so those
+# are recognised too — and a database that is merely the live name truncated
+# never is.
+_recovery_db_base() {
+    if (( ${#DB_NAME} + 28 <= 63 )); then printf '%s' "$DB_NAME"
+    else printf '%s_%s' "${DB_NAME:0:26}" "$(printf '%s' "$DB_NAME" | sha256sum | cut -c1-8)"; fi
+}
 _is_recovery_db() {
-    [[ -n "$DB_NAME" && "$1" == "${DB_NAME}_dr_"* ]] || return 1
-    [[ "${1#"${DB_NAME}_dr_"}" =~ ^(staging|previous)_[0-9]{8}_[0-9]{6}$ ]]
+    [[ -n "$DB_NAME" && "$1" != "$DB_NAME" ]] || return 1
+    local _b; _b=$(_recovery_db_base)
+    [[ "$1" == "${_b}_dr_"* ]] || return 1
+    [[ "${1#"${_b}_dr_"}" =~ ^(staging|previous)_[0-9]{8}_[0-9]{6}$ ]]
 }
 
 # The databases exsiem-recovery leaves beside this one: the database a restore
