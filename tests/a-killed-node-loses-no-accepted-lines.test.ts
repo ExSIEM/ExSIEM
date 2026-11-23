@@ -111,6 +111,7 @@ const SYSLOG = await freePort();
 const NETFLOW = await freePort();
 const IPFIX = await freePort();
 const N = 200;
+let restoreSource: () => Promise<void> = async () => {};
 
 try {
   console.log(`\n=== 1. killed with ${N} entries waiting in the writer's lanes ===`);
@@ -185,7 +186,81 @@ try {
     ok(sent === N && n === 0, `the ${N} accepted lines are gone — this is what a kill cost before  [${n}/${N} stored]`);
     killNode(again, "SIGTERM"); await gone(again);
   }
+
+  console.log("\n=== 5. killed while a multi-line event is still being assembled ===");
+  {
+    // With multi-line joining on, the last event of a batch is HELD in memory
+    // until its next line or a timer says it is complete. Its journal entries
+    // used to be closed as soon as the batch returned — so a kill in that window
+    // lost an accepted event the journal no longer had.
+    const spool = join(base, "multiline");
+    const m = `kill-${run}-ml`;
+    const node = boot(PORT, spool);
+    ok((await until(() => healthy(PORT), 120_000)) >= 0, "the node is up");
+    await send(SYSLOG, `${m}-prime`, 1);                      // creates the Log Sources row for this sender
+    await waitStored(`${m}-prime`, 1);
+    const before = await q(`SELECT id, parser_config FROM log_ingestion_sources WHERE source_ip = '127.0.0.1' AND is_enabled`);
+    ok(before.length >= 1, "this sender has a Log Sources row");
+    restoreSource = async () => { for (const r of before) await q(`UPDATE log_ingestion_sources SET parser_config = $2 WHERE id = $1`, [r.id, r.parser_config === null ? null : JSON.stringify(r.parser_config)]); };
+    await q(`UPDATE log_ingestion_sources SET parser_config = $1 WHERE source_ip = '127.0.0.1' AND is_enabled`, [JSON.stringify({ multiline: { enabled: true, flushMs: 10000 } })]);
+    killNode(node, "SIGTERM"); await gone(node);
+
+    const joiner = boot(PORT, spool);
+    ok((await until(() => healthy(PORT), 120_000)) >= 0, "a node that joins this sender's lines is up");
+    await send(SYSLOG, `${m}-warm`, 1);                       // first lookup loads the source's settings
+    await sleep(4000);
+    const sendEvent = async (lines: string[]) => {
+      await until(() => listening(SYSLOG), 60_000, 300);
+      await new Promise<void>((res) => {
+        const s = createConnection({ host: "127.0.0.1", port: SYSLOG });
+        s.once("error", () => res());
+        s.once("connect", () => { s.write(`<14>${new Date().toISOString()} kill-host app[9]: ${lines[0]}\n${lines.slice(1).join("\n")}\n`); s.end(() => res()); });
+      });
+    };
+    // First, no kill at all: the source sends one event and goes quiet. The joiner's
+    // timer releases it — and it used to go straight back into the joiner, forever.
+    const quiet = [`${m}-quiet A request failed`, `${m}-quiet B     at handler (app.js:10)`, `${m}-quiet C     at next (router.js:88)`];
+    await sendEvent(quiet);
+    const oneRow = async () => Number((await q(`SELECT count(*)::int AS n FROM security_logs WHERE raw_payload::text LIKE $1 AND raw_payload::text LIKE $2`, [`%${quiet[0]}%`, `%${m}-quiet C%`]))[0].n);
+    const qStored = await until(async () => (await oneRow()) >= 1, 40_000, 1000);
+    ok(qStored >= 0, `an event whose source then goes quiet is stored when the joiner's timer releases it, as one row  [${await oneRow()} row, after ${qStored} ms]`);
+
+    const parts = [`${m} A unhandled exception in worker`, `${m} B java.lang.IllegalStateException: boom`, `${m} C     at com.acme.Worker.run(Worker.java:42)`, `${m} D Caused by: java.io.IOException`];
+    await sendEvent(parts);
+    await sleep(3000);                                        // accepted, parsed as far as the joiner, and held
+    const has = async (frag: string) => Number((await q(`SELECT count(*)::int AS n FROM security_logs WHERE message LIKE $1 OR raw_payload::text LIKE $1`, [`%${frag.slice(0, frag.indexOf(" ", m.length + 1) + 4)}%`]))[0].n);
+    const heldNow = (await Promise.all(parts.map(has))).every((n) => n === 0);
+    ok(heldNow, "three seconds on, the four-line event is still held in memory and not stored");
+    killNode(joiner); await gone(joiner);
+
+    const again = boot(PORT, spool);
+    ok((await until(() => healthy(PORT), 120_000)) >= 0, "a new node starts on the same spool directory");
+    const all = await until(async () => (await Promise.all(parts.map(has))).every((n) => n >= 1), 90_000, 1500);
+    const counts = await Promise.all(parts.map(has));
+    ok(all >= 0, `every line of the event the dead node was holding is stored  [${counts.join(", ")}]`);
+    killNode(again, "SIGTERM"); await gone(again);
+    await restoreSource(); restoreSource = async () => {};
+  }
+
+  console.log(`\n=== 6. the fast lane, journaled because it was asked to be ===`);
+  {
+    const spool = join(base, "fast");
+    const m = `kill-${run}-fast`;
+    const env = { SYSLOG_FAST_LANE: "true", INGEST_JOURNAL: "on", SYSLOG_DRAIN_MS: "20000" };
+    const node = boot(PORT, spool, env);
+    ok((await until(() => healthy(PORT), 120_000)) >= 0, "a fast-lane node with INGEST_JOURNAL=on is up");
+    const sent = await send(SYSLOG, m, N);
+    const journaled = await until(() => bytesUnder(join(spool, "syslog-journal")) > N * 60, 15_000, 200);
+    ok(sent === N && journaled >= 0, `${N} lines are accepted and journaled  [journal ${bytesUnder(join(spool, "syslog-journal"))} bytes]`);
+    killNode(node); await gone(node);
+    const again = boot(PORT, spool, { SYSLOG_FAST_LANE: "true", INGEST_JOURNAL: "on" });
+    ok((await until(() => healthy(PORT), 120_000)) >= 0, "a new fast-lane node starts on the same spool directory");
+    const n = await waitStored(m, N);
+    ok(n === N, `it stores all ${N} lines the dead node had accepted  [${n}/${N}]`);
+    killNode(again, "SIGTERM"); await gone(again);
+  }
 } finally {
+  await restoreSource().catch(() => {});
   for (const c of children) killNode(c);
   await sqlPool.end().catch(() => {});
   rmSync(base, { recursive: true, force: true });

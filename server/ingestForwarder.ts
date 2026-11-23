@@ -4,7 +4,7 @@ import path from "path";
 import { createChildLogger } from "./logger";
 import { workerId } from "./cluster";
 import { clusterFetch } from "./lib/clusterTls";
-import { createIngestSpool, type IngestSpool, type FsyncPolicy } from "./ingestSpool";
+import { createIngestSpool, fsyncPolicyFromEnv, fsyncIntervalFromEnv, type IngestSpool, type FsyncPolicy } from "./ingestSpool";
 import { createSpoolOwnership, spoolOwnerFromEnv, spoolLeaseTtlMs } from "./spoolOwnership";
 
 const fwdLog = createChildLogger("ingest-forwarder");
@@ -92,7 +92,7 @@ const FWD_SPOOL_ENABLED = resolveForwardSpoolEnabled(process.env);
 const FWD_SPOOL_BASE = process.env.INGEST_SPOOL_DIR || path.join(process.cwd(), ".ingest-spool");
 const FWD_SPOOL_MAX_DISK_MB = parseInt(process.env.INGEST_SPOOL_MAX_DISK_MB ?? "10240", 10);
 const FWD_SPOOL_SEGMENT_MB = parseInt(process.env.INGEST_SPOOL_SEGMENT_MB ?? "64", 10);
-const FWD_SPOOL_FSYNC: FsyncPolicy = process.env.INGEST_SPOOL_FSYNC === "always" ? "always" : "os";
+const FWD_SPOOL_FSYNC: FsyncPolicy = fsyncPolicyFromEnv();
 // Bounded replay per tick so draining a large backlog can't monopolise the loop.
 const MAX_REPLAY_BATCHES_PER_TICK = 20;
 
@@ -119,6 +119,7 @@ function getForwardSpool(): IngestSpool<SpooledForward> | null {
       maxDiskMb: FWD_SPOOL_MAX_DISK_MB,
       segmentMaxBytes: FWD_SPOOL_SEGMENT_MB * 1024 * 1024,
       fsync: FWD_SPOOL_FSYNC,
+      fsyncIntervalMs: fsyncIntervalFromEnv(),
     });
     ownership.start(fwdSpool);
     fwdLog.info(`Durable forward spool enabled → ${ownership.dir}`);

@@ -92,12 +92,12 @@ const NETFLOW = await freePort();
 const IPFIX = await freePort();
 const PER = 5000, CONNS = 4, N = PER * CONNS;
 
-async function burst(name: string, env: Record<string, string>): Promise<{ sent: number; distinct: number; rows: number }> {
+async function burst(name: string, env: Record<string, string>, per = PER, conns = CONNS): Promise<{ sent: number; distinct: number; rows: number }> {
   const m = `burst-${run}-${name}`;
   // The retry runs every 2 s here instead of every minute, so the test is not a slow one.
   const node = boot(PORT, join(base, name), { SYSLOG_JOURNAL_RETRY_MS: "2000", ...env });
   await until(() => healthy(PORT), 120_000);
-  const sent = (await Promise.all(Array.from({ length: CONNS }, (_, k) => send(SYSLOG, `${m} c${k}`, PER)))).reduce((x, y) => x + y, 0);
+  const sent = (await Promise.all(Array.from({ length: conns }, (_, k) => send(SYSLOG, `${m} c${k}`, per)))).reduce((x, y) => x + y, 0);
   await until(async () => (await stored(m)) >= sent, 90_000, 2000);
   await sleep(4000);
   const out = { sent, distinct: await stored(m), rows: await storedRows(m) };
@@ -114,6 +114,19 @@ try {
   console.log("\n=== 2. control: the same burst with the journal off ===");
   const off = await burst("dropped", { INGEST_JOURNAL: "off" });
   ok(off.sent === N && off.distinct < N && off.distinct >= PER, `only what fits under the cap is kept — this is what the burst cost before  [${off.distinct}/${off.sent}]`);
+
+  // The tenant's own events-per-second cap dropped its tail the same way: counted
+  // as "batch writer dropped", and gone. 3,000 lines is under the source's cap, so
+  // only the tenant cap (set to 500 a second here) is in play.
+  const T = 3000;
+  console.log(`\n=== 3. ${T.toLocaleString()} lines against a tenant cap of 500 a second ===`);
+  const capped = await burst("tenant-held", { SYSLOG_TENANT_EPS_LIMIT: "500" }, T, 1);
+  ok(capped.sent === T && capped.distinct === T, `all ${T.toLocaleString()} are stored — the cap paced them, it did not delete them  [${capped.distinct}/${capped.sent}]`);
+  ok(capped.rows === T, `…once each  [${capped.rows} rows]`);
+
+  console.log("\n=== 4. control: the same lines with the journal off ===");
+  const cappedOff = await burst("tenant-dropped", { SYSLOG_TENANT_EPS_LIMIT: "500", INGEST_JOURNAL: "off" }, T, 1);
+  ok(cappedOff.sent === T && cappedOff.distinct < T, `the tail over the cap is gone — this is what the tenant cap cost before  [${cappedOff.distinct}/${cappedOff.sent}]`);
 } finally {
   for (const c of children) killNode(c);
   await sqlPool.end().catch(() => {});

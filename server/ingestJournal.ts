@@ -25,9 +25,9 @@
  *
  * WHAT IT DOES NOT COVER. Writes are batched to the end of the current event
  * loop turn, so a kill loses at most the items accepted in that one turn. And a
- * kill is not a power cut: with INGEST_SPOOL_FSYNC=os (the default) the data is
- * in the page cache, which survives the process and not the machine; `always`
- * fsyncs every write.
+ * kill is not a power cut: a segment is fsynced when it rolls (every quarter to
+ * half second in use), so a power cut can cost the open segment — that much and
+ * no more. INGEST_SPOOL_FSYNC=always fsyncs every write instead.
  *
  * Segments use the spool's file naming and line format (one JSON value per
  * line), so a journal of writer entries can be handed to the spool as it is.

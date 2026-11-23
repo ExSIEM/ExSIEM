@@ -215,6 +215,7 @@ export const syslogDropStats = {
   untrustedSourceDropped: 0,
   /** Lines whose batch could not be processed this time and stayed journaled for another try (not a loss). */
   deferredForRetry:      0,
+  tenantRateDeferred:    0,  // held over the tenant events-per-second cap; stored on the retry
   /** Lines fed back from the journal — after a kill, or after a deferral. */
   journalReplayed:       0,
 };
@@ -400,7 +401,9 @@ function _validateParserPin(cfg: import("./sourceConfigCache").ResolvedSourceCon
 // and flushed by timer so a trailing fragment is never lost.
 const _ML_DEFAULT_START = /^(?:<\d{1,3}>|[A-Z][a-z]{2}\s+\d{1,2}\s+\d{2}:\d{2}:\d{2}|\d{4}-\d{2}-\d{2}[T ]\d{2}:|\{)/;
 const _mlStartCache = new Map<string, RegExp>();
-const _mlPending = new Map<string, { lines: string[]; bytes: number; timer: NodeJS.Timeout }>();
+// `tokens` are the journal tokens of the held lines: a held line is still only in
+// memory, so its journal entry stays open until the event it belongs to is stored.
+const _mlPending = new Map<string, { lines: string[]; bytes: number; timer: NodeJS.Timeout; tokens: number[] }>();
 
 // Exported for tests/syslog-multiline-redos.test.ts (ReDoS-guard regression).
 export function _mlStartRe(cfg: import("./sourceConfigCache").ResolvedSourceConfig): RegExp {
@@ -426,7 +429,11 @@ export function _mlStartRe(cfg: import("./sourceConfigCache").ResolvedSourceConf
   return re;
 }
 
-function _joinMultiline(rawLines: string[], cfg: import("./sourceConfigCache").ResolvedSourceConfig, sourceIp: string): string[] {
+/** Journal bookkeeping for a join: which tokens each emitted event carries, and
+ *  which are still held in memory at the end of the batch. */
+interface MlTokens { in: number[]; perOut: number[][]; held: number[] }
+
+function _joinMultiline(rawLines: string[], cfg: import("./sourceConfigCache").ResolvedSourceConfig, sourceIp: string, tok?: MlTokens): string[] {
   const ml = cfg.multiline!;
   const startRe = _mlStartRe(cfg);
   const maxLines = ml.maxLines ?? 50;
@@ -436,23 +443,29 @@ function _joinMultiline(rawLines: string[], cfg: import("./sourceConfigCache").R
   if (pending) { clearTimeout(pending.timer); }
   let cur: string[] = pending?.lines ?? [];
   let curBytes = pending?.bytes ?? 0;
+  let curTok: number[] = pending?.tokens ?? [];
   const complete = () => {
     if (cur.length > 0) {
       if (cur.length > 1) sourceEnforcementStats.multilineJoins += cur.length - 1;
       out.push(cur.join("\n"));
-      cur = []; curBytes = 0;
+      tok?.perOut.push(curTok);
+      cur = []; curBytes = 0; curTok = [];
     }
   };
-  for (const line of rawLines) {
+  for (let li = 0; li < rawLines.length; li++) {
+    const line = rawLines[li];
+    const t = tok ? tok.in[li] : undefined;
     if (startRe.test(line)) {
       complete();
-      cur = [line]; curBytes = line.length;
+      cur = [line]; curBytes = line.length; curTok = t === undefined ? [] : [t];
     } else if (cur.length > 0) {
       cur.push(line); curBytes += line.length + 1;
+      if (t !== undefined) curTok.push(t);
       if (cur.length >= maxLines || curBytes >= maxBytes) complete();
     } else {
       // Continuation with no open event (stream started mid-event) — emit as-is.
       out.push(line);
+      tok?.perOut.push(t === undefined ? [] : [t]);
     }
   }
   // Hold the trailing (possibly incomplete) event; flush by timer so it is
@@ -461,18 +474,24 @@ function _joinMultiline(rawLines: string[], cfg: import("./sourceConfigCache").R
     if (_mlPending.size > 10_000 && !_mlPending.has(sourceIp)) {
       // Bound the pending map — degrade to emitting immediately.
       out.push(cur.join("\n"));
+      tok?.perOut.push(curTok);
     } else {
       const held = cur;
+      const heldTok = curTok;
       const timer = setTimeout(() => {
         const p = _mlPending.get(sourceIp);
         if (p && p.lines === held) {
           _mlPending.delete(sourceIp);
           if (held.length > 1) sourceEnforcementStats.multilineJoins += held.length - 1;
-          processBatch([held.join("\n")], sourceIp).catch(() => {});
+          // The held lines' journal entries close only when this event is stored.
+          processBatch([held.join("\n")], sourceIp, undefined, p.tokens).catch((err: any) => {
+            sysLog.warn(`[Syslog] a multi-line event from ${sourceIp} (${held.length} lines) could not be processed: ${err?.message ?? err}`);
+          });
         }
       }, ml.flushMs ?? 1_500);
       timer.unref();
-      _mlPending.set(sourceIp, { lines: held, bytes: curBytes, timer });
+      _mlPending.set(sourceIp, { lines: held, bytes: curBytes, timer, tokens: heldTok });
+      if (tok) tok.held = heldTok;
     }
   } else {
     _mlPending.delete(sourceIp);
@@ -811,27 +830,57 @@ export async function gateSyslogEntries(entries: WorkerEntry[], tenantId: string
  * Those used to be counted and discarded. Now they stay in the journal and
  * come back for another try (replayRawJournal), and survive a restart.
  */
-async function processBatch(rawLinesIn: string[], sourceIp: string, tokens?: number[]): Promise<void> {
-  const ctl = { retry: false, deferTail: 0 };
+/** What a batch tells its caller about the journal:
+ *   retry  — nothing was settled; every token stays open and the lines come back.
+ *   keep   — tokens of lines this batch deliberately did not store yet (a rate
+ *            cap's tail, a multi-line event still being assembled).
+ *   extra  — tokens from an EARLIER batch whose lines this batch finally stored
+ *            (the head of a multi-line event that was being held). */
+interface BatchCtl { retry: boolean; keep: number[]; extra: number[]; tokens?: number[]; assembled: boolean }
+
+async function processBatch(rawLinesIn: string[], sourceIp: string, tokens?: number[], heldTokens?: number[]): Promise<void> {
+  // `heldTokens` given (even empty) means the lines ARE one multi-line event the
+  // joiner already assembled and its timer released.
+  const ctl: BatchCtl = { retry: false, keep: [], extra: heldTokens ? [...heldTokens] : [], tokens, assembled: heldTokens !== undefined };
+  const journaled = tokens !== undefined || (heldTokens !== undefined && heldTokens.length > 0);
   try {
-    await processBatchInner(rawLinesIn, sourceIp, ctl, tokens !== undefined);
+    await processBatchInner(rawLinesIn, sourceIp, ctl, journaled);
   } catch (err) {
     ctl.retry = true;
     throw err;
   } finally {
-    if (tokens && !ctl.retry) {
-      // The tail a source's rate cap held back stays journaled; the rest is settled.
-      const settled = Math.max(0, tokens.length - ctl.deferTail);
-      rawJournal()?.doneMany(settled === tokens.length ? tokens : tokens.slice(0, settled));
-      syslogDropStats.deferredForRetry += tokens.length - settled;
-    } else if (tokens && ctl.retry) {
-      syslogDropStats.deferredForRetry += tokens.length;
+    const all = (tokens?.length ?? 0) + ctl.extra.length;
+    if (all > 0 && !ctl.retry) {
+      // Settled: everything this batch carried, minus what it is still holding.
+      const keep = ctl.keep.length ? new Set(ctl.keep) : null;
+      const settled: number[] = [];
+      for (const t of tokens ?? []) if (!keep || !keep.has(t)) settled.push(t);
+      for (const t of ctl.extra) if (!keep || !keep.has(t)) settled.push(t);
+      if (settled.length) rawJournal()?.doneMany(settled);
+      syslogDropStats.deferredForRetry += all - settled.length;
+    } else if (all > 0) {
+      syslogDropStats.deferredForRetry += all;
     }
   }
 }
 
-async function processBatchInner(rawLinesIn: string[], sourceIp: string, ctl: { retry: boolean; deferTail: number }, journaled: boolean): Promise<void> {
+async function processBatchInner(rawLinesIn: string[], sourceIp: string, ctl: BatchCtl, journaled: boolean): Promise<void> {
   let rawLines = rawLinesIn;
+  // The journal tokens behind each line of `rawLines`, kept in step with every
+  // slice and join below so "these lines are not stored yet" names exact tokens.
+  let lineTok: number[][] | null = ctl.tokens ? ctl.tokens.map((t) => [t]) : null;
+  const holdTail = (n: number): boolean => {
+    if (!lineTok) {
+      // A multi-line event flushed by its timer carries only the tokens of the
+      // lines it was assembled from. Held back by a cap, the whole event waits:
+      // its entries stay open and the lines come back on the retry.
+      if (ctl.extra.length > 0) { ctl.retry = true; return true; }
+      return false;
+    }
+    for (const ts of lineTok.slice(lineTok.length - n)) ctl.keep.push(...ts);
+    lineTok = lineTok.slice(0, lineTok.length - n);
+    return true;
+  };
   // Two-tier weighted backpressure (see the fairness block above). Track this
   // source's recent rate FIRST so the shed decision sees its own contribution.
   const srcEps = _noteSourceLines(sourceIp, rawLines.length);
@@ -867,14 +916,30 @@ async function processBatchInner(rawLinesIn: string[], sourceIp: string, ctl: { 
         // Journaled lines are HELD, not dropped: they stay in the journal and
         // come back when the retry runs, so the cap smooths a burst instead of
         // deleting its tail. Without the journal they are dropped, as before.
-        if (journaled) { ctl.deferTail = overage; sourceEnforcementStats.perSourceRateDeferred += overage; }
+        if (journaled && holdTail(overage)) sourceEnforcementStats.perSourceRateDeferred += overage;
         else sourceEnforcementStats.perSourceRateDropped += overage;
         rawLines = rawLines.slice(0, rawLines.length - overage);
         if (rawLines.length === 0) return;
       }
     }
-    if (srcCfg.multiline?.enabled) {
-      rawLines = _joinMultiline(rawLines, srcCfg, sourceIp);
+    // An event the joiner's timer released is complete: it must not go back into
+    // the joiner. It did — the event began with a start line, so it was held
+    // again, timed out again, and came back here, for as long as the source stayed
+    // quiet. The last event before a pause was never stored until the source spoke
+    // again, and was lost if the process stopped first.
+    if (srcCfg.multiline?.enabled && !ctl.assembled) {
+      if (lineTok) {
+        const tok: MlTokens = { in: lineTok.map((ts) => ts[0]), perOut: [], held: [] };
+        const mine = new Set(tok.in);
+        rawLines = _joinMultiline(rawLines, srcCfg, sourceIp, tok);
+        lineTok = tok.perOut;
+        // Still in memory: the trailing event being assembled. Its entries stay open.
+        ctl.keep.push(...tok.held);
+        // Stored by THIS batch although accepted by an earlier one.
+        for (const ts of tok.perOut) for (const t of ts) if (!mine.has(t)) ctl.extra.push(t);
+      } else {
+        rawLines = _joinMultiline(rawLines, srcCfg, sourceIp);
+      }
       if (rawLines.length === 0) return; // whole batch held as a pending event
     }
   }
@@ -926,7 +991,12 @@ async function processBatchInner(rawLinesIn: string[], sourceIp: string, ctl: { 
   // for one tenant shouldn't be able to starve the whole pipeline.
   const _admittedCount = admitTenantBatch(tenantId, rawLines.length);
   if (_admittedCount < rawLines.length) {
-    syslogDropStats.batchWriterDropped += (rawLines.length - _admittedCount);
+    // Over the tenant's events-per-second cap. Journaled lines are HELD, like a
+    // source's own cap above: the rate is still enforced, the tail is stored when
+    // the retry runs. Without the journal the tail is dropped, as before.
+    const over = rawLines.length - _admittedCount;
+    if (journaled && holdTail(over)) syslogDropStats.tenantRateDeferred += over;
+    else syslogDropStats.batchWriterDropped += over;
     rawLines = rawLines.slice(0, _admittedCount);
     if (rawLines.length === 0) return;
   }
@@ -1094,7 +1164,9 @@ let   _accTimer: ReturnType<typeof setTimeout> | null = null;
 interface JournaledLine { ip: string; l: string }
 const RAW_JOURNAL_ENABLED =
   (process.env.INGEST_SPOOL_ENABLED === "true" || (process.env.INGEST_SPOOL_ENABLED === undefined && process.env.NODE_ENV === "production"))
-  && process.env.INGEST_JOURNAL !== "off" && !FAST_LANE;
+  // The fast lane is a throughput mode and runs without the journal unless it is
+  // asked for by name (INGEST_JOURNAL=on).
+  && (process.env.INGEST_JOURNAL === "on" || (process.env.INGEST_JOURNAL !== "off" && !FAST_LANE));
 let _rawJournal: IngestJournal<JournaledLine> | null | undefined;
 function rawJournal(): IngestJournal<JournaledLine> | null {
   if (_rawJournal !== undefined) return _rawJournal;
@@ -1106,7 +1178,7 @@ function rawJournal(): IngestJournal<JournaledLine> | null {
     log: { info: (m) => sysLog.info(m), warn: (m) => sysLog.warn(m) },
   });
   const journal = createIngestJournal<JournaledLine>({
-    dir: ownership.dir, fsync: process.env.INGEST_SPOOL_FSYNC === "always" ? "always" : "os",
+    dir: ownership.dir, fsync: process.env.INGEST_SPOOL_FSYNC === "always" ? "always" : "os",   // the journal fsyncs each segment as it rolls in either mode
     // Lines are done within milliseconds of being accepted; a short segment
     // keeps what a kill replays twice down to the last quarter second.
     segmentMaxAgeMs: 250,

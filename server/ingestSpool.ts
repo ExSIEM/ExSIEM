@@ -28,15 +28,36 @@ import path from "path";
 export const DEFAULT_SEGMENT_MAX_BYTES = 5 * 1024 * 1024; // ~5 MB per segment
 const SEGMENT_RE = /^spool-\d+-\d+\.ndjson$/;
 
-/** fsync policy: "os" = rely on the OS page cache (survives a process crash,
- *  not a power loss); "always" = fsync every append (survives power loss, slower). */
-export type FsyncPolicy = "os" | "always";
+/** fsync policy:
+ *   "interval" — the default. Appended segments are fsynced on a timer (once a
+ *                second unless fsyncIntervalMs says otherwise), so a power cut
+ *                costs at most that interval of spooled events, at almost no
+ *                throughput cost.
+ *   "always"   — fsync every append: nothing acknowledged is lost to a power cut,
+ *                slower.
+ *   "os"       — never fsync; the kernel's writeback decides. Survives a process
+ *                crash, and loses up to its writeback window (tens of seconds) to
+ *                a power cut. */
+export type FsyncPolicy = "os" | "always" | "interval";
+
+/** The policy an operator's INGEST_SPOOL_FSYNC names; anything else is the default. */
+export function fsyncPolicyFromEnv(v: string | undefined = process.env.INGEST_SPOOL_FSYNC): FsyncPolicy {
+  return v === "always" || v === "os" ? v : "interval";
+}
+
+/** How often "interval" fsyncs (INGEST_SPOOL_FSYNC_MS, default 1000, 100–60000). */
+export function fsyncIntervalFromEnv(v: string | undefined = process.env.INGEST_SPOOL_FSYNC_MS): number {
+  const n = parseInt(v ?? "", 10);
+  return Number.isFinite(n) ? Math.min(60_000, Math.max(100, n)) : 1000;
+}
 
 export interface IngestSpoolOptions {
   dir: string;
   maxDiskMb?: number;
   segmentMaxBytes?: number;
   fsync?: FsyncPolicy;
+  /** Period of the "interval" policy's fsync pass. */
+  fsyncIntervalMs?: number;
 }
 
 export interface SpoolAppendResult {
@@ -89,6 +110,10 @@ export interface IngestSpool<T = unknown> {
   /** Retry unreadable segments now instead of waiting out their backoff. */
   retryNow(): void;
   /** Whether `bytes` more would fit under the disk bound without evicting anything. */
+  /** Run the "interval" policy's fsync pass now (a clean stop, or a test). */
+  sync(): void;
+  /** Passes run, files fsynced and failures, for the "interval" policy. */
+  syncStats(): { passes: number; files: number; errors: number };
   hasRoomFor(bytes: number): boolean;
   /**
    * Take over a segment file another spool wrote: move it into this spool's
@@ -130,7 +155,35 @@ export function createIngestSpool<T = unknown>(options: IngestSpoolOptions): Ing
   const dir = options.dir;
   const segmentMaxBytes = options.segmentMaxBytes && options.segmentMaxBytes > 0
     ? options.segmentMaxBytes : DEFAULT_SEGMENT_MAX_BYTES;
-  const fsyncMode: FsyncPolicy = options.fsync === "always" ? "always" : "os";
+  const fsyncMode: FsyncPolicy = options.fsync === "always" || options.fsync === "interval" ? options.fsync : "os";
+  // "interval": segments appended to since the last pass, fsynced together on a
+  // timer. The directory is fsynced too when a segment was created, or a power
+  // cut could keep the bytes and lose the name.
+  const dirty = new Set<string>();
+  let dirDirty = false;
+  const syncStats = { passes: 0, files: 0, errors: 0 };
+  function syncDirty(): void {
+    if (dirty.size === 0 && !dirDirty) return;
+    syncStats.passes++;
+    for (const segPath of [...dirty]) {
+      dirty.delete(segPath);
+      let fd: number | null = null;
+      try { fd = fs.openSync(segPath, "r"); fs.fsyncSync(fd); syncStats.files++; }
+      catch (e: any) { if (e?.code !== "ENOENT") syncStats.errors++; }   // replayed and deleted meanwhile: nothing to keep
+      finally { if (fd !== null) try { fs.closeSync(fd); } catch { /* closed */ } }
+    }
+    if (dirDirty) {
+      dirDirty = false;
+      let fd: number | null = null;
+      try { fd = fs.openSync(dir, "r"); fs.fsyncSync(fd); }
+      catch { /* some filesystems refuse a directory fsync; the file fsync above still holds the bytes */ }
+      finally { if (fd !== null) try { fs.closeSync(fd); } catch { /* closed */ } }
+    }
+  }
+  if (fsyncMode === "interval") {
+    const every = options.fsyncIntervalMs && options.fsyncIntervalMs > 0 ? options.fsyncIntervalMs : 1000;
+    setInterval(syncDirty, every).unref();
+  }
   let maxDiskBytes = mbToBytes(options.maxDiskMb !== undefined ? options.maxDiskMb : 50);
 
   // Cached, oldest-first view of on-disk segments (names embed a timestamp so
@@ -293,6 +346,7 @@ export function createIngestSpool<T = unknown>(options: IngestSpoolOptions): Ing
         off += n;
       }
       if (fsyncMode === "always") fs.fsyncSync(fd);
+      else if (fsyncMode === "interval") { dirty.add(segPath); if (lengthBefore === 0) dirDirty = true; }
     } catch (e) {
       try { fs.ftruncateSync(fd, lengthBefore); } catch { /* best effort: a torn tail line is skipped on replay */ }
       throw e;
@@ -495,6 +549,8 @@ export function createIngestSpool<T = unknown>(options: IngestSpoolOptions): Ing
       retryDeletes();
     },
 
+    sync(): void { syncDirty(); },
+    syncStats() { return { ...syncStats }; },
     hasRoomFor(bytes: number): boolean {
       return maxDiskBytes > 0 && replayableBytes() + Math.max(0, Number(bytes) || 0) <= maxDiskBytes;
     },

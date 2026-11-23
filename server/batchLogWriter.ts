@@ -29,7 +29,7 @@ import { publishLog, hasAnyLiveLogSubscribers, hasLiveLogSubscribers } from "./l
 import { db } from "./db";
 import { logIngestionSources } from "@shared/schema";
 import { eq, and, sql, inArray } from "drizzle-orm";
-import { createIngestSpool, type IngestSpool, type FsyncPolicy } from "./ingestSpool";
+import { createIngestSpool, fsyncPolicyFromEnv, fsyncIntervalFromEnv, type IngestSpool, type FsyncPolicy } from "./ingestSpool";
 import { createSpoolOwnership, spoolOwnerFromEnv, spoolLeaseTtlMs } from "./spoolOwnership";
 import { createIngestJournal, type IngestJournal, type IngestJournalStats } from "./ingestJournal";
 import path from "path";
@@ -130,12 +130,13 @@ const SPOOL_ENABLED = process.env.INGEST_SPOOL_ENABLED === "true"
 const SPOOL_DIR = process.env.INGEST_SPOOL_DIR || path.join(process.cwd(), ".ingest-spool");
 const SPOOL_MAX_DISK_MB = parseInt(process.env.INGEST_SPOOL_MAX_DISK_MB ?? "10240", 10); // 10 GB
 const SPOOL_SEGMENT_MB = parseInt(process.env.INGEST_SPOOL_SEGMENT_MB ?? "64", 10);
-const SPOOL_FSYNC: FsyncPolicy = process.env.INGEST_SPOOL_FSYNC === "always" ? "always" : "os";
+const SPOOL_FSYNC: FsyncPolicy = fsyncPolicyFromEnv();
 // Write-ahead journal for entries waiting in the lanes (ingestJournal.ts). On
 // wherever the spool is on — it hands what a killed process left to the spool —
 // unless INGEST_JOURNAL=off. FAST_LANE trades durability for throughput already
 // and does not journal.
-const JOURNAL_ENABLED = SPOOL_ENABLED && process.env.INGEST_JOURNAL !== "off" && process.env.SYSLOG_FAST_LANE !== "true";
+const JOURNAL_ENABLED = SPOOL_ENABLED
+  && (process.env.INGEST_JOURNAL === "on" || (process.env.INGEST_JOURNAL !== "off" && process.env.SYSLOG_FAST_LANE !== "true"));
 const JOURNAL_MAX_DISK_MB = parseInt(process.env.INGEST_JOURNAL_MAX_DISK_MB ?? "2048", 10);
 
 
@@ -476,7 +477,7 @@ class BatchLogWriter {
       root: path.join(SPOOL_DIR, "journal"), owner: spoolOwnerFromEnv(), workerId: wid, ttlMs: spoolLeaseTtlMs(),
       log: { info: (m) => writerLog.info(m), warn: (m) => writerLog.warn(m) },
     });
-    const journal = createIngestJournal<BatchLogEntry>({ dir: ownership.dir, maxDiskMb: JOURNAL_MAX_DISK_MB, fsync: SPOOL_FSYNC });
+    const journal = createIngestJournal<BatchLogEntry>({ dir: ownership.dir, maxDiskMb: JOURNAL_MAX_DISK_MB, fsync: SPOOL_FSYNC === "always" ? "always" : "os" });
     this.journal = journal;
     // A journal directory whose instance is gone (shared volume) goes straight
     // to this spool: its segments are spool segments.
@@ -543,6 +544,7 @@ class BatchLogWriter {
         maxDiskMb: SPOOL_MAX_DISK_MB,
         segmentMaxBytes: SPOOL_SEGMENT_MB * 1024 * 1024,
         fsync: SPOOL_FSYNC,
+        fsyncIntervalMs: fsyncIntervalFromEnv(),
       });
       ownership.start(this.spool);
     }
@@ -1186,6 +1188,8 @@ class BatchLogWriter {
     // so a clean stop leaves nothing for the next start to replay. Entries the
     // drain could not store stay journaled.
     this.journal?.checkpoint();
+    // …and what the stop spilled to the spool reaches the disk before the process ends.
+    this.spool?.sync();
   }
 
   /**

@@ -3289,6 +3289,8 @@ jobs:
         run: npx tsx tests/a-dying-worker-cannot-take-the-primary-down.test.ts
       - name: 'The write-ahead journal keeps exactly what was accepted and not yet durable (a real SIGKILLed process leaves every undone item on disk; done means deleted; the disk bound never evicts)'
         run: npx tsx tests/ingest-journal.test.ts
+      - name: 'The spool is fsynced on a timer by default, so a power cut costs at most a second of it (real fsync calls counted against a real spool directory: none inside the append, one per segment per pass, none when idle; os and always keep their meaning)'
+        run: npx tsx tests/the-spool-reaches-the-disk-on-a-timer.test.ts
       - name: The small-first AI router escalates past a failing model (timeout, error, empty, invalid) and marks total failure
         run: npx tsx tests/ai-router-escalation-recovers.test.ts
 
@@ -3750,12 +3752,12 @@ jobs:
       - name: 'A node heals itself, live (two workers on a real PostgreSQL: ingest workers start as soon as the API worker listens, not after a 60 s fallback; a SIGKILLed ingest worker and a SIGKILLed API worker are replaced in their slot; a worker stopped cleanly loses nothing and is replaced too; two nodes with leader election — the leader is killed and the other takes over)'
         run: npx tsx tests/a-node-heals-itself-live.test.ts
         timeout-minutes: 12
-      - name: 'A killed node loses no accepted lines, live (SIGKILL with 200 entries waiting on a blocked database, and with 200 lines still unparsed: the next start stores all of them once; with the journal off the same kill loses them; a clean stop leaves the journal empty)'
+      - name: 'A killed node loses no accepted lines, live (SIGKILL with 200 entries waiting on a blocked database, and with 200 lines still unparsed: the next start stores all of them once; with the journal off the same kill loses them; a clean stop leaves the journal empty; a multi-line event held by the joiner survives the kill and one from a source that goes quiet is stored; the fast lane journals when asked)'
         run: npx tsx tests/a-killed-node-loses-no-accepted-lines.test.ts
-        timeout-minutes: 15
-      - name: 'A burst over a source rate cap is held, not dropped, live (20,000 lines in one second from one source are all stored once; with the journal off only the 5,000 under the cap are)'
+        timeout-minutes: 22
+      - name: 'A burst over a source rate cap is held, not dropped, live (20,000 lines in one second from one source are all stored once; with the journal off only the 5,000 under the cap are; 3,000 lines against a tenant cap of 500 a second are all stored too)'
         run: npx tsx tests/a-burst-over-the-source-rate-is-held-not-dropped.test.ts
-        timeout-minutes: 12
+        timeout-minutes: 18
       - name: Reset DB for E2E (the integration test already consumed first-user registration)
         run: |
           sudo -u postgres psql -v ON_ERROR_STOP=1 \
@@ -4295,6 +4297,8 @@ jobs:
         run: npx tsx tests/soar-acts-as-its-approver-and-stops-when-cancelled.test.ts
       - name: "The shipped six-event 4625 burst raises the brute-force alert and an offense (R04)"
         run: npx tsx tests/exsiem-110-r04-shipped-4625-burst-raises-brute-force.test.ts
+      - name: "The three agentic counting rules fire on the burst and not below it (threshold minus one, and the same count spread over different hosts or identities, raise nothing; the next event from one group raises exactly one alert)"
+        run: npx tsx tests/the-agentic-counting-rules-fire-on-the-burst-and-not-below-it.test.ts
       - name: "Tenant hierarchy changes invalidate every worker's cache via NOTIFY (OPS-13)"
         run: npx tsx tests/ops-hierarchy-cross-node-invalidation.test.ts
       - name: "The ingest queue reconciles its schema with security_logs (OPS-25)"
