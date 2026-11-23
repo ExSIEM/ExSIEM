@@ -115,11 +115,12 @@ wrappers unwrapped, and attachment hashes the IOC matcher reads; setup in
 HEC / webhook / CEF / LEEF **egress**, so it can run in shadow mode beside your
 current SIEM.
 
-**Threat intelligence you don't have to assemble:** 16 free public feeds ship as a
+**Threat intelligence you don't have to assemble:** 20 free public feeds ship as a
 catalogue — botnet C2 (abuse.ch Feodo, SSLBL), malware distribution (URLhaus,
 ThreatFox), attacker reputation (Blocklist.de, CINS, Emerging Threats), hijacked
-networks (Spamhaus DROP, FireHOL), phishing (OpenPhish, Phishing Army) and OSINT
-(DigitalSide, Botvrij) — with eight enabled on a fresh install across five
+networks (Spamhaus DROP, FireHOL), phishing (OpenPhish, Phishing Army), OSINT
+(DigitalSide, Botvrij) and agentic attack frameworks (ThreatDefence: addresses,
+domains, URLs and file hashes) — with eight enabled on a fresh install across five
 independent publishers. Each entry records its publisher, licence, indicator kind
 and its **own** confidence, so an alert says who vouched for the indicator and how
 much that is worth; a curated C2 list and a high-volume scanner list are not the

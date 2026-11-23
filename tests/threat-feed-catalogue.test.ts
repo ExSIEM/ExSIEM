@@ -124,12 +124,38 @@ console.log("\n=== a licence that restricts commercial use is opt-in, never a de
 
 console.log("\n=== nothing claims a verification that did not happen ===");
 {
-  // The build environment's egress proxy refuses these hosts, so no URL here was
-  // fetched. If a future session gains egress and confirms feeds, it flips the
-  // flag per entry — this assertion exists so the claim can never drift ahead of
-  // the evidence by accident.
+  // `verified: true` says the URL was fetched from this repository's environment
+  // and its format confirmed. Most publishers' hosts are refused by the build
+  // environment's egress proxy, so most entries are, honestly, unverified.
+  //
+  // An entry may claim it only with the evidence beside it: the head of the body
+  // that was fetched, recorded under tests/fixtures/feed-samples/<key>.txt, which
+  // the REAL parser must turn into indicators of exactly the kind the entry says
+  // it carries, attributed to its publisher. A flag flipped with no recorded
+  // body, or a body the parser reads as something else, fails here.
+  const { existsSync, readFileSync } = await import("node:fs");
+  const { join } = await import("node:path");
+  if (!process.env.DATABASE_URL) process.env.DATABASE_URL = "postgresql://unused:unused@127.0.0.1:1/unused";
+  if (!process.env.SESSION_SECRET) process.env.SESSION_SECRET = "x".repeat(48);
+  if (!process.env.FIELD_ENCRYPTION_KEY) process.env.FIELD_ENCRYPTION_KEY = "x".repeat(64);
+  const { parseFeedBody } = await import("../server/threatIntelHub");
   const claiming = FEED_CATALOGUE.filter((f) => f.verified);
-  ok(claiming.length === 0, `no entry claims to have been fetched during the build${claiming.length ? ` (${claiming.map((f) => f.key).join(", ")})` : ""}`);
+  const unclaimed = FEED_CATALOGUE.filter((f) => !f.verified);
+  ok(unclaimed.length > 0, `${unclaimed.length} entries still say plainly that they were never fetched here`);
+  for (const f of claiming) {
+    const sample = join(import.meta.dirname, "fixtures", "feed-samples", `${f.key}.txt`);
+    if (!existsSync(sample)) { ok(false, `${f.key} claims verification and has a recorded body  [missing ${sample}]`); continue; }
+    const body = readFileSync(sample, "utf8");
+    const lines = body.split(/\r?\n/).filter((l) => l.trim() && !/^\s*[#;]/.test(l));
+    const iocs = parseFeedBody({ type: f.type, url: f.url, name: f.name }, body);
+    ok(lines.length >= 5 && iocs.length === lines.length,
+      `${f.key}: the parser reads every line of the recorded body as an indicator  [${iocs.length}/${lines.length}]`);
+    ok(iocs.every((i) => i.type === f.indicator), `…all of the kind the entry declares (${f.indicator})  [${[...new Set(iocs.map((i) => i.type))].join(", ")}]`);
+    ok(iocs.every((i) => i.source === f.publisher && i.confidence === f.confidence),
+      `…attributed to ${f.publisher} at the entry's own confidence`);
+  }
+  const noEvidence = claiming.filter((f) => !existsSync(join(import.meta.dirname, "fixtures", "feed-samples", `${f.key}.txt`)));
+  ok(noEvidence.length === 0, `no entry claims a fetch it has no record of${noEvidence.length ? ` (${noEvidence.map((f) => f.key).join(", ")})` : ""}`);
 }
 
 console.log("\n=== URL lookup returns the publisher's own attribution ===");

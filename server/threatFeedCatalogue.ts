@@ -25,10 +25,12 @@
 //     redistribution question and "it was on the internet" is not an answer.
 //
 // HONESTY NOTE, and it matters for how you read `verified` below: the
-// environment this catalogue was written in blocks outbound access to every one
-// of these hosts (the egress proxy answers 403 to CONNECT), so NOT ONE of these
-// URLs was fetched here. They are recorded from published documentation, not
-// from a response. `verified: false` on every entry says exactly that, and the
+// environment this catalogue was written in blocks outbound access to nearly
+// every one of these hosts (the egress proxy answers 403 to CONNECT), so those
+// URLs were never fetched here. They are recorded from published documentation, not
+// from a response. `verified: false` says exactly that — on every entry but the
+// few whose host IS reachable from here, which say `verified: true` and keep the
+// fetched body's head under tests/fixtures/feed-samples/ as the evidence. The
 // product treats an unreachable feed as an error the operator can see —
 // server/threatIntelHub.ts marks the feed `error` with the HTTP status rather
 // than reporting a successful poll of nothing.
@@ -87,6 +89,15 @@ export interface CatalogueFeed {
  */
 export const ABUSECH_KEY_NOTE =
   "abuse.ch requires a free Auth-Key for downloads. Add one in the feed's API key field; without it the poll fails visibly rather than ingesting nothing quietly.";
+
+/**
+ * What every ThreatDefence entry says about itself. The publisher's lists carry
+ * only its medium- and high-confidence indicators and drop an address 180 days
+ * after it was reported; it also states that none of its content has been run
+ * against a captured intrusion.
+ */
+export const AGENTIC_NOTE =
+  "From ThreatDefence's public agentic-attack-detections set: medium- and high-confidence indicators only, addresses dropped 180 days after they were reported. The publisher marks the set experimental, so it is offered here and not enabled for you.";
 
 export const FEED_CATALOGUE: CatalogueFeed[] = [
   // ── Botnet command-and-control ─────────────────────────────────────────────
@@ -366,6 +377,82 @@ export const FEED_CATALOGUE: CatalogueFeed[] = [
     seededByDefault: false,
     verified: false,
     notes: "Context, not a verdict: Tor use is not an attack. Useful for policy detections (\"admin login from an anonymiser\") — deliberately low confidence and low threat level so it never alone raises an incident.",
+  },
+
+  // ── Agentic attack frameworks ────────────────────────────────────────────────
+  // The indicators behind server/rules/pack15: infrastructure reported for
+  // ARTEX, CyberStrikeAI, HexStrike, Hermes, Strix, PentAGI, Cairn and Agent
+  // Zero. The rules match what the tooling emits; these lists carry what the
+  // rules deliberately do not — addresses and names that age in weeks.
+  //
+  // These four are the first entries here that WERE fetched from this
+  // repository's environment (the honesty note at the top predates them): each
+  // URL answered 200 with a one-indicator-per-line list, and
+  // tests/threat-feed-catalogue.test.ts runs the real parser over a recorded
+  // copy. Not seeded by default: the publisher marks the whole set experimental.
+  {
+    key: "threatdefence-agentic-ipv4",
+    name: "ThreatDefence agentic attack frameworks (IP addresses)",
+    publisher: "ThreatDefence",
+    type: "plaintext",
+    url: "https://raw.githubusercontent.com/ThreatDefence/agentic-attack-detections/main/feeds/ipv4.txt",
+    indicator: "ip",
+    confidence: 65,
+    threatLevel: "high",
+    tags: ["agentic-attack", "ai-agent", "attack-framework"],
+    licence: "MIT",
+    requiresKey: false,
+    seededByDefault: false,
+    verified: true,
+    notes: `Addresses reported as operator or framework infrastructure. ${AGENTIC_NOTE}`,
+  },
+  {
+    key: "threatdefence-agentic-domains",
+    name: "ThreatDefence agentic attack frameworks (domains)",
+    publisher: "ThreatDefence",
+    type: "plaintext",
+    url: "https://raw.githubusercontent.com/ThreatDefence/agentic-attack-detections/main/feeds/domains.txt",
+    indicator: "domain",
+    confidence: 65,
+    threatLevel: "high",
+    tags: ["agentic-attack", "ai-agent", "attack-framework"],
+    licence: "MIT",
+    requiresKey: false,
+    seededByDefault: false,
+    verified: true,
+    notes: `Command-and-control, payload and skimmer host names reported with these frameworks. ${AGENTIC_NOTE}`,
+  },
+  {
+    key: "threatdefence-agentic-urls",
+    name: "ThreatDefence agentic attack frameworks (URLs)",
+    publisher: "ThreatDefence",
+    type: "plaintext",
+    url: "https://raw.githubusercontent.com/ThreatDefence/agentic-attack-detections/main/feeds/urls.txt",
+    indicator: "url",
+    confidence: 65,
+    threatLevel: "high",
+    tags: ["agentic-attack", "ai-agent", "attack-framework"],
+    licence: "MIT",
+    requiresKey: false,
+    seededByDefault: false,
+    verified: true,
+    notes: `Payload and tool download URLs reported from intrusions. ${AGENTIC_NOTE}`,
+  },
+  {
+    key: "threatdefence-agentic-sha256",
+    name: "ThreatDefence agentic attack frameworks (file hashes)",
+    publisher: "ThreatDefence",
+    type: "plaintext",
+    url: "https://raw.githubusercontent.com/ThreatDefence/agentic-attack-detections/main/feeds/sha256.txt",
+    indicator: "hash_sha256",
+    confidence: 65,
+    threatLevel: "high",
+    tags: ["agentic-attack", "ai-agent", "attack-framework"],
+    licence: "MIT",
+    requiresKey: false,
+    seededByDefault: false,
+    verified: true,
+    notes: `SHA-256 hashes of implants, loaders and web shells reported from intrusions. ${AGENTIC_NOTE}`,
   },
 ];
 
