@@ -513,7 +513,7 @@ export const RULE_PROOF: Readonly<Record<string, RuleProofStatus>> = {
   "Hypothesis: Lateral Movement via Trusted Binary": "proven",
   "Hypothesis: Unusual PowerShell Execution Context": "proven",
   "ICMP Tunneling / Covert Channel": "proven",
-  "ICMP Tunneling Activity": "unexamined",
+  "ICMP Tunneling Activity": "proven",
   "ICS Network Reconnaissance Scan": "proven",
   "ICS Protocol Command Injection": "proven",
   "IEC 61850 Substation Automation Attack": "proven",
