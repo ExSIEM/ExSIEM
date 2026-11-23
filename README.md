@@ -9,7 +9,7 @@
 > longer accepted** — the license system was refactored to Ed25519-signed
 > tokens (`EXS2-…`) and no hardcoded support key exists in the code any more.)
 
-**Version 2.1405.0** | Free & Open Source | Enterprise-Grade Security | **3,499 Log Parsers · 1,122 Detection Rules · 42 Endpoint Agent Rules · 52 SOAR Playbooks** | **[Benchmarks](BENCHMARKS.md)**
+**Version 2.1405.0** | Free & Open Source | Enterprise-Grade Security | **3,499 Log Parsers · 1,143 Detection Rules · 42 Endpoint Agent Rules · 52 SOAR Playbooks** | **[Benchmarks](BENCHMARKS.md)**
 
 ExSIEM (**Extended SIEM**) is a **free, open-source (GPLv2) SIEM** built on the architecture the next
 generation of security platforms is converging on: **storage decoupled from
@@ -48,8 +48,8 @@ Message search is a substring match, which PostgreSQL only serves quickly from a
 
 A **bare word** — `dropper.exe`, a host name, with no field in front of it — is matched against the whole event: the message, every column, the raw record and the normalized document. No column index can answer that, so ExSIEM keeps one index over the whole event's text: a rare word is found in 8–31 ms among half a million events, where reading every event in the time range took about eight seconds — and it finds exactly the same events. **It is on by default.** What it costs: every insert takes about twice as long, and the index is about 39 % of the log table's size on the database server. Stored events are never at stake either way. `ENABLE_KEYWORD_SEARCH_INDEX=false` turns it off (an index already built is left in place — nothing is dropped unasked). One case is asked first rather than done: on an install whose log table is **already larger than 20 GB** (`KEYWORD_SEARCH_INDEX_AUTO_MAX_GB`) the index is not built on upgrade, because the build needs roughly 40 % of that size in free disk and a full database disk stops ingest — the log says how much room it needs, and `ENABLE_KEYWORD_SEARCH_INDEX=true` builds it, without blocking writes, once there is room ([measurements](docs/CONFIGURATION.md#text-search-indexes-on-the-log-table)).
 
-**In the box:** 3,499 log parsers · 1,122 detection rules mapped to MITRE ATT&CK
-(1,049 out-of-box · 42 cloud · 31 AI/MCP), of which **1,107 are enabled on a fresh
+**In the box:** 3,499 log parsers · 1,143 detection rules mapped to MITRE ATT&CK
+(1,070 out-of-box · 42 cloud · 31 AI/MCP), of which **1,128 are enabled on a fresh
 install** — 15 ship switched off because they need tuning to your environment
 before they are anything but noise · plus 42 endpoint agent rules ·
 52 SOAR playbooks with a visual builder · 1,068 built-in data fields aligned to
@@ -2422,7 +2422,7 @@ capability modules) reports across **endpoint, network, cloud, container, and
 identity** into one correlation pipeline — which is precisely what puts the
 "extended" in XDR:
 
-- **SIEM** — server-side log aggregation, 1,049 correlation rules, MITRE mapping
+- **SIEM** — server-side log aggregation, 1,070 correlation rules, MITRE mapping
 - **+ EDR** — endpoint telemetry & response: FIM, process-exec lineage,
   credential-theft (T1003), rootkit checks, YARA/hash scanning, active response
 - **+ NDR** — network detection: live-connection monitoring, C2 beaconing
@@ -2901,6 +2901,17 @@ sides sign that exchange — the verifier proves its own key before the peer's
 owner and capabilities are disclosed — so holding a peer's challenge answer is
 not enough to read its grant.
 
+**And the other direction — an AI agent used as the attacker.** A fourth set of
+21 rules detects agentic attack frameworks working against you: ARTEX,
+CyberStrikeAI, HexStrike, Hermes and the Carbonato Docker worm, Strix, PentAGI,
+Cairn and Agent Zero, plus what they have in common — a coding agent launching
+a scanner, one host listing processes on ten others, a burst of cloud
+"would this be allowed?" calls. The logic is rewritten from ThreatDefence's
+public [agentic-attack-detections](https://github.com/ThreatDefence/agentic-attack-detections)
+set (MIT). That source marks its rules experimental, and so are these: each one
+is proven to fire on the event it describes and to stay quiet on the benign
+event beside it, but none has met a captured intrusion.
+
 Agents sign every request over `instanceId|action|sha256(canonical params
 JSON)|timestampMs`, where the params JSON has its keys sorted at every depth
 and no whitespace — the exact recipe, including one for Python, is in
@@ -2935,7 +2946,7 @@ is honest — and the docs say so in the same words.
 
 - **100% Free** — no license fees, no EPS caps, no feature gates
 - **AI-Native** — MITRE ATT&CK threat detection built into the ingestion pipeline
-- **Works Day One** — 1,049 out-of-box correlation rules, 3,499 log parsers, 60 MITRE technique detectors
+- **Works Day One** — 1,070 out-of-box correlation rules, 3,499 log parsers, 60 MITRE technique detectors
 - **Any AI Model** — OpenAI, Anthropic, Ollama (local CPU), vLLM, llamafile, or any OpenAI-compatible API
 - **Universal Log Ingestion** — syslog (RFC 3164/5424), JSON/NDJSON, CEF, LEEF, file upload, REST API — all normalized to the same schema
 - **Tiered Storage** — hot/warm/cold/frozen tiering with automatic data lifecycle
@@ -3156,7 +3167,7 @@ is honest — and the docs say so in the same words.
 
 **Threshold rules run on a streaming engine.** A rule like "5 failed logins from one IP in 5 minutes" is counted from event-time buckets kept in PostgreSQL: a matching event is one in-memory increment, a flush every 200 ms writes every pending key with one statement and reads every touched key's window with one more, and the keys that crossed fire through the usual cooldown and alert path. Work scales with the distinct keys touched per flush, never with events or with rows in `security_logs`, so a burst of thousands of users or source IPs — the shape a credential-stuffing run or a port sweep produces, and the one that used to fill the per-key waiter queue — is one flush with nothing deferred or lost. Counts are shared by every node of a cluster and survive a restart. `THRESHOLD_ENGINE=waiters` restores the previous window-recount path for one release; the settings are in [docs/CONFIGURATION.md](docs/CONFIGURATION.md#streaming-threshold-engine). A rule is live on every node within 10 s of landing in the database — created in the UI, imported from Sigma, seeded at first run or propagated from a parent tenant: each worker polls the rule table's fingerprint (row count and newest change) and reloads only when it moved, instead of waiting out the two-minute full reload.
 
-**1,049 Correlation Rules** covering MITRE ATT&CK tactics including: brute force (threshold + spray), account lockout, sudo/su abuse, admin group changes, SQLi, web shells, CVE exploits, encoded PowerShell, reverse shells, log clearing, AV disabled, credential dumping, shadow file access, PsExec, pass-the-hash, ransomware indicators, shadow copy deletion, NAS snapshot and replication removal, hypervisor mass forced VM termination, rejected hypervisor management logins, any-any firewall rules added, appliance and NAS admin console brute force, pfBlockerNG/Zeek/PAN-OS threat-feed IP matches, PHP framework RCE requests, ransomware admin-share fan-out across servers, browser cookie and session-token theft, Microsoft 365 and database audit logging disabled, Google Workspace OAuth consent phishing, network device administrator creation, data exfiltration, DNS tunneling, port scans, Kerberos attacks, DCOM lateral movement, SMB admin share abuse, LSASS dump, scheduled task persistence, registry run key persistence, new service installation, AMSI/ETW bypass, UAC bypass, Cobalt Strike beacon, C2 beaconing, VPN brute force, phishing, Active Directory enumeration, cloud storage exposure, cloud IAM privilege escalation, container escape, and more.
+**1,070 Correlation Rules** covering MITRE ATT&CK tactics including: brute force (threshold + spray), account lockout, sudo/su abuse, admin group changes, SQLi, web shells, CVE exploits, encoded PowerShell, reverse shells, log clearing, AV disabled, credential dumping, shadow file access, PsExec, pass-the-hash, ransomware indicators, shadow copy deletion, NAS snapshot and replication removal, hypervisor mass forced VM termination, rejected hypervisor management logins, any-any firewall rules added, appliance and NAS admin console brute force, pfBlockerNG/Zeek/PAN-OS threat-feed IP matches, PHP framework RCE requests, ransomware admin-share fan-out across servers, browser cookie and session-token theft, Microsoft 365 and database audit logging disabled, Google Workspace OAuth consent phishing, network device administrator creation, data exfiltration, DNS tunneling, port scans, Kerberos attacks, DCOM lateral movement, SMB admin share abuse, LSASS dump, scheduled task persistence, registry run key persistence, new service installation, AMSI/ETW bypass, UAC bypass, Cobalt Strike beacon, C2 beaconing, VPN brute force, phishing, Active Directory enumeration, cloud storage exposure, cloud IAM privilege escalation, container escape, and more.
 
 **42 Cloud Detection Rules** — built-in coverage across three major cloud platforms:
 - **25 AWS CloudTrail rules**: root account usage, IAM access key creation, S3 public ACL changes, GuardDuty findings, console login without MFA, and more

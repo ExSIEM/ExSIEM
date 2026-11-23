@@ -34,6 +34,7 @@ import { RULES_PACK11 } from "./rules/pack11-cryptocurrency-blockchain-security"
 import { RULES_PACK12 } from "./rules/pack12-insider-threat-advanced";
 import { RULES_PACK13 } from "./rules/pack13-kubernetes-container-advanced";
 import { RULES_PACK14 } from "./rules/pack14-batch-88-vpn-and-remote-access-threats";
+import { RULES_PACK15 } from "./rules/pack15-agentic-attack-frameworks";
 import { probe, takeCapped } from "./sweepCoverage";
 
 // Same knob as the retention and tiering sweeps: one number an MSSP raises once.
@@ -69,6 +70,7 @@ const OUT_OF_BOX_RULES: SeedRule[] = [
   ...RULES_PACK12,
   ...RULES_PACK13,
   ...RULES_PACK14,
+  ...RULES_PACK15,
 ];
 
 
