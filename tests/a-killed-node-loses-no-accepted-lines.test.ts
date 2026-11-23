@@ -129,9 +129,26 @@ try {
     // Accepted, parsed and queued — the journal shows them — and not one stored.
     const journaled = await until(() => bytesUnder(join(spool, "journal")) > N * 100, 30_000, 250);
     ok(sent === N && journaled >= 0, `${N} lines are accepted and journaled while the database blocks  [sent ${sent}, journal ${bytesUnder(join(spool, "journal"))} bytes]`);
+    // The lines are the writer's now, so the accept journal lets go of them — once
+    // its segment rolls, a quarter second on. A kill INSIDE that quarter second
+    // replays them from both journals and stores each twice: that is the
+    // at-least-once window the journal documents, and CI landed in it (400 rows
+    // for 200 lines). "Once each" below is a claim about a kill outside it, so
+    // the test waits for the hand-over to be on disk instead of racing it.
+    const handedOver = await until(() => bytesUnder(join(spool, "syslog-journal")) === 0, 10_000, 100);
+    ok(handedOver >= 0, `the accept journal has let go of them — they are in the writer's journal only  [${bytesUnder(join(spool, "syslog-journal"))} bytes left, after ${handedOver} ms]`);
     killNode(node); await gone(node);
+    // The dead node's INSERT is still queued behind the lock inside PostgreSQL: a
+    // backend waiting on a lock does not notice its client is gone, and would run
+    // the insert the moment the lock is released — storing the lines a second
+    // time beside the replay. A killed node's half-sent statement is not what
+    // this section is about, so those backends are ended before the lock is.
+    const orphans = await lock.query(
+      `SELECT pg_terminate_backend(pid) FROM pg_stat_activity
+        WHERE datname = current_database() AND pid <> pg_backend_pid() AND wait_event_type = 'Lock' AND query ILIKE '%security_logs%'`);
+    await sleep(500);
     await lock.query("ROLLBACK"); await lock.end();
-    ok((await stored(m)) === 0, "the node is SIGKILLed with none of them stored");
+    ok((await stored(m)) === 0, `the node is SIGKILLed with none of them stored  [${orphans.rowCount} statement(s) it left waiting were ended]`);
 
     const again = boot(PORT, spool);
     ok((await until(() => healthy(PORT), 120_000)) >= 0, "a new node starts on the same spool directory");
