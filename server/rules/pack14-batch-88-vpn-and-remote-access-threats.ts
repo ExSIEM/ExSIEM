@@ -909,10 +909,14 @@ export const RULES_PACK14: SeedRule[] = [
   // ── Batch 111 – Collaboration / Productivity Tools ───────────────────────
   {
     name: "Jira/Confluence Admin Privilege Change",
-    description: "Detects changes to Jira/Atlassian administrator groups or permissions.",
+    description: "A user was added to an Atlassian administrators group. Jira's audit log records the group change by name; membership of these groups is administration of the site.",
     ruleType: "pattern_match",
     conditions: [
-      { field: "message", operator: "regex", value: "(?i)(jira.*admin.*changed|jira-administrators.*modif|jira.*permission.*admin|atlassian.*admin.*privilege|jira.*admin.*group.*change|eventType.*jira.*admin)" },
+      // Rebuilt 2026-11-23 on the event that shows this. The pattern it replaces was a
+      // sentence about the attack that no product writes, so the rule had never
+      // been shown a log line. A Jira audit record (rest/api/3/auditing/record).
+      { field: "message", operator: "regex", value: "\\\"summary\\\"\\s*:\\s*\\\"User added to group\\\"" },
+      { field: "message", operator: "regex", value: "\\\"name\\\"\\s*:\\s*\\\"(?:jira-administrators|site-admins|org-admins|confluence-administrators|administrators|system-administrators|jira-admins-[\\w-]{1,60})\\\"" },
     ],
     ruleLogic: { threshold: 1 },
     timeWindowMinutes: 10,
@@ -924,25 +928,13 @@ export const RULES_PACK14: SeedRule[] = [
   },
   {
     name: "Slack DLP: Sensitive Data Shared",
-    description: "Detects Slack DLP violations where sensitive data (PII, credit cards) was shared.",
+    description: "Slack's data loss prevention matched a message or file against one of the organisation's rules and applied the rule's action. Slack records it in the audit log with the acting user and location.",
     ruleType: "pattern_match",
     conditions: [
-      { field: "message", operator: "regex", value: "(?i)(DLP.*violation.*slack|slack.*dlp|credit.*card.*DLP|SSN.*shared.*channel|slack.*PII.*sensitive|dlp_violation.*slack|type.*dlp_violation)" },
-      // THE RULE IS NAMED FOR SLACK AND WAS CLAIMING EVERY VENDOR'S DLP RECORD.
-      // Two of its branches — `credit.*card.*DLP` and the bare `type.*dlp_violation`
-      // — name no product at all, and `credit card` sits beside `dlp` in most DLP
-      // verdicts ever written. Measured, this rule was the only thing that fired on:
-      //
-      //   Microsoft 365  DlpRuleMatch … policy=PCI DSS rule=Credit Card Number
-      //   Trellix DLP    ViolatedRuleName=Credit Card Numbers Action=Block
-      //   Microsoft 365  DlpRuleUndo … Actions=[Override]   (a BYPASS, not a share)
-      //
-      // So card numbers blocked leaving Exchange were reported to a responder as
-      // sensitive data shared in Slack, and an administrator overriding a DLP block
-      // was reported the same way. Requiring Slack is the fix; the records above go
-      // to the rules that name them — `Payment Card Data Matched by DLP` and
-      // `DLP Block Overridden by a User`, both in this release.
-      { field: "message", operator: "regex", value: "(?i)(\\bslack\\b|slack\\.com|\\bchannel_id\\b|\\bworkspace_id\\b)" },
+      // Rebuilt 2026-11-23 on the event that shows this. The pattern it replaces was a
+      // sentence about the attack that no product writes, so the rule had never
+      // been shown a log line. Slack's audit log action for a DLP rule that fired. The record names Slack by what it is, so no other vendor's DLP verdict can satisfy it.
+      { field: "message", operator: "regex", value: "\\\"action\\\"\\s*:\\s*\\\"native_dlp_rule_action_applied\\\"" },
     ],
     ruleLogic: { threshold: 1 },
     timeWindowMinutes: 5,

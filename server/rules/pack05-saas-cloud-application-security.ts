@@ -1550,10 +1550,15 @@ operator: "regex", value: "(?i)(local forwarding listening|remote forwarding (\\
   },
   {
     name: "Cross-Account S3 Bucket Access",
-    description: "Detects access to S3 buckets from different AWS accounts, which may indicate account compromise.",
-    ruleType: "pattern_match",
+    description: "An S3 object or listing call crossed an account boundary three or more times for one identity. CloudTrail sets sharedEventID only on an event it delivers to two accounts, which for S3 means the caller and the bucket owner are different accounts.",
+    ruleType: "threshold",
     conditions: [
-      { field: "message", operator: "regex", value: "(?i)(S3.*cross.*account.*access|GetObject.*assumed.*role.*external.*account|s3.*bucket.*different.*account.*access|cross-account.*S3.*unauthori[sz]ed)" },
+      // Rebuilt 2026-11-23 on the event that shows this. The pattern it replaces was a
+      // sentence about the attack that no product writes, so the rule had never
+      // been shown a log line. CloudTrail's own marker for a cross-account event.
+      { field: "message", operator: "regex", value: "\\\"eventSource\\\"\\s*:\\s*\\\"s3\\.amazonaws\\.com\\\"" },
+      { field: "message", operator: "regex", value: "\\\"eventName\\\"\\s*:\\s*\\\"(?:GetObject|ListObjects|ListObjectsV2|ListBucket|PutObject|CopyObject)\\\"" },
+      { field: "message", operator: "regex", value: "\\\"sharedEventID\\\"\\s*:\\s*\\\"[0-9a-fA-F-]{8,}\\\"" },
     ],
     ruleLogic: { threshold: 3, groupBy: "user" },
     timeWindowMinutes: 10,

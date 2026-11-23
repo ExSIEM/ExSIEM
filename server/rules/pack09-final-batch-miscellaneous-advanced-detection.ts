@@ -823,10 +823,13 @@ export const RULES_PACK09: SeedRule[] = [
   // ── MITRE ATT&CK - Collection Extended (TA0009) ───────────────────────────
   {
     name: "Audio Capture via Microphone",
-    description: "Detects unauthorized access to microphone for covert audio recording.",
+    description: "A program that is not an installed app used the microphone, Sound Recorder was started with a file to record into, or a PowerShell microphone-capture function ran. Windows records every microphone use under the consent store, keyed by the program's path; a path under a user profile, Temp or ProgramData is a program nobody installed.",
     ruleType: "pattern_match",
     conditions: [
-      { field: "message", operator: "regex", value: "(?i)(microphone.*access.*unauth|audio.*capture.*covert|waveInOpen.*spy.*record|audio.*record.*spyware|microphone.*corp.*device.*unauth)" },
+      // Rebuilt 2026-11-23 on the event that shows this. The pattern it replaces was a
+      // sentence about the attack that no product writes, so the rule had never
+      // been shown a log line. The registry value Windows writes when a desktop program opens the microphone (Sysmon event 13), and the two command lines.
+      { field: "message", operator: "regex", value: "(?i)(ConsentStore\\\\+microphone\\\\+NonPackaged\\\\+[^\\n]{0,200}(?:#Users#|#Temp#|#ProgramData#)|\\bSoundRecorder(?:\\.exe)?[\\\"']?\\s[^\\n]{0,80}/FILE\\b|\\bGet-MicrophoneAudio\\b)" },
     ],
     ruleLogic: { threshold: 1 },
     timeWindowMinutes: 5,
@@ -1269,12 +1272,18 @@ operator: "regex", value: "(?i)((?:^|Event\\s?ID\\D{0,4})(4726|4743)\\b|Remove-A
   // ── Sub-technique Deep Dive - T1078 Valid Accounts ────────────────────────
   {
     name: "Local Account Used for Remote Lateral Movement",
-    description: "Detects use of local administrator accounts across multiple hosts for lateral movement.",
+    description: "The built-in Administrator account logged on over the network with NTLM three or more times. A local administrator password reused across machines is what makes this possible, and domain accounts are what administrators are supposed to use.",
     ruleType: "threshold",
     conditions: [
-      { field: "message", operator: "regex", value: "(?i)(local.*admin.*remote.*multiple.*hosts|.\\/Administrator.*lateral|local.*account.*remote.*SMB.*lateral|built-in.*admin.*remote.*exec.*multiple|local.*admin.*reuse.*lateral)" },
+      // Rebuilt 2026-11-23 on the event that shows this. The pattern it replaces was a
+      // sentence about the attack that no product writes, so the rule had never
+      // been shown a log line. Security event 4624.
+      { field: "message", operator: "regex", value: "\\b4624\\b" },
+      { field: "message", operator: "regex", value: "(?i)Logon Type:\\s*3\\b" },
+      { field: "message", operator: "regex", value: "(?i)Account Name:\\s*Administrator\\b" },
+      { field: "message", operator: "regex", value: "(?i)Authentication Package:\\s*NTLM\\b" },
     ],
-    ruleLogic: { threshold: 3, groupBy: "user", uniqueField: "dst_host" },
+    ruleLogic: { threshold: 3, groupBy: "user" },
     timeWindowMinutes: 30,
     outputSeverity: "high",
     outputCategory: "Lateral Movement",

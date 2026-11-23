@@ -1320,10 +1320,13 @@ operator: "regex", value: "(?i)([\\\\/](AppData|Temp|Downloads|Desktop|Public|Pr
   },
   {
     name: "Excel 4.0 (XLM) Macro Abuse",
-    description: "Detects use of Excel 4.0 XLM macros to execute code, as these legacy macros bypass many modern defenses.",
+    description: "A script called ExecuteExcel4Macro. Driving Excel's legacy macro language from a script — locally or on another machine over DCOM — runs commands through Excel without a macro in any document.",
     ruleType: "pattern_match",
     conditions: [
-      { field: "message", operator: "regex", value: "(?i)(Excel.*4\\.0.*macro|XLM.*macro.*exec|EXEC.*XLM|xlm.*call.*http|excel4macro|FORMULA.*EXEC|CALL.*kernel32)" },
+      // Rebuilt 2026-11-23 on the event that shows this. The pattern it replaces was a
+      // sentence about the attack that no product writes, so the rule had never
+      // been shown a log line. The method name as PowerShell script-block logging and command lines record it.
+      { field: "message", operator: "regex", value: "(?i)\\bExecuteExcel4Macro\\b" },
     ],
     ruleLogic: { threshold: 1 },
     timeWindowMinutes: 5,
@@ -1604,12 +1607,15 @@ operator: "regex", value: "(?i)([\\\\/](AppData|Temp|Downloads|Desktop|Public|Pr
   // ── Network Detection ──────────────────────────────────────────────────────
   {
     name: "Internal Network Port Scan",
-    description: "Detects SYN or connect scans from internal hosts against multiple internal IP addresses, indicating lateral movement preparation.",
+    description: "A network sensor named a port scan from one address three or more times: Snort's portscan preprocessor, or one of the scan signatures every Suricata ruleset carries.",
     ruleType: "threshold",
     conditions: [
-      { field: "message", operator: "regex", value: "(?i)(SYN.*scan.*internal|\\bport\\b.*scan.*internal.*host|nmap.*internal.*network|connect.*scan.*multiple.*hosts)" },
+      // Rebuilt 2026-11-23 on the event that shows this. The pattern it replaces was a
+      // sentence about the attack that no product writes, so the rule had never
+      // been shown a log line. The sensor's own alert text.
+      { field: "message", operator: "regex", value: "(\\(portscan\\) (?:TCP|UDP|IP|ICMP) (?:Portscan|Portsweep|Decoy Portscan|Distributed Portscan|Filtered Portscan|Filtered Portsweep)|\\bET SCAN (?:NMAP|Nmap|Potential|Behavioral|Suspicious)|\\bGPL SCAN )" },
     ],
-    ruleLogic: { threshold: 3, groupBy: "source_ip", uniqueField: "destination_ip" },
+    ruleLogic: { threshold: 3, groupBy: "source_ip" },
     timeWindowMinutes: 5,
     outputSeverity: "medium",
     outputCategory: "Reconnaissance",

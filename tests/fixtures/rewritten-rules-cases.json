@@ -109,5 +109,194 @@
   "quiet": [
    "{\"version\": \"0\", \"id\": \"85fc3613\", \"detail-type\": \"ECR Image Scan\", \"source\": \"aws.ecr\", \"account\": \"123456789012\", \"time\": \"2026-07-02T10:21:00Z\", \"region\": \"us-east-1\", \"resources\": [\"arn:aws:ecr:us-east-1:123456789012:repository/payments-api\"], \"detail\": {\"scan-status\": \"COMPLETE\", \"repository-name\": \"payments-api\", \"finding-severity-counts\": {\"CRITICAL\": 0, \"HIGH\": 11, \"MEDIUM\": 9}, \"image-digest\": \"sha256:7f5b2640fe6fb4f46592dfd3410c4a79dac4f89e4782432e0378abcd1234d0c7\", \"image-tags\": [\"2.4.1\"]}}"
   ]
+ },
+ {
+  "rule": "ArgoCD GitOps Deployment from Untrusted Repository",
+  "fires": [
+   "<14>Jul  2 10:00:01 k8s-cp-01 argocd-server: time=\"2026-07-02T10:00:01Z\" level=error msg=\"finished unary call with code InvalidArgument\" error=\"rpc error: code = InvalidArgument desc = application spec for payments is invalid: InvalidSpecError: application repo https://github.com/ext-contrib/payments-fork.git is not permitted in project 'payments'\" grpc.method=Create grpc.service=application.ApplicationService"
+  ],
+  "quiet": [
+   "<14>Jul  2 10:00:01 k8s-cp-01 argocd-server: time=\"2026-07-02T10:00:01Z\" level=info msg=\"finished unary call with code OK\" grpc.code=OK grpc.method=Create grpc.service=application.ApplicationService",
+   "<14>Jul  2 10:00:01 k8s-cp-01 argocd-application-controller: time=\"2026-07-02T10:00:01Z\" level=info msg=\"Initiated automated sync to 4f2c1e\" application=argocd/payments dest-namespace=payments"
+  ]
+ },
+ {
+  "rule": "Audio Capture via Microphone",
+  "fires": [
+   "<14>Jul  2 10:00:01 ws-hr-04 Microsoft-Windows-Sysmon[2212]: Registry value set: RuleName: - EventType: SetValue UtcTime: 2026-07-02 10:00:01.120 ProcessId: 4120 Image: C:\\Users\\mreyes\\AppData\\Local\\Temp\\rec.exe TargetObject: HKU\\S-1-5-21-1004336348-1177238915-682003330-1104\\Software\\Microsoft\\Windows\\CurrentVersion\\CapabilityAccessManager\\ConsentStore\\microphone\\NonPackaged\\C:#Users#mreyes#AppData#Local#Temp#rec.exe\\LastUsedTimeStart Details: QWORD (0x01dbcb1a-0x5f3a2c10)",
+   "<14>Jul  2 10:00:01 ws-hr-04 Microsoft-Windows-Sysmon[2212]: Process Create: UtcTime: 2026-07-02 10:01:01.120 ProcessId: 6012 Image: C:\\Windows\\System32\\SoundRecorder.exe CommandLine: SoundRecorder.exe /FILE C:\\Users\\Public\\m.wav /DURATION 0000:10:00 User: CORP\\mreyes ParentImage: C:\\Windows\\System32\\cmd.exe"
+  ],
+  "quiet": [
+   "<14>Jul  2 10:00:01 ws-hr-04 Microsoft-Windows-Sysmon[2212]: Registry value set: RuleName: - EventType: SetValue UtcTime: 2026-07-02 10:00:01.120 ProcessId: 9120 Image: C:\\Program Files\\Zoom\\bin\\Zoom.exe TargetObject: HKU\\S-1-5-21-1004336348-1177238915-682003330-1104\\Software\\Microsoft\\Windows\\CurrentVersion\\CapabilityAccessManager\\ConsentStore\\microphone\\NonPackaged\\C:#Program Files#Zoom#bin#Zoom.exe\\LastUsedTimeStart Details: QWORD (0x01dbcb1a-0x5f3a2c10)",
+   "<14>Jul  2 10:00:01 ws-hr-04 Microsoft-Windows-Sysmon[2212]: Process Create: UtcTime: 2026-07-02 10:01:01.120 ProcessId: 6014 Image: C:\\Windows\\System32\\SoundRecorder.exe CommandLine: SoundRecorder.exe User: CORP\\mreyes ParentImage: C:\\Windows\\explorer.exe"
+  ]
+ },
+ {
+  "rule": "Cross-Account S3 Bucket Access",
+  "fires": [
+   "{\"eventVersion\": \"1.09\", \"userIdentity\": {\"type\": \"AssumedRole\", \"principalId\": \"AROAEXAMPLE:partner\", \"arn\": \"arn:aws:sts::999988887777:assumed-role/partner-read/partner\", \"accountId\": \"999988887777\"}, \"eventTime\": \"2026-07-02T10:00:00Z\", \"eventSource\": \"s3.amazonaws.com\", \"eventName\": \"GetObject\", \"awsRegion\": \"us-east-1\", \"sourceIPAddress\": \"198.51.100.9\", \"userAgent\": \"aws-sdk-go/1.44\", \"requestParameters\": {\"bucketName\": \"corp-finance-exports\", \"key\": \"2026/q2/ledger.csv\"}, \"resources\": [{\"type\": \"AWS::S3::Object\", \"ARN\": \"arn:aws:s3:::corp-finance-exports/2026/q2/ledger.csv\"}, {\"accountId\": \"111122223333\", \"type\": \"AWS::S3::Bucket\", \"ARN\": \"arn:aws:s3:::corp-finance-exports\"}], \"eventType\": \"AwsApiCall\", \"managementEvent\": false, \"recipientAccountId\": \"111122223333\", \"sharedEventID\": \"7c1f2a5e-9b3d-4c8e-a1f0-5d6e7f8a9b0c\", \"eventCategory\": \"Data\"}"
+  ],
+  "quiet": [
+   "{\"eventVersion\": \"1.09\", \"userIdentity\": {\"type\": \"AssumedRole\", \"principalId\": \"AROAEXAMPLE:partner\", \"arn\": \"arn:aws:sts::999988887777:assumed-role/partner-read/partner\", \"accountId\": \"999988887777\"}, \"eventTime\": \"2026-07-02T10:00:00Z\", \"eventSource\": \"s3.amazonaws.com\", \"eventName\": \"GetObject\", \"awsRegion\": \"us-east-1\", \"sourceIPAddress\": \"198.51.100.9\", \"userAgent\": \"aws-sdk-go/1.44\", \"requestParameters\": {\"bucketName\": \"corp-finance-exports\", \"key\": \"2026/q2/ledger.csv\"}, \"resources\": [{\"type\": \"AWS::S3::Object\", \"ARN\": \"arn:aws:s3:::corp-finance-exports/2026/q2/ledger.csv\"}, {\"accountId\": \"111122223333\", \"type\": \"AWS::S3::Bucket\", \"ARN\": \"arn:aws:s3:::corp-finance-exports\"}], \"eventType\": \"AwsApiCall\", \"managementEvent\": false, \"recipientAccountId\": \"111122223333\", \"eventCategory\": \"Data\"}",
+   "{\"eventVersion\": \"1.09\", \"userIdentity\": {\"type\": \"AssumedRole\", \"principalId\": \"AROAEXAMPLE:partner\", \"arn\": \"arn:aws:sts::999988887777:assumed-role/partner-read/partner\", \"accountId\": \"999988887777\"}, \"eventTime\": \"2026-07-02T10:00:00Z\", \"eventSource\": \"kms.amazonaws.com\", \"eventName\": \"Decrypt\", \"awsRegion\": \"us-east-1\", \"sourceIPAddress\": \"198.51.100.9\", \"userAgent\": \"aws-sdk-go/1.44\", \"requestParameters\": {\"bucketName\": \"corp-finance-exports\", \"key\": \"2026/q2/ledger.csv\"}, \"resources\": [{\"type\": \"AWS::S3::Object\", \"ARN\": \"arn:aws:s3:::corp-finance-exports/2026/q2/ledger.csv\"}, {\"accountId\": \"111122223333\", \"type\": \"AWS::S3::Bucket\", \"ARN\": \"arn:aws:s3:::corp-finance-exports\"}], \"eventType\": \"AwsApiCall\", \"managementEvent\": false, \"recipientAccountId\": \"111122223333\", \"sharedEventID\": \"7c1f2a5e-9b3d-4c8e-a1f0-5d6e7f8a9b0c\", \"eventCategory\": \"Data\"}"
+  ]
+ },
+ {
+  "rule": "DICOM Medical Imaging System Access",
+  "fires": [
+   "<14>Jul  2 10:00:01 pacs-01 Orthanc: W0702 10:00:01.669660 CommandDispatcher.cpp:812] Rejected Find request from remote DICOM modality with AET \"FINDSCU\" and hostname \"203.0.113.44\"",
+   "<14>Jul  2 10:00:01 pacs-01 Orthanc: E0702 10:00:02.039999 main.cpp:182] Unknown remote DICOM modality AET: \"GETSCU\""
+  ],
+  "quiet": [
+   "<14>Jul  2 10:00:01 pacs-01 Orthanc: I0702 10:00:03.321794 main.cpp:200] Incoming Store request from AET CT_SCANNER_2 on IP 10.40.2.31, calling AET ORTHANC",
+   "<14>Jul  2 10:00:01 pacs-01 Orthanc: W0702 10:00:04.730446 main.cpp:630] Orthanc has started"
+  ]
+ },
+ {
+  "rule": "Excel 4.0 (XLM) Macro Abuse",
+  "fires": [
+   "<14>Jul  2 10:00:01 ws-eng-07 Microsoft-Windows-PowerShell[4104]: Creating Scriptblock text (1 of 1): $x = [activator]::CreateInstance([type]::GetTypeFromProgID('Excel.Application','10.20.3.14')); $x.DisplayAlerts = $false; $x.ExecuteExcel4Macro('EXEC(\"cmd.exe /c whoami > C:\\Users\\Public\\o.txt\")') ScriptBlock ID: 6d1a3c0e-2b6f-4b0e-9a55-1f2c3d4e5f60 Path:"
+  ],
+  "quiet": [
+   "<14>Jul  2 10:00:01 ws-eng-07 Microsoft-Windows-PowerShell[4104]: Creating Scriptblock text (1 of 1): $x = New-Object -ComObject Excel.Application; $wb = $x.Workbooks.Open('C:\\Reports\\q2.xlsx'); $x.Run('RefreshAll'); $wb.Save() ScriptBlock ID: 6d1a3c0e-2b6f-4b0e-9a55-1f2c3d4e5f61 Path:"
+  ]
+ },
+ {
+  "rule": "Exfiltration via Encrypted Channel to Non-Standard Port",
+  "fires": [
+   "{\"timestamp\": \"2026-07-02T10:00:01.120000+0000\", \"flow_id\": 1482764127309901, \"in_iface\": \"eth1\", \"event_type\": \"tls\", \"src_ip\": \"10.0.4.23\", \"src_port\": 51822, \"dest_ip\": \"203.0.113.50\", \"dest_port\": 4444, \"proto\": \"TCP\", \"tls\": {\"subject\": \"CN=localhost\", \"issuerdn\": \"CN=localhost\", \"serial\": \"01\", \"fingerprint\": \"8f:51:12:06:a0:cc:4e:cd:e8:a3:8b:38:f8:87:59:e5:af:95:ca:cd\", \"sni\": \"203.0.113.50\", \"version\": \"TLS 1.2\", \"notbefore\": \"2026-06-30T00:00:00\", \"notafter\": \"2027-06-30T00:00:00\"}}"
+  ],
+  "quiet": [
+   "{\"timestamp\": \"2026-07-02T10:00:01.120000+0000\", \"flow_id\": 1482764127309901, \"in_iface\": \"eth1\", \"event_type\": \"tls\", \"src_ip\": \"10.0.4.23\", \"src_port\": 51822, \"dest_ip\": \"203.0.113.50\", \"dest_port\": 443, \"proto\": \"TCP\", \"tls\": {\"subject\": \"CN=localhost\", \"issuerdn\": \"CN=localhost\", \"serial\": \"01\", \"fingerprint\": \"8f:51:12:06:a0:cc:4e:cd:e8:a3:8b:38:f8:87:59:e5:af:95:ca:cd\", \"sni\": \"www.example.com\", \"version\": \"TLS 1.2\", \"notbefore\": \"2026-06-30T00:00:00\", \"notafter\": \"2027-06-30T00:00:00\"}}",
+   "{\"timestamp\": \"2026-07-02T10:00:01.120000+0000\", \"flow_id\": 1482764127309902, \"event_type\": \"flow\", \"src_ip\": \"10.0.4.23\", \"src_port\": 51823, \"dest_ip\": \"203.0.113.50\", \"dest_port\": 4444, \"proto\": \"TCP\", \"flow\": {\"pkts_toserver\": 3, \"pkts_toclient\": 0, \"state\": \"new\"}}"
+  ]
+ },
+ {
+  "rule": "High CPU Usage Anomaly on Server",
+  "fires": [
+   "<14>Jul  2 10:00:01 db-02 monit[864]: 'db-02' cpu usage of 97.3% matches resource limit [cpu usage>90.0%]",
+   "<14>Jul  2 10:00:01 db-02 monit[864]: 'db-02' cpu user usage of 94.2% matches resource limit [cpu user usage>80.0%]"
+  ],
+  "quiet": [
+   "<14>Jul  2 10:00:01 db-02 monit[864]: 'db-02' cpu usage of 42.6% matches resource limit [cpu usage>40.0%]",
+   "<14>Jul  2 10:00:01 db-02 monit[864]: 'db-02' cpu system usage check succeeded [current cpu system usage=0.8%]"
+  ]
+ },
+ {
+  "rule": "HubSpot CRM Contact Data Export",
+  "fires": [
+   "{\"id\": \"9123456781\", \"type\": \"CONTACT_DATA_EXPORT\", \"createdAt\": \"2026-07-02T10:00:01.120Z\", \"userId\": 48211933, \"actingUser\": \"mreyes@corp.example\", \"objectId\": \"301884\", \"infoUrl\": \"https://app.hubspot.com/contacts/4401122/objects/0-1/views/all/list\", \"ipAddress\": \"198.51.100.9\", \"location\": \"Lisbon, Portugal\", \"countryCode\": \"PT\", \"regionCode\": \"11\"}",
+   "{\"id\": \"9123456781\", \"type\": \"EXPORT_DOWNLOAD\", \"createdAt\": \"2026-07-02T10:00:01.120Z\", \"userId\": 48211933, \"actingUser\": \"mreyes@corp.example\", \"objectId\": \"301884\", \"infoUrl\": \"https://app.hubspot.com/contacts/4401122/objects/0-1/views/all/list\", \"ipAddress\": \"198.51.100.9\", \"location\": \"Lisbon, Portugal\", \"countryCode\": \"PT\", \"regionCode\": \"11\"}"
+  ],
+  "quiet": [
+   "{\"id\": \"9123456781\", \"type\": \"LOGIN_SUCCESS\", \"createdAt\": \"2026-07-02T10:00:01.120Z\", \"userId\": 48211933, \"actingUser\": \"mreyes@corp.example\", \"objectId\": \"301884\", \"infoUrl\": \"https://app.hubspot.com/contacts/4401122/objects/0-1/views/all/list\", \"ipAddress\": \"198.51.100.9\", \"location\": \"Lisbon, Portugal\", \"countryCode\": \"PT\", \"regionCode\": \"11\"}",
+   "{\"id\": \"9123456781\", \"type\": \"IMPORT\", \"createdAt\": \"2026-07-02T10:00:01.120Z\", \"userId\": 48211933, \"actingUser\": \"mreyes@corp.example\", \"objectId\": \"301884\", \"infoUrl\": \"https://app.hubspot.com/contacts/4401122/objects/0-1/views/all/list\", \"ipAddress\": \"198.51.100.9\", \"location\": \"Lisbon, Portugal\", \"countryCode\": \"PT\", \"regionCode\": \"11\"}"
+  ]
+ },
+ {
+  "rule": "Internal Network Port Scan",
+  "fires": [
+   "<14>Jul  2 10:00:01 ids-01 snort[2211]: [122:1:1] (portscan) TCP Portscan [Classification: Attempted Information Leak] [Priority: 2] {PROTO:255} 10.0.4.23 -> 10.0.9.8",
+   "<14>Jul  2 10:00:01 ids-01 suricata[1841]: [1:2009582:3] ET SCAN NMAP -sS window 1024 [Classification: Attempted Information Leak] [Priority: 2] {TCP} 10.0.4.23:51234 -> 10.0.9.8:445"
+  ],
+  "quiet": [
+   "<14>Jul  2 10:00:01 ids-01 suricata[1841]: [1:2013028:7] ET POLICY curl User-Agent Outbound [Classification: Attempted Information Leak] [Priority: 2] {TCP} 10.0.4.23:51234 -> 203.0.113.50:80",
+   "<14>Jul  2 10:00:01 ids-01 snort[2211]: [129:12:1] Consecutive TCP small segments exceeding threshold [Classification: Potentially Bad Traffic] [Priority: 2] {TCP} 10.0.4.23:51234 -> 10.0.9.8:445"
+  ]
+ },
+ {
+  "rule": "Jira/Confluence Admin Privilege Change",
+  "fires": [
+   "{\"id\": 48211, \"summary\": \"User added to group\", \"remoteAddress\": \"198.51.100.9\", \"authorKey\": \"ug:5ab8f18d-741e-9c2c-7e9d-4538aa001122\", \"authorAccountId\": \"5ab8f18d741e9c2c7e9d4538\", \"created\": \"2026-07-02T10:00:01.120+0000\", \"category\": \"group management\", \"eventSource\": \"\", \"objectItem\": {\"name\": \"jira-administrators\", \"typeName\": \"GROUP\", \"parentId\": \"1\", \"parentName\": \"Jira Internal Directory\"}, \"associatedItems\": [{\"id\": \"ug:7c2d91aa-33f0-4b1e-8a44-2f6d1e0b9c55\", \"name\": \"ug:7c2d91aa-33f0-4b1e-8a44-2f6d1e0b9c55\", \"typeName\": \"USER\", \"parentId\": \"1\", \"parentName\": \"Jira Internal Directory\"}]}",
+   "{\"id\": 48211, \"summary\": \"User added to group\", \"remoteAddress\": \"198.51.100.9\", \"authorKey\": \"ug:5ab8f18d-741e-9c2c-7e9d-4538aa001122\", \"authorAccountId\": \"5ab8f18d741e9c2c7e9d4538\", \"created\": \"2026-07-02T10:00:01.120+0000\", \"category\": \"group management\", \"eventSource\": \"\", \"objectItem\": {\"name\": \"site-admins\", \"typeName\": \"GROUP\", \"parentId\": \"1\", \"parentName\": \"Jira Internal Directory\"}, \"associatedItems\": [{\"id\": \"ug:7c2d91aa-33f0-4b1e-8a44-2f6d1e0b9c55\", \"name\": \"ug:7c2d91aa-33f0-4b1e-8a44-2f6d1e0b9c55\", \"typeName\": \"USER\", \"parentId\": \"1\", \"parentName\": \"Jira Internal Directory\"}]}"
+  ],
+  "quiet": [
+   "{\"id\": 48211, \"summary\": \"User added to group\", \"remoteAddress\": \"198.51.100.9\", \"authorKey\": \"ug:5ab8f18d-741e-9c2c-7e9d-4538aa001122\", \"authorAccountId\": \"5ab8f18d741e9c2c7e9d4538\", \"created\": \"2026-07-02T10:00:01.120+0000\", \"category\": \"group management\", \"eventSource\": \"\", \"objectItem\": {\"name\": \"jira-software-users\", \"typeName\": \"GROUP\", \"parentId\": \"1\", \"parentName\": \"Jira Internal Directory\"}, \"associatedItems\": [{\"id\": \"ug:7c2d91aa-33f0-4b1e-8a44-2f6d1e0b9c55\", \"name\": \"ug:7c2d91aa-33f0-4b1e-8a44-2f6d1e0b9c55\", \"typeName\": \"USER\", \"parentId\": \"1\", \"parentName\": \"Jira Internal Directory\"}]}",
+   "{\"id\": 48211, \"summary\": \"User removed from group\", \"remoteAddress\": \"198.51.100.9\", \"authorKey\": \"ug:5ab8f18d-741e-9c2c-7e9d-4538aa001122\", \"authorAccountId\": \"5ab8f18d741e9c2c7e9d4538\", \"created\": \"2026-07-02T10:00:01.120+0000\", \"category\": \"group management\", \"eventSource\": \"\", \"objectItem\": {\"name\": \"jira-administrators\", \"typeName\": \"GROUP\", \"parentId\": \"1\", \"parentName\": \"Jira Internal Directory\"}, \"associatedItems\": [{\"id\": \"ug:7c2d91aa-33f0-4b1e-8a44-2f6d1e0b9c55\", \"name\": \"ug:7c2d91aa-33f0-4b1e-8a44-2f6d1e0b9c55\", \"typeName\": \"USER\", \"parentId\": \"1\", \"parentName\": \"Jira Internal Directory\"}]}"
+  ]
+ },
+ {
+  "rule": "Local Account Used for Remote Lateral Movement",
+  "fires": [
+   "<14>Jul  2 10:00:01 FS01 Microsoft-Windows-Security-Auditing: 4624 An account was successfully logged on. Subject: Security ID: S-1-0-0 Account Name: - Account Domain: - Logon ID: 0x0 Logon Information: Logon Type: 3 Restricted Admin Mode: - Virtual Account: No Elevated Token: Yes Impersonation Level: Impersonation New Logon: Security ID: S-1-5-21-1004336348-1177238915-682003330-500 Account Name: Administrator Account Domain: FS01 Logon ID: 0x8A3F21 Network Information: Workstation Name: WS-ENG-07 Source Network Address: 10.20.3.14 Source Port: 51822 Detailed Authentication Information: Logon Process: NtLmSsp Authentication Package: NTLM Package Name (NTLM only): NTLM V2 Key Length: 128"
+  ],
+  "quiet": [
+   "<14>Jul  2 10:00:01 FS01 Microsoft-Windows-Security-Auditing: 4624 An account was successfully logged on. Subject: Security ID: S-1-0-0 Account Name: - Account Domain: - Logon ID: 0x0 Logon Information: Logon Type: 3 Restricted Admin Mode: - Virtual Account: No Elevated Token: Yes Impersonation Level: Impersonation New Logon: Security ID: S-1-5-21-1004336348-1177238915-682003330-500 Account Name: jdoe Account Domain: FS01 Logon ID: 0x8A3F21 Network Information: Workstation Name: WS-ENG-07 Source Network Address: 10.20.3.14 Source Port: 51822 Detailed Authentication Information: Logon Process: NtLmSsp Authentication Package: NTLM Package Name (NTLM only): NTLM V2 Key Length: 128",
+   "<14>Jul  2 10:00:01 FS01 Microsoft-Windows-Security-Auditing: 4624 An account was successfully logged on. Subject: Security ID: S-1-0-0 Account Name: - Account Domain: - Logon ID: 0x0 Logon Information: Logon Type: 10 Restricted Admin Mode: - Virtual Account: No Elevated Token: Yes Impersonation Level: Impersonation New Logon: Security ID: S-1-5-21-1004336348-1177238915-682003330-500 Account Name: Administrator Account Domain: FS01 Logon ID: 0x8A3F21 Network Information: Workstation Name: WS-ENG-07 Source Network Address: 10.20.3.14 Source Port: 51822 Detailed Authentication Information: Logon Process: NtLmSsp Authentication Package: Negotiate Package Name (NTLM only): NTLM V2 Key Length: 128"
+  ]
+ },
+ {
+  "rule": "Magento/E-commerce Platform Attack",
+  "fires": [
+   "203.0.113.91 - - [02/Jul/2026:10:12:12 +0000] \"POST /index.php/admin/Cms_Wysiwyg/directive/index/ HTTP/1.1\" 200 512 \"-\" \"Mozilla/5.0 (X11; Linux x86_64)\"",
+   "203.0.113.91 - - [02/Jul/2026:10:12:12 +0000] \"GET /pub/media/catalog/product/cache/c.php?x=id HTTP/1.1\" 200 512 \"-\" \"Mozilla/5.0 (X11; Linux x86_64)\"",
+   "203.0.113.91 - - [02/Jul/2026:10:12:12 +0000] \"POST /downloader/index.php HTTP/1.1\" 200 512 \"-\" \"python-requests/2.31.0\""
+  ],
+  "quiet": [
+   "203.0.113.91 - - [02/Jul/2026:10:12:12 +0000] \"GET /pub/media/catalog/product/cache/7/image/9df78eab/shoe.jpg HTTP/1.1\" 200 512 \"-\" \"Mozilla/5.0 (X11; Linux x86_64)\"",
+   "203.0.113.91 - - [02/Jul/2026:10:12:12 +0000] \"POST /rest/V1/guest-carts/9f2c/estimate-shipping-methods HTTP/1.1\" 200 512 \"-\" \"Mozilla/5.0 (X11; Linux x86_64)\"",
+   "203.0.113.91 - - [02/Jul/2026:10:12:12 +0000] \"GET /admin/dashboard/ HTTP/1.1\" 200 512 \"-\" \"Mozilla/5.0 (X11; Linux x86_64)\""
+  ]
+ },
+ {
+  "rule": "Microsoft Teams External User Data Exfiltration",
+  "fires": [
+   "{\"CreationTime\": \"2026-07-02T10:00:01\", \"Id\": \"3f1c2b7a-5d6e-4f80-9a1b-2c3d4e5f6071\", \"Operation\": \"FileDownloaded\", \"OrganizationId\": \"0f0f1e1e-2d2d-3c3c-4b4b-5a5a69697878\", \"RecordType\": 6, \"UserKey\": \"i:0h.f|membership|10032003a1b2c3d4@live.com\", \"UserType\": 0, \"Version\": 1, \"Workload\": \"SharePoint\", \"ClientIP\": \"198.51.100.9\", \"UserId\": \"mallory_partner.example#EXT#@corp.onmicrosoft.com\", \"ObjectId\": \"https://corp.sharepoint.com/sites/Finance-Team/Shared Documents/General/Q2-forecast.xlsx\", \"SiteUrl\": \"https://corp.sharepoint.com/sites/Finance-Team/\", \"SourceFileName\": \"Q2-forecast.xlsx\", \"SourceFileExtension\": \"xlsx\", \"SourceRelativeUrl\": \"Shared Documents/General\", \"ItemType\": \"File\", \"EventSource\": \"SharePoint\", \"UserAgent\": \"Mozilla/5.0\"}"
+  ],
+  "quiet": [
+   "{\"CreationTime\": \"2026-07-02T10:00:01\", \"Id\": \"3f1c2b7a-5d6e-4f80-9a1b-2c3d4e5f6071\", \"Operation\": \"FileDownloaded\", \"OrganizationId\": \"0f0f1e1e-2d2d-3c3c-4b4b-5a5a69697878\", \"RecordType\": 6, \"UserKey\": \"i:0h.f|membership|10032003a1b2c3d4@live.com\", \"UserType\": 0, \"Version\": 1, \"Workload\": \"SharePoint\", \"ClientIP\": \"198.51.100.9\", \"UserId\": \"jdoe@corp.example\", \"ObjectId\": \"https://corp.sharepoint.com/sites/Finance-Team/Shared Documents/General/Q2-forecast.xlsx\", \"SiteUrl\": \"https://corp.sharepoint.com/sites/Finance-Team/\", \"SourceFileName\": \"Q2-forecast.xlsx\", \"SourceFileExtension\": \"xlsx\", \"SourceRelativeUrl\": \"Shared Documents/General\", \"ItemType\": \"File\", \"EventSource\": \"SharePoint\", \"UserAgent\": \"Mozilla/5.0\"}",
+   "{\"CreationTime\": \"2026-07-02T10:00:01\", \"Id\": \"3f1c2b7a-5d6e-4f80-9a1b-2c3d4e5f6071\", \"Operation\": \"FileAccessed\", \"OrganizationId\": \"0f0f1e1e-2d2d-3c3c-4b4b-5a5a69697878\", \"RecordType\": 6, \"UserKey\": \"i:0h.f|membership|10032003a1b2c3d4@live.com\", \"UserType\": 0, \"Version\": 1, \"Workload\": \"SharePoint\", \"ClientIP\": \"198.51.100.9\", \"UserId\": \"mallory_partner.example#EXT#@corp.onmicrosoft.com\", \"ObjectId\": \"https://corp.sharepoint.com/sites/Finance-Team/Shared Documents/General/Q2-forecast.xlsx\", \"SiteUrl\": \"https://corp.sharepoint.com/sites/Finance-Team/\", \"SourceFileName\": \"Q2-forecast.xlsx\", \"SourceFileExtension\": \"xlsx\", \"SourceRelativeUrl\": \"Shared Documents/General\", \"ItemType\": \"File\", \"EventSource\": \"SharePoint\", \"UserAgent\": \"Mozilla/5.0\"}"
+  ]
+ },
+ {
+  "rule": "O365 ATP Safe Links Bypassed",
+  "fires": [
+   "{\"time\": \"2026-07-02T10:00:01.1200000Z\", \"tenantId\": \"0f0f1e1e-2d2d-3c3c-4b4b-5a5a69697878\", \"operationName\": \"Publish\", \"category\": \"AdvancedHunting-UrlClickEvents\", \"properties\": {\"Timestamp\": \"2026-07-02T10:00:00.9100000Z\", \"Url\": \"https://invoice-payments-secure.example/login\", \"ActionType\": \"ClickBlocked\", \"AccountUpn\": \"amcguire@corp.example\", \"Workload\": \"Email\", \"NetworkMessageId\": \"8d2f6c1e-33aa-4b7c-9f10-08dc9a1b2c3d\", \"ThreatTypes\": \"Phish\", \"DetectionMethods\": \"{\\\"Phish\\\":[\\\"URL detonation reputation\\\"]}\", \"IPAddress\": \"198.51.100.9\", \"IsClickedThrough\": true, \"UrlChain\": \"[\\\"https://invoice-payments-secure.example/login\\\"]\", \"ReportId\": \"4c1e7a90-12bd-4f66-8e21-6b0f5d3a9c77-1\"}}"
+  ],
+  "quiet": [
+   "{\"time\": \"2026-07-02T10:00:01.1200000Z\", \"tenantId\": \"0f0f1e1e-2d2d-3c3c-4b4b-5a5a69697878\", \"operationName\": \"Publish\", \"category\": \"AdvancedHunting-UrlClickEvents\", \"properties\": {\"Timestamp\": \"2026-07-02T10:00:00.9100000Z\", \"Url\": \"https://invoice-payments-secure.example/login\", \"ActionType\": \"ClickBlocked\", \"AccountUpn\": \"amcguire@corp.example\", \"Workload\": \"Email\", \"NetworkMessageId\": \"8d2f6c1e-33aa-4b7c-9f10-08dc9a1b2c3d\", \"ThreatTypes\": \"Phish\", \"DetectionMethods\": \"{\\\"Phish\\\":[\\\"URL detonation reputation\\\"]}\", \"IPAddress\": \"198.51.100.9\", \"IsClickedThrough\": false, \"UrlChain\": \"[\\\"https://invoice-payments-secure.example/login\\\"]\", \"ReportId\": \"4c1e7a90-12bd-4f66-8e21-6b0f5d3a9c77-1\"}}",
+   "{\"time\": \"2026-07-02T10:00:01.1200000Z\", \"tenantId\": \"0f0f1e1e-2d2d-3c3c-4b4b-5a5a69697878\", \"operationName\": \"Publish\", \"category\": \"AdvancedHunting-UrlClickEvents\", \"properties\": {\"Timestamp\": \"2026-07-02T10:00:00.9100000Z\", \"Url\": \"https://invoice-payments-secure.example/login\", \"ActionType\": \"ClickAllowed\", \"AccountUpn\": \"amcguire@corp.example\", \"Workload\": \"Email\", \"NetworkMessageId\": \"8d2f6c1e-33aa-4b7c-9f10-08dc9a1b2c3d\", \"ThreatTypes\": \"Phish\", \"DetectionMethods\": \"{\\\"Phish\\\":[\\\"URL detonation reputation\\\"]}\", \"IPAddress\": \"198.51.100.9\", \"IsClickedThrough\": false, \"UrlChain\": \"[\\\"https://invoice-payments-secure.example/login\\\"]\", \"ReportId\": \"4c1e7a90-12bd-4f66-8e21-6b0f5d3a9c77-1\"}}"
+  ]
+ },
+ {
+  "rule": "Slack DLP: Sensitive Data Shared",
+  "fires": [
+   "{\"id\": \"0123a45b-6c7d-8900-e12f-3456789gh0i1\", \"date_create\": 1782986401, \"action\": \"native_dlp_rule_action_applied\", \"actor\": {\"type\": \"user\", \"user\": {\"id\": \"W123AB456\", \"name\": \"Maria Reyes\", \"email\": \"mreyes@corp.example\"}}, \"entity\": {\"type\": \"message\", \"message\": {\"team\": \"T0123ABCD\", \"channel\": \"C0456EFGH\", \"timestamp\": \"1782986400.000200\"}}, \"context\": {\"location\": {\"type\": \"workspace\", \"id\": \"T0123ABCD\", \"name\": \"corp\", \"domain\": \"corp\"}, \"ua\": \"Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7)\", \"ip_address\": \"198.51.100.9\", \"session_id\": 847288190092}, \"details\": {\"rule_name\": \"Credit card numbers\", \"action\": \"tombstone\"}}"
+  ],
+  "quiet": [
+   "{\"id\": \"0123a45b-6c7d-8900-e12f-3456789gh0i1\", \"date_create\": 1782986401, \"action\": \"native_dlp_rule_created\", \"actor\": {\"type\": \"user\", \"user\": {\"id\": \"W123AB456\", \"name\": \"Maria Reyes\", \"email\": \"mreyes@corp.example\"}}, \"entity\": {\"type\": \"message\", \"message\": {\"team\": \"T0123ABCD\", \"channel\": \"C0456EFGH\", \"timestamp\": \"1782986400.000200\"}}, \"context\": {\"location\": {\"type\": \"workspace\", \"id\": \"T0123ABCD\", \"name\": \"corp\", \"domain\": \"corp\"}, \"ua\": \"Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7)\", \"ip_address\": \"198.51.100.9\", \"session_id\": 847288190092}, \"details\": {\"rule_name\": \"Credit card numbers\", \"action\": \"tombstone\"}}",
+   "{\"id\": \"0123a45b-6c7d-8900-e12f-3456789gh0i1\", \"date_create\": 1782986401, \"action\": \"file_uploaded\", \"actor\": {\"type\": \"user\", \"user\": {\"id\": \"W123AB456\", \"name\": \"Maria Reyes\", \"email\": \"mreyes@corp.example\"}}, \"entity\": {\"type\": \"message\", \"message\": {\"team\": \"T0123ABCD\", \"channel\": \"C0456EFGH\", \"timestamp\": \"1782986400.000200\"}}, \"context\": {\"location\": {\"type\": \"workspace\", \"id\": \"T0123ABCD\", \"name\": \"corp\", \"domain\": \"corp\"}, \"ua\": \"Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7)\", \"ip_address\": \"198.51.100.9\", \"session_id\": 847288190092}, \"details\": {\"rule_name\": \"Credit card numbers\", \"action\": \"tombstone\"}}"
+  ]
+ },
+ {
+  "rule": "Website Defacement Attempt",
+  "fires": [
+   "<14>Jul  2 10:00:01 web-01 Microsoft-Windows-Sysmon[2212]: File created: RuleName: - UtcTime: 2026-07-02 10:00:01.120 ProcessGuid: {4c1e7a90-12bd-4f66-8e21-6b0f5d3a9c77} ProcessId: 5512 Image: C:\\Windows\\System32\\inetsrv\\w3wp.exe TargetFilename: C:\\inetpub\\wwwroot\\index.html CreationUtcTime: 2026-07-02 10:00:01.120 User: IIS APPPOOL\\DefaultAppPool",
+   "<14>Jul  2 10:00:01 web-02 sysmon: File created: RuleName: - UtcTime: 2026-07-02 10:00:01.120 ProcessId: 2211 Image: /usr/sbin/php-fpm8.2 TargetFilename: /var/www/html/index.php CreationUtcTime: 2026-07-02 10:00:01.120 User: www-data"
+  ],
+  "quiet": [
+   "<14>Jul  2 10:00:01 web-02 sysmon: File created: RuleName: - UtcTime: 2026-07-02 10:00:01.120 ProcessId: 9911 Image: /usr/bin/rsync TargetFilename: /var/www/html/index.html CreationUtcTime: 2026-07-02 10:00:01.120 User: deploy",
+   "<14>Jul  2 10:00:01 web-02 sysmon: File created: RuleName: - UtcTime: 2026-07-02 10:00:01.120 ProcessId: 2211 Image: /usr/sbin/php-fpm8.2 TargetFilename: /var/www/html/var/cache/page_91c.html CreationUtcTime: 2026-07-02 10:00:01.120 User: www-data"
+  ]
+ },
+ {
+  "rule": "WiFi Deauthentication Flood Attack",
+  "fires": [
+   "<14>Jul  2 10:00:01 wlc-01 WLC: IDS Signature attack detected. Signature Type: Standard, Name: Deauth flood, Description: Deauthentication flood, Track: per-Mac, Detecting AP Name: AP-LOBBY-2, Radio Type: 802.11b/g, Preced: 9, Hits: 300, Channel: 11, srcMac: B8:27:EB:7C:11:9F"
+  ],
+  "quiet": [
+   "<14>Jul  2 10:00:01 wlc-01 WLC: IDS Signature attack detected. Signature Type: Standard, Name: Auth flood, Description: Authentication Request flood, Track: per-signature, Detecting AP Name: AP-LOBBY-2, Radio Type: 802.11b/g, Preced: 5, Hits: 500, Channel: 11, srcMac: B8:27:EB:7C:11:9F",
+   "<14>Jul  2 10:00:01 wlc-01 WLC: Client Deauthenticated: MACAddress:64:c2:de:24:aa:3a Base Radio MAC:70:e4:22:aa:c0:80 Slot: 1 User Name: unknown Ip Address: unknown Reason:Authentication rejected because of challenge failure ReasonCode: 15"
+  ]
+ },
+ {
+  "rule": "Zero Trust Policy Evaluation Failure Spike",
+  "fires": [
+   "{\"user_email\": \"amcguire@corp.example\", \"ip_address\": \"198.51.100.9\", \"app_uid\": \"df7e2w5f-02b7-4d9d-af26-8d1988fca630\", \"app_domain\": \"hr.corp.example/admin\", \"action\": \"login\", \"connection\": \"saml\", \"allowed\": false, \"created_at\": \"2026-07-02T10:00:01.12345Z\", \"ray_id\": \"187d944c61940c77\"}"
+  ],
+  "quiet": [
+   "{\"user_email\": \"amcguire@corp.example\", \"ip_address\": \"198.51.100.9\", \"app_uid\": \"df7e2w5f-02b7-4d9d-af26-8d1988fca630\", \"app_domain\": \"hr.corp.example/admin\", \"action\": \"login\", \"connection\": \"saml\", \"allowed\": true, \"created_at\": \"2026-07-02T10:00:01.12345Z\", \"ray_id\": \"187d944c61940c77\"}",
+   "{\"Action\": \"login\", \"Allowed\": false, \"AppDomain\": \"hr.corp.example/admin\", \"AppUUID\": \"df7e2w5f-02b7-4d9d-af26-8d1988fca630\", \"Connection\": \"saml\", \"Country\": \"pt\", \"CreatedAt\": \"2026-07-02T10:00:01Z\", \"Email\": \"amcguire@corp.example\", \"IPAddress\": \"198.51.100.9\", \"RayID\": \"187d944c61940c77\", \"UserUID\": \"166befbb-00e3-5e20-bd6e-27245333949f\"}"
+  ]
  }
 ]

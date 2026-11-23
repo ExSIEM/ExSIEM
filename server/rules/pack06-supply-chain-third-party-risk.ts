@@ -1096,12 +1096,15 @@ export const RULES_PACK06: SeedRule[] = [
   // ── Wireless Security ─────────────────────────────────────────────────────
   {
     name: "WiFi Deauthentication Flood Attack",
-    description: "Detects 802.11 deauthentication frame flooding used for DoS or to force clients to evil twin APs.",
-    ruleType: "threshold",
+    description: "A wireless controller or sensor reported a deauthentication flood: forged frames disconnecting clients, used to force them onto a rogue access point or to capture a handshake.",
+    ruleType: "pattern_match",
     conditions: [
-      { field: "message", operator: "regex", value: "(?i)(deauth.*frame.*flood|802\\.11.*deauthentication.*mass|WiFi.*deauth.*attack|aireplay.*deauth|wireless.*client.*disconnect.*mass)" },
+      // Rebuilt 2026-11-23 on the event that shows this. The pattern it replaces was a
+      // sentence about the attack that no product writes, so the rule had never
+      // been shown a log line. The controller's own alert already counts the frames, so one alert is the event.
+      { field: "message", operator: "regex", value: "(IDS Signature attack detected\\. Signature Type: \\w+, Name: Deauth flood|IDS 'Deauth flood' Signature attack detected|\\bDEAUTHFLOOD\\b)" },
     ],
-    ruleLogic: { threshold: 10, groupBy: "src_mac" },
+    ruleLogic: { threshold: 1 },
     timeWindowMinutes: 5,
     outputSeverity: "medium",
     outputCategory: "Impact",

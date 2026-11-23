@@ -378,13 +378,13 @@ export const RULES_PACK08: SeedRule[] = [
   // ── Healthcare & Life Sciences ─────────────────────────────────────────────
   {
     name: "DICOM Medical Imaging System Access",
-    description: "Detects unauthorized access to DICOM medical imaging systems containing sensitive health data.",
+    description: "An imaging server refused a DICOM request from a device it does not know: a query, a retrieve or a store from an application entity that is not on its list. Unlisted devices asking a PACS for studies is how imaging data is taken.",
     ruleType: "pattern_match",
     conditions: [
-            // Survivor of a name-collision pair found by `npm run rules:names`. The
-      // union keeps every alternative both sides had; the twin is retired so one
-      // event raises one alert.
-      { field: "message", operator: "regex", value: "(?i)((DICOM|PACS|radiology)[^\\n]{0,60}(unauthori[sz]|unauth\\b|breach|exfil)|(DICOM|PACS)[^\\n]{0,40}(study|patient|image)[^\\n]{0,40}(download|export|copied)[^\\n]{0,40}(bulk|unauthori[sz]|external)|DICOM[^\\n]{0,30}port[^\\n]{0,10}104[^\\n]{0,30}external|PACS[^\\n]{0,40}access[^\\n]{0,30}unusual)" },
+      // Rebuilt 2026-11-23 on the event that shows this. The pattern it replaces was a
+      // sentence about the attack that no product writes, so the rule had never
+      // been shown a log line. Orthanc's log lines for a refused or unknown DICOM peer.
+      { field: "message", operator: "regex", value: "(Rejected (?:Find|Move|Store|Get|Echo) request from remote DICOM modality with AET|Unknown remote DICOM modality AET:|(?:Find|Move|Store|Get) requests are disallowed for the AET|Association Received from an invalid AET)" },
     ],
     ruleLogic: { threshold: 1 },
     timeWindowMinutes: 5,
@@ -848,10 +848,13 @@ export const RULES_PACK08: SeedRule[] = [
   },
   {
     name: "ArgoCD GitOps Deployment from Untrusted Repository",
-    description: "Detects ArgoCD deploying applications from unauthorized Git repositories.",
+    description: "Argo CD refused an application because its source repository is not on the project's allowed list. The controller and API server write this themselves, so the event is someone pointing a deployment at a repository the project was never meant to pull from.",
     ruleType: "pattern_match",
     conditions: [
-      { field: "message", operator: "regex", value: "(?i)(ArgoCD.*untrusted.*repo|ArgoCD.*deploy.*unauth.*source|Argo.*CD.*unknown.*repository|ArgoCD.*source.*repo.*violation|GitOps.*ArgoCD.*unauth.*deploy)" },
+      // Rebuilt 2026-11-23 on the event that shows this. The pattern it replaces was a
+      // sentence about the attack that no product writes, so the rule had never
+      // been shown a log line. Argo CD's own refusal, as argocd-server and the application controller log it.
+      { field: "message", operator: "regex", value: "(?i)application repo \\S{1,300} is not permitted in project" },
     ],
     ruleLogic: { threshold: 1 },
     timeWindowMinutes: 5,
@@ -1255,10 +1258,15 @@ export const RULES_PACK08: SeedRule[] = [
   },
   {
     name: "HubSpot CRM Contact Data Export",
-    description: "Detects large-scale export of CRM contacts from HubSpot.",
+    description: "A HubSpot user exported contact data or downloaded an export. HubSpot records both in its security activity history with the acting user and address.",
     ruleType: "pattern_match",
     conditions: [
-      { field: "message", operator: "regex", value: "(?i)(HubSpot.*contact.*bulk.*export|HubSpot.*API.*mass.*contact.*download|HubSpot.*CRM.*data.*exfil|HubSpot.*export.*all.*contacts.*unauth|CRM.*HubSpot.*bulk.*contact.*download)" },
+      // Rebuilt 2026-11-23 on the event that shows this. The pattern it replaces was a
+      // sentence about the attack that no product writes, so the rule had never
+      // been shown a log line. HubSpot's security-activity record (account-info activity/security).
+      { field: "message", operator: "regex", value: "\\\"type\\\"\\s*:\\s*\\\"(?:CONTACT_DATA_EXPORT|EXPORT_DOWNLOAD)\\\"" },
+      { field: "message", operator: "regex", value: "\\\"actingUser\\\"\\s*:" },
+      { field: "message", operator: "regex", value: "\\\"createdAt\\\"\\s*:" },
     ],
     ruleLogic: { threshold: 1 },
     timeWindowMinutes: 5,

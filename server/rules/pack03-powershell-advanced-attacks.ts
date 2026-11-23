@@ -508,10 +508,14 @@ export const RULES_PACK03: SeedRule[] = [
   },
   {
     name: "Exfiltration via Encrypted Channel to Non-Standard Port",
-    description: "Detects data exfiltration attempts using encrypted protocols over non-standard ports to bypass security controls.",
-    ruleType: "pattern_match",
+    description: "One host opened three or more TLS sessions to a port that common implants and reverse shells default to (4444, 1337, 31337 and similar) rather than to 443. The record is the network sensor's own TLS event.",
+    ruleType: "threshold",
     conditions: [
-      { field: "message", operator: "regex", value: "(?i)(ssl[^\\n]{0,100}non-standard[^\\n]{0,100}port|tls[^\\n]{0,100}port[^\\n]{0,100}(4444|1337|8443|9443|4443)|encrypted[^\\n]{0,100}non-standard[^\\n]{0,100}port[^\\n]{0,100}large[^\\n]{0,100}data|tunnel[^\\n]{0,100}custom[^\\n]{0,100}port)" },
+      // Rebuilt 2026-11-23 on the event that shows this. The pattern it replaces was a
+      // sentence about the attack that no product writes, so the rule had never
+      // been shown a log line. Suricata's eve.json TLS event.
+      { field: "message", operator: "regex", value: "\\\"event_type\\\"\\s*:\\s*\\\"tls\\\"" },
+      { field: "message", operator: "regex", value: "\\\"dest_port\\\"\\s*:\\s*(?:4444|4443|1337|31337|9001|9443|6667|2222|5555|7777)\\b" },
     ],
     ruleLogic: { threshold: 3, groupBy: "source_ip" },
     timeWindowMinutes: 15,
@@ -768,12 +772,20 @@ export const RULES_PACK03: SeedRule[] = [
   },
   {
     name: "Zero Trust Policy Evaluation Failure Spike",
-    description: "Detects a spike in Zero Trust policy evaluation failures which may indicate unauthorized access attempts or policy misconfiguration.",
+    description: "One address was refused by the access proxy twenty or more times. A run of denials from one place is a stolen session, or a guessed one, being tried against applications it has no right to. Counted per address: the access record names the user in a field of its own that no parser here lifts out yet.",
     ruleType: "threshold",
     conditions: [
-      { field: "message", operator: "regex", value: "(?i)(zero.*trust.*policy.*deny|ztna.*access.*denied|BeyondCorp.*access.*denied|microsegmentation.*blocked)" },
+      // Rebuilt 2026-11-23 on the event that shows this. The pattern it replaces was a
+      // sentence about the attack that no product writes, so the rule had never
+      // been shown a log line. A Cloudflare Access authentication record.
+      // The API form of the record (app_domain, allowed, ip_address). The Logpush
+      // form spells the same fields AppDomain / Allowed / IPAddress, and its address
+      // is not lifted into source_ip by any parser here — matching it would count
+      // nothing, so it is left for when a parser reads it.
+      { field: "message", operator: "regex", value: "\\\"app_domain\\\"\\s*:" },
+      { field: "message", operator: "regex", value: "(?i)\\\"allowed\\\"\\s*:\\s*false\\b" },
     ],
-    ruleLogic: { threshold: 20, groupBy: "user" },
+    ruleLogic: { threshold: 20, groupBy: "source_ip" },
     timeWindowMinutes: 10,
     outputSeverity: "medium",
     outputCategory: "Initial Access",

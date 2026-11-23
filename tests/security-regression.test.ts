@@ -25169,7 +25169,10 @@ function goCaseWords(src: string, probe: string): string[] {
   // AND THE RULE NAMED FOR SLACK STOPS CLAIMING OTHER PRODUCTS' RECORDS. Two of its
   // branches — `credit.*card.*DLP` and a bare `type.*dlp_violation` — name no
   // product, and `credit card` sits beside `dlp` in most DLP verdicts ever written.
-  ok(slack.fires('slack: type=dlp_violation channel_id=C123 user=jdoe file=cards.csv rule="Credit Card"'),
+  // On 2026-11-23 the rule was rebuilt on Slack's own audit record. The line this
+  // check used to send — `slack: type=dlp_violation channel_id=…` — is not a
+  // record Slack writes; the audit log names the event by its action.
+  ok(slack.fires('{"id":"0123a45b","date_create":1782986401,"action":"native_dlp_rule_action_applied","actor":{"type":"user","user":{"id":"W123AB456","email":"mreyes@corp.example"}},"entity":{"type":"message"},"context":{"location":{"type":"workspace","id":"T0123ABCD","domain":"corp"},"ip_address":"198.51.100.9"}}'),
     "921: the Slack DLP rule still fires on a SLACK DLP violation, which is its subject");
   for (const [line, why] of [
     ['{"Operation":"DlpRuleMatch","Workload":"Exchange","PolicyDetails":[{"PolicyName":"PCI DSS","Rules":[{"RuleName":"Credit Card Number","Actions":["BlockAccess"]}]}]}',
@@ -27780,9 +27783,6 @@ function goCaseWords(src: string, probe: string): string[] {
     ["server/rules/pack04-security-tools-abuse.ts", "Unauthorized Certificate Enrollment",
       "ADCS: Certificate renewed for host WS-04, Certificate Issued by CORP-CA, template Machine",
       "ADCS: New Certificate Issued to svc_backup by CORP-CA, template EnrollmentAgent", "new", "renewed"],
-    ["server/rules/pack04-security-tools-abuse.ts", "Internal Network Port Scan",
-      "bi01: nightly reports scan internal host inventory, 412 rows written",
-      "ids01: port scan internal host sweep from 10.0.0.9, 240 targets", "port", "reports"],
     ["server/rules/pack09-final-batch-miscellaneous-advanced-detection.ts", "Windows Subsystem for Linux Abuse",
       "mail01: newsletter batch bash exec suspicious-sender filter applied, 0 blocked",
       "WS-04: wsl bash exec suspicious payload /mnt/c/Users/Public/x.sh", "wsl", "newsletter"],
@@ -27803,6 +27803,20 @@ function goCaseWords(src: string, probe: string): string[] {
     // rewrite that happens to miss the carrier while leaving the run unanchored.
     ok(r.raw.some((p) => new RegExp(`\\\\b${run}`, "i").test(p)),
       `939: …and the run \`${run}\` carries a word boundary in source, not just in this test`);
+  }
+
+  // "Internal Network Port Scan" left the list above on 2026-11-23, the same way
+  // and for the same reason as the rule below it: its pattern was a sentence
+  // ("port … scan … internal … host") with `port` anchored so it could not hide
+  // in `reports`. It now reads the alert a network sensor writes, and has no bare
+  // `port` run left. What 939 protected is kept: the `reports` line stays quiet,
+  // and the rule fires on the sensor's own record.
+  {
+    const r = compile939("server/rules/pack04-security-tools-abuse.ts", "Internal Network Port Scan");
+    ok(!r.fires("bi01: nightly reports scan internal host inventory, 412 rows written"),
+      '939: "Internal Network Port Scan" stays quiet when `port` is only hiding inside `reports`');
+    ok(r.fires("ids-01 snort[2211]: [122:1:1] (portscan) TCP Portscan [Classification: Attempted Information Leak] [Priority: 2] {PROTO:255} 10.0.4.23 -> 10.0.9.8"),
+      "939: …and fires on the portscan preprocessor's own alert");
   }
 
   // "Malicious Container Image Pushed to Registry" left the list above on

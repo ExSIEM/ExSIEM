@@ -144,10 +144,14 @@ export const RULES_PACK07: SeedRule[] = [
   },
   {
     name: "Microsoft Teams External User Data Exfiltration",
-    description: "Detects bulk file sharing or data export via Microsoft Teams to external guest users.",
+    description: "A guest account downloaded ten or more files. Files shared in Teams live in SharePoint, whose audit log records each download; a guest's sign-in name carries #EXT#.",
     ruleType: "threshold",
     conditions: [
-      { field: "message", operator: "regex", value: "(?i)(Teams.*file.*share.*external.*guest|MS.*Teams.*bulk.*share.*outside|Teams.*channel.*external.*data.*share|Teams.*guest.*file.*mass.*transfer|O365.*Teams.*data.*exfil)" },
+      // Rebuilt 2026-11-23 on the event that shows this. The pattern it replaces was a
+      // sentence about the attack that no product writes, so the rule had never
+      // been shown a log line. A Microsoft 365 unified audit record.
+      { field: "message", operator: "regex", value: "\\\"Operation\\\"\\s*:\\s*\\\"(?:FileDownloaded|FileSyncDownloadedFull)\\\"" },
+      { field: "message", operator: "regex", value: "\\\"UserId\\\"\\s*:\\s*\\\"[^\\\"]{1,200}#EXT#@" },
     ],
     ruleLogic: { threshold: 10, groupBy: "user" },
     timeWindowMinutes: 30,
@@ -159,12 +163,16 @@ export const RULES_PACK07: SeedRule[] = [
   },
   {
     name: "O365 ATP Safe Links Bypassed",
-    description: "Detects attempts to bypass Microsoft Defender for O365 Safe Links protection.",
+    description: "A user clicked through a Safe Links warning to the original address. Defender for Office 365 records the click with IsClickedThrough set.",
     ruleType: "pattern_match",
     conditions: [
-      { field: "message", operator: "regex", value: "(?i)(Safe[^\\n]{0,100}Links[^\\n]{0,100}bypass[^\\n]{0,100}O365|ATP[^\\n]{0,100}Safe[^\\n]{0,100}Links[^\\n]{0,100}evade|Defender[^\\n]{0,100}O365[^\\n]{0,100}URL[^\\n]{0,100}bypass|safelinks[^\\n]{0,100}microsoft[^\\n]{0,100}bypass|O365[^\\n]{0,100}ATP[^\\n]{0,100}link[^\\n]{0,100}detonation[^\\n]{0,100}bypass)" },
+      // Rebuilt 2026-11-23 on the event that shows this. The pattern it replaces was a
+      // sentence about the attack that no product writes, so the rule had never
+      // been shown a log line. A Defender UrlClickEvents record from the streaming API.
+      { field: "message", operator: "regex", value: "UrlClickEvents" },
+      { field: "message", operator: "regex", value: "(?i)\\\"IsClickedThrough\\\"\\s*:\\s*(?:true|\\\"true\\\"|1)\\b" },
     ],
-    ruleLogic: { threshold: 3, groupBy: "src_ip" },
+    ruleLogic: { threshold: 1 },
     timeWindowMinutes: 10,
     outputSeverity: "high",
     outputCategory: "Defense Evasion",

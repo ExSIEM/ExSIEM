@@ -1157,10 +1157,13 @@ export const RULES_PACK12: SeedRule[] = [
   },
   {
     name: "Magento/E-commerce Platform Attack",
-    description: "Detects attacks against Magento or other e-commerce platforms including admin panel brute force and code injection.",
+    description: "A web request reached one of the paths Magento stores are attacked through: the Cms_Wysiwyg directive endpoint (the Shoplift bug), the Magento Connect downloader, or a PHP file under the media folder, where nothing executable belongs.",
     ruleType: "pattern_match",
     conditions: [
-      { field: "message", operator: "regex", value: "(?i)(magento.*admin.*brute|magento.*RCE.*exploit|magento.*file.*include.*exploit|magento.*admin.*unauthori[sz]ed.*access|OpenCart.*exploit|PrestaShop.*attack|e-commerce.*admin.*brute.*force)" },
+      // Rebuilt 2026-11-23 on the event that shows this. The pattern it replaces was a
+      // sentence about the attack that no product writes, so the rule had never
+      // been shown a log line. The request line of a web access log.
+      { field: "message", operator: "regex", value: "(?i)\\\"(?:POST|GET) [^\\\"\\s]{0,200}(?:/admin/Cms_Wysiwyg/directive/index|/downloader/index\\.php|/(?:pub/)?media/[^\\\"\\s?]{0,200}\\.(?:php|phtml)\\b)" },
     ],
     ruleLogic: { threshold: 1 },
     timeWindowMinutes: 5,
@@ -1759,10 +1762,15 @@ export const RULES_PACK12: SeedRule[] = [
   // ── Extended Impact Techniques ────────────────────────────────────────────────
   {
     name: "Website Defacement Attempt",
-    description: "Detects attempts to deface web content by modifying web server files or injecting content.",
+    description: "The web server's own process wrote the site's front page. Deployments write index files as a deploy user; the server process doing it is a web application being made to overwrite the page it serves.",
     ruleType: "pattern_match",
     conditions: [
-      { field: "message", operator: "regex", value: "(?i)(website.*defacement|web.*shell.*deface|web.*content.*unauthori[sz]ed.*replace|index\\.html.*overwrite.*detect|web.*defacement.*hacked|webserver.*content.*modify.*unauthori[sz]ed)" },
+      // Rebuilt 2026-11-23 on the event that shows this. The pattern it replaces was a
+      // sentence about the attack that no product writes, so the rule had never
+      // been shown a log line. A Sysmon file-creation event, on Windows or Linux.
+      { field: "message", operator: "regex", value: "(?i)\\bFile created\\b" },
+      { field: "message", operator: "regex", value: "(?i)\\bImage:\\s*[^\\n]{0,200}[\\\\/](?:w3wp|httpd|apache2?|nginx|php-fpm[\\d.]{0,6}|php-cgi|php|tomcat\\d?)(?:\\.exe)?(?:\\s|$)" },
+      { field: "message", operator: "regex", value: "(?i)TargetFilename:\\s*[^\\n]{0,200}(?:inetpub[\\\\/]+wwwroot|[\\\\/]var[\\\\/]www|[\\\\/]htdocs|[\\\\/]public_html|[\\\\/]usr[\\\\/]share[\\\\/]nginx[\\\\/]html)[^\\n]{0,200}[\\\\/](?:index|default|home)\\.(?:html?|php|aspx?)(?:\\s|$)" },
     ],
     ruleLogic: { threshold: 1 },
     timeWindowMinutes: 5,

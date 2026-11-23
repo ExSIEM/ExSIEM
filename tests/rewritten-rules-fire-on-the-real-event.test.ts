@@ -1,6 +1,6 @@
 /** ExSIEM — release regression test. */
 /**
- * Twelve rules that were sentences are rules on events.
+ * Thirty rules that were sentences are rules on events (twelve, then eighteen more).
  *
  * Each had a pattern like `PSReadline.*history.*suspicious` — words no log
  * source writes, so the rule could fire only if another product had already
@@ -33,7 +33,7 @@ const cases: { rule: string; fires: string[]; quiet: string[] }[] = JSON.parse(r
 const oob: any = await import("../server/outOfBoxRules");
 const { isSafeRegexShape } = await import("../server/customParserEngine");
 const { compileRuleBody, entryFromRawLine } = await import("../server/ruleEvaluator");
-const { safeRegex, buildLowerCache } = await import("../server/realtimePipeline");
+const { safeRegex, buildLowerCache, resolveEntryField } = await import("../server/realtimePipeline");
 const library = new Map<string, any>(oob.resolveRuleLibrary(oob.OUT_OF_BOX_RULES, isSafeRegexShape).map((r: any) => [r.name, r]));
 
 for (const c of cases) {
@@ -48,6 +48,17 @@ for (const c of cases) {
   const hit = (line: string) => { const e = entryFromRawLine(line, "default"); return compiled.match(e as any, buildLowerCache(e as any)); };
   for (const line of c.fires) ok(hit(line), `fires on: ${line.replace(/^<\d+>\w+\s+\d+ [\d:]+ \S+ \S+ /, "").slice(0, 110)}`);
   for (const line of c.quiet) ok(!hit(line), `quiet on: ${line.replace(/^<\d+>\w+\s+\d+ [\d:]+ \S+ \S+ /, "").slice(0, 110)}`);
+  // A rule that counts per host or per user counts nothing if that field is
+  // empty on the event it matches: every event lands in no group, and the rule
+  // never reaches its threshold however many arrive. A fixture cannot see that —
+  // the pattern matches — so it is asked here, on the event itself.
+  const groupBy = def.ruleLogic?.groupBy;
+  if (groupBy) {
+    for (const line of c.fires) {
+      const key = String(resolveEntryField(entryFromRawLine(line, "default") as any, groupBy) ?? "");
+      ok(key.length > 0, `the field it counts by (${groupBy}) has a value on that event  [${key.slice(0, 60) || "empty"}]`);
+    }
+  }
 }
 
 console.log("\n=== the one that counts ===");

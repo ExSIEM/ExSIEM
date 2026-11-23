@@ -362,11 +362,21 @@ export async function buildLedger() {
   const gateDir = new URL("../tests/", import.meta.url).pathname;
   const gates = readdirSync(gateDir).filter((f) => f.endsWith("-rules-fire-on-real-logs.test.ts")).sort()
     .map((f) => ({ f, text: read(gateDir + f, "utf8") }));
+  // One more producer whose gate is not named for a rule pack: the reported-
+  // phishing mailbox poller. Its events are built by buildMailboxEvent from a
+  // message fetched over the Graph or Gmail API, never from a raw line, and
+  // tests/mailbox-ingestion.test.ts polls a mailbox through the real poller and
+  // runs the result through the compiled matcher, rule by rule, by name. It
+  // names a rule as byName("<rule>"), so that is the spelling looked for.
+  const namedGates = ["mailbox-ingestion.test.ts"]
+    .map((f) => ({ f, text: read(gateDir + f, "utf8") }))
+    .filter((g) => /fire[12]?\(/.test(g.text) && /compileRule/.test(g.text));
   const producerGated = {};
   for (const r of rows) {
     if (r.status !== "UNTESTED") continue;
     const key = JSON.stringify(r.name) + ":";
-    const g = gates.find((x) => x.text.includes(key));
+    const g = gates.find((x) => x.text.includes(key))
+      ?? namedGates.find((x) => x.text.includes(`byName(${JSON.stringify(r.name)})`));
     if (g) { r.producerGate = g.f; producerGated[r.name] = g.f; }
   }
   summary.untestedButProducerGated = Object.keys(producerGated).length;

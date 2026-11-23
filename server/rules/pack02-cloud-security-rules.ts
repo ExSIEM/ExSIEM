@@ -1483,10 +1483,13 @@ export const RULES_PACK02: SeedRule[] = [
   // ── Cryptocurrency & Cryptojacking ────────────────────────────────────────
   {
     name: "High CPU Usage Anomaly on Server",
-    description: "Detects sustained abnormally high CPU utilization on servers, which may indicate cryptojacking or resource abuse.",
+    description: "A host's monitor reported CPU at 90% or more against its limit five times. Sustained saturation on a server that is not known to be busy is how cryptomining and runaway compromise show up first.",
     ruleType: "threshold",
     conditions: [
-      { field: "message", operator: "regex", value: "(?i)(cpu[^\\n]{0,100}usage[^\\n]{0,100}(9[0-9]|100)%|cpu_percent[^\\n]{0,100}9[5-9]|load[^\\n]{0,100}average[^\\n]{0,100}(1[5-9]|[2-9][0-9]))" },
+      // Rebuilt 2026-11-23 on the event that shows this. The pattern it replaces was a
+      // sentence about the attack that no product writes, so the rule had never
+      // been shown a log line. Monit's resource-limit line.
+      { field: "message", operator: "regex", value: "(?i)\\bcpu (?:(?:user|system|wait) )?usage of (?:9[0-9]|100)\\.[0-9]% matches resource limit" },
     ],
     ruleLogic: { threshold: 5, groupBy: "host" },
     timeWindowMinutes: 15,
