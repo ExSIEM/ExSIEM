@@ -41,7 +41,7 @@ import yaml from "js-yaml";
 
 const root = join(dirname(fileURLToPath(import.meta.url)), "..");
 const { correlationRuleToSigma, correlationRulesToSigma, detectionHash, parseListValue } = await import("../server/sigmaExporter");
-const { parseMultipleSigmaYaml, parseSigmaYaml, convertSigmaToCorrelationRule, isCorrelationDocument, negatedSelectionNames } = await import("../server/sigmaImporter");
+const { parseMultipleSigmaYaml, parseSigmaYaml, convertSigmaToCorrelationRule, convertSigmaWithWarnings, isCorrelationDocument, negatedSelectionNames } = await import("../server/sigmaImporter");
 
 let pass = 0, fail = 0;
 function ok(cond: boolean, msg: string) {
@@ -165,13 +165,23 @@ detection:
 level: low
 `;
 ok(JSON.stringify(negatedSelectionNames("selection and not filter_user and not filter_cmd")) === JSON.stringify(["filter_user", "filter_cmd"]), "negatedSelectionNames reads the names after each `not`");
-const filtered = convertSigmaToCorrelationRule(parseSigmaYaml(sigmaText), TENANT);
+// filter_multi excludes TWO conditions together, which one flat-AND rule cannot
+// say: the document imports as two rules whose exclusions cannot both hold —
+// (user is not x) and (user is x, image is not y). Everything else is in both.
+const filteredAll = convertSigmaWithWarnings(parseSigmaYaml(sigmaText), TENANT).rules;
+ok(filteredAll.length === 2, `a filter of two conditions imports as two rules, not as one wider rule  [${filteredAll.length}]`);
+ok(/\(variant 1 of 2\)$/.test(filteredAll[0].name) && /\(variant 2 of 2\)$/.test(filteredAll[1].name) && filteredAll.every((r) => r.alertTitle === "Filtered"),
+  "…named as variants of the one detection, with its title on the alert");
+const filtered = filteredAll[0];
 const fk = byKey(filtered.conditions as any);
+const fk2 = byKey(filteredAll[1].conditions as any);
+ok(fk.includes("user|not_equals|x") && !fk.some((k) => k.startsWith("process_path|")), `variant 1: user is not x  [${fk.filter((k) => /\|x$/.test(k)).join(" ; ")}]`);
+ok(fk2.some((k) => /^user\|(equals|regex)\|/.test(k) && /x/.test(k)) && fk2.some((k) => /^process_path\|not_/.test(k)), `variant 2: user is x and the image is not y  [${fk2.filter((k) => /x|y/.test(k)).join(" ; ")}]`);
+ok(fk2.includes("cmdline|contains|whoami") && fk2.includes("user|not_equals|SYSTEM"), "…and it carries the selection and the other exclusions too");
 ok(fk.includes("cmdline|contains|whoami"), "the positive selection is there, on the command-line field");
 ok(fk.includes("user|not_equals|SYSTEM"), `User: SYSTEM under not → user not_equals SYSTEM (exact, not not_contains) — got ${fk.filter((k) => k.startsWith("user|")).join(" ; ")}`);
 ok(fk.includes("cmdline|not_contains|healthcheck"), "CommandLine|contains under not → cmdline not_contains");
 ok(fk.includes('user|not_in|["svc_a","svc_b"]'), `a negated value list → not_in (got ${fk.filter((k) => k.includes("not_in")).join(" ; ")})`);
-ok(!fk.some((k) => /\|x$|\|y$/.test(k)), "a multi-key filter (NOT(a AND b)) is dropped, not mangled into a wrong condition");
 const cat = convertSigmaToCorrelationRule(parseSigmaYaml(`
 title: Catalogued
 logsource: {product: exsiem}

@@ -58,7 +58,14 @@ const S = randomUUID().slice(0, 8);
 const tenantA = randomUUID();
 const devA = randomUUID();
 
-/** `selection and not filter`, where the filter spans TWO keys: NOT(a AND b) is not expressible in a flat AND. */
+/**
+ * `selection and not filter`, where the filter spans NINE keys.
+ *
+ * A filter of a few keys is no longer dropped: NOT(a AND b) imports exactly, as
+ * one rule per alternative (section 5). Nine keys would be nine rules, past the
+ * importer's limit of eight per detection — and THAT is what is still dropped,
+ * with the warning this file is about.
+ */
 const droppedNegation = (id: string) => `title: Dropped negation ${id}
 id: ${id}
 status: test
@@ -72,6 +79,13 @@ detection:
   filter:
     User: 'svc_scanner'
     ParentImage|endswith: '\\\\scanner.exe'
+    Image|endswith: '\\\\probe.exe'
+    IntegrityLevel: 'System'
+    LogonId: '0x3e7'
+    Company: 'Scanner Corp'
+    Product: 'Scanner'
+    CurrentDirectory|startswith: 'C:\\\\Scanner'
+    Description: 'authorised scanner'
   condition: selection and not filter
 level: high
 tags:
@@ -86,8 +100,26 @@ detection:
     CommandLine|contains: 'a'
   sel_b:
     Image|endswith: 'b.exe'
-  condition: ( sel_a or sel_b ) and not sel_a
+  condition: ( sel_a or sel_b
 level: low`;
+
+/** `a or b` across two different fields: one rule cannot hold it, two can. */
+const twoAlternatives = (id: string) => `title: Two alternatives ${id}
+id: ${id}
+logsource:
+  category: process_creation
+  product: windows
+detection:
+  sel_tool:
+    CommandLine|contains: 'hexstrike_server.py'
+  sel_child:
+    ParentCommandLine|contains: 'hexstrike_server.py'
+    User: 'www-data'
+  filter:
+    CommandLine|contains: 'pytest'
+    User: 'ci'
+  condition: (sel_tool or sel_child) and not filter
+level: high`;
 
 async function cleanup() {
   try { await purgeTenant(pool, tenantA); } catch { /* best effort */ }
@@ -128,11 +160,11 @@ async function main() {
       const p = r.body?.rules?.[0];
       ok(r.status === 200 && p?.converted && Array.isArray(p.warnings) && p.warnings.length === 1,
         `the preview converts the rule and carries one warning  [${r.status} ${JSON.stringify(p?.warnings)}]`);
-      ok(/negated selection "filter" spans 2 conditions/.test(String(p?.warnings?.[0])) && /dropped/.test(String(p?.warnings?.[0])) && /wider/i.test(String(p?.warnings?.[0])),
+      ok(/negated selection "filter" spans 9 conditions/.test(String(p?.warnings?.[0])) && /dropped/.test(String(p?.warnings?.[0])) && /wider/i.test(String(p?.warnings?.[0])),
         "…naming the selection, the count, that it was dropped, and that the rule is wider than written");
       ok(p?.converted?.conditions?.length === 1, `…and the converted rule carries only the positive selection  [${p?.converted?.conditions?.length}]`);
       const bad = await api("POST", "/api/siem/sigma/preview", { yaml: unconvertible(`prevbad-${S}`) });
-      ok(bad.status === 200 && typeof bad.body?.rules?.[0]?.error === "string" && /Parenthesized/.test(bad.body.rules[0].error),
+      ok(bad.status === 200 && typeof bad.body?.rules?.[0]?.error === "string" && /unclosed parenthesis/.test(bad.body.rules[0].error),
         "an unconvertible rule previews with its error message");
     }
 
@@ -144,7 +176,7 @@ async function main() {
         `imported 1, 1 error, 1 warning  [${r.status} ${JSON.stringify({ imported: r.body?.imported, errors: r.body?.errors?.length, warnings: r.body?.warnings?.length })}]`);
       ok(/^Rule "Dropped negation /.test(String(r.body?.warnings?.[0])) && /dropped/.test(String(r.body?.warnings?.[0])),
         `…the warning names the rule  [${String(r.body?.warnings?.[0]).slice(0, 90)}]`);
-      ok(/^Rule "Unconvertible /.test(String(r.body?.errors?.[0])) && /Parenthesized/.test(String(r.body?.errors?.[0])),
+      ok(/^Rule "Unconvertible /.test(String(r.body?.errors?.[0])) && /unclosed parenthesis/.test(String(r.body?.errors?.[0])),
         `…and the error carries its message, not just a count  [${String(r.body?.errors?.[0]).slice(0, 90)}]`);
       ok(r.body?.enabled === false, `…and the response says the rules were imported disabled  [enabled=${r.body?.enabled}]`);
       const row = await stored(id);
@@ -162,6 +194,46 @@ async function main() {
       const direct = await importSigmaRules(droppedNegation(`direct-${S}`), tenantA);
       ok(direct.imported === 1 && (await stored(`direct-${S}`))?.is_enabled === false && direct.warnings.length === 1,
         "importSigmaRules itself defaults to disabled and returns the warning");
+    }
+
+    console.log("\n=== 5. an OR across fields, and an exclusion of two conditions, import exactly — as several rules ===");
+    {
+      const id = `alt-${S}`;
+      const prev = await api("POST", "/api/siem/sigma/preview", { yaml: twoAlternatives(`altprev-${S}`) });
+      const p = prev.body?.rules?.[0];
+      ok(prev.status === 200 && Array.isArray(p?.alternatives) && p.alternatives.length === 4,
+        `the preview lists every rule the document imports as  [${prev.status} ${p?.alternatives?.length} alternatives; error ${p?.error ?? "none"}]`);
+      ok(Array.isArray(p?.warnings) && p.warnings.some((w: string) => /imports as 4 rules/.test(w)) && !p.warnings.some((w: string) => /WIDER/.test(w)),
+        `…with a warning that says so, and none that says anything was dropped  [${JSON.stringify(p?.warnings).slice(0, 120)}]`);
+      const r = await api("POST", "/api/siem/sigma/import", { yaml: twoAlternatives(id) });
+      ok(r.status === 200 && r.body?.imported === 4 && r.body?.errors?.length === 0, `the import stores four rules  [${r.status} imported=${r.body?.imported} errors=${JSON.stringify(r.body?.errors)}]`);
+      const rows = (await pool.query(`SELECT id, name, alert_title, conditions, rule_logic, is_enabled, rule_type, output_severity, output_category, time_window_minutes
+                                        FROM correlation_rules WHERE tenant_id = $1 AND rule_logic->>'sigmaId' = $2 ORDER BY name`, [tenantA, id])).rows;
+      ok(rows.length === 4 && rows.every((x: any, k: number) => x.name === `Two alternatives ${id} (variant ${k + 1} of 4)` && x.alert_title === `Two alternatives ${id}`),
+        `…named as variants, each alerting under the detection's own title  [${rows.map((x: any) => x.name.slice(-16)).join(" | ")}]`);
+      // (tool or child) and not (pytest and ci)
+      //   = tool,  not pytest        | tool,  pytest, not ci
+      //   | child, not pytest        | child, pytest, not ci
+      const shapes = rows.map((x: any) => (x.conditions as any[]).map((c) => `${c.field} ${c.operator}`).sort().join(" & "));
+      ok(new Set(shapes).size === 4 && rows.every((x: any) => (x.conditions as any[]).some((c) => /^not_/.test(c.operator))),
+        `each rule is one alternative and every one carries the exclusion  [${shapes.join(" || ")}]`);
+      const again = await api("POST", "/api/siem/sigma/import", { yaml: twoAlternatives(id) });
+      ok(again.body?.imported === 0 && again.body?.skipped === 1, `importing the same document again adds nothing  [imported=${again.body?.imported} skipped=${again.body?.skipped}]`);
+
+      // Out as Sigma and back: every alternative returns, not just the first.
+      const { correlationRulesToSigma } = await import("../server/sigmaExporter");
+      const { importSigmaRules } = await import("../server/sigmaImporter");
+      const exported = correlationRulesToSigma(rows.map((x: any) => ({
+        id: x.id, name: x.name, alertTitle: x.alert_title, conditions: x.conditions, ruleLogic: x.rule_logic, isEnabled: x.is_enabled,
+        ruleType: x.rule_type, outputSeverity: x.output_severity, outputCategory: x.output_category, timeWindowMinutes: x.time_window_minutes,
+      })) as any);
+      ok(exported.count === 4 && (exported.yaml.match(/variant:/g) ?? []).length === 4, `the export says which alternative each rule is  [${exported.count} rules]`);
+      await pool.query(`DELETE FROM correlation_rule_versions WHERE rule_id = ANY($1)`, [rows.map((x: any) => x.id)]).catch(() => {});
+      await pool.query(`DELETE FROM correlation_rules WHERE id = ANY($1)`, [rows.map((x: any) => x.id)]);
+      const back = await importSigmaRules(exported.yaml, tenantA);
+      const backRows = (await pool.query(`SELECT name, conditions FROM correlation_rules WHERE tenant_id = $1 AND rule_logic->>'sigmaId' = $2 ORDER BY name`, [tenantA, id])).rows;
+      ok(back.imported === 4 && backRows.length === 4, `re-importing the export brings back all four  [imported=${back.imported}, errors=${JSON.stringify(back.errors).slice(0, 120)}]`);
+      ok(JSON.stringify(backRows.map((x: any) => x.conditions)) === JSON.stringify(rows.map((x: any) => x.conditions)), "…with exactly the conditions they left with");
     }
 
     console.log("\n=== 4. the page is bound to that contract ===");

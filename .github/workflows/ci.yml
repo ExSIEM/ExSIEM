@@ -1276,8 +1276,10 @@ jobs:
         run: npx tsx tests/agent-sequence-correlation.test.ts
       - name: Sigma long value-list any-of (engine contains_any operator + SQL count clause, import no longer dead-rules)
         run: npx tsx tests/sigma-contains-any.test.ts
-      - name: Sigma dead-rule guard (parenthesized / resolves-to-zero conditions fail into errors[] not an enabled silent-blackout rule)
+      - name: Sigma dead-rule guard (a parenthesized condition imports as what it says; an unreadable, empty or over-wide one fails into errors[] not an enabled silent-blackout rule)
         run: npx tsx tests/sigma-dead-rule-guard.test.ts
+      - name: 'A Sigma condition means what it says once imported (25 conditions — OR across fields, parentheses, exclusions of several conditions, 1 of / all of — checked against an independent evaluator on 48 events each through the engine''s own compileRule; an exclusion''s alternatives never both match)'
+        run: npx tsx tests/a-sigma-condition-means-what-it-says.test.ts
       # ── Rule liveness: every one of these drives a REAL parsed line through the
       # REAL compiled matcher for a specific rule pack. Five of them existed for
       # months and were never in this file: each assigned a DATABASE_URL

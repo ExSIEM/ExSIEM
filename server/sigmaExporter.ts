@@ -325,6 +325,9 @@ export function correlationRuleToSigma(rule: ExportableRule): SigmaExportResult 
       ...(customExpression ? { customExpression } : {}),
       category: rule.outputCategory ?? "threat_detection",
       ...(rule.alertTitle ? { alertTitle: rule.alertTitle } : {}),
+      // One of several rules a Sigma detection imported as (an OR across fields):
+      // which one, so a re-import keeps every alternative rather than the first.
+      ...(rl.sigmaVariant && typeof rl.sigmaVariant === "object" ? { variant: rl.sigmaVariant } : {}),
       conditions: conds,
       ...(unexported.length ? { unexported } : {}),
       detectionHash: detectionHash(detection),

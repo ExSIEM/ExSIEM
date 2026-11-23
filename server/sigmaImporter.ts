@@ -248,7 +248,8 @@ function parseFieldModifier(
   // engine's own gt/gte/lt/lte operators; they used to be refused here as if
   // the engine lacked them, so an exported ExSIEM rule with a score threshold
   // could not come back once its body had been edited.
-  const KNOWN_MODIFIERS = new Set(['all', 'any', 'contains', 'startswith', 'endswith', 're', 'gt', 'gte', 'lt', 'lte']);
+  const KNOWN_MODIFIERS = new Set(['all', 'any', 'contains', 'startswith', 'endswith', 're', 'gt', 'gte', 'lt', 'lte', 'windash']);
+  const isWindash = modifiers.includes('windash');
   const comparison = modifiers.find((m) => m === 'gt' || m === 'gte' || m === 'lt' || m === 'lte');
   const unsupported = modifiers.filter((m) => !KNOWN_MODIFIERS.has(m));
   if (unsupported.length > 0) {
@@ -274,7 +275,27 @@ function parseFieldModifier(
       conditions.push({ field: exsiemField, operator: 'not_exists', value: '' });
       continue;
     }
-    if (isRe) {
+    if (isWindash && !isRe) {
+      // |windash: a Windows switch may be written with "-" or "/" (and Word turns
+      // "-" into an en or em dash when a command is pasted through it). The value
+      // matches whichever was typed: every dash character that OPENS a switch —
+      // one not preceded by a word character and followed by one — becomes the
+      // class of all five. Elsewhere (a path separator, a hyphenated name) the
+      // character is left alone, as pySigma does.
+      const DASHES = '[-/\u2013\u2014\u2015]';
+      let body = '';
+      for (let k = 0; k < strVal.length; k++) {
+        const ch = strVal[k];
+        const opens = (ch === '-' || ch === '/') && !/\w/.test(strVal[k - 1] ?? ' ') && /\w/.test(strVal[k + 1] ?? '');
+        body += opens ? DASHES : escapeRegex(ch);
+      }
+      const anchored = exsiemField !== 'message';
+      const rx = `(?i)${isStartsWith && anchored ? '^' : ''}${body}${isEndsWith && anchored ? '$' : ''}`;
+      if (!isSafeRegex(rx.replace(/^\(\?[imsx]+\)/i, ''))) {
+        throw new Error(`Unsafe |windash regex for field '${exsiemField}' (ReDoS risk)`);
+      }
+      conditions.push({ field: exsiemField, operator: 'regex', value: rx });
+    } else if (isRe) {
       // Validate the raw regex before storing it. Without this an unsafe pattern
       // (e.g. `(a|a)+$`) is persisted and later compiled onto the ingest hot
       // path, where rx.test(attacker-controlled log) backtracks exponentially and
@@ -463,40 +484,6 @@ export function orCollapseToRegex(field: string, conds: ParsedCondition[]): Pars
   return { field, operator: 'regex', value };
 }
 
-/**
- * Combine OR branches (from `sel_a or sel_b` or `1 of selection*`) into conditions
- * the flat-AND correlation engine evaluates correctly.
- *  - 0/1 effective conditions → return as-is.
- *  - Every alternative a single condition on the SAME field → collapse to one
- *    alternation regex (a true OR the flat-AND engine honors).
- *  - Anything the flat-AND model cannot represent (a multi-condition branch = an
- *    AND inside an OR, or alternatives spanning different fields) → throw, so the
- *    per-rule catch in importSigmaRules records it in errors[] (a VISIBLE failure)
- *    rather than silently ANDing the branches into a permanently-dead rule.
- */
-function combineOrBranches(branches: ParsedCondition[][]): ParsedCondition[] {
-  const nonEmpty = branches.filter((b) => b.length > 0);
-  // A SINGLE branch is not an OR at all — it is that selection's plain AND. This is
-  // the `1 of them` / `1 of sel` case where only ONE selection matches: `1 of them`
-  // ≡ `all of them` ≡ `selection`, all of which the flat-AND engine represents. The
-  // old code fell through to the `everyBranchSingle && fields.size===1` guard, which
-  // a multi-condition lone branch fails, and threw — rejecting a representable rule
-  // that the parallel `all of` path imports fine. Return the branch's conditions.
-  if (nonEmpty.length === 1) return nonEmpty[0];
-  const flat = nonEmpty.flat();
-  if (flat.length <= 1) return flat;
-  const everyBranchSingle = nonEmpty.every((b) => b.length === 1);
-  const fields = new Set(flat.map((c) => c.field));
-  if (everyBranchSingle && fields.size === 1) {
-    return [orCollapseToRegex(flat[0].field, flat)];
-  }
-  throw new Error(
-    `Sigma OR / '1 of' condition cannot be represented by the flat-AND correlation engine ` +
-    `(alternatives span fields [${[...fields].join(', ')}] or include multi-field selections) — ` +
-    `rule not imported. Split into separate rules or use a single-field value-list.`
-  );
-}
-
 function escapeRegex(str: string): string {
   return str.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 }
@@ -611,104 +598,328 @@ function parseSelectionBlock(block: Record<string, unknown>, mode: 'positive' | 
  * server log only, and the imported rule was wider than written with nothing
  * on the page to say so.
  */
-function parseDetection(detection: Record<string, unknown>, warnings: string[] = []): ParsedCondition[] {
-  const conditionExpr = (detection.condition as string) || 'selection';
+// A detection is resolved to disjunctive normal form: an OR of AND-lists.
+// One AND-list is exactly what the flat-AND engine holds as one rule, so a
+// detection that comes out as several of them imports as several rules — one per
+// alternative — instead of being refused. `[]` is "matches nothing" and `[[]]`
+// is "matches everything"; both are refused below, loudly.
+type Branch = ParsedCondition[];
+type Dnf = Branch[];
 
-  // The flat-AND correlation model has no boolean grouping or "N of" semantics, so a
-  // PARENTHESIZED condition — "( sel1 or sel2 ) and sel3", "selection and not ( f1 or f2 )" —
-  // cannot be represented. The bare or/and splitter ignored parens (selection lookups like
-  // "( sel1" never matched), silently importing a partial or dead rule. Fail loud — the throw
-  // is recorded in importSigmaRules' errors[] — rather than import a wrong/inert enabled rule.
-  if (/[()]/.test(conditionExpr)) {
-    throw new Error(`Parenthesized Sigma condition not supported by the flat-AND engine: "${conditionExpr}"`);
+/** The most rules one Sigma detection may import as. Past this the detection is
+ *  refused: it is a truth table, and a library of them is not reviewable. */
+export const SIGMA_MAX_VARIANTS = 8;
+
+/** Internal: thrown when the alternatives multiply past SIGMA_MAX_VARIANTS. */
+class TooManyVariants extends Error {}
+
+const condKey = (c: ParsedCondition): string => `${c.field}\u0000${c.operator}\u0000${c.value}`;
+
+function dedupeBranch(b: Branch): Branch {
+  const seen = new Set<string>();
+  const out: Branch = [];
+  for (const c of b) { const k = condKey(c); if (!seen.has(k)) { seen.add(k); out.push(c); } }
+  return out;
+}
+
+const dnfOr = (parts: Dnf[]): Dnf => parts.flat();
+
+function dnfAnd(parts: Dnf[]): Dnf {
+  let acc: Dnf = [[]];
+  for (const p of parts) {
+    const next: Dnf = [];
+    for (const a of acc) for (const b of p) next.push(dedupeBranch([...a, ...b]));
+    // A detection can cross-multiply into thousands of alternatives; stop as soon
+    // as it is past what can be imported at all (with headroom for the merge pass).
+    if (next.length > SIGMA_MAX_VARIANTS * 64) throw new TooManyVariants();
+    acc = next;
+  }
+  return acc;
+}
+
+// ── Condition expression: tokens and a small recursive-descent parser ──────────
+type CondNode =
+  | { k: 'sel'; name: string }
+  | { k: 'of'; all: boolean; pattern: string }
+  | { k: 'not'; x: CondNode }
+  | { k: 'and' | 'or'; xs: CondNode[] };
+
+function parseConditionExpression(expr: string): CondNode {
+  const toks = expr.match(/\(|\)|[^\s()]+/g) ?? [];
+  let i = 0;
+  const peek = (): string | undefined => toks[i];
+  const isWord = (t: string | undefined, w: string): boolean => !!t && t.toLowerCase() === w;
+  const parseOr = (): CondNode => {
+    const xs = [parseAnd()];
+    while (isWord(peek(), 'or')) { i++; xs.push(parseAnd()); }
+    return xs.length === 1 ? xs[0] : { k: 'or', xs };
+  };
+  const parseAnd = (): CondNode => {
+    const xs = [parseNot()];
+    while (isWord(peek(), 'and')) { i++; xs.push(parseNot()); }
+    return xs.length === 1 ? xs[0] : { k: 'and', xs };
+  };
+  const parseNot = (): CondNode => {
+    if (isWord(peek(), 'not')) { i++; return { k: 'not', x: parseNot() }; }
+    return parseAtom();
+  };
+  const parseAtom = (): CondNode => {
+    const t = peek();
+    if (t === undefined) throw new Error(`Sigma condition "${expr}" ends where a selection was expected`);
+    if (t === '(') {
+      i++;
+      const inner = parseOr();
+      if (peek() !== ')') throw new Error(`Sigma condition "${expr}" has an unclosed parenthesis`);
+      i++;
+      return inner;
+    }
+    if (t === ')') throw new Error(`Sigma condition "${expr}" has a parenthesis that closes nothing`);
+    // "1 of selection_*", "all of them", "any of …" (a v1 spelling of "1 of").
+    if (/^(1|all|any)$/i.test(t) && isWord(toks[i + 1], 'of') && toks[i + 2] !== undefined && toks[i + 2] !== '(' && toks[i + 2] !== ')') {
+      const all = t.toLowerCase() === 'all';
+      const pattern = toks[i + 2];
+      i += 3;
+      return { k: 'of', all, pattern };
+    }
+    if (/^(and|or|not|of)$/i.test(t)) throw new Error(`Sigma condition "${expr}" has "${t}" where a selection was expected`);
+    if (t.includes('|')) throw new Error(`Sigma condition "${expr}" uses an aggregation ("|"), which this importer does not support`);
+    i++;
+    return { k: 'sel', name: t };
+  };
+  const tree = parseOr();
+  if (i < toks.length) throw new Error(`Sigma condition "${expr}" could not be read past "${toks.slice(0, i).join(' ')}"`);
+  return tree;
+}
+
+/** One selection block as an OR of AND-lists. A map is one AND-list; a LIST of
+ *  maps is an OR of them (a mainstream SigmaHQ idiom), and a bare string in the
+ *  list is a keyword search on `message`. */
+function selectionDnf(raw: unknown, mode: 'positive' | 'negative'): Dnf {
+  if (Array.isArray(raw)) {
+    return raw
+      .map((item): Branch =>
+        typeof item === 'object' && item !== null
+          ? parseSelectionBlock(item as Record<string, unknown>, mode)
+          : (item === null || item === undefined)
+            ? []
+            : [{ field: 'message', operator: 'contains', value: String(item) }])
+      .filter((b) => b.length > 0);
+  }
+  if (typeof raw === 'object' && raw !== null) {
+    const b = parseSelectionBlock(raw as Record<string, unknown>, mode);
+    return b.length > 0 ? [b] : [];
+  }
+  return [];
+}
+
+/**
+ * Merge alternatives the flat-AND engine can hold as ONE rule.
+ *  · Every alternative a single condition on the same field → one alternation
+ *    (the long-standing behaviour, byte for byte).
+ *  · Alternatives that differ in exactly one condition, on the same field →
+ *    that one condition becomes an alternation and the rest is kept once:
+ *    (parent=A and child=X) or (parent=B and child=X) is one rule, not two.
+ * A merge the engine's regex gate would refuse is simply not made.
+ */
+function mergeAlternatives(dnf: Dnf): Dnf {
+  // An alternative that asks for a condition and its own exact opposite can
+  // never hold: "(a or b) and not a" is b-and-not-a, with no second rule.
+  const contradicts = (b: Branch): boolean => {
+    const keys = new Set(b.map(condKey));
+    return b.some((c) => { const op = NEGATED_OPERATOR[c.operator]; return !!op && keys.has(condKey({ field: c.field, operator: op, value: c.value })); });
+  };
+  let cur = dnf.map(dedupeBranch).filter((b) => !contradicts(b));
+  // Identical alternatives, and an alternative that only adds conditions to
+  // another (a or (a and b) is a), say nothing new.
+  const keysOf = (b: Branch): Set<string> => new Set(b.map(condKey));
+  cur = cur.filter((b, idx) => {
+    const kb = keysOf(b);
+    return !cur.some((o, j) => {
+      if (j === idx) return false;
+      const ko = keysOf(o);
+      if (ko.size > kb.size) return false;
+      for (const k of ko) if (!kb.has(k)) return false;
+      return ko.size < kb.size || j < idx;
+    });
+  });
+  if (cur.length <= 1) return cur;
+
+  const flat = cur.flat();
+  if (cur.every((b) => b.length === 1) && new Set(flat.map((c) => c.field)).size === 1) {
+    return [[orCollapseToRegex(flat[0].field, flat)]];
   }
 
-  // Collect all named selections (exclude 'condition' key)
-  const selections: Record<string, ParsedCondition[]> = {};
+  // Substring and pattern alternatives fold into one alternation; exact values
+  // fold into one `in` (a set, compared whole — not the unanchored alternation).
+  const MERGEABLE = new Set(['contains', 'regex', 'contains_any', 'equals', 'in']);
+  const exactList = (c: ParsedCondition): string[] => {
+    if (c.operator !== 'in') return [c.value];
+    try { const a = JSON.parse(c.value); return Array.isArray(a) ? a.map(String) : [c.value]; } catch { return [c.value]; }
+  };
+  for (let guard = 0; guard < 64; guard++) {
+    let merged = false;
+    const buckets = new Map<string, { idx: number; at: number }[]>();
+    cur.forEach((b, idx) => b.forEach((c, at) => {
+      if (!MERGEABLE.has(c.operator)) return;
+      const rest = b.filter((_, k) => k !== at).map(condKey).sort().join('\u0001');
+      const kind = c.operator === 'equals' || c.operator === 'in' ? 'exact' : 'text';
+      const key = `${b.length}\u0002${c.field}\u0002${kind}\u0002${rest}`;
+      const arr = buckets.get(key); if (arr) arr.push({ idx, at }); else buckets.set(key, [{ idx, at }]);
+    }));
+    for (const members of buckets.values()) {
+      if (members.length < 2) continue;
+      const first = cur[members[0].idx];
+      const field = first[members[0].at].field;
+      let one: ParsedCondition;
+      const conds = members.map((m) => cur[m.idx][m.at]);
+      if (conds[0].operator === 'equals' || conds[0].operator === 'in') {
+        one = { field, operator: 'in', value: JSON.stringify([...new Set(conds.flatMap(exactList))]) };
+      } else {
+        try { one = orCollapseToRegex(field, conds); } catch { continue; }
+      }
+      const kept = first.map((c, k) => (k === members[0].at ? one : c));
+      const gone = new Set(members.map((m) => m.idx));
+      cur = [...cur.filter((_, k) => !gone.has(k)), kept];
+      merged = true;
+      break;                       // indexes moved: rebuild the buckets
+    }
+    if (!merged) break;
+  }
+  return cur;
+}
+
+/**
+ * Parse a Sigma detection into the rules it imports as: one AND-list per
+ * alternative. `warnings` collects what conversion could not carry exactly — a
+ * negation with no exact form — so the importer and the preview can say it.
+ */
+function parseDetectionVariants(detection: Record<string, unknown>, warnings: string[] = []): Branch[] {
+  const conditionRaw = detection.condition;
+  // A list of conditions is an OR of them (Sigma allows it; rare).
+  const conditionExpr = Array.isArray(conditionRaw)
+    ? conditionRaw.map((c) => `(${String(c)})`).join(' or ')
+    : (typeof conditionRaw === 'string' && conditionRaw.trim() ? conditionRaw : 'selection');
+
   const rawBlocks: Record<string, unknown> = {};
   for (const [key, value] of Object.entries(detection)) {
     if (key === 'condition') continue;
     rawBlocks[key] = value;
-    if (typeof value === 'object' && value !== null && !Array.isArray(value)) {
-      selections[key] = parseSelectionBlock(value as Record<string, unknown>);
-    } else if (Array.isArray(value)) {
-      // A selection whose value is a LIST OF MAPS is an OR of those maps (a
-      // mainstream SigmaHQ idiom, e.g. LOLBin `Image|endswith` alternation).
-      // Flattening the sub-maps into one list AND'd them (compileRule ANDs a
-      // selection's conditions), so a rule like `- Image|endswith: \net.exe` /
-      // `- Image|endswith: \net1.exe` required BOTH strings in one event and
-      // never fired — a silent detection blackout. Route through the same OR
-      // combinator the value-list / `sel_a or sel_b` paths use: same-field
-      // alternatives collapse to one regex; cross-field alternatives fail loud
-      // into errors[] (this file's philosophy) rather than import a wrong rule.
-      // A bare string/scalar list-item is a keyword search on `message` — the
-      // SigmaHQ `keywords:` idiom spelled as a top-level LIST-valued identifier
-      // (`keywords: ['mimikatz', 'password dump']` / `condition: keywords`), an OR of
-      // substrings. The old code `filter`ed to objects only, DROPPING every string —
-      // so a pure keyword list produced zero branches and the rule threw "resolved to
-      // no matchable conditions" (a representable rule rejected on import), and a
-      // MIXED string+map list silently lost the string alternatives. Map strings to a
-      // `message contains` condition (mirroring parseSelectionBlock's keyword path)
-      // so combineOrBranches OR-collapses same-field alternatives to one regex.
-      const branches = value
-        .map((item): ParsedCondition[] =>
-          typeof item === 'object' && item !== null
-            ? parseSelectionBlock(item as Record<string, unknown>)
-            : (item === null || item === undefined)
-              ? []
-              : [{ field: 'message', operator: 'contains', value: String(item) }])
-        .filter((b) => b.length > 0);
-      selections[key] = combineOrBranches(branches);
-    }
   }
+  const tree = parseConditionExpression(conditionExpr);
 
-  // Parse the condition expression
-  const resolved = resolveConditionExpression(conditionExpr, selections);
+  // Negation is pushed down to the selections (a selection under a NOT is parsed
+  // in 'negative' mode — equality stays exact there, see parseFieldModifier).
+  //   not (a and b) = (not a) or (not b)     — exact, and one more alternative
+  //   not (a or b)  = (not a) and (not b)
+  // `exact` false is the fallback when exact negation multiplies past the cap: a
+  // negated selection of several conditions is then DROPPED with a warning, as
+  // this importer always did — the rule is wider than written and says so.
+  const exclusions = new WeakSet<ParsedCondition>();
+  const negateSelection = (name: string, exact: boolean, notes: string[]): Dnf => {
+    const dnf = selectionDnf(rawBlocks[name], 'negative');
+    if (dnf.length === 0) return [[]];                               // not(nothing) excludes nothing
+    const perBranch: Dnf[] = [];
+    for (const b of dnf) {
+      const alts: Dnf = [];
+      let dropped = false;
+      if (b.length > 1 && !exact) {
+        notes.push(`negated selection "${name}" spans ${b.length} conditions; the flat-AND engine cannot express NOT(a AND b), so the exclusion was dropped and the rule is WIDER than written — it will also match what the filter meant to exclude`);
+        dropped = true;
+      } else {
+        // not (c1 and c2 and c3) as alternatives that cannot both hold:
+        //   (not c1)  or  (c1 and not c2)  or  (c1 and c2 and not c3)
+        // The plain form — (not c1) or (not c2) or (not c3) — is the same set of
+        // events, but an event the filter does not touch at all satisfies every
+        // one of them, and each alternative is a rule: one detection, n alerts.
+        for (let k = 0; k < b.length; k++) {
+          const c = b[k];
+          const op = NEGATED_OPERATOR[c.operator];
+          if (!op) {
+            notes.push(`negated selection "${name}" uses operator "${c.operator}", which has no exact negation; the exclusion was dropped and the rule is WIDER than written`);
+            dropped = true;
+            break;
+          }
+          const n: ParsedCondition = { field: c.field, operator: op, value: c.value };
+          exclusions.add(n);
+          alts.push([...b.slice(0, k), n]);
+        }
+      }
+      perBranch.push(dropped ? [[]] : alts);
+    }
+    return dnfAnd(perBranch);
+  };
 
-  // "selection and not filter": the flat-AND engine CAN say "not X" when X is a
-  // single-field selection — one negated condition. The negation stripper
-  // above used to drop every `not` outright, so a Sigma filter (the
-  // mechanism by which SigmaHQ rules exclude the known-benign case) imported
-  // as a wider rule than written. A filter whose block is a single-key map is
-  // negated exactly (equality stays exact inside a negation — see
-  // parseFieldModifier); a multi-key filter is NOT(a AND b) = (not a) OR
-  // (not b), which the flat model cannot express, and is dropped with a
-  // warning as before.
-  // A negation needs a positive selection to negate against: "not filter" on
-  // its own is a rule that fires on everything except one thing, and stays the
-  // loud failure the zero-conditions check below turns it into.
-  for (const negated of resolved.length > 0 ? negatedSelectionNames(conditionExpr) : []) {
-    const block = rawBlocks[negated];
-    if (!block || typeof block !== 'object' || Array.isArray(block)) continue;
-    const parsed = parseSelectionBlock(block as Record<string, unknown>, 'negative');
-    if (parsed.length !== 1) {
-      sigmaLog.warn('Sigma negated selection spans several conditions; the flat-AND engine cannot negate it and it was dropped', { selection: negated, conditions: parsed.length });
-      warnings.push(`negated selection "${negated}" spans ${parsed.length} conditions; the flat-AND engine cannot express NOT(a AND b), so the exclusion was dropped and the rule is WIDER than written — it will also match what the filter meant to exclude`);
-      continue;
+  // Only blocks that ARE selections (a map, or a list): a v1 `timeframe: 5m`
+  // beside them is not one, and "them" never meant it.
+  const names = Object.keys(rawBlocks).filter((n) => typeof rawBlocks[n] === 'object' && rawBlocks[n] !== null);
+  const matching = (pattern: string): string[] => {
+    const raw = pattern.replace(/\*/g, '');
+    if (raw === '' || raw.toLowerCase() === 'them') return names;
+    return names.filter((n) => n.startsWith(raw));
+  };
+
+  // not (p1 and p2 and p3), as alternatives that cannot both hold — the same
+  // shape negateSelection gives a single block, for the same reason:
+  //   (not p1)  or  (p1 and not p2)  or  (p1 and p2 and not p3)
+  const notAll = (parts: Array<(negated: boolean) => Dnf>): Dnf => {
+    const out: Dnf[] = [];
+    for (let k = 0; k < parts.length; k++) {
+      out.push(dnfAnd([...parts.slice(0, k).map((p) => p(false)), parts[k](true)]));
     }
-    const c = parsed[0];
-    const op = NEGATED_OPERATOR[c.operator];
-    if (!op) {
-      sigmaLog.warn('Sigma negated selection uses an operator with no exact negation; dropped', { selection: negated, operator: c.operator });
-      warnings.push(`negated selection "${negated}" uses operator "${c.operator}", which has no exact negation; the exclusion was dropped and the rule is WIDER than written`);
-      continue;
+    return dnfOr(out);
+  };
+
+  const evaluate = (node: CondNode, neg: boolean, exact: boolean, notes: string[]): Dnf => {
+    switch (node.k) {
+      case 'not': return evaluate(node.x, !neg, exact, notes);
+      case 'and': return neg ? notAll(node.xs.map((x) => (n: boolean) => evaluate(x, n, exact, notes))) : dnfAnd(node.xs.map((x) => evaluate(x, false, exact, notes)));
+      case 'or':  { const parts = node.xs.map((x) => evaluate(x, neg, exact, notes)); return neg ? dnfAnd(parts) : dnfOr(parts); }
+      case 'sel': {
+        if (!(node.name in rawBlocks)) throw new Error(`Sigma condition "${conditionExpr}" names a selection "${node.name}" the detection does not define`);
+        return neg ? negateSelection(node.name, exact, notes) : selectionDnf(rawBlocks[node.name], 'positive');
+      }
+      case 'of': {
+        const hit = matching(node.pattern);
+        if (hit.length === 0) return neg ? [[]] : [];                // nothing to match / nothing to exclude
+        const one = (n: string) => (negated: boolean): Dnf => (negated ? negateSelection(n, exact, notes) : selectionDnf(rawBlocks[n], 'positive'));
+        // 1 of = OR, all of = AND; under a NOT the two swap.
+        if (node.all && neg) return notAll(hit.map(one));
+        const parts = hit.map((n) => one(n)(neg));
+        return (node.all !== neg) ? dnfAnd(parts) : dnfOr(parts);
+      }
     }
-    resolved.push({ field: c.field, operator: op, value: c.value });
+  };
+
+  const attempt = (exact: boolean): { dnf: Dnf; notes: string[] } | null => {
+    const notes: string[] = [];
+    try {
+      const dnf = mergeAlternatives(evaluate(tree, false, exact, notes).filter((b) => b !== undefined));
+      return dnf.length > SIGMA_MAX_VARIANTS ? null : { dnf, notes };
+    } catch (e) {
+      if (e instanceof TooManyVariants) return null;
+      throw e;
+    }
+  };
+  const got = attempt(true) ?? attempt(false);
+  if (!got) {
+    throw new Error(`Sigma condition "${conditionExpr}" has more than ${SIGMA_MAX_VARIANTS} alternatives that cannot be folded into one rule each — rule not imported. Split it into separate rules.`);
   }
+  for (const n of got.notes) { sigmaLog.warn(`Sigma import: ${n}`); warnings.push(n); }
 
-  // A condition that references selection blocks but resolves to ZERO flat conditions
-  // compiles to () => false (realtimePipeline compileRule) — an enabled rule that can never
-  // fire. This is the dominant "1 of selection_* and not 1 of filter_*" idiom the flat model
-  // can't express (the negation stripper mangles it to nothing). Fail loud rather than import
-  // a silent detection blackout.
-  if (resolved.length === 0 && Object.keys(selections).length > 0) {
+  // "Matches nothing" and "matches everything" are both dead ends: the first is
+  // an enabled rule that can never fire, the second fires on every event. A
+  // negation standing alone ("not filter") is the usual way to reach the second.
+  if (got.dnf.length === 0 || got.dnf.some((b) => b.length === 0)) {
     throw new Error(`Sigma condition "${conditionExpr}" resolved to no matchable conditions (unsupported by the flat-AND engine)`);
   }
-  return resolved;
+  if (got.dnf.some((b) => b.every((c) => exclusions.has(c)))) {
+    throw new Error(`Sigma condition "${conditionExpr}" resolved to no matchable conditions (only exclusions; unsupported by the flat-AND engine)`);
+  }
+  return got.dnf;
 }
 
 /** The selection names a condition expression negates: `sel and not f1 and not f2` → [f1, f2].
- *  Only bare names — `not 1 of filter_*` and parenthesised forms are left to the stripper. */
+ *  Only bare names — `not 1 of filter_*` and parenthesised forms are not listed. */
 export function negatedSelectionNames(expr: string): string[] {
   const out: string[] = [];
   for (const m of expr.matchAll(/\bnot\s+([A-Za-z_][\w]*)\b/gi)) {
@@ -717,84 +928,6 @@ export function negatedSelectionNames(expr: string): string[] {
     out.push(name);
   }
   return out;
-}
-
-function resolveConditionExpression(
-  expr: string,
-  selections: Record<string, ParsedCondition[]>
-): ParsedCondition[] {
-  const trimmed = expr.trim();
-
-  // Handle "not filter and selection" → use the positive selections, drop the
-  // negated filter. The old regex required whitespace AFTER the negated name, so
-  // the extremely common trailing form "selection and not filter" stripped
-  // nothing, left withoutNot === trimmed, and recursed forever → RangeError →
-  // the whole rule was skipped on import. Strip leading, middle, and trailing NOT
-  // clauses, and bail (never re-recurse on an unchanged string).
-  if (/\bnot\b/.test(trimmed)) {
-    const withoutNot = trimmed
-      .replace(/\band\s+not\s+[\w*]+/gi, '')   // "... and not filter"
-      .replace(/\bnot\s+[\w*]+\s+and\b/gi, '') // "not filter and ..."
-      .replace(/\bnot\s+[\w*]+/gi, '')         // bare/trailing "not filter"
-      .trim();
-    if (withoutNot === trimmed) return []; // couldn't strip — avoid infinite recursion
-    return withoutNot ? resolveConditionExpression(withoutNot, selections) : [];
-  }
-
-  // Handle OR conditions: "selection1 or selection2". The correlation engine ANDs a
-  // rule's flat conditions[], so concatenating both branches' conditions (the old
-  // behavior) turned the OR into an AND — e.g. `sel_a: {EventID: 4728}` OR
-  // `sel_b: {EventID: 4732}` imported as "EventID contains 4728 AND EventID contains
-  // 4732", which a single log can never satisfy, so the rule silently never fired.
-  // Collapse into a correct OR where the flat-AND model allows it (all alternatives on
-  // one field → one alternation regex), else fail loudly rather than import a dead rule.
-  if (/\bor\b/.test(trimmed)) {
-    const parts = trimmed.split(/\bor\b/i).map((p) => p.trim());
-    const branches = parts.map((part) => resolveConditionExpression(part, selections));
-    return combineOrBranches(branches);
-  }
-
-  // Handle AND conditions: "selection1 and selection2"
-  if (/\band\b/.test(trimmed)) {
-    const parts = trimmed.split(/\band\b/i).map((p) => p.trim());
-    const combined: ParsedCondition[] = [];
-    for (const part of parts) {
-      combined.push(...resolveConditionExpression(part, selections));
-    }
-    return combined;
-  }
-
-  // Handle "1 of selection*" / "all of selection*" / "... of them" wildcards.
-  // "them" (and a bare "*") means EVERY selection: the old code stripped "*" and
-  // was left with the literal "them", which no selection key starts with, so it
-  // produced ZERO conditions → the rule compiled to always-false and never
-  // matched. Treat them/*/empty as "all selections".
-  const ofMatch = /^(1|all) of (.+)$/i.exec(trimmed);
-  if (ofMatch) {
-    const quantifier = ofMatch[1].toLowerCase(); // "1" (OR) vs "all" (AND)
-    const raw = ofMatch[2].trim().replace(/\*/g, '');
-    const matchAll = raw === '' || raw.toLowerCase() === 'them';
-    const matched: ParsedCondition[][] = [];
-    for (const [key, conds] of Object.entries(selections)) {
-      if (matchAll || key.startsWith(raw)) {
-        matched.push(conds);
-      }
-    }
-    // "all of" is a genuine AND — flatten. "1 of" is an OR across the matched
-    // selections; flattening it (the old behavior) turned it into an AND and the rule
-    // never fired. Combine it as a real OR (same-field → regex, else fail loudly).
-    if (quantifier === 'all') return matched.flat();
-    return combineOrBranches(matched);
-  }
-
-  // Single selection name
-  if (selections[trimmed]) {
-    return selections[trimmed];
-  }
-
-  // Fallback: return empty
-  sigmaLog.warn('Could not resolve Sigma condition expression', { expr: trimmed });
-  return [];
 }
 
 // ── Level / Tag Mapping ────────────────────────────────────────────────────────
@@ -904,7 +1037,7 @@ export function convertSigmaWithWarnings(
   sigma: SigmaRule,
   tenantId: string,
   options: SigmaImportOptions = {}
-): { rule: InsertCorrelationRule; warnings: string[] } {
+): { rule: InsertCorrelationRule; rules: InsertCorrelationRule[]; warnings: string[] } {
   const detection = (sigma.detection ?? {}) as Record<string, unknown>;
   const warnings: string[] = [];
 
@@ -916,9 +1049,16 @@ export function convertSigmaWithWarnings(
   // Sigma spelling and are restored regardless.
   const native = readNativeBlock((sigma as any)['x-exsiem']);
   const bodyUntouched = !!native && native.detectionHash === detectionHash(detection);
-  const conditions = bodyUntouched && native!.conditions
-    ? validateNativeConditions(native!.conditions)
-    : parseDetection(detection, warnings);
+  // One AND-list per alternative. A detection the flat-AND engine can hold as one
+  // rule gives one; "a or b" across different fields gives two, and so on.
+  const variants: ParsedCondition[][] = bodyUntouched && native!.conditions
+    ? [validateNativeConditions(native!.conditions)]
+    : parseDetectionVariants(detection, warnings);
+  // A document ExSIEM exported from one alternative says which it was.
+  const nativeVariant = bodyUntouched ? native!.variant : undefined;
+  if (variants.length > 1) {
+    warnings.push(`the condition has ${variants.length} alternatives the engine cannot hold in one rule (an OR across different fields, or an exclusion of several conditions); it imports as ${variants.length} rules, one per alternative, named "… (variant N of ${variants.length})". An event that satisfies two alternatives of an OR raises two alerts; the alternatives of an exclusion cannot both hold.`);
+  }
 
   const severity = mapLevel(sigma.level);
   const category = native?.category ?? mapLogsource(sigma.logsource);
@@ -927,39 +1067,46 @@ export function convertSigmaWithWarnings(
   const threshold = native?.threshold ?? 1;
   const timeWindow = native?.timeWindow ?? 5;
 
-  // Build ruleLogic to store sigma metadata
-  const ruleLogic: Record<string, unknown> = {
-    conditions,
-    timeWindow,
-    threshold,
-    ...(native?.groupBy ? { groupBy: native.groupBy } : {}),
-    ...(native?.uniqueField ? { uniqueField: native.uniqueField } : {}),
-    ...(native?.customExpression ? { customExpression: native.customExpression } : {}),
-    sigmaId: sigma.id ?? null,
-    sigmaStatus: sigma.status ?? null,
-    sigmaAuthor: sigma.author ?? null,
-    falsepositives: sigma.falsepositives ?? [],
-    tags: sigma.tags ?? [],
-  };
-  if (options.provenance) ruleLogic.provenance = options.provenance;
+  const build = (conditions: ParsedCondition[], index: number): InsertCorrelationRule => {
+    const variant = variants.length > 1 ? { index: index + 1, of: variants.length } : nativeVariant;
+    // Build ruleLogic to store sigma metadata
+    const ruleLogic: Record<string, unknown> = {
+      conditions,
+      timeWindow,
+      threshold,
+      ...(native?.groupBy ? { groupBy: native.groupBy } : {}),
+      ...(native?.uniqueField ? { uniqueField: native.uniqueField } : {}),
+      ...(native?.customExpression ? { customExpression: native.customExpression } : {}),
+      sigmaId: sigma.id ?? null,
+      ...(variant ? { sigmaVariant: variant } : {}),
+      sigmaStatus: sigma.status ?? null,
+      sigmaAuthor: sigma.author ?? null,
+      falsepositives: sigma.falsepositives ?? [],
+      tags: sigma.tags ?? [],
+    };
+    if (options.provenance) ruleLogic.provenance = options.provenance;
 
-  const rule: InsertCorrelationRule = {
-    tenantId,
-    name: sigma.title,
-    description: sigma.description ?? `Imported from SigmaHQ: ${sigma.title}`,
-    isEnabled: options.isEnabled === true,
-    ruleType: (native?.ruleType ?? 'pattern_match') as any,
-    conditions: conditions as unknown as any[],
-    ruleLogic: ruleLogic as unknown as any,
-    timeWindowMinutes: timeWindow,
-    outputSeverity: severity,
-    outputCategory: category,
-    alertTitle: native?.alertTitle ?? sigma.title,
-    mitreTactics,
-    mitreTechniqueIds,
-    createdBy: null,
+    return {
+      tenantId,
+      // Rule names are how an analyst tells two rows apart; the alert keeps the
+      // Sigma title, because it is the same detection whichever alternative fired.
+      name: variants.length > 1 ? `${sigma.title} (variant ${index + 1} of ${variants.length})` : sigma.title,
+      description: sigma.description ?? `Imported from SigmaHQ: ${sigma.title}`,
+      isEnabled: options.isEnabled === true,
+      ruleType: (native?.ruleType ?? 'pattern_match') as any,
+      conditions: conditions as unknown as any[],
+      ruleLogic: ruleLogic as unknown as any,
+      timeWindowMinutes: timeWindow,
+      outputSeverity: severity,
+      outputCategory: category,
+      alertTitle: native?.alertTitle ?? sigma.title,
+      mitreTactics,
+      mitreTechniqueIds,
+      createdBy: null,
+    };
   };
-  return { rule, warnings };
+  const rules = variants.map(build);
+  return { rule: rules[0], rules, warnings };
 }
 
 export function convertSigmaToCorrelationRule(
@@ -967,13 +1114,21 @@ export function convertSigmaToCorrelationRule(
   tenantId: string,
   options: SigmaImportOptions = {}
 ): InsertCorrelationRule {
-  return convertSigmaWithWarnings(sigma, tenantId, options).rule;
+  const r = convertSigmaWithWarnings(sigma, tenantId, options);
+  // This returns ONE rule. A detection that imports as several must not lose all
+  // but the first to a caller that asked for one; such a caller wants `.rules`.
+  if (r.rules.length > 1) {
+    throw new Error(`Sigma rule "${sigma.title}" imports as ${r.rules.length} rules (an OR across different fields); use convertSigmaWithWarnings(...).rules`);
+  }
+  return r.rule;
 }
 
 /** The preview route's shape: the converted rule beside what conversion dropped. */
-export function convertSigmaForPreview(sigma: SigmaRule, tenantId: string): { converted: InsertCorrelationRule; warnings: string[] } {
+export function convertSigmaForPreview(sigma: SigmaRule, tenantId: string): { converted: InsertCorrelationRule; alternatives: InsertCorrelationRule[]; warnings: string[] } {
   const r = convertSigmaWithWarnings(sigma, tenantId);
-  return { converted: r.rule, warnings: r.warnings };
+  // `converted` is the first rule, as it always was; `alternatives` is every rule
+  // the document imports as (one, unless the condition ORs across fields).
+  return { converted: r.rule, alternatives: r.rules, warnings: r.warnings };
 }
 
 /** A Sigma v2 correlation document (event_count over other rules) has no
@@ -995,6 +1150,8 @@ interface NativeBlock {
   category?: string;
   alertTitle?: string;
   detectionHash?: string;
+  /** Which alternative of a multi-rule Sigma detection this exported rule was. */
+  variant?: { index: number; of: number };
 }
 
 const RULE_TYPES = new Set(['sequence', 'threshold', 'aggregation', 'baseline_deviation', 'pattern_match']);
@@ -1019,6 +1176,11 @@ function readNativeBlock(x: unknown): NativeBlock | null {
     category: str(o.category, 100),
     alertTitle: str(o.alertTitle, 500),
     detectionHash: str(o.detectionHash, 64),
+    variant: (() => {
+      const v = o.variant as any;
+      const index = num(v?.index, 1, 64), of = num(v?.of, 2, 64);
+      return index !== undefined && of !== undefined && index <= of ? { index, of } : undefined;
+    })(),
   };
 }
 
@@ -1108,8 +1270,13 @@ export async function importSigmaRules(
       // boundedKey (not JSON.stringify): detection may be a YAML anchor/alias DAG
       // whose shared references JSON.stringify would expand exponentially, freezing
       // the event loop (cross-tenant DoS from the content-dev role).
+      // A document ExSIEM exported from one alternative of a multi-rule detection
+      // shares its id with its siblings and says which one it is: that is part of
+      // its identity here, or re-importing an export would keep only the first.
+      const xv = (sigma as any)['x-exsiem']?.variant;
+      const variantTag = xv && Number.isFinite(+xv.index) ? `#${+xv.index}` : "";
       const key = sigma.id
-        ? `id:${sigma.id}`
+        ? `id:${sigma.id}${variantTag}`
         : `c:${sigma.title ?? ""}|${boundedKey(sigma.detection ?? {})}`;
       if ((sigma.id && existingSigmaIds.has(sigma.id)) || seenKeys.has(key)) {
         result.skipped++;
@@ -1118,7 +1285,7 @@ export async function importSigmaRules(
       seenKeys.add(key);
       const converted = convertSigmaWithWarnings(sigma, tenantId, options);
       for (const w of converted.warnings) result.warnings.push(`Rule "${sigma.title}": ${w}`);
-      toInsert.push(converted.rule);
+      toInsert.push(...converted.rules);
     } catch (err: any) {
       result.errors.push(`Rule "${sigma.title}": ${err.message}`);
     }

@@ -3100,13 +3100,18 @@ function ok(cond: any, msg: string) { if (cond) { passed++; } else { failed++; f
 // ── 205. Sigma import must FAIL LOUD on conditions the flat-AND engine can't represent ─
 {
   const si = stripComments(read("server/sigmaImporter.ts"));
-  // Parenthesized conditions and "1 of … and not 1 of …" resolve to a partial/dead rule in
-  // the flat-AND model. The importer must throw (→ recorded in importSigmaRules' errors[])
-  // rather than persist an enabled rule that fires wrong or never fires.
-  ok(/if \(\/\[\(\)\]\/\.test\(conditionExpr\)\)/.test(si) &&
-     /throw new Error\(`Parenthesized Sigma condition not supported/.test(si) &&
-     /resolved\.length === 0 && Object\.keys\(selections\)\.length > 0/.test(si),
-    "sigmaImporter.ts: parseDetection must throw on parenthesized / resolves-to-nothing conditions (fail-loud into errors[]), not import a wrong/dead enabled rule");
+  // The importer used to refuse a parenthesized condition whole, because its
+  // splitter could not read one. It now parses the expression and resolves it to
+  // alternatives (tests/a-sigma-condition-means-what-it-says.test.ts proves what
+  // they mean), so the loud failures that remain are the ones that still have no
+  // honest import: a condition that matches nothing or everything, one that
+  // cannot be read, and one with more alternatives than can be reviewed.
+  ok(/resolved to no matchable conditions/.test(si) &&
+     /got\.dnf\.length === 0 \|\| got\.dnf\.some\(\(b\) => b\.length === 0\)/.test(si) &&
+     /has an unclosed parenthesis/.test(si) &&
+     /names a selection "\$\{node\.name\}" the detection does not define/.test(si) &&
+     /more than \$\{SIGMA_MAX_VARIANTS\} alternatives/.test(si),
+    "sigmaImporter.ts: a condition that resolves to nothing, cannot be read, names a missing selection or has too many alternatives throws (fail-loud into errors[]), not import a wrong/dead enabled rule");
 }
 
 // ── 206. IOC list must filter type/threatLevel in SQL, not just client-side ─────────
@@ -4306,9 +4311,12 @@ function goCaseWords(src: string, probe: string): string[] {
   // always evaluate); the property this invariant holds is unchanged — a
   // modifier outside the set throws, and a comparison never degrades to
   // `contains`.
-  ok(/const KNOWN_MODIFIERS = new Set\(\['all', 'any', 'contains', 'startswith', 'endswith', 're', 'gt', 'gte', 'lt', 'lte'\]\)/.test(si) &&
+  // |windash joined the set when the importer learned to write it as a regex
+  // that accepts either switch character (correlation-sigma-matching-correctness
+  // proves the match); the property is unchanged — a modifier outside the set throws.
+  ok(/const KNOWN_MODIFIERS = new Set\(\['all', 'any', 'contains', 'startswith', 'endswith', 're', 'gt', 'gte', 'lt', 'lte', 'windash'\]\)/.test(si) &&
      /if \(unsupported\.length > 0\) \{[\s\S]{0,120}throw new Error/.test(si),
-    "sigmaImporter.ts parseFieldModifier: must throw on any modifier outside {all,any,contains,startswith,endswith,re,gt,gte,lt,lte} rather than silently emitting a dead `contains`");
+    "sigmaImporter.ts parseFieldModifier: must throw on any modifier outside {all,any,contains,startswith,endswith,re,gt,gte,lt,lte,windash} rather than silently emitting a dead `contains`");
   ok(/const comparison = modifiers\.find\(\(m\) => m === 'gt' \|\| m === 'gte' \|\| m === 'lt' \|\| m === 'lte'\)/.test(si) &&
      /conditions\.push\(\{ field: exsiemField, operator: comparison, value: String\(n\) \}\)/.test(si),
     "sigmaImporter.ts parseFieldModifier: a |gt/|gte/|lt/|lte modifier must become the matching engine operator (never a substring match on the number)");
@@ -4546,8 +4554,11 @@ function goCaseWords(src: string, probe: string): string[] {
   // Round 359 extended the branch to also map bare-string list-items to keyword
   // conditions, but object items still route through parseSelectionBlock and the
   // whole list still goes through combineOrBranches (never a flat AND).
-  ok(/parseSelectionBlock\(item as Record<string, unknown>\)/.test(si) &&
-     /selections\[key\] = combineOrBranches\(branches\);/.test(si) &&
+  // The combinator is now selectionDnf: each list item is its own alternative
+  // (an OR), never concatenated into one AND-list. What the alternatives MEAN is
+  // proven by tests/a-sigma-condition-means-what-it-says.test.ts (flt_f).
+  ok(/parseSelectionBlock\(item as Record<string, unknown>, mode\)/.test(si) &&
+     /function selectionDnf\(raw: unknown, mode: 'positive' \| 'negative'\): Dnf \{\s*if \(Array\.isArray\(raw\)\) \{\s*return raw\s*\.map\(/.test(si) &&
      !/const branches = value\s*\n\s*\.filter\(\(item\) => typeof item === 'object'/.test(si),
     "sigmaImporter.ts: list-of-maps selection must route through combineOrBranches (OR), not flatten into an AND");
 }
@@ -9686,7 +9697,9 @@ function goCaseWords(src: string, probe: string): string[] {
   // list imports as a message regex; the single-selection `1 of them` imports as the
   // two ANDed conditions (both threw pre-fix).
   const si = stripComments(read("server/sigmaImporter.ts"));
-  ok(/if \(nonEmpty\.length === 1\) return nonEmpty\[0\];/.test(si),
+  // (mergeAlternatives replaced combineOrBranches; a single alternative is still
+  // returned as it is — the plain AND of its conditions.)
+  ok(/if \(cur\.length <= 1\) return cur;/.test(si),
     "sigmaImporter.ts: combineOrBranches must return a lone branch as-is (single-selection `1 of` = plain AND)");
   ok(/\[\{ field: 'message', operator: 'contains', value: String\(item\) \}\]/.test(si),
     "sigmaImporter.ts: a bare string list-item must become a message keyword condition (not be dropped)");

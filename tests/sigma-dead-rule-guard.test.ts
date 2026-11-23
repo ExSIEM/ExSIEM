@@ -30,11 +30,45 @@ async function main() {
   const { convertSigmaToCorrelationRule } = await import("../server/sigmaImporter.ts");
   const TID = "t-guard";
 
-  console.log("\n=== a parenthesized condition fails loudly (not imported dead) ===");
-  for (const cond of ["selection and not (filter)", "(sel1 or sel2) and sel3", "1 of (a, b)"]) {
-    const rule = { title: `paren:${cond}`, detection: { selection: { EventID: 4688 }, sel1: { EventID: 1 }, sel2: { EventID: 2 }, sel3: { EventID: 3 }, a: { EventID: 4 }, b: { EventID: 5 }, filter: { CommandLine: "x" }, condition: cond } };
-    const r = threwWith(() => convertSigmaToCorrelationRule(rule as any, TID), /paren/i);
-    ok(r.threw && /paren/i.test(r.msg), `parenthesized "${cond}" throws (→ errors[], not a dead enabled rule)`);
+  // A parenthesized condition used to be refused whole: the old splitter ignored
+  // parentheses, so reading one would have imported a partial or dead rule. The
+  // importer now parses the expression, so these import — as what they say.
+  console.log("\n=== a parenthesized condition imports as what it says ===");
+  const det = { selection: { EventID: 4688 }, sel1: { EventID: 1 }, sel2: { EventID: 2 }, sel3: { Image: "x.exe" }, a: { EventID: 4 }, b: { User: "bob" }, filter: { CommandLine: "x" } };
+  const { convertSigmaWithWarnings } = await import("../server/sigmaImporter.ts");
+  const shape = (cond: string) => convertSigmaWithWarnings({ title: `paren:${cond}`, detection: { ...det, condition: cond } } as any, TID)
+    .rules.map((r: any) => r.conditions.map((c: any) => `${c.field} ${c.operator} ${c.value}`));
+  {
+    const r = shape("selection and not (filter)");
+    ok(r.length === 1 && r[0].length === 2 && r[0].includes("event_id equals 4688") && r[0].some((c: string) => /^cmdline not_/.test(c)),
+      `"selection and not (filter)" is the selection with the filter excluded  [${JSON.stringify(r)}]`);
+  }
+  {
+    const r = shape("(sel1 or sel2) and sel3");
+    ok(r.length === 1 && r[0].some((c: string) => c === 'event_id in ["1","2"]') && r[0].some((c: string) => /^process_path /.test(c)),
+      `"(sel1 or sel2) and sel3" is one rule: either event id, and the image  [${JSON.stringify(r)}]`);
+  }
+  {
+    const r = shape("(a or b) and sel3");
+    ok(r.length === 2 && r.every((b: string[]) => b.some((c) => /^process_path /.test(c))) && r[0].some((c: string) => /^event_id /.test(c)) && r[1].some((c: string) => /^user /.test(c)),
+      `"(a or b) and sel3" ORs two different fields, so it is two rules, each with the image  [${JSON.stringify(r)}]`);
+  }
+
+  console.log("\n=== a condition that cannot be read still fails loudly ===");
+  for (const [cond, why] of [["(selection", /unclosed/i], ["selection)", /closes nothing|could not be read/i], ["1 of (a, b)", /could not be read|expected/i],
+                             ["selection and missing", /does not define/i], ["selection and", /expected/i], ["selection | count() > 5", /aggregation|could not be read/i]] as Array<[string, RegExp]>) {
+    const r = threwWith(() => convertSigmaWithWarnings({ title: `bad:${cond}`, detection: { ...det, condition: cond } } as any, TID), why);
+    ok(r.threw && why.test(r.msg), `"${cond}" throws (→ errors[], not a dead enabled rule)  [${r.msg.slice(0, 70)}]`);
+  }
+
+  console.log("\n=== more alternatives than can be reviewed is refused, not imported as a truth table ===");
+  {
+    const many: Record<string, unknown> = {};
+    for (let k = 0; k < 10; k++) many[`s${k}`] = { [`Field${k}`]: `v${k}`, EventID: k };
+    const r = threwWith(() => convertSigmaWithWarnings({ title: "many", detection: { ...many, condition: "1 of s*" } } as any, TID), /alternatives/i);
+    ok(r.threw && /more than 8 alternatives/i.test(r.msg), `ten alternatives on different fields throws  [${r.msg.slice(0, 80)}]`);
+    ok(threwWith(() => convertSigmaToCorrelationRule({ title: "two", detection: { ...det, condition: "a or b" } } as any, TID), /imports as 2 rules/).threw,
+      "the single-rule converter refuses a detection that imports as two, rather than returning the first");
   }
 
   console.log("\n=== a condition that resolves to zero matchable conditions fails loudly ===");

@@ -19,7 +19,7 @@
  *        - `|all` keeps AND semantics
  *        - a glob-bearing value (`Invoke-*Expression`) becomes a live regex, not a
  *          dead literal substring
- *        - unsupported value-transform modifiers (cidr/base64/windash) FAIL LOUD at
+ *        - unsupported value-transform modifiers (cidr/base64) FAIL LOUD at
  *          import (throw) rather than importing a silently-dead rule
  *        - a long literal value-list re-collapses to an engine `contains_any` and matches
  *
@@ -183,10 +183,19 @@ ok(sigmaMatches(
   "title: t\nlogsource: {product: windows}\ndetection:\n  selection:\n    CommandLine|base64offset|contains: 'whoami'\n  condition: selection",
   { tenantId: "t", message: "x" }) === "THREW",
   "|base64offset rejected at import");
+// |windash used to be refused with the transforms above. It is not a transform
+// of the event, only of the value: the switch may be typed with "-" or "/", so
+// the importer writes it as a regex that accepts either — and leaves a "-" or
+// "/" that does not open a switch (a path, a hyphenated word) alone.
+const WINDASH = "title: t\nlogsource: {product: windows}\ndetection:\n  selection:\n    CommandLine|windash|contains: ' -enc '\n  condition: selection";
+ok(sigmaMatches(WINDASH, { tenantId: "t", message: "powershell /enc SQBFAFgA" }) === true, "|windash: a value written -enc matches the switch typed as /enc");
+ok(sigmaMatches(WINDASH, { tenantId: "t", message: "powershell -enc SQBFAFgA" }) === true, "…and as -enc");
+ok(sigmaMatches(WINDASH, { tenantId: "t", message: "powershell \u2013enc SQBFAFgA" }) === true, "…and with the en dash a word processor substitutes");
+ok(sigmaMatches(WINDASH, { tenantId: "t", message: "powershell enc SQBFAFgA" }) === false, "…and not the bare word with no switch character");
 ok(sigmaMatches(
-  "title: t\nlogsource: {product: windows}\ndetection:\n  selection:\n    CommandLine|windash|contains: '-enc'\n  condition: selection",
-  { tenantId: "t", message: "x /enc y" }) === "THREW",
-  "|windash rejected at import");
+  "title: t\nlogsource: {product: windows}\ndetection:\n  selection:\n    CommandLine|windash|contains: 'well-known'\n  condition: selection",
+  { tenantId: "t", message: "open well/known file" }) === false,
+  "…a hyphen inside a word is not a switch and is left alone");
 
 // ── 3. regex prefilter soundness ────────────────────────────────────────────────
 console.log("\n=== regex prefilter soundness (never skip a real match) ===");
