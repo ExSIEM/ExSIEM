@@ -2930,6 +2930,21 @@ documents. The address is built on `PUBLIC_BASE_URL` and has to be reachable
 from wherever the reader runs. What is tested is everything from the request
 onward; that a given agent obeys the text is not something a test here can show.
 
+**And the pace of one at a shell.** A person types into one open shell. A script
+starts a fresh shell per command, in bursts, repeating itself. An LLM agent also
+starts a fresh shell per command — each tool call is one `sh -c` — but at the
+pace of a model thinking: one every few seconds, for minutes, nearly every one
+different. ExSIEM reports that shape (`agent_pace`) for a user on a host the
+first days it appears there: medium on its own, high when the commands are
+discovery (`whoami`, `net`, `ipconfig` …) or name a credential store, critical
+when both. A developer's own coding assistant stops being reported once it has
+been seen on that host on three days. It is a fingerprint of cadence and
+variety, not proof of intent: an operator who slows the agent down, batches its
+commands into a script or drives a long-lived shell is not seen, and it needs
+process-creation logs that carry command lines (Sysmon 1, Windows 4688 with
+command-line auditing, auditd or EDR exec events). The sessions it is tested on
+are generated to that description, not captured from a real agent.
+
 Agents sign every request over `instanceId|action|sha256(canonical params
 JSON)|timestampMs`, where the params JSON has its keys sorted at every depth
 and no whitespace — the exact recipe, including one for Python, is in

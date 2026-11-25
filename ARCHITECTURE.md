@@ -28,7 +28,7 @@ ExSIEM is a full-stack open-source SIEM built with TypeScript, React, PostgreSQL
               │                        │                        │
     ┌─────────▼─────────┐   ┌─────────▼─────────┐   ┌─────────▼─────────┐
     │ Correlation Engine │   │   AI Sampler       │   │   BLADE Engine    │
-    │ 1,335 rules        │   │   Rate-limited     │   │   24 detectors    │
+    │ 1,335 rules        │   │   Rate-limited     │   │   25 detectors    │
     │ Compiled regex     │   │   LLM + rule-based │   │   11 MITRE tactics│
     └────────┬──────────┘   └────────┬──────────┘   └────────┬──────────┘
              │                       │                        │
@@ -51,7 +51,7 @@ ExSIEM is a full-stack open-source SIEM built with TypeScript, React, PostgreSQL
 | Engine | File | Cycle | Purpose |
 |--------|------|-------|---------|
 | **Real-time Pipeline** | `realtimePipeline.ts` | On flush | Correlates logs against rules, triggers AI analysis |
-| **BLADE** | `uebaEngine.ts` | 5 min | Behavioral analytics (statistical, not ML): 24 detectors, z-score self-baselines + peer-group cohort |
+| **BLADE** | `uebaEngine.ts` | 5 min | Behavioral analytics (statistical, not ML): 25 detectors, z-score self-baselines + peer-group cohort |
 | **Alert Stitching** | `alertStitchingEngine.ts` | 60 sec | Groups alerts into offenses, SmartScore 0-100 |
 | **Causality Engine** | `causalityEngine.ts` | 10 min | Attack chain discovery, root cause identification |
 | **Threat Intel Hub** | `threatIntelHub.ts` | 30 min | IOC feed polling + log correlation |
@@ -121,13 +121,13 @@ It runs analytics along **two independent dimensions**:
 | Exfiltration | unusual_outbound_volume |
 | Credential Access | brute_force, credential_dumping |
 | Defense Evasion | log_clearing, security_tool_disabled |
-| Execution | suspicious_execution, agent_tool_divergence |
+| Execution | suspicious_execution, agent_tool_divergence, **agent_pace** (a shell driven at a model's pace: one fresh shell per command, steady and varied — timing and shape, not a baseline) |
 | Persistence | persistence_mechanism |
 | Privilege Escalation | privilege_escalation, off_hours_privileged_access |
 | Collection | data_staging, mass_file_access |
 | Initial Access | impossible_travel, unusual_login_hours, agent_server_divergence |
 
-24 detectors total (`server/uebaEngine.ts`'s `DETECTORS` registry) across the 11 MITRE tactics above — several detector functions emit more than one named anomaly subtype (e.g. `detectBruteForce` also raises `password_spray`; `detectAbnormalDNS` also raises `dns_volume_spike`), so the live anomaly feed shows a few more distinct names than this table's one-row-per-detector listing.
+25 detectors total (`server/uebaEngine.ts`'s `DETECTORS` registry) across the 11 MITRE tactics above — several detector functions emit more than one named anomaly subtype (e.g. `detectBruteForce` also raises `password_spray`; `detectAbnormalDNS` also raises `dns_volume_spike`), so the live anomaly feed shows a few more distinct names than this table's one-row-per-detector listing.
 
 ## Database (144 tables)
 

@@ -60,6 +60,7 @@ import { offenseCreationAllowed } from "./offenseStormBreaker";
 import { bladeOffenseGate, bladeWarmupDays, bladeOffenseMaxPerCycle } from "./lib/bladeNoise";
 import { invalidateOffenseListCache } from "./cacheService";
 import { LOG_CATEGORY, sameLogCategory } from "@shared/logCategory";
+import { shellCallOf, assessPace, describePace, ESTABLISHED_DAYS, type ShellCall } from "./agentPace";
 
 const log = createChildLogger("blade");
 
@@ -711,6 +712,10 @@ const BLADE_COLS = {
   level: securityLogs.level,
   action: securityLogs.action,
   message: securityLogs.message,
+  // One short string out of normalizedPayload, not the document: the command
+  // line of a process-creation event, which detectAgentPace reads. NULL for
+  // every other kind of log.
+  processCommandLine: sql<string | null>`${securityLogs.normalizedPayload}->'process'->>'command_line'`,
 } as const;
 
 type BladeLog = {
@@ -726,6 +731,7 @@ type BladeLog = {
   level: string;
   action: string | null;
   message: string;
+  processCommandLine?: string | null;
 };
 
 // Canonicalize a principal so the SAME user appearing in different log formats
@@ -2433,6 +2439,72 @@ const _AGENT_HIGH_AUTHORITY =
  *     call to a new search tool is a shrug, its first call to execute_command
  *     is the whole point of this detector.
  */
+// ── AGENT PACE ─────────────────────────────────────────────────────────────────
+// "Is something other than a person driving this shell?" — see agentPace.ts for
+// the observation, the thresholds and what it cannot see. Here: the grouping
+// (one user on one host), and the history that lets a developer's own coding
+// assistant stop being news once it has been seen on that host for a few days.
+
+/** `${tenant}:${user}@${host}` → the earlier days on which the pattern showed there. */
+const agentPaceHistory = new Map<string, number>();
+
+function _paceGroups(logs: any[]): Map<string, { user: string; host: string; calls: ShellCall[] }> {
+  const groups = new Map<string, { user: string; host: string; calls: ShellCall[] }>();
+  for (const l of logs) {
+    if (!l.user || !l.source) continue;
+    // Cheap refusal first: the great majority of logs are not process creations.
+    if (!l.processCommandLine && !(typeof l.message === "string" && /command.?line|cmdline/i.test(l.message))) continue;
+    const call = shellCallOf(l);
+    if (!call) continue;
+    const key = `${l.user}@${l.source}`;
+    let g = groups.get(key);
+    if (!g) { g = { user: l.user, host: l.source, calls: [] }; groups.set(key, g); }
+    g.calls.push(call);
+  }
+  return groups;
+}
+
+/** From history (never the window being judged): on how many days did each user@host show the pattern? */
+function buildAgentPaceHistory(tenantId: string, historicalLogs: any[]): void {
+  const prefix = `${tenantId}:`;
+  for (const k of agentPaceHistory.keys()) if (k.startsWith(prefix)) agentPaceHistory.delete(k);
+  const windowMs = CONFIG.ANALYSIS_WINDOW_MINUTES * 60 * 1000;
+  for (const [key, g] of _paceGroups(historicalLogs)) {
+    const byWindow = new Map<number, ShellCall[]>();
+    for (const c of g.calls) {
+      const w = Math.floor(c.ts / windowMs);
+      if (!byWindow.has(w)) byWindow.set(w, []);
+      byWindow.get(w)!.push(c);
+    }
+    const days = new Set<number>();
+    for (const [w, calls] of byWindow) if (assessPace(calls)) days.add(Math.floor((w * windowMs) / 86_400_000));
+    if (days.size > 0) agentPaceHistory.set(prefix + key, days.size);
+  }
+}
+
+function detectAgentPace(tenantId: string, logs: any[]): DetectedAnomaly[] {
+  const anomalies: DetectedAnomaly[] = [];
+  for (const [key, g] of _paceGroups(logs)) {
+    const verdict = assessPace(g.calls);
+    if (!verdict) continue;
+    const priorDays = agentPaceHistory.get(`${tenantId}:${key}`) ?? 0;
+    // Seen here on enough earlier days: this is how this person works on this
+    // host. Stated in agentPace.ts as the blind spot it is.
+    if (priorDays >= ESTABLISHED_DAYS) continue;
+    anomalies.push({
+      entityId: g.user, entityType: "user",
+      detectorName: "agent_pace", mitreTactic: "Execution",
+      mitreTechniqueId: "T1059", mitreTechniqueName: "Command and Scripting Interpreter",
+      severity: verdict.severity,
+      description: describePace(g.user, g.host, verdict, priorDays),
+      baselineDeviation: verdict.severity === "critical" ? 10 : verdict.severity === "high" ? 8 : 6,
+      evidence: { host: g.host, priorDays, ...verdict },
+      relatedLogIds: g.calls.slice(0, 10).map((c) => c.id).filter((id): id is string => !!id),
+    });
+  }
+  return anomalies;
+}
+
 function detectAgentToolDivergence(tenantId: string, logs: any[]): DetectedAnomaly[] {
   const anomalies: DetectedAnomaly[] = [];
   const byAgent = new Map<string, { tools: Map<string, any[]>; servers: Set<string> }>();
@@ -2577,6 +2649,9 @@ const DETECTORS: { name: string; fn: Detector; tactic: string }[] = [
   // AGENT BEHAVIOUR PROFILES block above for why an agent needs its own profile.
   { name: "agent_tool_divergence", fn: detectAgentToolDivergence, tactic: "Execution" },
   { name: "agent_server_divergence", fn: detectAgentServerDivergence, tactic: "Initial Access" },
+  // A shell driven at a model's pace: one fresh shell per command, steady,
+  // varied. Timing and shape, no baseline needed to see it — see agentPace.ts.
+  { name: "agent_pace", fn: detectAgentPace, tactic: "Execution" },
   // Collection (TA0009)
   { name: "data_staging", fn: detectDataStaging, tactic: "Collection" },
   { name: "mass_file_access", fn: detectMassFileAccess, tactic: "Collection" },
@@ -2684,6 +2759,7 @@ async function runAnalysisCycle(onlyTenantId?: string): Promise<{ anomaliesFound
       // Categorical (set-membership) profiles for AI agent identities. Synchronous
       // and query-free: it reads the same baselineLogs array the three above use.
       buildAgentProfiles(tenantId, baselineLogs);
+      buildAgentPaceHistory(tenantId, historicalLogs);
 
       // Phase 2: Recent logs for detection. Reuse the baseline fetch's tail
       // if the analysis window fits inside it — for the default config the

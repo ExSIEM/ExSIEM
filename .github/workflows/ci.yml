@@ -4311,6 +4311,8 @@ jobs:
         run: npx tsx tests/the-agentic-counting-rules-fire-on-the-burst-and-not-below-it.test.ts
       - name: "An agent that obeys a planted instruction trips the wire (the address is unguessable and on PUBLIC_BASE_URL; one request raises one alert naming where the text was planted; a link-preview service is reported as that, at medium; the answer gives nothing away; other tenants and non-admins see nothing; switched off, it is gone)"
         run: npx tsx tests/an-agent-that-obeys-a-planted-instruction-trips-the-wire.test.ts
+      - name: "A shell driven at a model's pace is noticed (one fresh shell per command, steady and varied: reported, critical with discovery and credential files; a build, a loop, a person, configuration management and a fast script are not; live through the real analysis cycle; established after three days)"
+        run: npx tsx tests/a-shell-driven-at-a-models-pace-is-noticed.test.ts
       - name: "Tenant hierarchy changes invalidate every worker's cache via NOTIFY (OPS-13)"
         run: npx tsx tests/ops-hierarchy-cross-node-invalidation.test.ts
       - name: "The ingest queue reconciles its schema with security_logs (OPS-25)"
