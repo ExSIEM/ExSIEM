@@ -8,7 +8,7 @@ import { useQuery } from "@tanstack/react-query";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Badge } from "@/components/ui/badge";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
-import { formatDateTime } from "@/lib/clock";
+import { formatDateTime, formatNumber } from "@/lib/clock";
 import { Loader2, Radar } from "lucide-react";
 
 interface InventoryEntry {
@@ -71,7 +71,7 @@ export function AgentInventoryCard() {
           <>
             {data?.truncated ? (
               <p className="text-amber-600" data-testid="inventory-truncated">
-                Only the newest {data.linesRead.toLocaleString()} matching lines were read; older evidence in this window is not shown.
+                Only the newest {formatNumber(data.linesRead)} matching lines were read; older evidence in this window is not shown.
               </p>
             ) : null}
             {agents.map((a) => (
