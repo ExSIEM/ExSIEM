@@ -1,6 +1,6 @@
 # ExSIEM API Reference
 
-> Version 2.1405.0 · 1238 endpoints · generated from the live route table.
+> Version 2.1405.0 · 1240 endpoints · generated from the live route table.
 
 > Two kinds of endpoint are deliberately absent, because a walk of the router stack cannot see them. The `/api/detection-coverage/*` routes are reached through a closure that forwards to their router (server/routes.ts mounts them that way on purpose, so the router's blanket `isAuthenticated` does not gate all of `/api`), and nothing can enumerate a router held inside a closure. `/api/login`, `/api/callback` and `/api/logout` exist only when OIDC SSO is configured, so they are absent from a default install's table. Said here rather than left for a reader to discover.
 
@@ -78,7 +78,7 @@ Auth: session cookie (`POST /api/auth/login`) or `X-API-Key` header. All endpoin
 - [dashboards](#dashboards) (2)
 - [data-export](#data-export) (15)
 - [data-fields](#data-fields) (1)
-- [deception](#deception) (12)
+- [deception](#deception) (14)
 - [demo](#demo) (3)
 - [deployment-shape](#deployment-shape) (2)
 - [detection-content](#detection-content) (7)
@@ -879,6 +879,8 @@ Auth: session cookie (`POST /api/auth/login`) or `X-API-Key` header. All endpoin
 | `PATCH` | `/api/deception/honeypots/:id` | Update honeypot |
 | `GET` | `/api/deception/stats` | List stats |
 | `POST` | `/api/deception/test/:id` | Create test |
+| `GET` | `/api/deception/tripwires` | Agent tripwires: each one's address, where it was planted, hit count, last hit and the snippets to plant (admin) |
+| `POST` | `/api/deception/tripwires` | Create an agent tripwire — an unguessable address plus the text that tells an automated reader to fetch it; a request for it raises a deception alert (admin) |
 
 ## demo
 

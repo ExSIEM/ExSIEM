@@ -17,6 +17,7 @@ import { useWebSocket } from "@/hooks/use-websocket";
 import { apiJson } from "@/lib/queryClient";
 import { copyText } from "@/lib/copyText";
 import { coalesce } from "@/lib/coalesce";
+import { AgentTripwiresPanel } from "@/components/AgentTripwiresPanel";
 import SIEMNavigation from "@/components/SIEMNavigation";
 import { PageContainer } from "@/components/layout/PageContainer";
 import {
@@ -526,9 +527,14 @@ export default function DeceptionPage() {
             <TabsList className="mb-6">
               <TabsTrigger value="honeypots">Honeypots</TabsTrigger>
               <TabsTrigger value="tokens">Honey Tokens</TabsTrigger>
+              <TabsTrigger value="tripwires" data-testid="tab-agent-tripwires">Agent Tripwires</TabsTrigger>
               <TabsTrigger value="events">Events</TabsTrigger>
               <TabsTrigger value="intel">Attacker Intel</TabsTrigger>
             </TabsList>
+
+            <TabsContent value="tripwires">
+              <AgentTripwiresPanel />
+            </TabsContent>
 
             {/* ── Honeypots Tab ── */}
             <TabsContent value="honeypots">

@@ -109,6 +109,7 @@ export const BOOT_REGISTRARS = {
     ["registerReadinessRoutes", "../server/readinessRoutes"],
     ["registerNetflowRoutes", "../server/netflowRoutes"],
     ["registerDeceptionRoutes", "../server/deceptionRoutes"],
+    ["registerAgentTripwireRoutes", "../server/agentTripwireRoutes"],
     ["registerFederatedRoutes", "../server/federatedSearch"],
     ["registerThreatHuntingRoutes", "../server/threatHuntingRoutes"],
     ["registerOffenseLogLinkRoutes", "../server/offenseLogLinkRoutes"],

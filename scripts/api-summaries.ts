@@ -19,6 +19,10 @@
  */
 
 export const OVERRIDES: Record<string, string> = {
+  "GET /api/deception/tripwires":
+    "Agent tripwires: each one's address, where it was planted, hit count, last hit and the snippets to plant (admin)",
+  "POST /api/deception/tripwires":
+    "Create an agent tripwire — an unguessable address plus the text that tells an automated reader to fetch it; a request for it raises a deception alert (admin)",
   "GET /api/soar/response-center":
     "The Response screen: runs waiting for approval (what started each, the steps it will run, which act on production, when it lapses, whether the caller may approve), runs in flight, the last 24 hours by outcome, alerts no playbook answered, and how each action went (analyst and up)",
   "GET /api/soar/executions/:id/detail":

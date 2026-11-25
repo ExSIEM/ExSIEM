@@ -2913,6 +2913,19 @@ set (MIT). That source marks its rules experimental, and so are these: each one
 is proven to fire on the event it describes and to stay quiet on the benign
 event beside it, but none has met a captured intrusion.
 
+**And a trap for one.** An agent acts on what it reads, so **Deception → Agent
+Tripwires** gives you a sentence to plant in a runbook, a wiki page, a code
+comment or a config file: an instruction, addressed to automated readers, to
+fetch an address that nothing else ever requests. A person skims past it; an
+agent working through your documents may obey, and the request raises an alert
+naming the document. A link-preview service fetching the address is reported as
+that, at medium — it means the text left where you put it. This is a tripwire,
+not a wall: it blocks nothing, an agent that ignores instructions in what it
+reads walks past it, and your own assistants trip it if they read the same
+documents. The address is built on `PUBLIC_BASE_URL` and has to be reachable
+from wherever the reader runs. What is tested is everything from the request
+onward; that a given agent obeys the text is not something a test here can show.
+
 Agents sign every request over `instanceId|action|sha256(canonical params
 JSON)|timestampMs`, where the params JSON has its keys sorted at every depth
 and no whitespace — the exact recipe, including one for Python, is in
@@ -3121,7 +3134,7 @@ is honest — and the docs say so in the same words.
 | **Attack Chains** (`/attack-chains`) | Predicted multi-stage attack chains with kill-chain progress and per-chain details. **View** on a chain in the SOC Command Center opens that chain's details (`?chain=<id>`), not the unopened list; the details' offense button says "Browse Offenses" when no offense is linked, since linking a chain from there is not available yet. **Analyze** reports the active-chain count when the run completes, instead of "running" plus a three-second guess |
 | **Network Baseline** (`/network-baseline`) | 30-day statistical profiling per IP; 3σ volume spike detection; off-hours detection; active hours heatmap |
 | **NetFlow** | Layer-3 flow analysis, top talkers, traffic timeline (NetFlow v5/v9/IPFIX). **Purge >30d asks first** — the admin-only bulk delete of flow records used to fire on one click |
-| **Deception** | Honeypot deployment, honey token management, attacker intelligence. Per-trap **Activate / Test / Delete** and per-token **Delete** are scoped to their own row. The attacker-intel summary cards refresh on a honeypot hit, beside the toast that announces it. The **Total Traps and Active Traps cards refresh on a trap edit and a token delete**, not only on create |
+| **Deception** | Honeypot deployment, honey token management, **agent tripwires** (text to plant where an intruder's AI agent would read it; an alert when something obeys it), attacker intelligence. Per-trap **Activate / Test / Delete** and per-token **Delete** are scoped to their own row. The attacker-intel summary cards refresh on a honeypot hit, beside the toast that announces it. The **Total Traps and Active Traps cards refresh on a trap edit and a token delete**, not only on create |
 | **Entity Profiling** | Behavioral profiles for hosts, users, and IPs; sighting history. A profile's status buttons are disabled only while that profile's own update is in flight |
 | **SOAR** | Playbook automation, 16 action types, 52 seeded playbooks + 5 builder templates, import/export, real async execution engine; **visual drag-drop canvas builder** with ReactFlow nodes. **Run** on an approval-gated playbook (every AI draft with containment steps is one) now says "queued — awaiting approval, nothing has run yet" instead of "execution has been started"; Run/Approve/Reject are each scoped to the row they were clicked on. The **approval queue sees every waiting run** (`GET /api/soar/executions?status=waiting_approval`) — it used to be filtered out of the newest 500 executions, so a containment run waiting for a human vanished from the queue under newer automated runs until its approval window expired. The **playbook list searches and pages on the server** (`?search` over name, description and category; `?category`, `?enabled`, `?template`; `limit`/`offset` with `X-Total-Count`) — it used to be the newest 200 per tenant searched in the browser, so an older playbook was armed but could not be found, toggled or disabled; and **a run names its playbook** from the server, so a run of a playbook beyond the loaded page no longer reads "Unknown Playbook" |
 | **Suppression Rules** (`/suppression-rules`) | Manage alert suppression with condition builder; false-positive-based auto-suggest. **Every rule can be reviewed:** its status is computed from its expiry (Active · permanent / Expires in … / Expired / Disabled), the table shows when it expires, who created it, its hit count and when it last fired, and each row can be disabled, re-enabled, or given a new expiry (7/30/90 days or never) without being recreated; a new rule defaults to a 30-day expiry (permanent is an explicit 0). A rule-level snooze (Correlation Rules → Snooze) counts the alerts it swallows on the rule itself |

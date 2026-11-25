@@ -11535,6 +11535,58 @@ paths:
           cookieAuth: []
         -
           apiKeyAuth: []
+  /api/deception/tripwires:
+    get:
+      tags:
+        - deception
+      summary: "Agent tripwires: each one's address, where it was planted, hit count, last hit and the snippets to plant (admin)"
+      operationId: get_api_deception_tripwires
+      responses:
+        200:
+          description: Success
+        400:
+          description: Bad request
+        401:
+          description: Authentication required
+        403:
+          description: Forbidden (insufficient role / tenant)
+        404:
+          description: Not found
+        500:
+          description: Server error
+      security:
+        -
+          cookieAuth: []
+        -
+          apiKeyAuth: []
+    post:
+      tags:
+        - deception
+      summary: Create an agent tripwire — an unguessable address plus the text that tells an automated reader to fetch it; a request for it raises a deception alert (admin)
+      operationId: post_api_deception_tripwires
+      responses:
+        200:
+          description: Success
+        400:
+          description: Bad request
+        401:
+          description: Authentication required
+        403:
+          description: Forbidden (insufficient role / tenant)
+        404:
+          description: Not found
+        500:
+          description: Server error
+      requestBody:
+        content:
+          application/json:
+            schema:
+              type: object
+      security:
+        -
+          cookieAuth: []
+        -
+          apiKeyAuth: []
   /api/demo/purge:
     post:
       tags:

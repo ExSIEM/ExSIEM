@@ -1273,6 +1273,8 @@ Gate rules filter/drop logs before they hit the database — used to reduce nois
 | `GET` | `/api/deception/events` | Honeypot interaction events |
 | `GET` | `/api/deception/stats` | Deception statistics and attacker activity |
 | `POST` | `/api/deception/test/:id` | Trigger a test interaction against honeypot |
+| `GET` | `/api/deception/tripwires` | List agent tripwires with their addresses, hit counts and snippets to plant (admin) |
+| `POST` | `/api/deception/tripwires` | Create an agent tripwire `{"name","plantedIn","alertSeverity"}`; returns its address and snippets (admin) |
 | `GET` | `/api/deception/honey-tokens` | List honey tokens (canary files/credentials) |
 | `POST` | `/api/deception/honey-tokens` | Create honey token `{"type","name","location"}` |
 | `GET` | `/api/deception/attacker-intel` | Attacker intel gathered from honeypots |

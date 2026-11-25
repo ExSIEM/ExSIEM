@@ -33,6 +33,7 @@ import {
 } from "drizzle-orm/pg-core";
 import { sql, eq, ne, and, gte, desc, count, inArray, notInArray } from "drizzle-orm";
 import { createHash, randomBytes } from "crypto";
+import { TRIPWIRE_KIND, classifyTripwireVisitor, tripwireAlert } from "./agentTripwire";
 
 const log = createChildLogger("deception");
 
@@ -444,17 +445,35 @@ async function handleTrapTriggered(
   }
   if (!isTest) {
     try {
+      // An agent tripwire says more than "a trap was touched": its address exists
+      // only inside text planted to be read by a program, so the alert says what
+      // obeyed it and where the text was. See server/agentTripwire.ts.
+      const meta = (honeypot.metadata ?? {}) as Record<string, unknown>;
+      const tripwire = meta.kind === TRIPWIRE_KIND
+        ? (() => {
+            const seen = classifyTripwireVisitor(req.headers as Record<string, string | string[] | undefined>);
+            const plantedIn = typeof meta.plantedIn === "string" && meta.plantedIn.trim() ? meta.plantedIn.trim().slice(0, 200) : null;
+            return { seen, plantedIn, alert: tripwireAlert({
+              name: honeypot.name, plantedIn, path: honeypot.path ?? "", sourceIp,
+              configuredSeverity: honeypot.alertSeverity as "critical" | "high" | "medium",
+              visitor: seen.visitor, reason: seen.reason,
+            }) };
+          })()
+        : null;
+      const severity = tripwire ? tripwire.alert.severity : honeypot.alertSeverity;
       const [newAlert] = await db
         .insert(alerts)
         .values({
           tenantId: honeypot.tenantId,
-          title: `[DECEPTION] Honeypot triggered: ${honeypot.name}`,
-          description: `Trap "${honeypot.name}" (${honeypot.path || honeypot.tokenValue}) was accessed from ${sourceIp}. Attacker fingerprint: ${fingerprint}`,
-          severity: honeypot.alertSeverity as any,
+          title: tripwire ? tripwire.alert.title : `[DECEPTION] Honeypot triggered: ${honeypot.name}`,
+          description: tripwire ? tripwire.alert.description : `Trap "${honeypot.name}" (${honeypot.path || honeypot.tokenValue}) was accessed from ${sourceIp}. Attacker fingerprint: ${fingerprint}`,
+          severity: severity as any,
           category: "intrusion",
           status: "new",
-          iocs: { sourceIp, userAgent, fingerprint, trapPath: honeypot.path },
-          threatScore: honeypot.alertSeverity === "critical" ? 9.5 : honeypot.alertSeverity === "high" ? 7.5 : 5.0,
+          iocs: tripwire
+            ? { sourceIp, userAgent, fingerprint, trapPath: honeypot.path, tripwire: true, plantedIn: tripwire.plantedIn, visitor: tripwire.seen.visitor, visitorReason: tripwire.seen.reason }
+            : { sourceIp, userAgent, fingerprint, trapPath: honeypot.path },
+          threatScore: severity === "critical" ? 9.5 : severity === "high" ? 7.5 : 5.0,
         })
         .returning({ id: alerts.id });
       alertId = newAlert?.id || "";
