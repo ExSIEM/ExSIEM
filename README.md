@@ -2930,6 +2930,18 @@ documents. The address is built on `PUBLIC_BASE_URL` and has to be reachable
 from wherever the reader runs. What is tested is everything from the request
 onward; that a given agent obeys the text is not something a test here can show.
 
+**And where there is no shell: an account out of its own pace.** A stolen
+session driven by an agent lists users, reads mailboxes, enumerates buckets and
+creates a key within minutes, usually on more than one system. `tempo_shift`
+reports an account that performs at least a typical day's variety of actions in
+ten minutes while being at least three times busier than its busiest ten
+minutes on record — both measured against that account's own history, so an
+automation account that always runs hot and a busy administrator stay quiet,
+and an account with fewer than five active days of history is not judged. High
+on two systems or more, medium on one. A person running a new script under
+their own account looks the same, and a slow operator who keeps the account's
+usual pace is not seen.
+
 **And a key left where one looks.** An agent with a shell reads `.env`, the MCP
 client's config, `~/.aws/credentials`, `.npmrc`, `.git-credentials` and the
 shell history first, and tries what it finds. **Deception → Agent Tripwires →

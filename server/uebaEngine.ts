@@ -61,6 +61,7 @@ import { bladeOffenseGate, bladeWarmupDays, bladeOffenseMaxPerCycle } from "./li
 import { invalidateOffenseListCache } from "./cacheService";
 import { LOG_CATEGORY, sameLogCategory } from "@shared/logCategory";
 import { shellCallOf, assessPace, describePace, ESTABLISHED_DAYS, type ShellCall } from "./agentPace";
+import { summariseTempoHistory, assessTempo, describeTempo, type TempoHistory } from "./identityTempo";
 
 const log = createChildLogger("blade");
 
@@ -2505,6 +2506,55 @@ function detectAgentPace(tenantId: string, logs: any[]): DetectedAnomaly[] {
   return anomalies;
 }
 
+// ── IDENTITY TEMPO ─────────────────────────────────────────────────────────────
+// "This account just did a day's work in ten minutes" — see identityTempo.ts.
+// Judged against the account's own history, which is rebuilt each cycle from
+// the historical logs (never the window).
+
+/** `${tenant}:${user}` → that account's own pace. */
+const tempoHistory = new Map<string, TempoHistory>();
+
+function buildTempoHistory(tenantId: string, historicalLogs: any[]): void {
+  const prefix = `${tenantId}:`;
+  for (const k of tempoHistory.keys()) if (k.startsWith(prefix)) tempoHistory.delete(k);
+  const byUser = new Map<string, any[]>();
+  for (const l of historicalLogs) {
+    if (!l.user) continue;                       // an address is not an account
+    let arr = byUser.get(l.user);
+    if (!arr) { arr = []; byUser.set(l.user, arr); }
+    arr.push(l);
+  }
+  const windowMs = CONFIG.ANALYSIS_WINDOW_MINUTES * 60 * 1000;
+  for (const [user, logs] of byUser) tempoHistory.set(prefix + user, summariseTempoHistory(logs, windowMs));
+}
+
+function detectTempoShift(tenantId: string, logs: any[]): DetectedAnomaly[] {
+  const anomalies: DetectedAnomaly[] = [];
+  const byUser = new Map<string, any[]>();
+  for (const l of logs) {
+    if (!l.user) continue;
+    let arr = byUser.get(l.user);
+    if (!arr) { arr = []; byUser.set(l.user, arr); }
+    arr.push(l);
+  }
+  for (const [user, userLogs] of byUser) {
+    const hist = tempoHistory.get(`${tenantId}:${user}`);
+    const verdict = assessTempo(userLogs, hist);
+    if (!verdict || !hist) continue;
+    anomalies.push({
+      entityId: user, entityType: "user",
+      detectorName: "tempo_shift", mitreTactic: "Initial Access",
+      mitreTechniqueId: "T1078", mitreTechniqueName: "Valid Accounts",
+      severity: verdict.severity,
+      description: describeTempo(user, verdict, hist, CONFIG.ANALYSIS_WINDOW_MINUTES),
+      baselineDeviation: Math.min(10, Math.max(4, verdict.timesBusiest)),
+      evidence: { ...verdict, typicalDailyActions: hist.typicalDailyActions, activeDays: hist.activeDays, peakWindowEvents: hist.peakWindowEvents },
+      relatedLogIds: userLogs.slice(0, 10).map((l) => l.id).filter(Boolean),
+    });
+  }
+  return anomalies;
+}
+
 function detectAgentToolDivergence(tenantId: string, logs: any[]): DetectedAnomaly[] {
   const anomalies: DetectedAnomaly[] = [];
   const byAgent = new Map<string, { tools: Map<string, any[]>; servers: Set<string> }>();
@@ -2652,6 +2702,9 @@ const DETECTORS: { name: string; fn: Detector; tactic: string }[] = [
   // A shell driven at a model's pace: one fresh shell per command, steady,
   // varied. Timing and shape, no baseline needed to see it — see agentPace.ts.
   { name: "agent_pace", fn: detectAgentPace, tactic: "Execution" },
+  // An account out of its own pace: a day's variety in one window, several
+  // times its busiest ever. Where there is no shell to watch — see identityTempo.ts.
+  { name: "tempo_shift", fn: detectTempoShift, tactic: "Initial Access" },
   // Collection (TA0009)
   { name: "data_staging", fn: detectDataStaging, tactic: "Collection" },
   { name: "mass_file_access", fn: detectMassFileAccess, tactic: "Collection" },
@@ -2760,6 +2813,7 @@ async function runAnalysisCycle(onlyTenantId?: string): Promise<{ anomaliesFound
       // and query-free: it reads the same baselineLogs array the three above use.
       buildAgentProfiles(tenantId, baselineLogs);
       buildAgentPaceHistory(tenantId, historicalLogs);
+      buildTempoHistory(tenantId, historicalLogs);
 
       // Phase 2: Recent logs for detection. Reuse the baseline fetch's tail
       // if the analysis window fits inside it — for the default config the

@@ -4313,6 +4313,8 @@ jobs:
         run: npx tsx tests/an-agent-that-obeys-a-planted-instruction-trips-the-wire.test.ts
       - name: "A planted credential that is used says where it was planted (six file shapes, each a long random value carried once; admin-only and tenant-scoped; the value in a command line or a CloudTrail record raises one alert naming the file and the log, without the value; another tenant's log and a switched-off decoy raise nothing)"
         run: npx tsx tests/a-planted-credential-that-is-used-says-where-it-was-planted.test.ts
+      - name: "An account out of its own pace is noticed (a day's variety of actions at several times its busiest window: reported, high across systems; too little history, an automation account at its usual rate, a spell only twice the busiest and a loop are not; live through the real analysis cycle)"
+        run: npx tsx tests/an-account-out-of-its-own-pace-is-noticed.test.ts
       - name: "A shell driven at a model's pace is noticed (one fresh shell per command, steady and varied: reported, critical with discovery and credential files; a build, a loop, a person, configuration management and a fast script are not; live through the real analysis cycle; established after three days)"
         run: npx tsx tests/a-shell-driven-at-a-models-pace-is-noticed.test.ts
       - name: "Tenant hierarchy changes invalidate every worker's cache via NOTIFY (OPS-13)"
