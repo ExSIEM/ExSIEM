@@ -20634,6 +20634,38 @@ paths:
           cookieAuth: []
         -
           apiKeyAuth: []
+  /api/offenses/{id}/replay:
+    get:
+      tags:
+        - offenses
+      summary: "Did this happen to anyone else? The offense's unusual actions and public addresses, looked for in the other tenants of the caller's aggregated scope over ?days= (1–90); read-only"
+      operationId: get_api_offenses_id_replay
+      responses:
+        200:
+          description: Success
+        400:
+          description: Bad request
+        401:
+          description: Authentication required
+        403:
+          description: Forbidden (insufficient role / tenant)
+        404:
+          description: Not found
+        500:
+          description: Server error
+      parameters:
+        -
+          name: id
+          in: path
+          required: true
+          schema:
+            type: string
+          description: id identifier
+      security:
+        -
+          cookieAuth: []
+        -
+          apiKeyAuth: []
   /api/offenses/{id}/restore:
     post:
       tags:

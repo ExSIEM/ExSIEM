@@ -19,6 +19,8 @@
  */
 
 export const OVERRIDES: Record<string, string> = {
+  "GET /api/offenses/:id/replay":
+    "Did this happen to anyone else? The offense's unusual actions and public addresses, looked for in the other tenants of the caller's aggregated scope over ?days= (1–90); read-only",
   "GET /api/containment/impact":
     "What the last ?days= (1–90) of logs show depending on an account (?kind=user&target=) or a host (?kind=host&host=&ip=) before it is contained; read-only",
   "GET /api/ai-security/agent-inventory":

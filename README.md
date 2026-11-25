@@ -2930,6 +2930,22 @@ documents. The address is built on `PUBLIC_BASE_URL` and has to be reachable
 from wherever the reader runs. What is tested is everything from the request
 onward; that a given agent obeys the text is not something a test here can show.
 
+**Did this happen to anyone else?** An MSSP that has just worked an incident
+for one customer holds, in that customer's logs, a description of the attack
+nobody else has. `GET /api/offenses/:id/replay` asks it of every other tenant
+the caller may read — the aggregated scope of a parent tenant
+(`X-Tenant-Scope: aggregated`) or, for the server's superadmin, every tenant —
+in two ways: the offense's **public addresses** as a source or destination, and
+its **unusual actions** (the ones few accounts in its own tenant ever perform)
+done together by one account or host within a span as long as the incident's.
+The answer names tenants, accounts and counts; nothing is copied between
+tenants, and a tenant outside the caller's scope is not mentioned. It is an
+API today, with no screen. Shape needs sources that report an `action`; an
+offense with fewer than three unusual actions is replayed by address only and
+says so; "unusual" is measured in the home tenant, so a match is a lead to
+open, not a finding; and the grouped search is bounded but has not been timed
+on a large estate.
+
 **Before you contain it: what depends on it.** The moment an analyst reaches
 for *Disable user* or *Isolate host* is the moment they know least about it —
 is `svc-backup` a person, or what every nightly job runs as? The confirmation

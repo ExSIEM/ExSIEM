@@ -117,6 +117,7 @@ import { registerDeceptionRoutes } from "./deceptionRoutes";
 import { registerAgentTripwireRoutes } from "./agentTripwireRoutes";
 import { registerAgentInventoryRoutes } from "./agentInventoryRoutes";
 import { registerContainmentImpactRoutes } from "./containmentImpactRoutes";
+import { registerAttackReplayRoutes } from "./attackReplayRoutes";
 import { registerFederatedRoutes, startFederatedPingCycle } from "./federatedSearch";
 import { startAttackChainAnalyzer } from "./attackChainPredictor";
 import { registerThreatHuntingRoutes } from "./threatHuntingRoutes";
@@ -1018,6 +1019,7 @@ async function startServer(): Promise<void> {
   registerAgentTripwireRoutes(app);
   registerAgentInventoryRoutes(app);
   registerContainmentImpactRoutes(app);
+  registerAttackReplayRoutes(app);
   registerFederatedRoutes(app);
   registerThreatHuntingRoutes(app);
   registerOffenseLogLinkRoutes(app);

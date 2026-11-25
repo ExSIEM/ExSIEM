@@ -4313,6 +4313,8 @@ jobs:
         run: npx tsx tests/an-agent-that-obeys-a-planted-instruction-trips-the-wire.test.ts
       - name: "A planted credential that is used says where it was planted (six file shapes, each a long random value carried once; admin-only and tenant-scoped; the value in a command line or a CloudTrail record raises one alert naming the file and the log, without the value; another tenant's log and a switched-off decoy raise nothing)"
         run: npx tsx tests/a-planted-credential-that-is-used-says-where-it-was-planted.test.ts
+      - name: "An incident is asked of the other tenants (the pattern is the offense's unusual actions and public addresses; one account doing most of it inside the span is a match, spread over weeks or split between accounts is not; live with a real hierarchy: a parent finds the child where it repeats and nothing outside its scope; single-tenant is told how to ask)"
+        run: npx tsx tests/an-incident-is-asked-of-the-other-tenants.test.ts
       - name: "A containment says what it would interrupt (an account working round the clock is unattended and high; a person is not; a port with many clients is a shared service; what the logs never mention is unknown, never safe; live route, tenant-scoped; shown in the confirmation dialog)"
         run: npx tsx tests/a-containment-says-what-it-would-interrupt.test.ts
       - name: "The agents running in the estate are listed (an agent started directly, through a shell, an interpreter or a package runner; tool servers; model API traffic; a paced shell; ordinary programs are not agents; tenant-scoped; the database pattern admits every evidence line)"

@@ -1,6 +1,6 @@
 # ExSIEM API Reference
 
-> Version 2.1405.0 · 1244 endpoints · generated from the live route table.
+> Version 2.1405.0 · 1245 endpoints · generated from the live route table.
 
 > Two kinds of endpoint are deliberately absent, because a walk of the router stack cannot see them. The `/api/detection-coverage/*` routes are reached through a closure that forwards to their router (server/routes.ts mounts them that way on purpose, so the router's blanket `isAuthenticated` does not gate all of `/api`), and nothing can enumerate a router held inside a closure. `/api/login`, `/api/callback` and `/api/logout` exist only when OIDC SSO is configured, so they are absent from a default install's table. Said here rather than left for a reader to discover.
 
@@ -144,7 +144,7 @@ Auth: session cookie (`POST /api/auth/login`) or `X-API-Key` header. All endpoin
 - [objects](#objects) (1)
 - [offense-artifacts](#offense-artifacts) (5)
 - [offense-notes](#offense-notes) (5)
-- [offenses](#offenses) (30)
+- [offenses](#offenses) (31)
 - [onboarding](#onboarding) (3)
 - [ori](#ori) (8)
 - [otlp](#otlp) (3)
@@ -1527,6 +1527,7 @@ Auth: session cookie (`POST /api/auth/login`) or `X-API-Key` header. All endpoin
 | `POST` | `/api/offenses/:id/logs` | Link log rows to an existing offense (tenant-checked: every id must be a log in the caller's tenant, or the request is refused with the ids named); returns how many were newly linked |
 | `GET` | `/api/offenses/:id/narrative` | Get narrative narrative |
 | `POST` | `/api/offenses/:id/narrative` | Narrative narrative |
+| `GET` | `/api/offenses/:id/replay` | Did this happen to anyone else? The offense's unusual actions and public addresses, looked for in the other tenants of the caller's aggregated scope over ?days= (1–90); read-only |
 | `POST` | `/api/offenses/:id/restore` | Restore restore |
 | `DELETE` | `/api/offenses/:id/tags` | Delete tag |
 | `GET` | `/api/offenses/:id/tags` | Get tag tag |
