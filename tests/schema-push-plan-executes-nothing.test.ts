@@ -74,7 +74,9 @@ try {
   const out = `${res.stdout ?? ""}${res.stderr ?? ""}`;
   ok(res.status === 0, `the tool exits 0 with a plan (exit ${res.status})${res.status === 0 ? "" : `\n${out.slice(-1200)}`}`);
   ok(/would run \d+ statement/.test(out), "…and says how many statements the push would run");
-  ok(new RegExp(`^\\s*!! DROP INDEX "${PROBE}";`, "m").test(out), `…listing DROP INDEX "${PROBE}" among them, flagged as a removal`);
+  // drizzle-kit still LISTS the drop; db:migrate no longer runs it, and the plan marks it so.
+  ok(new RegExp(`^\\s*-- DROP INDEX "${PROBE}";`, "m").test(out), `…listing DROP INDEX "${PROBE}" among them, marked as one db:migrate will not run`);
+  ok(/no existing index is rebuilt by this plan/.test(out), "…and saying that no existing index is rebuilt");
   ok(/Nothing was executed\./.test(out), "…and ends by saying nothing was executed");
   ok(await probeExists(), "the index is still there: the plan was read, not run");
 } finally {

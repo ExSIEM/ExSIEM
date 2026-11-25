@@ -38,6 +38,36 @@ const crypto = require("node:crypto");
 const ROOT = path.resolve(__dirname, "..");
 const MIGRATION_DIRS = [path.join(ROOT, "migrations"), path.join(ROOT, "server", "migrations")];
 
+/**
+ * Indexes the server retires on purpose.
+ *
+ * server/dbOptimize.ts drops a list of indexes at every start
+ * (DROP_HEAVY_INDEXES): duplicates, strict prefixes of another index, ones no
+ * query can use — each measured as write cost on security_logs for no read
+ * benefit. Several of them are created by migrations/*.sql. This file knew
+ * nothing of that list, so on every update it found them "missing", re-applied
+ * the migration and BUILT them again over the whole table — nine on
+ * security_logs — and the start that followed dropped them again. On an
+ * install with months of logs that is most of an hour, every update, for
+ * indexes that exist for a few seconds.
+ *
+ * The list is read from dbOptimize.ts itself (as tools/pg-index-audit.mjs and
+ * the index gates already do), so there is one list and it is the one the
+ * server runs. A retired index is not counted as missing and is not built.
+ * If the file cannot be read the set is empty and nothing is skipped.
+ */
+function retiredIndexes(root = ROOT) {
+  const out = new Set();
+  try {
+    const src = fs.readFileSync(path.join(root, "server", "dbOptimize.ts"), "utf8");
+    const block = /const DROP_HEAVY_INDEXES = \[([\s\S]*?)\n\];/.exec(src);
+    if (block) {
+      for (const m of block[1].matchAll(/^\s*`DROP INDEX CONCURRENTLY IF EXISTS ([A-Za-z0-9_]+)`/gm)) out.add(m[1]);
+    }
+  } catch { /* no source tree beside this tool: nothing is treated as retired */ }
+  return out;
+}
+
 function sha256(text) {
   return crypto.createHash("sha256").update(text).digest("hex");
 }
@@ -253,6 +283,7 @@ async function main() {
       ledger.set(row.filename, row.checksum);
     }
 
+    const retired = retiredIndexes();
     for (const f of files) {
       // Ledger key includes the parent dir: migrations/ and server/migrations/
       // use overlapping 000N_ prefixes for different files.
@@ -275,7 +306,7 @@ async function main() {
         // The ledger says the file applied once. Its indexes may have been
         // dropped or left INVALID since (a failed rebuild, a DBA, a push) —
         // check them independently of the ledger and re-apply when not.
-        const unhealthy = await unhealthyOwnedIndexes(client, owned.names);
+        const unhealthy = await unhealthyOwnedIndexes(client, owned.names.filter((n) => !retired.has(n)));
         if (unhealthy.length === 0) {
           console.log(`[sql-migrations] up-to-date: ${key}`);
           continue;
@@ -290,7 +321,6 @@ async function main() {
       // file simply applies again. Retry before giving up.
       const ATTEMPTS = Math.max(1, Number(process.env.MIGRATION_LOCK_RETRIES ?? 3));
       let attempt = 0;
-      // eslint-disable-next-line no-constant-condition
       while (true) {
       attempt++;
       try {
@@ -301,6 +331,10 @@ async function main() {
           // mid-file failure heals on re-run).
           for (const stmt of splitStatements(text)) {
             const idx = concurrentIndexName(stmt);
+            if (idx && retired.has(idx)) {
+              console.log(`[sql-migrations]   not built: ${idx} — the server retires it at start (server/dbOptimize.ts)`);
+              continue;
+            }
             // Clear an invalid leftover FIRST — IF NOT EXISTS would skip it.
             if (idx) await sweepInvalidIndex(client, idx);
             await client.query(stmt);
@@ -346,7 +380,7 @@ async function main() {
 // Exported so a gate can exercise the real invalid-index sweep rather than a
 // copy of it. db-push.cjs spawns this file as a script, so require.main is only
 // this module on the CLI path.
-module.exports = { concurrentIndexName, sweepInvalidIndex, assertIndexValid, splitStatements,
+module.exports = { retiredIndexes, concurrentIndexName, sweepInvalidIndex, assertIndexValid, splitStatements,
   stripLeadingSqlComments, concurrentIndexesOf, unhealthyOwnedIndexes };
 
 if (require.main === module) {

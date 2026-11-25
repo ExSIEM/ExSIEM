@@ -73,10 +73,14 @@ const statements = out.slice(header).split("\n").slice(1)
   .filter((l) => /^(ALTER|CREATE|DROP|TRUNCATE|INSERT|UPDATE|DELETE|COMMENT|GRANT|REVOKE)\b/i.test(l));
 console.log(`drizzle-kit push would run ${statements.length} statement(s), in this order:\n`);
 for (const s of statements) {
-  const flag = /^DROP (TABLE|SEQUENCE|SCHEMA|INDEX)|DROP CONSTRAINT|DROP COLUMN|TRUNCATE/i.test(s) ? "  !! " : "     ";
+  // DROP INDEX is listed by drizzle-kit and NOT run: db:migrate keeps an index
+  // that exists (tools/lib/drizzle-kit-readback.cjs). Shown, marked as kept.
+  const flag = /^DROP INDEX\b/i.test(s) ? "  -- " : /^DROP (TABLE|SEQUENCE|SCHEMA)|DROP CONSTRAINT|DROP COLUMN|TRUNCATE/i.test(s) ? "  !! " : "     ";
   console.log(flag + s);
 }
-console.log("\n  !! marks a statement that removes something. DROP INDEX is expected — tools/db-push.cjs rebuilds those after the push;");
+console.log("\n  -- marks a DROP INDEX: drizzle-kit lists it, db:migrate does not run it — the index stays, and a CREATE INDEX for one");
+console.log("     that is already there runs only if its definition changed. So no existing index is rebuilt by this plan.");
+console.log("  !! marks a statement that removes something;");
 console.log("     a DROP CONSTRAINT on a primary key, a DROP SEQUENCE, a DROP TABLE or a DROP COLUMN is not, and the first two stop the push.");
 if (/Found data-loss statements/.test(out)) {
   const i = out.indexOf("Found data-loss statements:");

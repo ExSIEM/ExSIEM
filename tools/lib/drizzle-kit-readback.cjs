@@ -48,6 +48,39 @@
  * Each is recognised by its text. If a drizzle-kit upgrade rewrites one,
  * tests/composite-keys-survive-a-repeat-push.test.ts fails rather than this
  * quietly matching nothing.
+ *
+ * THIRD: AN INDEX THAT EXISTS IS NOT DROPPED TO BE BUILT AGAIN.
+ *
+ * drizzle-kit push compares the live database with shared/schema.ts and nothing
+ * else. Most of this product's indexes are not in that file — SQL migrations
+ * and the server create them — so every push began with DROP INDEX for each of
+ * them: 63 on a database that had been installed and started once, 14 of them
+ * on security_logs (two trigram GINs and a JSONB GIN among them). A few that
+ * ARE declared read back in a different spelling (an expression, an operator
+ * class), so they were dropped and created again as "changed". tools/db-push.cjs
+ * then rebuilt every one against the full tables. On an install with months of
+ * logs that is the hour an upgrade took, and it happened whenever a release
+ * touched shared/schema.ts at all.
+ *
+ * The statements drizzle-kit EXECUTES go through the same wrapped query, so:
+ *
+ *   DROP INDEX "x"          is not run. The index stays.
+ *   CREATE INDEX "x" ON …   if "x" does not exist, or is INVALID: runs as
+ *                           written (after dropping the invalid one).
+ *                           If it exists: PostgreSQL is asked what the new
+ *                           definition IS — the statement is run against an
+ *                           empty copy of the table and read back with
+ *                           pg_get_indexdef — and that is compared with the
+ *                           index that is there. The same: nothing runs.
+ *                           Different: the old one is dropped and the new one
+ *                           built. That one rebuild is the release's doing.
+ *
+ * So a push builds an index only when it is new or its definition changed. To
+ * REMOVE an index, ship a migrations/*.sql with DROP INDEX — taking it out of
+ * shared/schema.ts no longer does it, because from that file alone a removed
+ * index and one a migration owns look the same.
+ *
+ * tests/a-schema-push-rebuilds-no-index-that-is-still-there.test.ts holds this.
  */
 "use strict";
 
@@ -91,6 +124,88 @@ function fixReadback(sqlText) {
   return ordered !== sqlText ? ordered : standaloneSequencesOnly(sqlText);
 }
 
+/** drizzle-kit's own index statements, as it writes them. */
+const DROP_INDEX_RE = /^\s*DROP INDEX (?:CONCURRENTLY )?(?:IF EXISTS )?(?:"[^"]+"\.)?"([^"]+)"\s*(?:CASCADE)?\s*;?\s*$/i;
+const CREATE_INDEX_RE = /^\s*CREATE (UNIQUE )?INDEX (?:CONCURRENTLY )?(?:IF NOT EXISTS )?"([^"]+)" ON ((?:ONLY )?(?:"[^"]+"\.)?"[^"]+")\s+([\s\S]*?);?\s*$/i;
+
+/** An index definition from pg_get_indexdef without its name and table: what is left is what the index IS. */
+function indexShape(def) {
+  const m = /^CREATE (UNIQUE )?INDEX \S+ ON (?:ONLY )?\S+ (USING [\s\S]*)$/.exec(String(def || "").trim());
+  return m ? `${m[1] ? "unique " : ""}${m[2].replace(/\s+/g, " ")}` : null;
+}
+
+let probeSeq = 0;
+/**
+ * Would this CREATE INDEX produce the index that is already there?
+ * true / false, or null when it could not be established (the caller then
+ * rebuilds, as drizzle-kit would have).
+ */
+async function sameIndexAlready(run, m, existingDef) {
+  const probe = `_exsiem_ix_probe_${process.pid}_${++probeSeq}`;
+  try {
+    await run(`CREATE TEMP TABLE "${probe}" (LIKE ${m[3].replace(/^ONLY /i, "")} INCLUDING DEFAULTS INCLUDING GENERATED)`);
+    await run(`CREATE ${m[1] ? "UNIQUE " : ""}INDEX "${probe}_i" ON pg_temp."${probe}" ${m[4]}`);
+    const r = await run(`SELECT pg_get_indexdef('pg_temp."${probe}_i"'::regclass) AS def`);
+    const want = indexShape(r && r.rows && r.rows[0] && r.rows[0].def);
+    const have = indexShape(existingDef);
+    return want && have ? want === have : null;
+  } catch {
+    return null;
+  } finally {
+    await run(`DROP TABLE IF EXISTS pg_temp."${probe}"`).catch(() => {});
+  }
+}
+
+const EMPTY_RESULT = () => ({ command: "SELECT", rowCount: 0, rows: [], fields: [] });
+const indexStats = { kept: [], unchanged: [], rebuilt: [], created: [] };
+let exitNoteArmed = false;
+function armExitNote() {
+  if (exitNoteArmed) return;
+  exitNoteArmed = true;
+  process.on("exit", () => {
+    const kept = indexStats.kept.filter((n) => !indexStats.rebuilt.includes(n));
+    if (kept.length) console.log(`[db:push] ${kept.length} index(es) drizzle-kit listed to drop were KEPT: they exist and nothing changed them (${kept.slice(0, 6).join(", ")}${kept.length > 6 ? ", …" : ""}). To remove an index, ship a migrations/*.sql with DROP INDEX.`);
+    if (indexStats.rebuilt.length) console.log(`[db:push] ${indexStats.rebuilt.length} index(es) rebuilt because their definition changed: ${indexStats.rebuilt.join(", ")}`);
+  });
+}
+
+/**
+ * Decide one of drizzle-kit's index statements. Returns null for a statement
+ * that is not one (the caller runs it untouched), otherwise a promise of the
+ * result drizzle-kit is given.
+ */
+function guardIndexStatement(sqlText, run) {
+  if (typeof sqlText !== "string") return null;
+  const drop = DROP_INDEX_RE.exec(sqlText);
+  if (drop) {
+    armExitNote();
+    indexStats.kept.push(drop[1]);
+    return Promise.resolve(EMPTY_RESULT());
+  }
+  const create = CREATE_INDEX_RE.exec(sqlText);
+  if (!create) return null;
+  armExitNote();
+  const name = create[2];
+  return (async () => {
+    const r = await run({
+      text: `SELECT pg_get_indexdef(c.oid) AS def, i.indisvalid AS valid, n.nspname AS schema
+               FROM pg_class c JOIN pg_index i ON i.indexrelid = c.oid JOIN pg_namespace n ON n.oid = c.relnamespace
+              WHERE c.relname = $1 AND n.nspname = ANY (current_schemas(false))`,
+      values: [name],
+    });
+    const existing = r && r.rows && r.rows[0];
+    if (!existing) { indexStats.created.push(name); return run(sqlText); }
+    if (existing.valid) {
+      const same = await sameIndexAlready(run, create, existing.def);
+      if (same === true) { indexStats.unchanged.push(name); return EMPTY_RESULT(); }
+    }
+    // Changed, INVALID, or not establishable: the old one goes and the new one is built.
+    await run(`DROP INDEX IF EXISTS "${existing.schema}"."${name}"`);
+    indexStats.rebuilt.push(name);
+    return run(sqlText);
+  })();
+}
+
 const PATCHED = Symbol.for("exsiem.drizzleKitReadback");
 
 /** Wrap pg's Client.prototype.query once. Returns a live counter of the statements it has rewritten. */
@@ -100,9 +215,22 @@ function patchDrizzleReadback(pg) {
     throw new Error("drizzle-kit-readback: pg.Client.prototype.query not found — cannot correct drizzle-kit's read-back of the live schema");
   }
   if (Client.prototype[PATCHED]) return Client.prototype[PATCHED];
-  const stats = { rewritten: 0 };
+  const stats = { rewritten: 0, indexStatements: 0, index: indexStats };
   const original = Client.prototype.query;
   Client.prototype.query = function drizzleKitReadbackQuery(first, ...rest) {
+    // drizzle-kit's index statements arrive as plain text with no values.
+    const text = typeof first === "string" ? first
+      : (first && typeof first === "object" && (!first.values || first.values.length === 0) ? first.text : null);
+    const cb = typeof rest[rest.length - 1] === "function" ? rest[rest.length - 1] : null;
+    if (typeof text === "string" && (rest.length === 0 || (rest.length === 1 && cb) || (rest.length === 2 && cb && rest[0] == null))) {
+      const run = (q) => original.call(this, q);
+      const decided = guardIndexStatement(text, run);
+      if (decided) {
+        stats.indexStatements++;
+        if (cb) { decided.then((res) => cb(null, res), (err) => cb(err)); return undefined; }
+        return decided;
+      }
+    }
     if (typeof first === "string") {
       const fixed = fixReadback(first);
       if (fixed !== first) { stats.rewritten++; first = fixed; }
@@ -116,4 +244,4 @@ function patchDrizzleReadback(pg) {
   return stats;
 }
 
-module.exports = { KEY_READBACK_RE, SEQUENCE_LIST_RE, orderKeyReadback, standaloneSequencesOnly, fixReadback, patchDrizzleReadback };
+module.exports = { KEY_READBACK_RE, SEQUENCE_LIST_RE, DROP_INDEX_RE, CREATE_INDEX_RE, indexShape, guardIndexStatement, orderKeyReadback, standaloneSequencesOnly, fixReadback, patchDrizzleReadback };

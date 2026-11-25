@@ -2539,6 +2539,11 @@ jobs:
       # by key position now (tools/lib/drizzle-kit-readback.cjs).
       - name: A composite key is read back in key order on this server, and a repeat push drops none (real drizzle-kit, twice)
         run: npx tsx tests/composite-keys-survive-a-repeat-push.test.ts
+      # An upgrade on a large install took an hour: a push dropped every index the
+      # schema file does not declare and the migration rebuilt each; and every
+      # update rebuilt the indexes the server retires at start.
+      - name: A schema push rebuilds no index that is still there (real tools, scratch database; every index keeps its file across a schema-changing update; a changed definition rebuilds that one only; retired indexes are not built)
+        run: npx tsx tests/a-schema-push-rebuilds-no-index-that-is-still-there.test.ts
       # tools/schema-push-plan.ts prints what a push would run; the one thing it
       # must never do is run it. A probe index the schema does not declare has to
       # survive the planning.

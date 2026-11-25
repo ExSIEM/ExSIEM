@@ -237,16 +237,18 @@ version it prints at the end is the one it installed, read from `VERSION` once
 the new process is up — the public health endpoint no longer discloses a version,
 so that is the honest claim.
 
-**See the schema push before it runs.** On a large estate the index rebuild that
-follows a schema push takes an hour, so read the push first:
+**See the schema push before it runs.** An upgrade no longer rebuilds the
+indexes it already has (it keeps every index that exists and rebuilds only one
+whose definition changed), but a push can still stop on a statement that should
+never have been issued, so read it first:
 
 ```bash
 cd /opt/exsiem && npx tsx tools/schema-push-plan.ts
 ```
 
 It prints every statement `drizzle-kit push` would run, in order, with removals
-flagged, and executes none of them. `DROP INDEX` lines are expected — the
-migration rebuilds every index `shared/schema.ts` does not declare — but a
+flagged, and executes none of them. `DROP INDEX` lines are marked `--`:
+drizzle-kit lists them and the migration does not run them. A
 `DROP CONSTRAINT` on a primary key, a `DROP SEQUENCE` or a `DROP TABLE` is a
 defect to report before upgrading: the first two stop the push with a database
 error, and the 2.1405.0 upgrade stopped on each in turn. Run it from the source

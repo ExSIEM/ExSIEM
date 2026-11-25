@@ -215,6 +215,14 @@ try {
     // not block the catalogue snapshot (pg_get_indexdef takes ACCESS SHARE
     // too), so the push gets as far as its DROPs and loses there. An ACCESS
     // EXCLUSIVE blocker stops the snapshot instead and never exercises this.
+    //
+    // The push needs something to DO on that table. It used to have it for
+    // free — every push dropped security_logs' undeclared indexes — and no
+    // longer does (an index that exists is kept), so a push with nothing to
+    // change on security_logs now simply succeeds beside the reader. Give it
+    // real work there: a column the schema file does not have, which the push
+    // removes with an ALTER TABLE that needs the lock the reader is in the way of.
+    await withClient(TARGET, (c) => c.query("ALTER TABLE security_logs ADD COLUMN zz_stall_drift text"));
     const blocker = new Client({ connectionString: TARGET });
     await blocker.connect();
     await blocker.query("BEGIN");
