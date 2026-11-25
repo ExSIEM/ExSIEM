@@ -540,7 +540,7 @@ const READ_SENSITIVE_PATH_RULES: Array<{ prefixes: string[]; scopes: string[] }>
                // Both are read out of security_logs and answer with what is in it:
                // command lines and hosts (the agent inventory), which systems an
                // account uses and who connects to a host (containment impact).
-               "/api/ai-security/agent-inventory", "/api/containment/impact"], scopes: ["read:logs", "manage:search"] },
+               "/api/estate/ai-agents", "/api/containment/impact"], scopes: ["read:logs", "manage:search"] },
   { prefixes: ["/api/alerts", "/api/siem/alerts"], scopes: ["read:alerts"] },
   { prefixes: ["/api/offenses", "/api/siem/offenses"], scopes: ["read:offenses"] },
   // The SOC Command Center's aggregates are offense data (timeline, categories,

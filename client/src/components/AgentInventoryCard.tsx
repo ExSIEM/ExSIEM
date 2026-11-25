@@ -31,7 +31,7 @@ const EVIDENCE_LABEL: Record<string, string> = { process: "process started", pac
 
 export function AgentInventoryCard() {
   const [hours, setHours] = useState("24");
-  const { data, isLoading, isError } = useQuery<Inventory>({ queryKey: [`/api/ai-security/agent-inventory?hours=${hours}`] });
+  const { data, isLoading, isError } = useQuery<Inventory>({ queryKey: [`/api/estate/ai-agents?hours=${hours}`] });
   const agents = Array.isArray(data?.agents) ? data.agents : [];
 
   return (

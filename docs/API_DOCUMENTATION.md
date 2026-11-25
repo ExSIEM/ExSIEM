@@ -35,7 +35,6 @@ Auth: session cookie (`POST /api/auth/login`) or `X-API-Key` header. All endpoin
 - [ai-cache-stats](#ai-cache-stats) (1)
 - [ai-model-status](#ai-model-status) (1)
 - [ai-models](#ai-models) (6)
-- [ai-security](#ai-security) (1)
 - [ais](#ais) (13)
 - [alerts](#alerts) (6)
 - [api-keys](#api-keys) (7)
@@ -93,6 +92,7 @@ Auth: session cookie (`POST /api/auth/login`) or `X-API-Key` header. All endpoin
 - [entity-profiles](#entity-profiles) (5)
 - [entity-profiling](#entity-profiling) (3)
 - [entity-profiling-configs](#entity-profiling-configs) (4)
+- [estate](#estate) (1)
 - [executive](#executive) (2)
 - [exnorm](#exnorm) (2)
 - [exports](#exports) (1)
@@ -390,12 +390,6 @@ Auth: session cookie (`POST /api/auth/login`) or `X-API-Key` header. All endpoin
 | `GET` | `/api/ai-models/:id` | Get ai model by id |
 | `PATCH` | `/api/ai-models/:id` | Update ai model |
 | `POST` | `/api/ai-models/:id/test` | Test test |
-
-## ai-security
-
-| Method | Path | Description |
-|--------|------|-------------|
-| `GET` | `/api/ai-security/agent-inventory` | AI agents, model servers and tool servers seen in the last ?hours= (1–168) of logs: host, user, evidence, model APIs reached, tool servers, first and last seen |
 
 ## ais
 
@@ -1018,6 +1012,12 @@ Auth: session cookie (`POST /api/auth/login`) or `X-API-Key` header. All endpoin
 | `POST` | `/api/entity-profiling-configs` | Create entity profiling config |
 | `DELETE` | `/api/entity-profiling-configs/:id` | Delete entity profiling config by id |
 | `PATCH` | `/api/entity-profiling-configs/:id` | Update entity profiling config |
+
+## estate
+
+| Method | Path | Description |
+|--------|------|-------------|
+| `GET` | `/api/estate/ai-agents` | AI agents, model servers and tool servers seen in the last ?hours= (1–168) of logs: host, user, evidence, model APIs reached, tool servers, first and last seen |
 
 ## executive
 

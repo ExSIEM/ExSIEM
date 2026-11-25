@@ -149,17 +149,17 @@ try {
                                ${JSON.stringify({ host: "db-02", calls: 30, spanSeconds: 120, sample: ["bash -c whoami"] })}::jsonb, 'new')`);
 
   SESSION = null;
-  ok((await get("/api/ai-security/agent-inventory")).status === 401, "no session, no list");
+  ok((await get("/api/estate/ai-agents")).status === 401, "no session, no list");
   SESSION = { nativeUserId: userA, loginAt: Date.now() };
-  const a = await get("/api/ai-security/agent-inventory?hours=24");
+  const a = await get("/api/estate/ai-agents?hours=24");
   const ids = (a.body?.agents ?? []).map((r: any) => `${r.agentId}@${r.host}`).sort();
   ok(a.status === 200 && a.body?.truncated === false && ids.join(" ") === "claude-code@dev-11 mcp-server@dev-11 ollama@edr unidentified-model-client@10.9.9.9 unidentified-shell-agent@db-02",
     `the tenant's list, from real rows: the agent, its tool server, a model server read from Sysmon text, a model API client, and the paced shell  [${a.status}: ${ids.join(" ")}]`);
   ok(!JSON.stringify(a.body).includes("b-host") && !JSON.stringify(a.body).includes("codex"), "nothing of another tenant's");
   SESSION = { nativeUserId: userB, loginAt: Date.now() };
-  const b = await get("/api/ai-security/agent-inventory?hours=24");
+  const b = await get("/api/estate/ai-agents?hours=24");
   ok(b.status === 200 && b.body?.agents?.length === 1 && b.body.agents[0].agentId === "codex-cli", "and the other tenant sees only its own");
-  ok((await get("/api/ai-security/agent-inventory?hours=999999")).body?.hours === 168 && (await get("/api/ai-security/agent-inventory?hours=abc")).body?.hours === 24, "the window is bounded to a week and defaults to a day");
+  ok((await get("/api/estate/ai-agents?hours=999999")).body?.hours === 168 && (await get("/api/estate/ai-agents?hours=abc")).body?.hours === 24, "the window is bounded to a week and defaults to a day");
 } finally {
   for (const t of [tenantA, tenantB]) {
     await db.execute(sql`DELETE FROM ueba_anomalies WHERE tenant_id = ${t}`).catch(() => {});

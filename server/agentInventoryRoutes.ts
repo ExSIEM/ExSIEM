@@ -1,7 +1,13 @@
 /**
  * Agent inventory API.
  *
- *   GET /api/ai-security/agent-inventory?hours=24
+ *   GET /api/estate/ai-agents?hours=24
+ *
+ * (Neither under /api/ai… nor /api/agent…: the first is the AI configuration
+ * surface, read by an API key only with read:ai, and the second is the
+ * endpoint-agent fleet. This is a view of security_logs, read with read:logs —
+ * tests/api-key-ai-read-scope.test.ts and tests/api-key-agent-fleet-scope.test.ts
+ * hold those two boundaries.)
  *
  * The list server/agentInventory.ts builds, for the caller's tenant, from the
  * last `hours` (1–168) of logs. The database is asked only for lines that can
@@ -68,5 +74,5 @@ const guard = (fn: (req: Request, res: Response, next: NextFunction) => unknown)
   (req, res, next) => { Promise.resolve(fn(req, res, next)).catch(next); };
 
 export function registerAgentInventoryRoutes(app: Express): void {
-  app.get("/api/ai-security/agent-inventory", guard(isAuthenticated), guard(enforceTenantIsolation), getInventory);
+  app.get("/api/estate/ai-agents", guard(isAuthenticated), guard(enforceTenantIsolation), getInventory);
 }

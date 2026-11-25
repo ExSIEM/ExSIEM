@@ -1251,7 +1251,7 @@
     "1229 POST /api/deception/tripwires [<anonymous> → <anonymous> → <anonymous> → createTripwire]",
     "1230 GET /api/deception/agent-decoys [<anonymous> → <anonymous> → <anonymous> → listDecoys]",
     "1231 POST /api/deception/agent-decoys [<anonymous> → <anonymous> → <anonymous> → createDecoy]",
-    "1232 GET /api/ai-security/agent-inventory [<anonymous> → <anonymous> → getInventory]",
+    "1232 GET /api/estate/ai-agents [<anonymous> → <anonymous> → getInventory]",
     "1233 GET /api/containment/impact [<anonymous> → <anonymous> → getImpact]",
     "1234 GET /api/offenses/:id/replay [<anonymous> → <anonymous> → getReplay]",
     "1235 POST /api/federated/search [<anonymous> → <anonymous>]",

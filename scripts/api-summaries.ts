@@ -23,7 +23,7 @@ export const OVERRIDES: Record<string, string> = {
     "Did this happen to anyone else? The offense's unusual actions and public addresses, looked for in the other tenants of the caller's aggregated scope over ?days= (1–90); read-only",
   "GET /api/containment/impact":
     "What the last ?days= (1–90) of logs show depending on an account (?kind=user&target=) or a host (?kind=host&host=&ip=) before it is contained; read-only",
-  "GET /api/ai-security/agent-inventory":
+  "GET /api/estate/ai-agents":
     "AI agents, model servers and tool servers seen in the last ?hours= (1–168) of logs: host, user, evidence, model APIs reached, tool servers, first and last seen",
   "GET /api/deception/agent-decoys":
     "Decoy credentials for the files an agent reads: each one's format, where it was planted, use count and the lines to plant (admin)",

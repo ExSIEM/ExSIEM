@@ -44,8 +44,6 @@ tags:
   -
     name: ai-models
   -
-    name: ai-security
-  -
     name: ais
   -
     name: alerts
@@ -159,6 +157,8 @@ tags:
     name: entity-profiling
   -
     name: entity-profiling-configs
+  -
+    name: estate
   -
     name: executive
   -
@@ -3034,30 +3034,6 @@ paths:
           application/json:
             schema:
               type: object
-      security:
-        -
-          cookieAuth: []
-        -
-          apiKeyAuth: []
-  /api/ai-security/agent-inventory:
-    get:
-      tags:
-        - ai-security
-      summary: "AI agents, model servers and tool servers seen in the last ?hours= (1–168) of logs: host, user, evidence, model APIs reached, tool servers, first and last seen"
-      operationId: get_api_ai_security_agent_inventory
-      responses:
-        200:
-          description: Success
-        400:
-          description: Bad request
-        401:
-          description: Authentication required
-        403:
-          description: Forbidden (insufficient role / tenant)
-        404:
-          description: Not found
-        500:
-          description: Server error
       security:
         -
           cookieAuth: []
@@ -13450,6 +13426,30 @@ paths:
         - entity-profiling
       summary: List stats
       operationId: get_api_entity_profiling_stats
+      responses:
+        200:
+          description: Success
+        400:
+          description: Bad request
+        401:
+          description: Authentication required
+        403:
+          description: Forbidden (insufficient role / tenant)
+        404:
+          description: Not found
+        500:
+          description: Server error
+      security:
+        -
+          cookieAuth: []
+        -
+          apiKeyAuth: []
+  /api/estate/ai-agents:
+    get:
+      tags:
+        - estate
+      summary: "AI agents, model servers and tool servers seen in the last ?hours= (1–168) of logs: host, user, evidence, model APIs reached, tool servers, first and last seen"
+      operationId: get_api_estate_ai_agents
       responses:
         200:
           description: Success
