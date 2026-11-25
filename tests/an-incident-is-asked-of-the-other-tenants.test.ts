@@ -23,6 +23,9 @@
  *      also is; a single-tenant request is told how to ask; an offense outside
  *      the scope is 404; no session, no answer.
  *
+ *   4. The offense page shows it, on demand, and does not present a failed or
+ *      empty search as "it did not happen".
+ *
  * Not shown: scale. The grouped search is bounded (days, row cap) but was not
  * timed on a large estate.
  *
@@ -66,6 +69,20 @@ console.log("\n=== 2. the match ===");
   ok(scoreShapeMatches(pattern, [...ATTACK.slice(0, 2).map((a) => row("t-d", "alice", a, 0)), ...ATTACK.slice(2, 4).map((a) => row("t-d", "bob", a, 0)), row("t-d", "carol", ATTACK[4], 0)]).length === 0, "nor split between three accounts, none of them doing most of it");
   ok(scoreShapeMatches(pattern, ATTACK.slice(0, 2).map((a) => row("t-e", "x", a, 0))).length === 0, "two of five is not most of it");
   ok(scoreShapeMatches({ ...pattern, shapes: pattern.shapes.slice(0, MIN_PATTERN - 1) }, same).length === 0, `fewer than ${MIN_PATTERN} unusual actions is not a pattern`);
+}
+
+console.log("\n=== 4. where it is shown ===");
+{
+  const { readFileSync } = await import("node:fs");
+  const { join, dirname } = await import("node:path");
+  const { fileURLToPath } = await import("node:url");
+  const root = join(dirname(fileURLToPath(import.meta.url)), "..");
+  const page = readFileSync(join(root, "client/src/pages/offense-detail.tsx"), "utf8");
+  const card = readFileSync(join(root, "client/src/components/AttackReplayCard.tsx"), "utf8");
+  ok(/<AttackReplayCard offenseId=\{offense\.id\} \/>/.test(page), "the offense page carries the card, for the offense on screen");
+  ok(/enabled: asked/.test(card) && /setAsked\(true\)/.test(card), "it searches when asked, not because the page opened");
+  ok(/A failed search says nothing about whether it happened elsewhere/.test(card) && /not proof it did not happen there/.test(card),
+    "a failed search and an empty answer are each said to be what they are — neither reads as \"it did not happen\"");
 }
 
 if (!requireLiveDb("the route on a real database")) {

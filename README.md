@@ -2939,8 +2939,8 @@ in two ways: the offense's **public addresses** as a source or destination, and
 its **unusual actions** (the ones few accounts in its own tenant ever perform)
 done together by one account or host within a span as long as the incident's.
 The answer names tenants, accounts and counts; nothing is copied between
-tenants, and a tenant outside the caller's scope is not mentioned. It is an
-API today, with no screen. Shape needs sources that report an `action`; an
+tenants, and a tenant outside the caller's scope is not mentioned. On the
+offense page it is the **Did this happen to anyone else?** card, asked on demand. Shape needs sources that report an `action`; an
 offense with fewer than three unusual actions is replayed by address only and
 says so; "unusual" is measured in the home tenant, so a match is a lead to
 open, not a finding; and the grouped search is bounded but has not been timed

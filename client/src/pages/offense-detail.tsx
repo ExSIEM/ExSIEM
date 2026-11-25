@@ -4,6 +4,7 @@ import { RoleGuard } from "@/components/RoleGuard";
 import { AiPlaybookGenerateDialog } from "@/components/AiPlaybookGenerateDialog";
 import { AiInvestigationPanel } from "@/components/AiInvestigationPanel";
 import { SoarActionsPanel } from "@/components/SoarActionsPanel";
+import { AttackReplayCard } from "@/components/AttackReplayCard";
 import { TuneDialog } from "@/components/TuneDialog";
 import { useParams, useLocation, Link } from "wouter";
 import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
@@ -2563,6 +2564,9 @@ export default function OffenseDetail() {
                 sourceIp={(offense as { sourceIp?: string | null }).sourceIp ?? undefined}
                 alertTitle={offense.title}
               />
+
+              {/* The same attack in the other tenants the viewer can read */}
+              <AttackReplayCard offenseId={offense.id} />
             </div>
           </div>
 
