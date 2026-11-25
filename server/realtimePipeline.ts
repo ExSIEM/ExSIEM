@@ -33,6 +33,7 @@ import { isOverBudget, recordUsage } from "./aiTokenBudget";
 import { COMPREHENSIVE_THREAT_PROMPT, matchMitrePatterns, extractIOCs } from "./mitreAttackLibrary";
 import { storage } from "./storage";
 import { scanLogForHoneyTokens, startHoneyTokenScanner } from "./deceptionEngine";
+import { scanLogForAdversarialText } from "./adversarialLogScan";
 import { createHash } from "crypto";
 import { LiteralPrefilter, extractRequiredSet } from "./lib/literalPrefilter";
 import { wsManager } from "./websocket";
@@ -4358,6 +4359,9 @@ async function processFlushBatch(batch: BatchLogEntry[], priority: LogPriority):
   for (const log of batch) {
     if ((++_honeyLoopN & 63) === 0) await yieldIfSliceExpired();
     try { scanLogForHoneyTokens(log); } catch { /* never break ingest */ }
+    // ── 1d. A line written to be misread: a forged record inside a field,
+    // hidden text, or a note to whoever triages it. See adversarialLog.ts.
+    try { scanLogForAdversarialText(log); } catch { /* never break ingest */ }
   }
 
   // ── 2. AI analysis sampling (async, rate-limited) ──────────────────────

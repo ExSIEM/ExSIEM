@@ -4313,6 +4313,8 @@ jobs:
         run: npx tsx tests/an-agent-that-obeys-a-planted-instruction-trips-the-wire.test.ts
       - name: "A planted credential that is used says where it was planted (six file shapes, each a long random value carried once; admin-only and tenant-scoped; the value in a command line or a CloudTrail record raises one alert naming the file and the log, without the value; another tenant's log and a switched-off decoy raise nothing)"
         run: npx tsx tests/a-planted-credential-that-is-used-says-where-it-was-planted.test.ts
+      - name: "A log line written to be misread is reported (a forged record after an encoded line break, hidden text, a note to the reader; stack traces, colour codes, right-to-left text and honest ticketing lines are not; nothing over the real-record parser corpus; one alert per source and kind in the window)"
+        run: npx tsx tests/a-log-line-written-to-be-misread-is-reported.test.ts
       - name: "A detection that went blind is reported once (covered then, blind now: one alert naming techniques, rules and the telemetry that stopped; a rule switched off, an already-blind technique and a new rule without telemetry are not decays; an uncomputable look alerts on nothing and forgets nothing)"
         run: npx tsx tests/a-detection-that-went-blind-is-reported-once.test.ts
       - name: "An account out of its own pace is noticed (a day's variety of actions at several times its busiest window: reported, high across systems; too little history, an automation account at its usual rate, a spell only twice the busiest and a loop are not; live through the real analysis cycle)"
