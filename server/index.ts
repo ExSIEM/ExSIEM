@@ -74,6 +74,7 @@ import { startAuditSealer } from "./auditSeal";
 import { startRollupRefresher } from "./rollupRefresher";
 import { startDistinctRollupRefresher } from "./distinctRollupRefresher";
 import { startRetentionEnforcement } from "./retentionEngine";
+import { startDetectionDecayWatch, stopDetectionDecayWatch } from "./detectionDecay";
 import { cleanupOrphanedExecutions, expireStalePendingApprovals } from "./soarEngine";
 import { startSoarScheduler, stopSoarScheduler } from "./soarScheduler";
 import { startCaseSlaSweeper, stopCaseSlaSweeper } from "./caseSlaSweeper";
@@ -312,6 +313,7 @@ async function stopSingletonEngines(): Promise<void> {
     ["sourceReattribution",  () => stopUnknownSourceReattribution()],
     ["alertStitching",       () => alertStitch.stopAlertStitching?.()],
     ["retentionEnforcement", () => retention.stopRetentionEnforcement?.()],
+    ["detectionDecayWatch",  () => stopDetectionDecayWatch()],
     ["darkWebMonitor",       () => darkWeb.stopDarkWebMonitor?.()],
     ["uebaEngine",           () => ueba.stopUebaEngine?.()],
     ["aiResourceManager",    () => aiResourceManager.stop()],
@@ -1539,6 +1541,11 @@ async function startServer(): Promise<void> {
       // Start retention enforcement (hourly — deletes expired data per policy)
       _stagger(() => startRetentionEnforcement());
 
+      // Once a day: which detections stopped being able to fire since the last
+      // look — a technique that was covered and whose telemetry no longer
+      // arrives. Leader-only, like every sweep that raises alerts.
+      _stagger(() => startDetectionDecayWatch());
+
       // Start alert stitching engine (60-second cycle — groups alerts into offenses, runs SmartScore)
       _stagger(() => startAlertStitching());
 
@@ -1870,6 +1877,7 @@ async function startServer(): Promise<void> {
         ["artifactLifecycle", stopArtifactLifecycle],
         ["storageTiering",    stopStorageTiering],
         ["retentionEnforcement", stopRetentionEnforcement],
+        ["detectionDecayWatch", stopDetectionDecayWatch],
         ["uebaEngine",        stopUebaEngine],
         ["darkWebMonitor",    stopDarkWebMonitor],
         ["customParserRefresh", stopCustomParserRefresh],

@@ -2930,6 +2930,19 @@ documents. The address is built on `PUBLIC_BASE_URL` and has to be reachable
 from wherever the reader runs. What is tested is everything from the request
 onward; that a given agent obeys the text is not something a test here can show.
 
+**A detection that stops being able to fire is reported.** The coverage report
+says which techniques are covered and which are blind when you look. Nothing
+dies when you look: a forwarder is decommissioned, an audit policy is reset by
+an image rebuild, a connector's token expires, and the rules that needed it sit
+enabled, able to fire on nothing. Once a day ExSIEM compares each tenant's
+coverage with the last look and raises one `[COVERAGE]` alert naming the
+techniques that were covered and are now blind, the rules behind them and the
+kind of telemetry that stopped. A rule that was switched off is not reported —
+somebody did that — and the same state is not reported twice. "Stopped" means
+nothing for three days, so that a weekend of powered-off workstations is not a
+decay; a real loss is therefore reported up to three days after it began, and
+the verdict inherits the coverage report's own confidence.
+
 **And where there is no shell: an account out of its own pace.** A stolen
 session driven by an agent lists users, reads mailboxes, enumerates buckets and
 creates a key within minutes, usually on more than one system. `tempo_shift`
