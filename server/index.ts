@@ -36,7 +36,7 @@ import { errorLog } from "./logger";
 import { wsManager } from "./websocket";
 import { getSessionStore, getSession, isAuthenticated } from "./auth";
 import passport from "passport";
-import { startSyslogServer } from "./syslogServer";
+import { startSyslogServer, releaseSyslogHold } from "./syslogServer";
 import { HEC_PATH_PREFIXES, hecRawBody, hecAuthBeforeBody } from "./hecReceiver";
 import { startBeatsReceiver, stopBeatsReceiver } from "./beatsReceiver";
 import { startFileTailer, stopFileTailer } from "./fileTailer";
@@ -1678,6 +1678,14 @@ async function startServer(): Promise<void> {
     // waits for the leader's seed to land in the DB. It fails OPEN after its
     // timeout so a broken seed can't wedge boot — the readiness probe stays 503
     // (see server/routes/health.ts) until rules are actually present.
+    // The syslog listeners open BEFORE that wait, holding what they accept: a
+    // UDP sender has no retry, and with the port closed until the rules loaded
+    // every restart discarded up to a minute of logs. Held lines are journaled
+    // and processed when the hold is released below — so F-001 still holds
+    // (nothing is processed against a library that is not there yet) and the
+    // log is not lost to keep it. See "Accepting before the pipeline is ready"
+    // in syslogServer.ts.
+    if (shouldBindIngestListeners()) startSyslogServer({ held: true });
     const _rulesReady = await ensureRulesLoaded();
     if (!_rulesReady) {
       startLog.warn("[startup] correlation rules not loaded before listener bind — telemetry listeners starting anyway; readiness stays not-ready until rules load");
@@ -1752,8 +1760,11 @@ async function startServer(): Promise<void> {
       // NetFlow/IPFIX collector (UDP 2055 + 4739, SO_REUSEPORT across ingest workers)
       startNetflowCollector();
 
-      // Syslog receiver (UDP + TCP, SO_REUSEPORT allows every ingest worker to bind)
+      // Syslog receiver (UDP + TCP, SO_REUSEPORT allows every ingest worker to
+      // bind). Already listening since before the rules wait; this ends the hold
+      // (and starts the listeners on a path that did not open them early).
       startSyslogServer();
+      releaseSyslogHold(_rulesReady ? "the rule library is loaded" : "the rule library did not load in time");
     }
 
     // Elastic Beats / Lumberjack listener (Filebeat, Winlogbeat, …). A network

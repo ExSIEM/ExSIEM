@@ -56,7 +56,10 @@ const tokens = j.append(Array.from({ length: 5000 }, (_, i) => ({ id: i })));
 for (let i = 0; i < 5000; i += 2) j.done(tokens[i]);            // every even id is "stored"
 setImmediate(() => { console.log("READY"); setInterval(() => {}, 1000); });
 `);
-    const c = spawn(process.execPath, [join(here, "..", "node_modules", "tsx", "dist", "cli.mjs"), child], { stdio: ["ignore", "pipe", "inherit"] });
+    // Node itself with the tsx loader, not the tsx command: the command starts
+    // a second process and SIGKILL reached only the first, so the one holding
+    // the journal lived on after the test — forever, with its interval timer.
+    const c = spawn(process.execPath, ["--import", "tsx", child], { cwd: join(here, ".."), stdio: ["ignore", "pipe", "inherit"] });
     await new Promise<void>((resolve, reject) => {
       c.stdout!.on("data", (b) => { if (String(b).includes("READY")) resolve(); });
       c.on("exit", () => reject(new Error("the child exited before it was ready")));
@@ -119,6 +122,26 @@ setImmediate(() => { console.log("READY"); setInterval(() => {}, 1000); });
     ok(j.takeStale(200).length === 0, "…and after that the next offer waits longer: a failing item is retried without spinning");
     j.doneMany(live); j.close();
     ok(segs(d).length === 0, "once the retried items are done nothing is left");
+  }
+
+  console.log("\n=== 3b. an item still in hand is slow, not failed ===");
+  {
+    // A batch that is still running has its items outstanding too. Offering
+    // them for retry stored each of them twice when the batch then finished —
+    // 25,000 rows for 20,000 lines, on a slow machine with a short retry.
+    const d = dir();
+    const j = createIngestJournal<Item>({ dir: d, segmentMaxBytes: 64 * 1024, segmentMaxAgeMs: 250 });
+    const a = j.append(items(0, 20));
+    j.doneMany(a.slice(0, 10));
+    const inHand = new Set(a.slice(10, 15));                     // a batch is working on these five
+    await sleep(600);
+    ok(j.takeStale(200, (t) => inHand.has(t)).length === 0 && segs(d).length === 1, "a segment with an item still in hand is not offered, and stays where it is");
+    j.doneMany([...inHand]); inHand.clear();                     // the batch finishes and stores them
+    const stale = j.takeStale(200, (t) => inHand.has(t));
+    const back = stale.flatMap((f) => readJournalSegment<Item>(f)).map((it) => it.id);
+    ok(stale.length === 1 && back.join(",") === "15,16,17,18,19", `then only what no batch finished comes back — not the five it stored  [${back.join(",")}]`);
+    for (const f of stale) rmSync(f);
+    j.close();
   }
 
   console.log("\n=== 4. the disk bound never deletes to make room ===");

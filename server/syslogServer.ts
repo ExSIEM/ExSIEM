@@ -838,17 +838,23 @@ export async function gateSyslogEntries(entries: WorkerEntry[], tenantId: string
  *            (the head of a multi-line event that was being held). */
 interface BatchCtl { retry: boolean; keep: number[]; extra: number[]; tokens?: number[]; assembled: boolean }
 
+/** Journal tokens of lines a batch is processing right now. The journal's retry leaves their segments alone. */
+const _busyTok = new Set<number>();
 async function processBatch(rawLinesIn: string[], sourceIp: string, tokens?: number[], heldTokens?: number[]): Promise<void> {
   // `heldTokens` given (even empty) means the lines ARE one multi-line event the
   // joiner already assembled and its timer released.
   const ctl: BatchCtl = { retry: false, keep: [], extra: heldTokens ? [...heldTokens] : [], tokens, assembled: heldTokens !== undefined };
   const journaled = tokens !== undefined || (heldTokens !== undefined && heldTokens.length > 0);
+  const inHand: number[] = [];
+  for (const t of tokens ?? []) if (t >= 0) { _busyTok.add(t); inHand.push(t); }
+  for (const t of ctl.extra) if (t >= 0) { _busyTok.add(t); inHand.push(t); }
   try {
     await processBatchInner(rawLinesIn, sourceIp, ctl, journaled);
   } catch (err) {
     ctl.retry = true;
     throw err;
   } finally {
+    for (const t of inHand) _busyTok.delete(t);
     const all = (tokens?.length ?? 0) + ctl.extra.length;
     if (all > 0 && !ctl.retry) {
       // Settled: everything this batch carried, minus what it is still holding.
@@ -1194,7 +1200,13 @@ function rawJournal(): IngestJournal<JournaledLine> | null {
     // Lines whose batch could not be processed (shed, a failed lookup, a
     // parser-pool error) come back here, with a delay that grows while they
     // keep failing.
-    for (const f of journal.takeStale(RAW_JOURNAL_RETRY_MS)) replayRawJournalFile(f);
+    // Not while lines are being held for the pipeline (below): they are in
+    // memory AND open in the journal by design, and replaying their segment
+    // would store each of them twice.
+    // Nor a segment with a line that a batch still has in hand (_busyTok): a
+    // slow batch is not a failed one. With the retry at 2 s, a 5,000-line batch
+    // that took longer was replayed while it ran and stored twice.
+    if (!_held && _heldQueue.length === 0) for (const f of journal.takeStale(RAW_JOURNAL_RETRY_MS, (t) => _busyTok.has(t))) replayRawJournalFile(f);
     const st = journal.stats();
     if (st.lastError && st.lastError !== _rawJournalLastError) sysLog.warn(`[Syslog] line journal: ${st.lastError} (${st.unjournaled} line(s) not journaled so far; they are still processed)`);
     _rawJournalLastError = st.lastError;
@@ -1239,7 +1251,78 @@ function addToAccBuf(lines: string[], sourceIp: string): void {
     const t = _accTok.get(sourceIp);
     if (t) { for (const k of tokens) t.push(k); } else _accTok.set(sourceIp, tokens);
   }
+  if (_held) {
+    // Accepted and journaled; not processed yet. See "Accepting before the
+    // pipeline is ready" below.
+    _holdStats.held += lines.length;
+    if (_holdStats.held >= HOLD_MAX_LINES) releaseSyslogHold(`${HOLD_MAX_LINES} lines are waiting`);
+    return;
+  }
   if (!_accTimer) _accTimer = setTimeout(drainAccBuf, DRAIN_MS);
+}
+
+// ── Accepting before the pipeline is ready ───────────────────────────────────
+// The listeners used to stay CLOSED at start until every tenant's rule library
+// was seeded and loaded (index.ts, F-001) — so that no event is stored without
+// having been correlated. Measured on this tree: the API answered 7 s after
+// start and the syslog port 70 s after, and every restart did it again. A UDP
+// sender has no retry, so each restart and each upgrade discarded a minute of
+// logs while the updater reported the service healthy.
+//
+// Both properties are kept now. The listeners open at once in a HELD state:
+// lines are accepted, journaled and kept, and nothing is processed. When the
+// rules are loaded the hold is released and the kept lines go through the
+// pipeline they were waiting for. The hold ends early when HOLD_MAX_LINES are
+// waiting — processing against a part-loaded library is better than not having
+// the log — and stop() releases it, so a shutdown stores or journals them.
+//
+// Released lines are fed at HOLD_FEED_LINES per source per HOLD_FEED_MS, well
+// under a source's own rate ceiling, so being kept does not make them look
+// like a burst.
+const HOLD_MAX_LINES = 250_000;
+const HOLD_FEED_LINES = 500;
+const HOLD_FEED_MS = 500;
+let _held = false;
+let _heldQueue: { ip: string; lines: string[]; tokens?: number[] }[] = [];
+let _heldFeedTimer: ReturnType<typeof setTimeout> | null = null;
+const _holdStats = { held: 0, released: 0, heldSince: 0, releasedAt: 0, reason: "" };
+
+/** What the start-up hold is doing, for health and tests. */
+export function getSyslogHoldStats() {
+  return { holding: _held, held: _holdStats.held, released: _holdStats.released, waiting: _heldQueue.reduce((n, q) => n + q.lines.length, 0),
+    heldForMs: _holdStats.heldSince ? (_holdStats.releasedAt || Date.now()) - _holdStats.heldSince : 0, reason: _holdStats.reason };
+}
+
+function feedHeld(all = false): Promise<unknown> {
+  _heldFeedTimer = null;
+  const work: Promise<unknown>[] = [];
+  for (const q of _heldQueue) {
+    const n = all ? q.lines.length : Math.min(HOLD_FEED_LINES, q.lines.length);
+    const lines = q.lines.splice(0, n);
+    const tokens = q.tokens ? q.tokens.splice(0, n) : undefined;
+    _holdStats.released += lines.length;
+    work.push(processBatch(lines, q.ip, tokens).catch((err: any) => {
+      sysLog.error(`[Syslog] processBatch error for held lines from ${q.ip}: ${err?.message ?? err}${tokens ? " — they stay journaled and will be retried" : ""}`);
+    }));
+  }
+  _heldQueue = _heldQueue.filter((q) => q.lines.length > 0);
+  if (_heldQueue.length > 0) { _heldFeedTimer = setTimeout(() => { void feedHeld(); }, HOLD_FEED_MS); _heldFeedTimer.unref?.(); }
+  return Promise.allSettled(work);
+}
+
+/** End the start-up hold: everything kept since the listeners opened is processed, and new lines flow normally. */
+export function releaseSyslogHold(reason = "the pipeline is ready"): void {
+  if (!_held) return;
+  _held = false;
+  _holdStats.releasedAt = Date.now();
+  _holdStats.reason = reason;
+  for (const [ip, lines] of _accBuf) _heldQueue.push({ ip, lines, tokens: _accTok.get(ip) });
+  _accBuf.clear();
+  _accTok.clear();
+  if (_holdStats.held > 0) {
+    sysLog.info(`[Syslog] ${_holdStats.held} line(s) accepted in the ${Math.round((_holdStats.releasedAt - _holdStats.heldSince) / 100) / 10}s before processing began (${reason}) — processing them now`);
+  }
+  if (_heldQueue.length > 0) void feedHeld();
 }
 
 function drainAccBuf(): void {
@@ -1357,7 +1440,7 @@ export function splitCompleteLines(retained: string, incoming: string): { lines:
   return { lines, rest: incoming.slice(start) };
 }
 
-export function startSyslogServer(): void {
+export function startSyslogServer(opts: { held?: boolean } = {}): void {
   // Master switch: no listeners at all when disabled (the parser pool was
   // already skipped at module init above).
   if (!SYSLOG_ENABLED) {
@@ -1366,6 +1449,9 @@ export function startSyslogServer(): void {
   }
   // Open the line journal first: lines a killed process had accepted and not
   // yet handed on are replayed before new ones arrive behind them.
+  if (opts.held && !udpServer && !tcpServer) {   // what the journal replays is held too
+    _held = true; _holdStats.held = 0; _holdStats.released = 0; _holdStats.heldSince = Date.now(); _holdStats.releasedAt = 0; _holdStats.reason = "";
+  }
   rawJournal();
   // Double-start guard: the UDP socket binds with reuseAddr/reusePort, so a
   // second start would bind a SECOND listener in this process and every
@@ -1526,6 +1612,11 @@ export async function stopSyslogServer(): Promise<void> {
   // buffered THROUGH the still-live pool, then destroy it.
   for (const s of _tcpSockets) { try { s.end(); s.destroy(); } catch { /* already gone */ } }
   _tcpSockets.clear();
+  // Lines still held, or still being fed after a release, are processed now
+  // with everything else; what cannot finish stays journaled for the next start.
+  _held = false;
+  if (_heldFeedTimer) { clearTimeout(_heldFeedTimer); _heldFeedTimer = null; }
+  if (_heldQueue.length > 0) await feedHeld(true);
   if (_accTimer) { clearTimeout(_accTimer); _accTimer = null; }
   if (_accBuf.size > 0) {
     const snapshot = [..._accBuf.entries()];

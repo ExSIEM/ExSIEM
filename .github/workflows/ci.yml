@@ -3760,6 +3760,9 @@ jobs:
       - name: 'A burst over a source rate cap is held, not dropped, live (20,000 lines in one second from one source are all stored once; with the journal off only the 5,000 under the cap are; 3,000 lines against a tenant cap of 500 a second are all stored too)'
         run: npx tsx tests/a-burst-over-the-source-rate-is-held-not-dropped.test.ts
         timeout-minutes: 18
+      - name: 'The syslog port is open while the rule library loads, live (bound seconds after start instead of after the rules; 300 UDP and 300 TCP lines sent during the wait are not processed until it ends, then all stored once; a node killed while holding 200 lines stores them when started again)'
+        run: npx tsx tests/the-syslog-port-is-open-while-the-rules-load.test.ts
+        timeout-minutes: 14
       - name: Reset DB for E2E (the integration test already consumed first-user registration)
         run: |
           sudo -u postgres psql -v ON_ERROR_STOP=1 \
@@ -5104,6 +5107,8 @@ jobs:
         run: npx tsx tests/installer-supports-the-rhel-family.test.ts
       - name: 'exsiem-update asks whether there is memory to build BEFORE it changes anything (3 GB of available memory plus free swap; below it the update stops with no rollback point made and no file replaced, and prints the swap commands; two overrides)'
         run: npx tsx tests/update-checks-memory-before-it-changes-anything.test.ts
+      - name: "An update keeps dependencies the lockfile did not change (first run installs and stamps; same lockfile and Node: no npm, no snapshot, tree untouched; a changed lockfile, another Node, missing build tools or EXSIEM_UPDATE_REINSTALL_DEPS=1 reinstall; an unclean install leaves no stamp)"
+        run: npx tsx tests/an-update-keeps-dependencies-the-lockfile-did-not-change.test.ts
       - name: 'Every system install.sh accepts has a lane that runs a whole install on it (Installer on Ubuntu, Installer on RHEL) and neither can pass idle: the firewall is required, the reboot is proved, a refused update changes nothing, and a step the installer skips fails the job'
         run: npx tsx tests/install-lanes-prove-the-install.test.ts
 

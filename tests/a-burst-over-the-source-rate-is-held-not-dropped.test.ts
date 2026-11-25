@@ -97,6 +97,12 @@ async function burst(name: string, env: Record<string, string>, per = PER, conns
   // The retry runs every 2 s here instead of every minute, so the test is not a slow one.
   const node = boot(PORT, join(base, name), { SYSLOG_JOURNAL_RETRY_MS: "2000", ...env });
   await until(() => healthy(PORT), 120_000);
+  // …and past the start-up hold. The syslog port opens before the rule library
+  // is loaded and keeps what arrives until it is; lines sent then are fed to
+  // the pipeline at a steady rate afterwards, which is not the burst this test
+  // is about. /api/readiness answers 200 once the rules are loaded.
+  await until(async () => { try { return (await fetch(`http://127.0.0.1:${PORT}/api/readiness`, { signal: AbortSignal.timeout(3000) })).ok; } catch { return false; } }, 100_000);
+  await sleep(1500);
   const sent = (await Promise.all(Array.from({ length: conns }, (_, k) => send(SYSLOG, `${m} c${k}`, per)))).reduce((x, y) => x + y, 0);
   await until(async () => (await stored(m)) >= sent, 90_000, 2000);
   await sleep(4000);

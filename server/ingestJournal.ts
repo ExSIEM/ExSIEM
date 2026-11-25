@@ -81,8 +81,13 @@ export interface IngestJournal<T> {
    * caller replays the file and deletes it. A segment is offered again later
    * with a growing delay, so an item that keeps failing is retried without
    * spinning.
+   *
+   * `busy` names items the caller still has in hand — a batch that is slow, not
+   * one that failed. A segment with such an item is left alone this time: its
+   * outcome is not known yet, and replaying it would store the item twice if
+   * the batch then succeeds.
    */
-  takeStale(olderThanMs: number): string[];
+  takeStale(olderThanMs: number, busy?: (token: number) => boolean): string[];
   stats(): IngestJournalStats;
   /**
    * Write what is buffered and close the open segment, deleting it if all of
@@ -278,12 +283,19 @@ export function createIngestJournal<T>(options: IngestJournalOptions): IngestJou
       return out;
     },
 
-    takeStale(olderThanMs: number): string[] {
+    takeStale(olderThanMs: number, busy?: (token: number) => boolean): string[] {
       const now = Date.now();
       if (now < staleNotBefore) return [];
       const out: string[] = [];
       for (const s of [...segments.values()]) {
         if (!s.closed || s.doneCount >= s.count || now - s.openedAt < olderThanMs) continue;
+        if (busy) {
+          let inHand = false;
+          for (let i = 0; i < s.count && !inHand; i++) {
+            if (!(s.doneBits[i >> 3] & (1 << (i & 7))) && busy(s.seq * IDX_MAX + i)) inHand = true;
+          }
+          if (inHand) continue;
+        }
         // Keep only what is not done, in a file of its own; then the old segment can go.
         const items = readJournalSegment<unknown>(s.file);
         const undone: string[] = [];

@@ -6500,7 +6500,28 @@ function goCaseWords(src: string, probe: string): string[] {
     "…and the compiled set the latch refers to is the one the engine evaluates — F-001 / V89-003");
   const idx = stripComments(read("server/index.ts"));
   ok(/await ensureRulesLoaded\(\)/.test(idx),
-    "index.ts must await ensureRulesLoaded() before binding syslog/netflow listeners — F-001");
+    "index.ts must await ensureRulesLoaded() before telemetry is PROCESSED — F-001");
+  // The syslog port opens before that wait, HOLDING what it accepts, and the
+  // hold ends after it. Closed until the rules loaded, every restart discarded
+  // up to a minute of UDP logs; open and unheld, F-001 is gone.
+  {
+    const early = idx.indexOf("startSyslogServer({ held: true })");
+    const wait = idx.indexOf("await ensureRulesLoaded()");
+    const release = idx.indexOf("releaseSyslogHold(");
+    ok(early >= 0 && early < wait && release > wait,
+      "index.ts opens the syslog listeners held BEFORE the rules wait and releases the hold AFTER it — F-001 kept, no restart gap");
+    ok((idx.match(/startSyslogServer\(/g) ?? []).length === 2 && idx.indexOf("startNetflowCollector()") > wait,
+      "…and nothing else starts a telemetry listener ahead of the wait unheld — F-001");
+    const sy = stripComments(read("server/syslogServer.ts"));
+    ok(/if \(_held\) \{[\s\S]{0,400}?return;\s*\}\s*if \(!_accTimer\) _accTimer = setTimeout\(drainAccBuf/.test(sy),
+      "syslogServer.ts: a held line is journaled and kept, and the drain timer is not armed for it — F-001");
+    ok(/if \(!_held && _heldQueue\.length === 0\) for \(const f of journal\.takeStale/.test(sy),
+      "…and the journal retry does not replay lines that are being held (each would be stored twice)");
+    ok(/journal\.takeStale\(RAW_JOURNAL_RETRY_MS, \(t\) => _busyTok\.has\(t\)\)/.test(sy)
+      && /for \(const t of tokens \?\? \[\]\) if \(t >= 0\) \{ _busyTok\.add\(t\);/.test(sy)
+      && /finally \{\s*for \(const t of inHand\) _busyTok\.delete\(t\);/.test(sy),
+      "…nor lines a batch still has in hand: a slow batch is not a failed one (a 5,000-line batch was stored twice)");
+  }
   const h = stripComments(read("server/routes/health.ts"));
   ok(/if \(!areRulesReady\(\)\)/.test(h) && /rules_loading/.test(h),
     "readiness probe must return not_ready (rules_loading) until rules are loaded — F-001");

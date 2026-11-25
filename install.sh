@@ -5976,7 +5976,39 @@ _nm="$INSTALL_DIR/node_modules"
 # (root later cp -a's it back INTO node_modules).
 _nm_bak="$BACKUP_DIR/node_modules.bak"
 _nm_snapshot=""
-if [[ -d "$_nm" ]]; then
+
+# WHEN THE LOCKFILE HAS NOT CHANGED, NEITHER HAVE THE DEPENDENCIES.
+#
+# `npm ci` deletes node_modules and installs ~950 packages again, every time,
+# and the snapshot above it exists only to survive that. Most releases do not
+# touch package-lock.json at all, so most updates paid for both to end up with
+# the tree they started with — and took on the one step of an update that
+# needs the registry, for nothing.
+#
+# The last successful `npm ci` leaves a stamp INSIDE node_modules: the hash of
+# the lockfile it installed and the Node version it ran under. Inside, because
+# then nothing can leave it stale — any `npm ci`, by anyone, removes it with
+# the rest of the directory. An update whose lockfile and Node match the stamp,
+# and whose build tools are present, keeps node_modules as it is.
+#
+# Read and written as the service user: node_modules is theirs, and root must
+# not follow a link out of it. EXSIEM_UPDATE_REINSTALL_DEPS=1 reinstalls anyway.
+_deps_stamp="$_nm/.exsiem-deps"
+_deps_want=""
+_deps_same=false
+_deps_ci_ok=false
+if [[ -f "$INSTALL_DIR/package-lock.json" ]]; then
+    _lock_sha="$(sudo -u "$SVC_USER" sha256sum "$INSTALL_DIR/package-lock.json" 2>/dev/null | cut -d' ' -f1 || true)"
+    _node_v="$(sudo -u "$SVC_USER" HOME="$INSTALL_DIR" node -v 2>/dev/null || true)"
+    [[ "$_lock_sha" =~ ^[0-9a-f]{64}$ && -n "$_node_v" ]] && _deps_want="lock=$_lock_sha node=$_node_v"
+    unset _lock_sha _node_v
+fi
+if [[ -n "$_deps_want" && "${EXSIEM_UPDATE_REINSTALL_DEPS:-}" != "1" ]] \
+   && [[ -x "$_nm/.bin/vite" || -f "$_nm/vite/bin/vite.js" ]] \
+   && [[ "$(sudo -u "$SVC_USER" head -c 200 "$_deps_stamp" 2>/dev/null || true)" == "$_deps_want" ]]; then
+    _deps_same=true
+fi
+if [[ "$_deps_same" != true && -d "$_nm" ]]; then
     # WHY THIS IS NOT A PLAIN `cp -a`.
     #
     # node_modules is ~950 packages and six figures of inodes. A byte-for-byte
@@ -6049,16 +6081,25 @@ log "Installing dependencies (log: $_npm_log)..."
 # build dead, and the rollback dead at the same step. A server update must not
 # hinge on that.
 _npm_net=(--prefer-offline); [[ "$_STRICT_OFFLINE" == true ]] && _npm_net=(--offline)
-if ! sudo -u "$SVC_USER" HOME="$INSTALL_DIR" NODE_EXTRA_CA_CERTS="$_node_extra_ca" \
+if [[ "$_deps_same" == true ]]; then
+    log "  package-lock.json and Node are the ones node_modules was installed from — keeping it (EXSIEM_UPDATE_REINSTALL_DEPS=1 reinstalls anyway)"
+elif sudo -u "$SVC_USER" HOME="$INSTALL_DIR" NODE_EXTRA_CA_CERTS="$_node_extra_ca" \
         PUPPETEER_SKIP_DOWNLOAD=1 npm ci "${_npm_net[@]}" >>"$_npm_log" 2>&1; then
-    if [[ "$_STRICT_OFFLINE" == true ]]; then
-        warn "npm ci --offline failed: a dependency is not in the local npm cache (see $_npm_log). Strict offline: no registry fallback."
-    else
-        warn "npm ci failed — retrying with npm install (see $_npm_log)"
-        sudo -u "$SVC_USER" HOME="$INSTALL_DIR" NODE_EXTRA_CA_CERTS="$_node_extra_ca" \
-            PUPPETEER_SKIP_DOWNLOAD=1 npm install >>"$_npm_log" 2>&1 || \
-            warn "npm install also failed — see $_npm_log"
-    fi
+    _deps_ci_ok=true
+elif [[ "$_STRICT_OFFLINE" == true ]]; then
+    warn "npm ci --offline failed: a dependency is not in the local npm cache (see $_npm_log). Strict offline: no registry fallback."
+else
+    warn "npm ci failed — retrying with npm install (see $_npm_log)"
+    sudo -u "$SVC_USER" HOME="$INSTALL_DIR" NODE_EXTRA_CA_CERTS="$_node_extra_ca" \
+        PUPPETEER_SKIP_DOWNLOAD=1 npm install >>"$_npm_log" 2>&1 || \
+        warn "npm install also failed — see $_npm_log"
+fi
+
+# Stamp what was installed — only after a clean `npm ci` that left the build
+# tools in place. The `npm install` fallback resolves on its own terms, so it
+# leaves no stamp and the next update installs from the lockfile again.
+if [[ "$_deps_ci_ok" == true && -n "$_deps_want" ]] && [[ -x "$_nm/.bin/vite" || -f "$_nm/vite/bin/vite.js" ]]; then
+    printf '%s' "$_deps_want" | sudo -u "$SVC_USER" tee "$_deps_stamp" >/dev/null 2>&1 || true
 fi
 
 # Validate: vite and esbuild must be present for the build to succeed
@@ -6096,7 +6137,7 @@ if [[ ! -x "$_nm/.bin/vite" && ! -f "$_nm/vite/bin/vite.js" ]]; then
     fi
 fi
 rm -rf "$_nm_bak" 2>/dev/null || true
-unset _nm _nm_bak _nm_snapshot _npm_log
+unset _nm _nm_bak _nm_snapshot _npm_log _deps_stamp _deps_want _deps_same _deps_ci_ok
 
 # ── Step 4: Build ─────────────────────────────────────────────────────────────
 _step "build"
