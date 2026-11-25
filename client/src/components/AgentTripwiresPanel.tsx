@@ -16,7 +16,7 @@ import { useToast } from "@/hooks/use-toast";
 import { apiJson } from "@/lib/queryClient";
 import { copyText } from "@/lib/copyText";
 import { formatDateTime } from "@/lib/clock";
-import { Bot, Copy, Loader2, Plus } from "lucide-react";
+import { Bot, Copy, KeyRound, Loader2, Plus } from "lucide-react";
 
 interface Snippet { id: string; label: string; text: string }
 interface Tripwire {
@@ -35,6 +35,146 @@ interface Tripwire {
 interface TripwireList { baseUrl: string; baseUrlFrom: string; tripwires: Tripwire[] }
 
 const LIST_KEY = ["/api/deception/tripwires"];
+const DECOY_KEY = ["/api/deception/agent-decoys"];
+
+interface Decoy {
+  id: string;
+  name: string;
+  format: string | null;
+  formatLabel: string | null;
+  plantedIn: string | null;
+  isActive: boolean;
+  alertSeverity: string;
+  triggerCount: number;
+  lastTriggeredAt: string | null;
+  plant: { file: string; text: string; note: string } | null;
+}
+interface DecoyList { formats: { id: string; label: string }[]; decoys: Decoy[] }
+
+/** Decoy credentials: a generated secret and the lines to paste into a file an agent reads. */
+function AgentDecoysCard() {
+  const { toast } = useToast();
+  const queryClient = useQueryClient();
+  const [name, setName] = useState("");
+  const [plantedIn, setPlantedIn] = useState("");
+  const [format, setFormat] = useState("env");
+  const [open, setOpen] = useState<string | null>(null);
+  const { data, isLoading, isError } = useQuery<DecoyList>({ queryKey: DECOY_KEY });
+  const decoys = Array.isArray(data?.decoys) ? data.decoys : [];
+  const formats = Array.isArray(data?.formats) ? data.formats : [];
+  const refresh = () => {
+    void queryClient.invalidateQueries({ queryKey: DECOY_KEY });
+    void queryClient.invalidateQueries({ queryKey: ["/api/deception/honey-tokens"] });
+  };
+  const fail = (err: unknown) =>
+    toast({ title: "Error", description: err instanceof Error ? err.message : "Operation failed", variant: "destructive" });
+  const create = useMutation({
+    mutationFn: () => apiJson<{ decoy: Decoy }>("/api/deception/agent-decoys", "POST", { name: name.trim(), format, plantedIn: plantedIn.trim() || undefined }),
+    onSuccess: (res) => {
+      toast({ title: "Decoy credential created", description: "Paste the lines into the file it is meant for." });
+      setName(""); setPlantedIn("");
+      if (res?.decoy?.id) setOpen(res.decoy.id);
+      refresh();
+    },
+    onError: fail,
+  });
+  const toggle = useMutation({
+    mutationFn: (v: { id: string; isActive: boolean }) => apiJson(`/api/deception/honeypots/${v.id}`, "PATCH", { isActive: v.isActive }),
+    onSuccess: refresh,
+    onError: fail,
+  });
+  const copy = (text: string) => {
+    void copyText(text).then((ok) =>
+      toast(ok ? { title: "Copied", description: "Lines to plant" } : { title: "Could not copy", description: "Select the text and copy it by hand.", variant: "destructive" }));
+  };
+
+  return (
+    <Card data-testid="agent-decoys-card">
+      <CardHeader>
+        <CardTitle className="flex items-center gap-2 text-base"><KeyRound className="h-4 w-4" /> Decoy credentials</CardTitle>
+      </CardHeader>
+      <CardContent className="space-y-4 text-sm">
+        <p className="text-muted-foreground">
+          An agent with a shell reads <code>.env</code>, the MCP client&apos;s config, <code>~/.aws/credentials</code> and the shell
+          history first, and tries what it finds. A decoy is a secret that belongs to nothing, with the lines to paste into
+          one of those files. If the value ever appears in a log, the alert names the file it was planted in.
+        </p>
+        <p className="text-muted-foreground">
+          A use is seen only in logs that carry the value: process command lines, web or proxy logs that record the URL
+          or header, and — for the AWS form — CloudTrail. A decoy that is read and never used raises nothing; a tripwire
+          above fires on the read.
+        </p>
+        <div className="grid gap-3 md:grid-cols-[1fr_1fr_auto_auto] md:items-end">
+          <div>
+            <Label htmlFor="decoy-name">Name</Label>
+            <Input id="decoy-name" data-testid="input-decoy-name" value={name} maxLength={120} onChange={(e) => setName(e.target.value)} placeholder="Payments key" />
+          </div>
+          <div>
+            <Label htmlFor="decoy-planted">Host and file it will be planted in</Label>
+            <Input id="decoy-planted" data-testid="input-decoy-planted-in" value={plantedIn} maxLength={200} onChange={(e) => setPlantedIn(e.target.value)} placeholder="build-07:/srv/payments/.env" />
+          </div>
+          <div>
+            <Label>File</Label>
+            <Select value={format} onValueChange={setFormat}>
+              <SelectTrigger className="w-48" data-testid="select-decoy-format"><SelectValue /></SelectTrigger>
+              <SelectContent>
+                {formats.map((f) => <SelectItem key={f.id} value={f.id}>{f.label}</SelectItem>)}
+              </SelectContent>
+            </Select>
+          </div>
+          <Button data-testid="button-create-decoy" disabled={!name.trim() || create.isPending} onClick={() => create.mutate()}>
+            {create.isPending ? <Loader2 className="mr-2 h-4 w-4 animate-spin" /> : <Plus className="mr-2 h-4 w-4" />}
+            Create
+          </Button>
+        </div>
+        {isLoading ? (
+          <div className="flex justify-center py-4"><Loader2 className="h-5 w-5 animate-spin" /></div>
+        ) : isError ? (
+          <p className="text-destructive" data-testid="decoys-error">Could not load decoy credentials.</p>
+        ) : decoys.length === 0 ? (
+          <p className="text-muted-foreground" data-testid="decoys-empty">No decoy credentials yet.</p>
+        ) : decoys.map((d) => (
+          <div key={d.id} className="space-y-2 rounded border p-3" data-testid={`decoy-${d.id}`}>
+            <div className="flex flex-wrap items-center gap-3">
+              <span className="font-medium">{d.name}</span>
+              {d.formatLabel ? <Badge variant="outline">{d.formatLabel}</Badge> : null}
+              <Badge variant={d.triggerCount > 0 ? "destructive" : "secondary"} data-testid={`decoy-hits-${d.id}`}>
+                {d.triggerCount} {d.triggerCount === 1 ? "use" : "uses"}
+              </Badge>
+              <span className="text-muted-foreground">{d.lastTriggeredAt ? `last used ${formatDateTime(d.lastTriggeredAt)}` : "never used"}</span>
+              <span className="ml-auto flex items-center gap-2">
+                <Label htmlFor={`decoy-on-${d.id}`} className="text-muted-foreground">{d.isActive ? "On" : "Off"}</Label>
+                <Switch id={`decoy-on-${d.id}`} data-testid={`switch-decoy-${d.id}`} checked={d.isActive} disabled={toggle.isPending}
+                  onCheckedChange={(v) => toggle.mutate({ id: d.id, isActive: v })} />
+              </span>
+            </div>
+            {d.plantedIn ? <div className="text-muted-foreground">Planted in {d.plantedIn}</div> : null}
+            {d.plant ? (
+              <>
+                <Button variant="ghost" size="sm" onClick={() => setOpen(open === d.id ? null : d.id)} data-testid={`button-decoy-lines-${d.id}`}>
+                  {open === d.id ? "Hide lines" : "Show lines to plant"}
+                </Button>
+                {open === d.id ? (
+                  <div className="rounded border p-3">
+                    <div className="mb-2 flex items-center justify-between">
+                      <span className="font-medium">{d.plant.file}</span>
+                      <Button variant="outline" size="sm" data-testid={`button-copy-decoy-${d.id}`} onClick={() => copy(d.plant?.text ?? "")}>
+                        <Copy className="mr-2 h-3 w-3" /> Copy
+                      </Button>
+                    </div>
+                    <pre className="whitespace-pre-wrap break-all text-xs text-muted-foreground">{d.plant.text}</pre>
+                    <p className="mt-2 text-xs text-muted-foreground">{d.plant.note}</p>
+                  </div>
+                ) : null}
+              </>
+            ) : null}
+          </div>
+        ))}
+      </CardContent>
+    </Card>
+  );
+}
+
 
 export function AgentTripwiresPanel() {
   const { toast } = useToast();
@@ -183,6 +323,7 @@ export function AgentTripwiresPanel() {
           </Card>
         ))
       )}
+      <AgentDecoysCard />
     </div>
   );
 }

@@ -11199,6 +11199,58 @@ paths:
           cookieAuth: []
         -
           apiKeyAuth: []
+  /api/deception/agent-decoys:
+    get:
+      tags:
+        - deception
+      summary: "Decoy credentials for the files an agent reads: each one's format, where it was planted, use count and the lines to plant (admin)"
+      operationId: get_api_deception_agent_decoys
+      responses:
+        200:
+          description: Success
+        400:
+          description: Bad request
+        401:
+          description: Authentication required
+        403:
+          description: Forbidden (insufficient role / tenant)
+        404:
+          description: Not found
+        500:
+          description: Server error
+      security:
+        -
+          cookieAuth: []
+        -
+          apiKeyAuth: []
+    post:
+      tags:
+        - deception
+      summary: "Create a decoy credential — a generated secret in the shape of a .env, MCP config, AWS profile, shell history, .npmrc or .git-credentials entry; its value appearing in any log raises a deception alert (admin)"
+      operationId: post_api_deception_agent_decoys
+      responses:
+        200:
+          description: Success
+        400:
+          description: Bad request
+        401:
+          description: Authentication required
+        403:
+          description: Forbidden (insufficient role / tenant)
+        404:
+          description: Not found
+        500:
+          description: Server error
+      requestBody:
+        content:
+          application/json:
+            schema:
+              type: object
+      security:
+        -
+          cookieAuth: []
+        -
+          apiKeyAuth: []
   /api/deception/attacker-intel:
     get:
       tags:

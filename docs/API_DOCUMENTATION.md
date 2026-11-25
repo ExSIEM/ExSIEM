@@ -1,6 +1,6 @@
 # ExSIEM API Reference
 
-> Version 2.1405.0 · 1240 endpoints · generated from the live route table.
+> Version 2.1405.0 · 1242 endpoints · generated from the live route table.
 
 > Two kinds of endpoint are deliberately absent, because a walk of the router stack cannot see them. The `/api/detection-coverage/*` routes are reached through a closure that forwards to their router (server/routes.ts mounts them that way on purpose, so the router's blanket `isAuthenticated` does not gate all of `/api`), and nothing can enumerate a router held inside a closure. `/api/login`, `/api/callback` and `/api/logout` exist only when OIDC SSO is configured, so they are absent from a default install's table. Said here rather than left for a reader to discover.
 
@@ -78,7 +78,7 @@ Auth: session cookie (`POST /api/auth/login`) or `X-API-Key` header. All endpoin
 - [dashboards](#dashboards) (2)
 - [data-export](#data-export) (15)
 - [data-fields](#data-fields) (1)
-- [deception](#deception) (14)
+- [deception](#deception) (16)
 - [demo](#demo) (3)
 - [deployment-shape](#deployment-shape) (2)
 - [detection-content](#detection-content) (7)
@@ -867,6 +867,8 @@ Auth: session cookie (`POST /api/auth/login`) or `X-API-Key` header. All endpoin
 
 | Method | Path | Description |
 |--------|------|-------------|
+| `GET` | `/api/deception/agent-decoys` | Decoy credentials for the files an agent reads: each one's format, where it was planted, use count and the lines to plant (admin) |
+| `POST` | `/api/deception/agent-decoys` | Create a decoy credential — a generated secret in the shape of a .env, MCP config, AWS profile, shell history, .npmrc or .git-credentials entry; its value appearing in any log raises a deception alert (admin) |
 | `GET` | `/api/deception/attacker-intel` | List attacker intels |
 | `GET` | `/api/deception/attacker-intel/summary` | Get summary summary |
 | `GET` | `/api/deception/events` | List events |

@@ -10,6 +10,12 @@
  * honeypot has no notion of: an unguessable address chosen by the server, and
  * the planted text that is the only place the address appears.
  *
+ *   GET  /api/deception/agent-decoys   the tenant's decoy credentials, each with the lines to plant
+ *   POST /api/deception/agent-decoys   create one: { name, format, plantedIn?, alertSeverity? }
+ *
+ * A decoy credential is a honey-token row with a generated value; these two add
+ * the file it belongs in and the lines to paste there (server/agentDecoy.ts).
+ *
  * Admin-only, like every route that reveals where a decoy is.
  */
 import type { Express, Request, Response, NextFunction, RequestHandler } from "express";
@@ -22,6 +28,7 @@ import { requireAdmin } from "./rbac";
 import { createChildLogger } from "./logger";
 import { honeypots, createHoneypot, type Honeypot } from "./deceptionEngine";
 import { TRIPWIRE_KIND, TRIPWIRE_RESPONSE, newTripwirePath, renderTripwireSnippets, tripwireBaseUrl } from "./agentTripwire";
+import { DECOY_KIND, DECOY_FORMATS, DECOY_FORMAT_LABEL, isDecoySecret, newDecoySecret, renderDecoy, type DecoyFormat } from "./agentDecoy";
 
 const log = createChildLogger("agent-tripwire");
 
@@ -109,6 +116,72 @@ function createTripwire(req: Request, res: Response): void {
     });
 }
 
+const createDecoySchema = z.object({
+  name: z.string().trim().min(1).max(200),
+  format: z.enum(DECOY_FORMATS),
+  // Which file on which machine — shown on the alert, so whoever answers it
+  // knows which host's secrets were read.
+  plantedIn: z.string().trim().max(200).optional(),
+  alertSeverity: z.enum(["critical", "high", "medium"]).default("critical"),
+});
+
+function presentDecoy(hp: Honeypot) {
+  const meta = (hp.metadata ?? {}) as Record<string, unknown>;
+  const format = (DECOY_FORMATS as readonly string[]).includes(String(meta.format)) ? (meta.format as DecoyFormat) : null;
+  const secret = typeof hp.tokenValue === "string" ? hp.tokenValue : "";
+  return {
+    id: hp.id,
+    name: hp.name,
+    format,
+    formatLabel: format ? DECOY_FORMAT_LABEL[format] : null,
+    plantedIn: typeof meta.plantedIn === "string" ? meta.plantedIn : null,
+    isActive: hp.isActive === true,
+    alertSeverity: hp.alertSeverity,
+    triggerCount: hp.triggerCount ?? 0,
+    lastTriggeredAt: hp.lastTriggeredAt,
+    createdAt: hp.createdAt,
+    plant: format && isDecoySecret(secret) ? renderDecoy(format, secret) : null,
+  };
+}
+
+function listDecoys(req: Request, res: Response): void {
+  const tenantId = (req as any).tenantId as string;
+  db.select().from(honeypots)
+    .where(and(eq(honeypots.tenantId, tenantId), eq(honeypots.honeypotType, "honey_token"), sql`${honeypots.metadata}->>'kind' = ${DECOY_KIND}`))
+    .orderBy(desc(honeypots.createdAt))
+    .then((rows: Honeypot[]) => { res.json({ formats: DECOY_FORMATS.map((f) => ({ id: f, label: DECOY_FORMAT_LABEL[f] })), decoys: rows.map(presentDecoy) }); })
+    .catch((err: any) => {
+      log.error(`GET /agent-decoys error: ${err?.message ?? String(err)}`, { stack: err?.stack });
+      res.status(500).json({ message: "Internal server error" });
+    });
+}
+
+function createDecoy(req: Request, res: Response): void {
+  const parsed = createDecoySchema.safeParse(req.body);
+  if (!parsed.success) {
+    res.status(400).json({ message: "Validation error", errors: parsed.error.issues });
+    return;
+  }
+  const tenantId = (req as any).tenantId as string;
+  const userId = (req as any).user?.id || (req as any).user?.claims?.sub;
+  const { name, format, plantedIn, alertSeverity } = parsed.data;
+  createHoneypot({
+    tenantId,
+    createdBy: userId,
+    name,
+    description: plantedIn ? `Decoy credential planted in ${plantedIn}` : "Decoy credential",
+    honeypotType: "honey_token",
+    tokenValue: newDecoySecret(format),
+    alertSeverity,
+    metadata: { kind: DECOY_KIND, format, ...(plantedIn ? { plantedIn } : {}) },
+  })
+    .then((hp) => { res.status(201).json({ decoy: presentDecoy(hp) }); })
+    .catch((err: any) => {
+      log.error(`POST /agent-decoys error: ${err?.message ?? String(err)}`, { stack: err?.stack });
+      res.status(500).json({ message: "Internal server error" });
+    });
+}
+
 /** The shared guards are async; a rejection from one goes to Express's error
  *  handler instead of becoming an unhandled promise. */
 const guard = (fn: (req: Request, res: Response, next: NextFunction) => unknown): RequestHandler =>
@@ -117,4 +190,6 @@ const guard = (fn: (req: Request, res: Response, next: NextFunction) => unknown)
 export function registerAgentTripwireRoutes(app: Express): void {
   app.get("/api/deception/tripwires", guard(isAuthenticated), guard(requireAdmin), guard(enforceTenantIsolation), listTripwires);
   app.post("/api/deception/tripwires", guard(isAuthenticated), guard(requireAdmin), guard(enforceTenantIsolation), createTripwire);
+  app.get("/api/deception/agent-decoys", guard(isAuthenticated), guard(requireAdmin), guard(enforceTenantIsolation), listDecoys);
+  app.post("/api/deception/agent-decoys", guard(isAuthenticated), guard(requireAdmin), guard(enforceTenantIsolation), createDecoy);
 }

@@ -2930,6 +2930,17 @@ documents. The address is built on `PUBLIC_BASE_URL` and has to be reachable
 from wherever the reader runs. What is tested is everything from the request
 onward; that a given agent obeys the text is not something a test here can show.
 
+**And a key left where one looks.** An agent with a shell reads `.env`, the MCP
+client's config, `~/.aws/credentials`, `.npmrc`, `.git-credentials` and the
+shell history first, and tries what it finds. **Deception → Agent Tripwires →
+Decoy credentials** generates a secret that belongs to nothing, in the shape of
+one of those files, with the lines to paste; if the value ever appears in a
+log, the alert names the host and file it was planted in and the log it turned
+up in, and does not repeat the value. A use is seen only in logs that carry it —
+process command lines, web or proxy logs that record the URL or header, and for
+the AWS shape CloudTrail — so a decoy that is read and never used raises
+nothing; the tripwire above fires on the read.
+
 **And the pace of one at a shell.** A person types into one open shell. A script
 starts a fresh shell per command, in bursts, repeating itself. An LLM agent also
 starts a fresh shell per command — each tool call is one `sh -c` — but at the

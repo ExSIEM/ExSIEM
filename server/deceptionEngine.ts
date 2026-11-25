@@ -34,6 +34,7 @@ import {
 import { sql, eq, ne, and, gte, desc, count, inArray, notInArray } from "drizzle-orm";
 import { createHash, randomBytes } from "crypto";
 import { TRIPWIRE_KIND, classifyTripwireVisitor, tripwireAlert } from "./agentTripwire";
+import { DECOY_KIND, DECOY_FORMATS, decoyAlert, type DecoyFormat } from "./agentDecoy";
 
 const log = createChildLogger("deception");
 
@@ -460,18 +461,35 @@ async function handleTrapTriggered(
             }) };
           })()
         : null;
-      const severity = tripwire ? tripwire.alert.severity : honeypot.alertSeverity;
+      // A decoy credential planted for an agent likewise: the alert names the
+      // file it was planted in and the log it turned up in, and never repeats
+      // the value. See server/agentDecoy.ts.
+      const decoy = meta.kind === DECOY_KIND && honeypot.honeypotType === "honey_token"
+        ? (() => {
+            const plantedIn = typeof meta.plantedIn === "string" && meta.plantedIn.trim() ? meta.plantedIn.trim().slice(0, 200) : null;
+            const format = (DECOY_FORMATS as readonly string[]).includes(String(meta.format)) ? (meta.format as DecoyFormat) : null;
+            const seenRaw = (req as any).exsiemSeenIn;
+            const seenIn = typeof seenRaw === "string" && seenRaw.trim() ? seenRaw.trim().slice(0, 200) : null;
+            return { plantedIn, format, seenIn, alert: decoyAlert({
+              name: honeypot.name, plantedIn, format, sourceIp, seenIn,
+              configuredSeverity: honeypot.alertSeverity as "critical" | "high" | "medium",
+            }) };
+          })()
+        : null;
+      const severity = tripwire ? tripwire.alert.severity : decoy ? decoy.alert.severity : honeypot.alertSeverity;
       const [newAlert] = await db
         .insert(alerts)
         .values({
           tenantId: honeypot.tenantId,
-          title: tripwire ? tripwire.alert.title : `[DECEPTION] Honeypot triggered: ${honeypot.name}`,
-          description: tripwire ? tripwire.alert.description : `Trap "${honeypot.name}" (${honeypot.path || honeypot.tokenValue}) was accessed from ${sourceIp}. Attacker fingerprint: ${fingerprint}`,
+          title: tripwire ? tripwire.alert.title : decoy ? decoy.alert.title : `[DECEPTION] Honeypot triggered: ${honeypot.name}`,
+          description: tripwire ? tripwire.alert.description : decoy ? decoy.alert.description : `Trap "${honeypot.name}" (${honeypot.path || honeypot.tokenValue}) was accessed from ${sourceIp}. Attacker fingerprint: ${fingerprint}`,
           severity: severity as any,
           category: "intrusion",
           status: "new",
           iocs: tripwire
             ? { sourceIp, userAgent, fingerprint, trapPath: honeypot.path, tripwire: true, plantedIn: tripwire.plantedIn, visitor: tripwire.seen.visitor, visitorReason: tripwire.seen.reason }
+            : decoy
+            ? { sourceIp, agentDecoy: true, plantedIn: decoy.plantedIn, format: decoy.format, seenIn: decoy.seenIn }
             : { sourceIp, userAgent, fingerprint, trapPath: honeypot.path },
           threatScore: severity === "critical" ? 9.5 : severity === "high" ? 7.5 : 5.0,
         })
@@ -1280,10 +1298,12 @@ export function scanLogForHoneyTokens(logEntry: any): void {
     // sprayed into URL paths otherwise produced one critical alert per access-
     // log line during ingest.
     if (decoyHitSeen(String(logEntry.sourceIp || "unknown"), `token:${tenant}:${hit.slice(0, 64)}`)) return;
+    const seenIn = [logEntry.source ? String(logEntry.source) : "", logEntry.user ? `user ${String(logEntry.user)}` : ""].filter(Boolean).join(", ");
     checkHoneyToken(hit, {
       tenantId: tenant,
       sourceIp: logEntry.sourceIp || undefined,
       requestPath: logEntry.url || undefined,
+      seenIn: seenIn || undefined,
     }).catch(() => { /* best-effort; never break ingest */ });
   }
 }
@@ -1311,6 +1331,8 @@ export async function checkHoneyToken(
     userAgent?: string;
     requestPath?: string;
     requestMethod?: string;
+    /** The log the value turned up in — its source and user — for the alert. */
+    seenIn?: string;
   },
 ): Promise<boolean> {
   if (!tokenValue) return false;
@@ -1339,6 +1361,7 @@ export async function checkHoneyToken(
       path: context.requestPath || "/",
       body: "",
     } as unknown as Request;
+    if (context.seenIn) (fakeReq as any).exsiemSeenIn = context.seenIn;
 
     const fakeRes = {
       setHeader: () => {},

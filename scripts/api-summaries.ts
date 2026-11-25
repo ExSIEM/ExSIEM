@@ -19,6 +19,10 @@
  */
 
 export const OVERRIDES: Record<string, string> = {
+  "GET /api/deception/agent-decoys":
+    "Decoy credentials for the files an agent reads: each one's format, where it was planted, use count and the lines to plant (admin)",
+  "POST /api/deception/agent-decoys":
+    "Create a decoy credential — a generated secret in the shape of a .env, MCP config, AWS profile, shell history, .npmrc or .git-credentials entry; its value appearing in any log raises a deception alert (admin)",
   "GET /api/deception/tripwires":
     "Agent tripwires: each one's address, where it was planted, hit count, last hit and the snippets to plant (admin)",
   "POST /api/deception/tripwires":
