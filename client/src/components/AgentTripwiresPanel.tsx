@@ -15,6 +15,7 @@ import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@
 import { useToast } from "@/hooks/use-toast";
 import { apiJson } from "@/lib/queryClient";
 import { copyText } from "@/lib/copyText";
+import { AgentInventoryCard } from "@/components/AgentInventoryCard";
 import { formatDateTime } from "@/lib/clock";
 import { Bot, Copy, KeyRound, Loader2, Plus } from "lucide-react";
 
@@ -324,6 +325,7 @@ export function AgentTripwiresPanel() {
         ))
       )}
       <AgentDecoysCard />
+      <AgentInventoryCard />
     </div>
   );
 }

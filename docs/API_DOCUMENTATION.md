@@ -1,6 +1,6 @@
 # ExSIEM API Reference
 
-> Version 2.1405.0 · 1242 endpoints · generated from the live route table.
+> Version 2.1405.0 · 1243 endpoints · generated from the live route table.
 
 > Two kinds of endpoint are deliberately absent, because a walk of the router stack cannot see them. The `/api/detection-coverage/*` routes are reached through a closure that forwards to their router (server/routes.ts mounts them that way on purpose, so the router's blanket `isAuthenticated` does not gate all of `/api`), and nothing can enumerate a router held inside a closure. `/api/login`, `/api/callback` and `/api/logout` exist only when OIDC SSO is configured, so they are absent from a default install's table. Said here rather than left for a reader to discover.
 
@@ -35,6 +35,7 @@ Auth: session cookie (`POST /api/auth/login`) or `X-API-Key` header. All endpoin
 - [ai-cache-stats](#ai-cache-stats) (1)
 - [ai-model-status](#ai-model-status) (1)
 - [ai-models](#ai-models) (6)
+- [ai-security](#ai-security) (1)
 - [ais](#ais) (13)
 - [alerts](#alerts) (6)
 - [api-keys](#api-keys) (7)
@@ -388,6 +389,12 @@ Auth: session cookie (`POST /api/auth/login`) or `X-API-Key` header. All endpoin
 | `GET` | `/api/ai-models/:id` | Get ai model by id |
 | `PATCH` | `/api/ai-models/:id` | Update ai model |
 | `POST` | `/api/ai-models/:id/test` | Test test |
+
+## ai-security
+
+| Method | Path | Description |
+|--------|------|-------------|
+| `GET` | `/api/ai-security/agent-inventory` | AI agents, model servers and tool servers seen in the last ?hours= (1–168) of logs: host, user, evidence, model APIs reached, tool servers, first and last seen |
 
 ## ais
 

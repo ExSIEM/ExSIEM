@@ -115,6 +115,7 @@ import { startNetflowCollector } from "./netflowCollector";
 import { initDeceptionEngine, mountHoneypotDispatcher } from "./deceptionEngine";
 import { registerDeceptionRoutes } from "./deceptionRoutes";
 import { registerAgentTripwireRoutes } from "./agentTripwireRoutes";
+import { registerAgentInventoryRoutes } from "./agentInventoryRoutes";
 import { registerFederatedRoutes, startFederatedPingCycle } from "./federatedSearch";
 import { startAttackChainAnalyzer } from "./attackChainPredictor";
 import { registerThreatHuntingRoutes } from "./threatHuntingRoutes";
@@ -1014,6 +1015,7 @@ async function startServer(): Promise<void> {
   registerNetflowRoutes(app, isAuthenticated, enforceTenantIsolation, apiLimiter);
   registerDeceptionRoutes(app);
   registerAgentTripwireRoutes(app);
+  registerAgentInventoryRoutes(app);
   registerFederatedRoutes(app);
   registerThreatHuntingRoutes(app);
   registerOffenseLogLinkRoutes(app);

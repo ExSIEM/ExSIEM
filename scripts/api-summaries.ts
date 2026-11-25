@@ -19,6 +19,8 @@
  */
 
 export const OVERRIDES: Record<string, string> = {
+  "GET /api/ai-security/agent-inventory":
+    "AI agents, model servers and tool servers seen in the last ?hours= (1–168) of logs: host, user, evidence, model APIs reached, tool servers, first and last seen",
   "GET /api/deception/agent-decoys":
     "Decoy credentials for the files an agent reads: each one's format, where it was planted, use count and the lines to plant (admin)",
   "POST /api/deception/agent-decoys":

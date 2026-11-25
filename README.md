@@ -2930,6 +2930,20 @@ documents. The address is built on `PUBLIC_BASE_URL` and has to be reachable
 from wherever the reader runs. What is tested is everything from the request
 onward; that a given agent obeys the text is not something a test here can show.
 
+**Which agents are running, and where.** Nobody deploys "an AI agent" the way
+they deploy a server, so none is in an asset register. **Deception → Agent
+Tripwires → Agents seen in your logs** lists, per host and user: coding agents,
+agent frameworks and local model servers that were started (by command name,
+directly or through a shell, an interpreter or a package runner), tool servers
+launched for them (MCP servers), shells driven at a model's pace, and hosts
+that reached a model API (by host name in DNS or proxy logs) — with first and
+last seen and the evidence behind each row. It is what the logs record: no
+process logs with command lines, no process evidence; no DNS or proxy logs, no
+network evidence. An agent is recognised by name from a catalogue that goes
+stale, so one that is not on it appears only by its pace or traffic as
+"unidentified", and a different program with the same name is listed as that
+agent.
+
 **A log line written to be misread is reported.** A username, a User-Agent, a
 URL are fields somebody outside chooses, and they end up in front of a parser,
 a terminal and an analyst — human or AI. ExSIEM raises a `[LOG INTEGRITY]`
