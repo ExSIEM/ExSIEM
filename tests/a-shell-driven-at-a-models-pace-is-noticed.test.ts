@@ -37,6 +37,7 @@
  * Run: npx tsx --env-file=.env tests/a-shell-driven-at-a-models-pace-is-noticed.test.ts
  */
 import { randomUUID } from "node:crypto";
+import { requireLiveDb } from "./_require-live-db";
 import {
   parseShellCall, verbsOf, shellCallOf, assessPace, describePace,
   MIN_CALLS, MIN_VERBS, MIN_SPAN_SECONDS, ESTABLISHED_DAYS, type ShellCall,
@@ -119,8 +120,8 @@ console.log("\n=== 2. the verdict ===");
   ok(secs && secs.calls === 40, `a source that records only whole seconds is judged the same  [${secs ? `median ${secs.medianGapSeconds}s, burst ${secs.burstShare}` : "not reported"}]`);
 }
 
-if (!process.env.DATABASE_URL) {
-  console.log("\n(DATABASE_URL not set — the live cycle is not run)");
+// Fails closed in CI when there is no database, rather than passing on the pure half alone.
+if (!requireLiveDb("the live analysis cycle")) {
   console.log(`\n${failed === 0 ? "✅" : "❌"} ${passed} passed, ${failed} failed`);
   process.exit(failed ? 1 : 0);
 }
