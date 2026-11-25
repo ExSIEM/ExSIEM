@@ -19,6 +19,8 @@
  */
 
 export const OVERRIDES: Record<string, string> = {
+  "GET /api/containment/impact":
+    "What the last ?days= (1–90) of logs show depending on an account (?kind=user&target=) or a host (?kind=host&host=&ip=) before it is contained; read-only",
   "GET /api/ai-security/agent-inventory":
     "AI agents, model servers and tool servers seen in the last ?hours= (1–168) of logs: host, user, evidence, model APIs reached, tool servers, first and last seen",
   "GET /api/deception/agent-decoys":

@@ -1273,6 +1273,7 @@ Gate rules filter/drop logs before they hit the database — used to reduce nois
 | `GET` | `/api/deception/events` | Honeypot interaction events |
 | `GET` | `/api/deception/stats` | Deception statistics and attacker activity |
 | `POST` | `/api/deception/test/:id` | Trigger a test interaction against honeypot |
+| `GET` | `/api/containment/impact` | What the logs show depending on an account (`?kind=user&target=`) or host (`?kind=host&host=&ip=`) before it is disabled or isolated; `?days=` 1–90 |
 | `GET` | `/api/ai-security/agent-inventory` | AI agents, model servers and tool servers seen in the last `?hours=` (1–168) of logs, per host and user, with the evidence behind each |
 | `GET` | `/api/deception/agent-decoys` | List decoy credentials with their format, use counts and the lines to plant (admin) |
 | `POST` | `/api/deception/agent-decoys` | Create a decoy credential `{"name","format","plantedIn","alertSeverity"}`; returns the lines to paste into the file (admin) |

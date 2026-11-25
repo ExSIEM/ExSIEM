@@ -116,6 +116,7 @@ import { initDeceptionEngine, mountHoneypotDispatcher } from "./deceptionEngine"
 import { registerDeceptionRoutes } from "./deceptionRoutes";
 import { registerAgentTripwireRoutes } from "./agentTripwireRoutes";
 import { registerAgentInventoryRoutes } from "./agentInventoryRoutes";
+import { registerContainmentImpactRoutes } from "./containmentImpactRoutes";
 import { registerFederatedRoutes, startFederatedPingCycle } from "./federatedSearch";
 import { startAttackChainAnalyzer } from "./attackChainPredictor";
 import { registerThreatHuntingRoutes } from "./threatHuntingRoutes";
@@ -1016,6 +1017,7 @@ async function startServer(): Promise<void> {
   registerDeceptionRoutes(app);
   registerAgentTripwireRoutes(app);
   registerAgentInventoryRoutes(app);
+  registerContainmentImpactRoutes(app);
   registerFederatedRoutes(app);
   registerThreatHuntingRoutes(app);
   registerOffenseLogLinkRoutes(app);

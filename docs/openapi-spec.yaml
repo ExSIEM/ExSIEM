@@ -102,6 +102,8 @@ tags:
   -
     name: config-backup
   -
+    name: containment
+  -
     name: correlation-rules
   -
     name: cost-metrics
@@ -9107,6 +9109,30 @@ paths:
           application/json:
             schema:
               type: object
+      security:
+        -
+          cookieAuth: []
+        -
+          apiKeyAuth: []
+  /api/containment/impact:
+    get:
+      tags:
+        - containment
+      summary: "What the last ?days= (1–90) of logs show depending on an account (?kind=user&target=) or a host (?kind=host&host=&ip=) before it is contained; read-only"
+      operationId: get_api_containment_impact
+      responses:
+        200:
+          description: Success
+        400:
+          description: Bad request
+        401:
+          description: Authentication required
+        403:
+          description: Forbidden (insufficient role / tenant)
+        404:
+          description: Not found
+        500:
+          description: Server error
       security:
         -
           cookieAuth: []

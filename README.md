@@ -2930,6 +2930,20 @@ documents. The address is built on `PUBLIC_BASE_URL` and has to be reachable
 from wherever the reader runs. What is tested is everything from the request
 onward; that a given agent obeys the text is not something a test here can show.
 
+**Before you contain it: what depends on it.** The moment an analyst reaches
+for *Disable user* or *Isolate host* is the moment they know least about it —
+is `svc-backup` a person, or what every nightly job runs as? The confirmation
+dialog now has **What depends on this?**, answered from the last 30 days of
+logs: for an account, which systems it appears on, whether it works a person's
+hours or round the clock (which marks something running unattended), and how
+many addresses it comes from; for a host, who signs in to it, which ports other
+machines connect to and how many clients each has, and how many machines it
+reaches out to — as one plain sentence ("Isolating 10.4.2.20 cuts off PostgreSQL
+(port 5432) for 41 clients") and the numbers behind it. It reads only what was
+logged, so a dependency that logged nothing in the window is not counted, and an
+account or host the logs never mention is reported as *not in the logs*, never
+as safe.
+
 **Which agents are running, and where.** Nobody deploys "an AI agent" the way
 they deploy a server, so none is in an asset register. **Deception → Agent
 Tripwires → Agents seen in your logs** lists, per host and user: coding agents,

@@ -1,6 +1,7 @@
 import { useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { apiJson } from "@/lib/queryClient";
+import { ContainmentImpactPreview } from "@/components/response/ContainmentImpactPreview";
 import { Button } from "@/components/ui/button";
 import { Badge } from "@/components/ui/badge";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
@@ -277,6 +278,9 @@ export function SoarActionsPanel({ alertId, offenseId, caseId, sourceIp }: SoarA
               placeholder={pendingAction?.placeholder ?? "Enter target"}
               className="font-mono text-sm"
             />
+            {pendingAction?.id === "disable_user" || pendingAction?.id === "isolate_host" ? (
+              <ContainmentImpactPreview kind={pendingAction.id === "disable_user" ? "user" : "host"} target={targetValue} />
+            ) : null}
           </div>
           <DialogFooter>
             <Button
