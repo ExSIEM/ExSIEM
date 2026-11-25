@@ -3768,6 +3768,9 @@ jobs:
       - name: 'The syslog port is open while the rule library loads, live (bound seconds after start instead of after the rules; 300 UDP and 300 TCP lines sent during the wait are not processed until it ends, then all stored once; a node killed while holding 200 lines stores them when started again)'
         run: npx tsx tests/the-syslog-port-is-open-while-the-rules-load.test.ts
         timeout-minutes: 14
+      - name: 'A restart refuses only what no process could read, live (UDP stays open through the stop and what arrives is journaled; the port is opened by the primary before any worker exists and that socket is handed on, not reopened; a worker signalled twice finishes its stop; a stream across a restart loses nothing sent before the signal and nothing while a process had the port)'
+        run: npx tsx tests/a-restart-refuses-only-what-no-process-could-read.test.ts
+        timeout-minutes: 16
       - name: Reset DB for E2E (the integration test already consumed first-user registration)
         run: |
           sudo -u postgres psql -v ON_ERROR_STOP=1 \

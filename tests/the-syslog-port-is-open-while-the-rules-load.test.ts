@@ -23,7 +23,10 @@
  *   2. 300 UDP and 300 TCP lines sent then are NOT stored yet (F-001 holds);
  *   3. once the wait ends, all 600 are stored, once each;
  *   4. a node killed (SIGKILL) while holding 200 lines stores them after it
- *      is started again — a held line is a journaled line.
+ *      is started again — a held line is a journaled line;
+ *   5. a node STOPPED (SIGTERM, twice) while holding 200 lines exits by itself
+ *      instead of being killed by the signal, and stores them once each after
+ *      it is started again.
  *
  * Not covered: the seconds between the old process stopping and the new one
  * binding. Nothing is listening then; closing that needs the socket to outlive
@@ -131,7 +134,11 @@ try {
   const t0 = Date.now();
   const boundIn = await until(() => udpBound(SYSLOG), 45_000, 200);
   ok(boundIn >= 0, `the UDP syslog port is bound  [${boundIn < 0 ? "not within 45 s" : (boundIn / 1000).toFixed(1) + " s after start"}]`);
-  ok(await tcpConnects(), "a TCP sender connects");
+  // UDP is bound at the top of the process now (server/syslogEarlyIntake.ts),
+  // a second or so before the listener that also opens TCP — so the TCP port
+  // is waited for, not assumed to be there the moment UDP is.
+  const tcpIn = await until(tcpConnects, 45_000, 200);
+  ok(tcpIn >= 0, `a TCP sender connects  [${tcpIn < 0 ? "not within 45 s" : ((Date.now() - t0) / 1000).toFixed(1) + " s after start"}]`);
   await sendUdp(U, 300);
   const tcpSent = await sendTcp(T, 300);
   ok(tcpSent === 300, `300 lines go out over UDP and 300 over TCP  [tcp ${tcpSent}]`);
@@ -167,6 +174,28 @@ try {
   await sleep(3000);
   const dK = await distinct(K);
   ok(dK === 200, `started again, all 200 are stored — a held line is a journaled line  [${dK}/200]`);
+  killNode(node, "SIGTERM"); await gone(node);
+
+  console.log("\n=== 5. stopped (SIGTERM) while holding ===");
+  // The stop handler used to be installed only after the wait for the rules,
+  // so a stop during the wait took the default action: the process was killed.
+  const S = `hold-${run}-stop`;
+  await q(`DELETE FROM tenant_content_seed WHERE tenant_id = $1`, [tenant]);
+  await lock();
+  node = boot(join(base, "c"));
+  ok((await until(() => udpBound(SYSLOG), 45_000, 200)) >= 0, "the port is bound again");
+  await sendUdp(S, 200);
+  await sleep(2500);
+  ok((await rows(S)) === 0, "200 lines are held, none stored");
+  killNode(node, "SIGTERM"); await sleep(40); killNode(node, "SIGTERM");   // twice, as in production
+  await gone(node);
+  ok(node.signalCode === null && node.exitCode === 0, `the process stops itself — it is not killed by the signal  [exit ${node.exitCode}, signal ${node.signalCode}]`);
+  await unlock();
+  node = boot(join(base, "c"));
+  await until(async () => (await distinct(S)) >= 200, 150_000, 1500);
+  await sleep(3000);
+  const dS = await distinct(S);
+  ok(dS === 200 && (await rows(S)) === 200, `started again, all 200 are stored, once each  [${dS}/200, ${await rows(S)} rows]`);
   killNode(node, "SIGTERM"); await gone(node);
 } finally {
   for (const c of children) killNode(c);

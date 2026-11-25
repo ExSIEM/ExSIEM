@@ -144,6 +144,28 @@ setImmediate(() => { console.log("READY"); setInterval(() => {}, 1000); });
     j.close();
   }
 
+  console.log("\n=== 3c. a clean stop leaves only what is not done ===");
+  {
+    // A segment is replayed whole by the next start. One that is half done and
+    // left as it was has its done half stored a second time.
+    const d = dir();
+    const j = createIngestJournal<Item>({ dir: d });
+    const t = j.append(items(0, 10));
+    j.doneMany(t.filter((_, i) => i % 2 === 0));          // 0, 2, 4, 6, 8 are stored
+    j.checkpoint();
+    const t2 = j.append(items(100, 4));                    // a later segment, nothing done
+    j.checkpoint();
+    const rewritten = j.compact();
+    const left = segs(d).sort().flatMap((f) => readJournalSegment<Item>(join(d, f)).map((x) => x.id));
+    ok(rewritten === 1, `one segment was partly done and is rewritten  [${rewritten}]`);
+    ok(left.join(",") === "1,3,5,7,9,100,101,102,103", `what the next start finds is exactly what was not done  [${left.join(",")}]`);
+    const again = createIngestJournal<Item>({ dir: d });
+    const replayed = again.takeLeftovers().flatMap((f) => readJournalSegment<Item>(f).map((x) => x.id)).sort((a, b) => a - b);
+    ok(replayed.join(",") === "1,3,5,7,9,100,101,102,103", "…and a new process is offered those, and no item that was done");
+    ok(t2.length === 4 && j.compact() === 0, "compacting again changes nothing");
+    j.close(); again.close();
+  }
+
   console.log("\n=== 4. the disk bound never deletes to make room ===");
   {
     const d = dir();

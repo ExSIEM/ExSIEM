@@ -4,6 +4,10 @@
 // the same column, which silently empties every ExQL query that carries an
 // upper time bound.
 import { REQUESTED_TZ, TZ_WAS_OVERRIDDEN } from "./bootTimezone";
+// SECOND import, deliberately: opens the UDP syslog port before the rest of the
+// process loads, so a restart does not refuse datagrams while it does. See
+// server/syslogEarlyIntake.ts.
+import "./syslogEarlyIntakeBoot";
 import { startContainmentLeaseSweep, stopContainmentLeaseSweep } from "./containmentDispatch";
 import express, { type Request, Response, NextFunction } from "express";
 import compression from "compression";
@@ -36,7 +40,7 @@ import { errorLog } from "./logger";
 import { wsManager } from "./websocket";
 import { getSessionStore, getSession, isAuthenticated } from "./auth";
 import passport from "passport";
-import { startSyslogServer, releaseSyslogHold } from "./syslogServer";
+import { startSyslogServer, releaseSyslogHold, closeSyslogIntake, closeSyslogIntakeNow, stopSyslogServerKeepingEverything } from "./syslogServer";
 import { HEC_PATH_PREFIXES, hecRawBody, hecAuthBeforeBody } from "./hecReceiver";
 import { startBeatsReceiver, stopBeatsReceiver } from "./beatsReceiver";
 import { startFileTailer, stopFileTailer } from "./fileTailer";
@@ -343,6 +347,32 @@ async function stopSingletonEngines(): Promise<void> {
  * The cluster manager (startCluster) decides how many times this runs.
  */
 async function startServer(): Promise<void> {
+  // A stop that arrives while this process is still starting. The full stop is
+  // defined at the end of start-up, after the process has what it stops; until
+  // then SIGTERM had no handler at all, so a worker that was still loading — or
+  // waiting for its rule library, up to a minute on a follower — was killed
+  // outright by any stop or restart (measured: "Worker 2 exited during primary
+  // shutdown (SIGTERM)", 82 ms after the signal). What it has accepted by then
+  // is held, and a held line is a journaled line: put the journal on disk,
+  // spill anything already in the writer, and leave cleanly for the next start
+  // to replay it.
+  const stopWhileStarting = (signal: NodeJS.Signals) => {
+    log(`${signal} received while still starting — what was accepted is journaled for the next start`);
+    try { stopSyslogServerKeepingEverything(); } catch (e: any) { log(`syslog stop while starting failed: ${e?.message ?? String(e)}`); }
+    try { batchLogWriter.spillPendingToSpoolSync(); } catch { /* exiting */ }
+    process.exit(0);
+  };
+  // ONE listener per signal for the life of the process, pointing at whichever
+  // stop is current. Swapping listeners instead (remove the start-up one, add
+  // the full one) loses signals: removing the last listener closes Node's
+  // signal handle, and a signal that had already been caught but not yet
+  // dispatched — it arrived during the long synchronous stretch at the end of
+  // start-up — is discarded with it. Measured: a worker signalled 8 s into its
+  // start ignored all three SIGTERMs of a stop and kept running until the
+  // primary gave up on it 35 s later.
+  let onStopSignal: (signal: NodeJS.Signals) => void = stopWhileStarting;
+  process.on("SIGTERM", () => onStopSignal("SIGTERM"));
+  process.on("SIGINT", () => onStopSignal("SIGINT"));
   // Security: validate environment before starting
   const { enforceStartupSecurity } = await import("./securityHardening");
   enforceStartupSecurity();
@@ -1849,7 +1879,12 @@ async function startServer(): Promise<void> {
     // A hard-exit safety net fires after 15s so a hung stop()/flush doesn't
     // pin the process forever (systemd would kill it eventually but the
     // explicit floor lets the operator see the abnormal shutdown in logs).
+    let shuttingDown = false;
     const gracefulShutdown = async (signal: string) => {
+      // A second signal while the stop is running is ignored, not obeyed. See
+      // the handlers below for why one always arrives.
+      if (shuttingDown) return;
+      shuttingDown = true;
       log(`${signal} received — stopping all engines...`);
 
       // Stop accepting NEW connections immediately so a rolling restart / systemd
@@ -1861,6 +1896,7 @@ async function startServer(): Promise<void> {
       // Force-exit if shutdown takes more than 30 seconds
       const shutdownTimer = setTimeout(() => {
         log("Shutdown timeout exceeded — forcing exit");
+        closeSyslogIntakeNow();
         process.exit(1);
       }, 30_000).unref();
 
@@ -2089,19 +2125,34 @@ async function startServer(): Promise<void> {
         log(`SHUTDOWN LOSS: ${ackedEventsLost} acknowledged event(s) could not be persisted or spooled ` +
           `(DB unreachable and spool disabled/full) — exiting UNCLEAN so this is never mistaken for a clean stop. ` +
           `Enable INGEST_SPOOL_ENABLED (production default) to make shutdown lossless.`);
+        await closeSyslogIntake();
         process.exit(1);
       }
       log("All engines stopped — exiting");
       // A planned heap recycle (cluster.ts startHeapGuard) arrives here through
       // SIGTERM so the flush/spill above runs; exit with ITS code so the
       // primary respawns the slot instead of reading a clean stop.
+      // The UDP syslog socket was left open through all of the above, journaling
+      // what arrived; it closes here, as the last thing this process does.
+      await closeSyslogIntake();
       process.exit(plannedExitCode() ?? 0);
     };
     // A signal handler cannot be awaited. gracefulShutdown catches each step's
     // failure itself and ends in process.exit either way, so the promise is
     // deliberately dropped here.
-    process.once("SIGTERM", () => { void gracefulShutdown("SIGTERM"); });
-    process.once("SIGINT",  () => { void gracefulShutdown("SIGINT"); });
+    //
+    // Handled every time, not once. A worker is signalled TWICE on an ordinary stop: systemd
+    // (KillMode=control-group, the default) and `docker stop` under dumb-init
+    // signal every process in the group, and the primary forwards the signal to
+    // its workers as well. With process.once() the first SIGTERM started the stop and
+    // removed the handler, and the second took Node's default action — the
+    // worker was killed mid-flush, by a signal, so not even the "exit" spill
+    // below ran. Measured with two workers: both gone 95 ms after SIGTERM, one
+    // of them "exited (SIGTERM)", and every line accepted in the 2.6 s before
+    // the stop was missing afterwards.
+    // From here the stop signal runs the full stop (see onStopSignal, at the
+    // top of startServer, for why the listener itself is not replaced).
+    onStopSignal = (signal) => { void gracefulShutdown(signal); };
     // Last line of defence: if this process is ended by anything that bypasses
     // the graceful path (the cluster child's exit(0) when the primary's IPC
     // channel closes, an unexpected process.exit), spill the lanes to the

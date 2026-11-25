@@ -25,6 +25,8 @@
  */
 
 import dgram from "dgram";
+import cluster from "node:cluster";
+import { takeEarlySocket, type EarlyLine } from "./syslogEarlyIntake";
 import { readFileSync } from "fs";
 import fs from "node:fs";
 import path from "node:path";
@@ -840,7 +842,16 @@ interface BatchCtl { retry: boolean; keep: number[]; extra: number[]; tokens?: n
 
 /** Journal tokens of lines a batch is processing right now. The journal's retry leaves their segments alone. */
 const _busyTok = new Set<number>();
-async function processBatch(rawLinesIn: string[], sourceIp: string, tokens?: number[], heldTokens?: number[]): Promise<void> {
+/** Batches that have started and not finished. The stop waits for them before it takes the parser pool away. */
+const _inFlight = new Set<Promise<void>>();
+function processBatch(rawLinesIn: string[], sourceIp: string, tokens?: number[], heldTokens?: number[]): Promise<void> {
+  const p = processBatchTracked(rawLinesIn, sourceIp, tokens, heldTokens);
+  _inFlight.add(p);
+  const forget = () => { _inFlight.delete(p); };
+  p.then(forget, forget);
+  return p;
+}
+async function processBatchTracked(rawLinesIn: string[], sourceIp: string, tokens?: number[], heldTokens?: number[]): Promise<void> {
   // `heldTokens` given (even empty) means the lines ARE one multi-line event the
   // joiner already assembled and its timer released.
   const ctl: BatchCtl = { retry: false, keep: [], extra: heldTokens ? [...heldTokens] : [], tokens, assembled: heldTokens !== undefined };
@@ -1194,7 +1205,7 @@ function rawJournal(): IngestJournal<JournaledLine> | null {
   // A journal whose instance is gone (shared volume) is replayed here.
   ownership.start({ hasRoomFor: () => true, adoptSegment: (file) => replayRawJournalFile(file) });
   const left = journal.takeLeftovers();
-  if (left.length) sysLog.warn(`[Syslog] ${left.length} journal segment(s) were left by a process that did not stop cleanly — replaying the lines it had accepted and not yet handed on`);
+  if (left.length) sysLog.warn(`[Syslog] ${left.length} journal segment(s) were left by the previous process — replaying the lines it had accepted and not stored (it was killed, or they arrived while it was stopping)`);
   for (const f of left) replayRawJournalFile(f);
   const t = setInterval(() => {
     // Lines whose batch could not be processed (shed, a failed lookup, a
@@ -1206,7 +1217,8 @@ function rawJournal(): IngestJournal<JournaledLine> | null {
     // Nor a segment with a line that a batch still has in hand (_busyTok): a
     // slow batch is not a failed one. With the retry at 2 s, a 5,000-line batch
     // that took longer was replayed while it ran and stored twice.
-    if (!_held && _heldQueue.length === 0) for (const f of journal.takeStale(RAW_JOURNAL_RETRY_MS, (t) => _busyTok.has(t))) replayRawJournalFile(f);
+    // Nor while stopping: the pool that would process them is being taken down.
+    if (!_stopping) if (!_held && _heldQueue.length === 0) for (const f of journal.takeStale(RAW_JOURNAL_RETRY_MS, (t) => _busyTok.has(t))) replayRawJournalFile(f);
     const st = journal.stats();
     if (st.lastError && st.lastError !== _rawJournalLastError) sysLog.warn(`[Syslog] line journal: ${st.lastError} (${st.unjournaled} line(s) not journaled so far; they are still processed)`);
     _rawJournalLastError = st.lastError;
@@ -1408,6 +1420,8 @@ function handleRawMessage(data: Buffer, sourceIp: string): void {
 }
 
 let udpServer: dgram.Socket | null = null;
+/** Cluster only: the socket the primary opened before any worker existed (syslogEarlyIntake). */
+let udpAdopted: dgram.Socket | null = null;
 let tcpServer: net.Server | null = null;
 
 /**
@@ -1463,17 +1477,19 @@ export function startSyslogServer(opts: { held?: boolean } = {}): void {
   startSourceConfigCache();
 
   // ── UDP ──────────────────────────────────────────────────────────────────
-  udpServer = dgram.createSocket({ type: "udp4", reuseAddr: true, reusePort: true } as any);
+  // The port has been open since the top of the process (syslogEarlyIntake).
+  // With no workers that socket is in this process, and it becomes the
+  // listener — closing it to bind a fresh one would discard what the kernel
+  // has queued on it.
+  const early = cluster.isPrimary ? takeEarlySocket() : null;
+  udpServer = early ? early.socket : dgram.createSocket({ type: "udp4", reuseAddr: true, reusePort: true } as any);
 
-  udpServer.on("message", (msg, rinfo) => {
-    // Remember which socket this sender used, for source auto-discovery —
-    // by the time processBatch resolves the tenant, the protocol is gone.
-    noteSyslogProtocol(rinfo.address, "syslog_udp");
-    handleRawMessage(msg, rinfo.address);
-  });
+  udpServer.on("message", onUdpMessage);
   udpServer.on("error", (err) => sysLog.error(`[Syslog] UDP error: ${err.message}`));
 
-  udpServer.bind(SYSLOG_PORT, "0.0.0.0", () => {
+  const onUdpBound = () => {
+    // With workers, the early socket is in the primary: ask for it.
+    if (cluster.isWorker) { try { process.send?.({ type: "syslog-intake-open" }); } catch { /* the primary is gone */ } }
     // The kernel CLAMPS SO_RCVBUF to net.core.rmem_max without raising anything:
     // the setsockopt succeeds, returns no error, and quietly hands back a smaller
     // buffer. Asking for 64 MB inside a bare `try {} catch {}` therefore proved
@@ -1521,7 +1537,10 @@ export function startSyslogServer(opts: { held?: boolean } = {}): void {
         'SYSLOG_IP_RATE_LIMIT=0 CLUSTER_WORKERS=4 (net.core.rmem_max=134217728)'
       );
     }
-  });
+  };
+  if (early) { onUdpBound(); adoptEarlyLines(early.lines); }
+  else udpServer.bind(SYSLOG_PORT, "0.0.0.0", onUdpBound);
+
 
   // ── TCP ──────────────────────────────────────────────────────────────────
   tcpServer = net.createServer({ allowHalfOpen: false }, (socket) => {
@@ -1595,12 +1614,179 @@ export function startSyslogServer(opts: { held?: boolean } = {}): void {
 // keep delivering into a pipeline that is being torn down.
 const _tcpSockets = new Set<net.Socket>();
 
+// ── Accepting while the process stops ────────────────────────────────────────
+// The stop used to close the UDP socket FIRST and then spend seconds draining,
+// flushing and stopping engines. Measured across one restart at ~185 lines/s:
+// 3.0 s between SIGTERM and exit, and every datagram of those seconds refused
+// by the kernel — a UDP sender has no retry and is told nothing.
+//
+// The socket now stays open until the process is about to exit. A datagram
+// that arrives after the stop began is not processed (the pipeline behind it
+// is being taken down); it is written to the line journal, and the next start
+// replays it like any other line the previous process had accepted. TCP still
+// closes at once: a TCP sender sees the close, keeps its queue and reconnects.
+//
+// Without a journal (INGEST_JOURNAL=off) there is nowhere to keep them, and the
+// socket closes at the start of the stop as before.
+let _stopping = false;
+/** How long the stop waits for batches that were already running. The whole stop is force-ended at 30 s. */
+const STOP_IN_FLIGHT_MS = 8_000;
+const _stopStats = { keptForNextStart: 0, notKept: 0 };
+
+/** What was accepted after the stop began, for health and tests. */
+export function getSyslogStopStats() { return { stopping: _stopping, ..._stopStats }; }
+
+function keepForNextStart(data: Buffer, sourceIp: string): void {
+  if (!checkUdpIpRate(sourceIp)) return;
+  const journal = rawJournal();
+  const items: JournaledLine[] = [];
+  for (const l of data.toString("utf8").split(/\r?\n/)) {
+    const t = l.trim();
+    if (!t) continue;
+    if (t.length > MAX_MSG_BYTES) { syslogDropStats.oversizedMessages++; continue; }
+    items.push({ ip: sourceIp, l: t });
+  }
+  if (items.length === 0) return;
+  if (!journal) { _stopStats.notKept += items.length; return; }
+  // Never marked done here: that is what makes the next start replay them.
+  const tokens = journal.append(items);
+  for (const k of tokens) { if (k === -1) _stopStats.notKept++; else _stopStats.keptForNextStart++; }
+}
+
+/**
+ * Close the UDP socket that stopSyslogServer() left open, and put what it
+ * accepted on disk. Called as the last thing before the process exits.
+ *
+ * The stop is mostly synchronous work, so datagrams are usually still queued
+ * in the kernel when it ends, and closing discards whatever is unread. They
+ * are read first: until two event-loop turns in a row bring nothing, or 300 ms.
+ */
+export async function closeSyslogIntake(): Promise<void> {
+  if ((udpServer || udpAdopted) && _stopping) {
+    const deadline = Date.now() + 300;
+    let quiet = 0;
+    while (quiet < 2 && Date.now() < deadline) {
+      const before = _stopStats.keptForNextStart + _stopStats.notKept;
+      await new Promise<void>((r) => setImmediate(r));
+      quiet = _stopStats.keptForNextStart + _stopStats.notKept === before ? quiet + 1 : 0;
+    }
+  }
+  closeSyslogIntakeNow();
+}
+
+/** The same without reading what is queued — for the forced exit, which cannot wait. */
+export function closeSyslogIntakeNow(): void {
+  try { udpServer?.close(); } catch { /* already closed */ }
+  try { udpAdopted?.close(); } catch { /* already closed */ }
+  udpServer = null; udpAdopted = null;
+  // Close the last segment, then cut every partly-done segment down to what is
+  // not done — a segment is replayed whole, and its done lines must not be
+  // stored again by the next start.
+  try { _rawJournal?.checkpoint(); _rawJournal?.compact(); } catch { /* reported by the journal's own stats */ }
+  if (_stopStats.keptForNextStart > 0 || _stopStats.notKept > 0) {
+    sysLog.info(`[Syslog] ${_stopStats.keptForNextStart} line(s) arrived while stopping and are journaled for the next start` +
+      (_stopStats.notKept > 0 ? `; ${_stopStats.notKept} could not be journaled and are lost` : ""));
+  }
+}
+
+// ── Lines that arrived before this module was loaded ────────────────────────
+// server/syslogEarlyIntake.ts opens the port at the top of the process and
+// keeps what arrives. Once the listener below is bound, they come here: in one
+// process directly, in a cluster as messages from the primary.
+const _earlyStats = { adopted: 0 };
+export function getSyslogEarlyAdoptStats() { return { ..._earlyStats }; }
+
+function adoptEarlyLines(items: EarlyLine[]): void {
+  const byIp = new Map<string, string[]>();
+  for (const it of items) {
+    if (!it || typeof it.d !== "string" || typeof it.ip !== "string") continue;
+    for (const l of it.d.split(/\r?\n/)) {
+      const t = l.trim();
+      if (!t) continue;
+      if (t.length > MAX_MSG_BYTES) { syslogDropStats.oversizedMessages++; continue; }
+      const a = byIp.get(it.ip); if (a) a.push(t); else byIp.set(it.ip, [t]);
+    }
+  }
+  let n = 0;
+  for (const [ip, lines] of byIp) {
+    n += lines.length;
+    noteSyslogProtocol(ip, "syslog_udp");
+    if (_stopping) {   // too late to process: journaled, for the next start
+      const j = rawJournal();
+      if (j) { j.append(lines.map((l) => ({ ip, l }))); _stopStats.keptForNextStart += lines.length; } else _stopStats.notKept += lines.length;
+      continue;
+    }
+    if (_held) { addToAccBuf(lines, ip); continue; }
+    // The hold is over: journal them and feed them at the held pace, so several
+    // seconds of a source's lines do not arrive as one burst.
+    const journal = rawJournal();
+    const tokens = journal ? journal.append(lines.map((l) => ({ ip, l }))) : undefined;
+    _heldQueue.push({ ip, lines, tokens });
+  }
+  _earlyStats.adopted += n;
+  if (n > 0) sysLog.info(`[Syslog] ${n} line(s) arrived before the listeners were open and were kept`);
+  if (!_held && _heldQueue.length > 0 && !_heldFeedTimer) void feedHeld();
+}
+
+function onUdpMessage(msg: Buffer, rinfo: dgram.RemoteInfo): void {
+  // Remember which socket this sender used, for source auto-discovery —
+  // by the time processBatch resolves the tenant, the protocol is gone.
+  noteSyslogProtocol(rinfo.address, "syslog_udp");
+  if (_stopping) { keepForNextStart(msg, rinfo.address); return; }
+  handleRawMessage(msg, rinfo.address);
+}
+
+/** Cluster: the socket the primary opened at the top of the process, read here next to this worker's own. */
+function adoptEarlySocket(s: dgram.Socket): void {
+  if (udpAdopted || (_stopping && !rawJournal())) { try { s.close(); } catch { /* already closed */ } return; }
+  udpAdopted = s;
+  s.on("message", onUdpMessage);
+  s.on("error", (err) => sysLog.error(`[Syslog] UDP error on the socket opened at start: ${err.message}`));
+}
+if (cluster.isWorker) {
+  process.on("message", (msg: any, handle: any) => {
+    if (!msg) return;
+    if (msg.type === "syslog-early-socket" && handle && typeof handle.on === "function") adoptEarlySocket(handle as dgram.Socket);
+    else if (msg.type === "syslog-early-lines" && Array.isArray(msg.items)) adoptEarlyLines(msg.items);
+  });
+}
+
+/**
+ * Stop without processing anything — for a stop that arrives while the process
+ * is still starting and the rest of the pipeline is not there to stop
+ * properly. What was accepted is in the line journal (a held line is a
+ * journaled line); the sockets close and the journal is put on disk, for the
+ * next start to replay. Synchronous: the caller exits straight after.
+ */
+export function stopSyslogServerKeepingEverything(): void {
+  _rawJournal?.checkpoint();
+  _stopping = true;
+  _held = false;
+  if (_heldFeedTimer) { clearTimeout(_heldFeedTimer); _heldFeedTimer = null; }
+  if (_accTimer) { clearTimeout(_accTimer); _accTimer = null; }
+  try { tcpServer?.close(); } catch { /* not listening */ }
+  tcpServer = null;
+  for (const sk of _tcpSockets) { try { sk.destroy(); } catch { /* already gone */ } }
+  _tcpSockets.clear();
+  // Not marked done, so they are replayed; dropped from memory, so nothing
+  // tries to process them on the way out.
+  _accBuf.clear(); _accTok.clear(); _heldQueue = [];
+  closeSyslogIntakeNow();
+}
+
 export async function stopSyslogServer(): Promise<void> {
-  udpServer?.close();
+  // Close the journal segment that holds the lines already in the pipeline
+  // BEFORE the first line that will only be journaled. A segment is replayed
+  // whole or not at all: one that mixed the two would stay on disk for the
+  // lines that were never processed, and the next start would store the ones
+  // that were a second time (measured: 84 duplicates across one restart).
+  _rawJournal?.checkpoint();
+  _stopping = true;
+  // The UDP socket stays open only if the journal can keep what arrives on it.
+  if (!rawJournal()) { udpServer?.close(); udpServer = null; udpAdopted?.close(); udpAdopted = null; }
   tcpServer?.close();
-  // Null the handles so the double-start guard in startSyslogServer doesn't
+  // Null the handle so the double-start guard in startSyslogServer doesn't
   // read a closed socket as "already running".
-  udpServer = null;
   tcpServer = null;
   // Order matters — the old stop was close() then pool.destroy(): established
   // TCP sessions kept delivering, their lines landed in _accBuf, the 10 ms
@@ -1629,8 +1815,21 @@ export async function stopSyslogServer(): Promise<void> {
       }),
     ));
   }
-  // Whatever the drain above could not finish is still journaled; make sure it
-  // is on disk before the pool goes, so the next start finds it.
+  // Batches that were already running when the stop began — the 10 ms drains,
+  // a held feed — are not in the snapshot above, and destroying the pool under
+  // them rejects them ("Terminating worker thread"). Their lines stay journaled
+  // and are replayed, which loses nothing; but a journal segment is replayed
+  // whole, so every line that shared a segment with one of them was stored a
+  // second time by the next start (measured: 245 to 433 lines across one
+  // restart of a two-worker node that had just released its hold). They are
+  // given a bounded time to finish first.
+  const inFlightDeadline = Date.now() + STOP_IN_FLIGHT_MS;
+  while (_inFlight.size > 0 && Date.now() < inFlightDeadline) {
+    await Promise.race([Promise.allSettled([..._inFlight]), new Promise<void>((r) => setTimeout(r, Math.max(1, inFlightDeadline - Date.now())).unref?.())]);
+  }
+  if (_inFlight.size > 0) sysLog.warn(`[Syslog] ${_inFlight.size} batch(es) were still running ${STOP_IN_FLIGHT_MS} ms into the stop — their lines stay journaled and are replayed at the next start`);
+  // Whatever could not finish is still journaled; make sure it is on disk
+  // before the pool goes, so the next start finds it.
   _rawJournal?.checkpoint();
   await pool.destroy().catch(() => {});
 }

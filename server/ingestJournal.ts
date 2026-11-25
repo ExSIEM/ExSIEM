@@ -95,6 +95,13 @@ export interface IngestJournal<T> {
    * that stored everything leaves nothing for the next start to replay.
    */
   checkpoint(): void;
+  /**
+   * For a clean stop, after checkpoint(): every closed segment that is only
+   * partly done is rewritten to hold just what is not done. A segment is
+   * replayed whole by the next start, so one left as it was would have its
+   * done items stored a second time. Returns how many segments were rewritten.
+   */
+  compact(): number;
   /** Checkpoint and stop the background roll. */
   close(): void;
 }
@@ -224,6 +231,39 @@ export function createIngestJournal<T>(options: IngestJournalOptions): IngestJou
     setImmediate(writePending);
   }
 
+  /**
+   * Keep only what is not done of a closed segment, in a file of its own; then
+   * the old segment goes. Returns the new file, or null when nothing was left
+   * (or the rewrite failed and the original stays).
+   */
+  function extractUndone(s: Segment, now: number, inPlace = false): string | null {
+    const items = readJournalSegment<unknown>(s.file);
+    const undone: string[] = [];
+    for (let i = 0; i < items.length && i < s.count; i++) {
+      if (!(s.doneBits[i >> 3] & (1 << (i & 7)))) undone.push(JSON.stringify(items[i]) + "\n");
+    }
+    segments.delete(s.seq);
+    if (undone.length === 0) { try { fs.unlinkSync(s.file); } catch { /* gone */ } return null; }
+    // Named like a segment, so the next start finds it as a leftover.
+    // A retry is new work and is stamped now. A compaction keeps the segment's
+    // own stamp, so the next start replays it where it was: before the segments
+    // that came after it.
+    const retry = inPlace
+      ? s.file.replace(/\.ndjson$/, "9.ndjson")
+      : path.join(dir, `spool-${now}-${String(s.seq).padStart(6, "0")}9.ndjson`);
+    try {
+      fs.writeFileSync(retry, undone.join(""), { mode: 0o600 });
+      fs.unlinkSync(s.file);
+      return retry;
+    } catch (e: any) {
+      // Could not rewrite it: leave the original where it is. It is found
+      // as a leftover by the next start, so nothing is lost by stopping here.
+      st.lastError = `stale rewrite: ${e?.code ?? e?.message}`;
+      try { fs.unlinkSync(retry); } catch { /* never created */ }
+      return null;
+    }
+  }
+
   function markDone(token: number): void {
     if (!(token >= 0)) return;
     const s = segments.get(Math.floor(token / IDX_MAX));
@@ -296,26 +336,8 @@ export function createIngestJournal<T>(options: IngestJournalOptions): IngestJou
           }
           if (inHand) continue;
         }
-        // Keep only what is not done, in a file of its own; then the old segment can go.
-        const items = readJournalSegment<unknown>(s.file);
-        const undone: string[] = [];
-        for (let i = 0; i < items.length && i < s.count; i++) {
-          if (!(s.doneBits[i >> 3] & (1 << (i & 7)))) undone.push(JSON.stringify(items[i]) + "\n");
-        }
-        segments.delete(s.seq);
-        if (undone.length === 0) { try { fs.unlinkSync(s.file); } catch { /* gone */ } continue; }
-        // Named like a segment, so a start after a kill finds it as a leftover too.
-        const retry = path.join(dir, `spool-${now}-${String(s.seq).padStart(6, "0")}9.ndjson`);
-        try {
-          fs.writeFileSync(retry, undone.join(""), { mode: 0o600 });
-          fs.unlinkSync(s.file);
-          out.push(retry);
-        } catch (e: any) {
-          // Could not rewrite it: leave the original where it is. It is found
-          // as a leftover by the next start, so nothing is lost by stopping here.
-          st.lastError = `stale rewrite: ${e?.code ?? e?.message}`;
-          try { fs.unlinkSync(retry); } catch { /* never created */ }
-        }
+        const retry = extractUndone(s, now);
+        if (retry) out.push(retry);
       }
       if (out.length) {
         staleBackoffMs = Math.min(600_000, Math.max(olderThanMs, staleBackoffMs * 2));
@@ -331,6 +353,16 @@ export function createIngestJournal<T>(options: IngestJournalOptions): IngestJou
     },
 
     checkpoint(): void { closeCurrent(); },
+
+    compact(): number {
+      const now = Date.now();
+      let n = 0;
+      for (const s of [...segments.values()]) {
+        if (!s.closed || s.doneCount === 0 || s.doneCount >= s.count) continue;
+        if (extractUndone(s, now, true)) n++;
+      }
+      return n;
+    },
 
     close(): void {
       clearInterval(roller);
