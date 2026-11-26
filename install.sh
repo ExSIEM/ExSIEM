@@ -4690,7 +4690,12 @@ StartLimitBurst=10
 Type=simple
 User=${SERVICE_USER}
 WorkingDirectory=${INSTALL_DIR}
-ExecStart=${node_bin} dist/index.js
+# dist/syslog-early.js is a few lines that open the UDP syslog port before the
+# server bundle's dependencies are read (about a second on its own), so a
+# restart refuses fewer datagrams. It is preloaded only if it is there: a
+# rolled-back or older dist/ without it must still start. `exec` keeps node as
+# the unit's main process.
+ExecStart=/bin/sh -c 'if [ -f dist/syslog-early.js ]; then exec ${node_bin} --import ./dist/syslog-early.js dist/index.js; else exec ${node_bin} dist/index.js; fi'
 Restart=on-failure
 RestartSec=10
 # Cluster master spawns 4 workers and runs schema sanity checks before
@@ -4829,7 +4834,10 @@ start() {
 
     # Start ExSIEM
     if ! _health; then
-        sudo -u "\$SERVICE_USER" -- bash -c "cd '\$INSTALL_DIR' && nohup '\$NODE_BIN' --env-file='\$INSTALL_DIR/.env' '\$INSTALL_DIR/dist/index.js' > '\$LOG_DIR/exsiem.log' 2>&1 &"
+        # Preload the early syslog socket when this build has it (see the systemd unit).
+        EARLY_IMPORT=""
+        [ -f "\$INSTALL_DIR/dist/syslog-early.js" ] && EARLY_IMPORT="--import '\$INSTALL_DIR/dist/syslog-early.js'"
+        sudo -u "\$SERVICE_USER" -- bash -c "cd '\$INSTALL_DIR' && nohup '\$NODE_BIN' --env-file='\$INSTALL_DIR/.env' \$EARLY_IMPORT '\$INSTALL_DIR/dist/index.js' > '\$LOG_DIR/exsiem.log' 2>&1 &"
         # Capture the most recently started node PID owned by the service user.
         sleep 1
         pgrep -u "\$SERVICE_USER" -f "node.*dist/index.js" | tail -1 > "\$PIDFILE"
@@ -4893,8 +4901,11 @@ INITD
         touch /var/log/exsiem/exsiem.log 2>/dev/null || true
         chown "$SERVICE_USER":"$SERVICE_USER" /var/log/exsiem/exsiem.log 2>/dev/null || true
         # shellcheck disable=SC2024
+        # Preload the early syslog socket when this build has it (see the systemd unit).
+        local -a _early_import=()
+        [[ -f "$INSTALL_DIR/dist/syslog-early.js" ]] && _early_import=(--import "$INSTALL_DIR/dist/syslog-early.js")
         sudo -u "$SERVICE_USER" nohup "$node_bin" \
-            --env-file="$INSTALL_DIR/.env" "$INSTALL_DIR/dist/index.js" \
+            --env-file="$INSTALL_DIR/.env" ${_early_import[@]+"${_early_import[@]}"} "$INSTALL_DIR/dist/index.js" \
             > /var/log/exsiem/exsiem.log 2>&1 &
 
         print_status "Waiting for ExSIEM to become healthy (up to 2 min)..."

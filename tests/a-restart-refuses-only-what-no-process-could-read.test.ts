@@ -51,10 +51,16 @@
  *      deterministically, by section 5 of
  *      tests/the-syslog-port-is-open-while-the-rules-load.test.ts.)
  *
+ *   E. The port is bound before the server's dependencies are read: the build
+ *      produces dist/syslog-early.js (node built-ins only), `npm start`, the
+ *      image and the service unit preload it, and the unit's command line —
+ *      run for real — starts plainly when the file is not there.
+ *
  * NOT COVERED, because it is not fixed: between the old process exiting and
- * the new one reaching its first line (node starting and loading its
- * dependencies — 1.1 s measured here) nothing has the port, and what is sent
- * then is lost. Closing that needs a socket that outlives the process.
+ * node itself starting in the new one (tens of milliseconds here, plus
+ * whatever the supervisor waits before starting it) nothing has the port, and
+ * what is sent then is lost. Closing that needs a socket that outlives the
+ * process. systemd itself is not run by this test.
  *
  * Run: npx tsx --env-file=.env tests/a-restart-refuses-only-what-no-process-could-read.test.ts
  *      (needs dist/index.js — `npm run build` — and the database)
@@ -81,7 +87,7 @@ const filesUnder = (dir: string): string[] => existsSync(dir)
   ? readdirSync(dir, { withFileTypes: true }).flatMap((e) => e.isDirectory() ? filesUnder(join(dir, e.name)) : [join(dir, e.name)])
   : [];
 
-/** RESTART_GATE_PARTS=a,b,c,d runs some of the parts — for showing one red at a time. CI runs all four. */
+/** RESTART_GATE_PARTS=a,b,c,d,e runs some of the parts — for showing one red at a time. CI runs all five. */
 const part = (p: string) => !process.env.RESTART_GATE_PARTS || process.env.RESTART_GATE_PARTS.split(",").includes(p);
 
 // ── A. What arrives after the stop is journaled ──────────────────────────────
@@ -160,7 +166,8 @@ async function acrossARestart(workers: number): Promise<void> {
   mkdirSync(join(base, `logs-${workers}`), { recursive: true });
   const boot = (): ChildProcess => {
     const fd = openSync(logFile, "a");
-    return spawn(process.execPath, ["dist/index.js"], {
+    // Started the way the service unit, the image and `npm start` start it.
+    return spawn(process.execPath, ["--import", "./dist/syslog-early.js", "dist/index.js"], {
       cwd: root, stdio: ["ignore", fd, fd], detached: true,
       env: { ...process.env, NODE_ENV: "production", PORT: String(PORT), EXSIEM_OFFLINE: "true", CLUSTER_WORKERS: String(workers),
              BEATS_ENABLED: "false", NETFLOW_PORT: String(NETFLOW), IPFIX_PORT: String(IPFIX), SYSLOG_PORT: String(SYSLOG),
@@ -221,8 +228,12 @@ async function acrossARestart(workers: number): Promise<void> {
 
     node = boot();
     let tBound = 0;
+    const tStart = Date.now();
     for (let i = 0; i < 3000 && !tBound; i++) { if (socketsOn(SYSLOG).length) tBound = Date.now(); else await sleep(5); }
     ok(tBound > 0, "the new process binds the port");
+    // The preloaded file binds before the bundle's dependencies are read. Without
+    // it the bind waits for them: 1.1 to 1.5 s here. Node itself starts in ~50 ms.
+    ok(tBound - tStart < 700, `…before it has loaded the server's dependencies  [${tBound - tStart} ms after it was started]`);
     await sleep(4000);
     sending = false; await sender; await sleep(300);
     ok(await waitReady(), "the node becomes ready again");
@@ -318,6 +329,37 @@ if (part("d")) {
     ok(left >= 0, `signalled ${delay / 1000} s after start, every process has stopped ${left < 0 ? "— NOT within 15 s" : `${left} ms later`}`);
     try { process.kill(-node.pid!, "SIGKILL"); } catch { /* gone */ }
     await sleep(500);
+  }
+}
+
+// ── E. Every way the server is started preloads the early socket ─────────────
+console.log("\nE. how the server is started");
+if (part("e")) {
+  ok(existsSync(join(root, "dist/syslog-early.js")), "the build produces dist/syslog-early.js");
+  const early = readFileSync(join(root, "dist/syslog-early.js"), "utf8");
+  const imports = [...early.matchAll(/^import .* from "([^"]+)";?$/gm)].map((m) => m[1]);
+  ok(imports.length > 0 && imports.every((m) => m.startsWith("node:")), `…and it imports nothing but node built-ins — anything else would be read before the bind  [${imports.join(", ")}]`);
+  const pkg = JSON.parse(readFileSync(join(root, "package.json"), "utf8"));
+  ok(/--import \.\/dist\/syslog-early\.js dist\/index\.js/.test(pkg.scripts.start), "`npm start` preloads it");
+  ok(/CMD \["node", "--import", "\.\/dist\/syslog-early\.js", "dist\/index\.js"\]/.test(readFileSync(join(root, "Dockerfile"), "utf8")), "the image preloads it");
+
+  // The service unit's own command line, run for real with a stand-in for node.
+  const unit = /^ExecStart=\/bin\/sh -c '(.*)'$/m.exec(readFileSync(join(root, "install.sh"), "utf8"));
+  ok(!!unit, "install.sh writes a unit whose start line can be read");
+  if (unit) {
+    const { execFileSync, spawnSync } = await import("node:child_process");
+    const { writeFileSync, chmodSync } = await import("node:fs");
+    const dir = join(base, "unit"); mkdirSync(join(dir, "dist"), { recursive: true });
+    const fake = join(dir, "node"); writeFileSync(fake, '#!/bin/sh\necho "ARGS $* PID $$"\n'); chmodSync(fake, 0o755);
+    writeFileSync(join(dir, "dist/index.js"), "");
+    const script = unit[1].replaceAll("${node_bin}", fake);
+    ok(!/[$%]/.test(script), "…and nothing in it is left for systemd to expand");
+    const without = execFileSync("/bin/sh", ["-c", script], { cwd: dir, encoding: "utf8" }).trim();
+    ok(/^ARGS dist\/index\.js PID/.test(without), `a dist/ without the file still starts, plainly  [${without.replace(/ PID.*/, "")}]`);
+    writeFileSync(join(dir, "dist/syslog-early.js"), "");
+    const withIt = spawnSync("/bin/sh", ["-c", `echo SH $$; ${script}`], { cwd: dir, encoding: "utf8" }).stdout.trim().split("\n");
+    ok(/^ARGS --import \.\/dist\/syslog-early\.js dist\/index\.js PID/.test(withIt[1] ?? ""), `with the file it is preloaded  [${(withIt[1] ?? "").replace(/ PID.*/, "")}]`);
+    ok(withIt[0].replace("SH ", "") === (withIt[1] ?? "").replace(/.* PID /, ""), "…and node replaces the shell, so it is the unit's main process and receives its signals");
   }
 }
 

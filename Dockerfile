@@ -50,4 +50,7 @@ RUN mkdir -p /var/log/exsiem /app/logs /app/.ingest-spool /app/.exsiem-state /ap
 EXPOSE 5000 5514/udp 5514/tcp 2055/udp 4739/udp
 USER node
 ENTRYPOINT ["dumb-init", "--"]
-CMD ["node", "dist/index.js"]
+# --import: a few lines that open the UDP syslog port before the server bundle's
+# dependencies are read, so a container restart refuses fewer datagrams
+# (server/syslogEarlyIntake.ts). The build always produces the file.
+CMD ["node", "--import", "./dist/syslog-early.js", "dist/index.js"]

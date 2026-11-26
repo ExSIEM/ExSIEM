@@ -307,6 +307,12 @@ sudo systemctl enable exsiem
 sudo systemctl start exsiem
 ```
 
+`install.sh` writes a start line that also preloads `dist/syslog-early.js` when the build has it
+(`node --import ./dist/syslog-early.js dist/index.js`). That file binds the UDP syslog port before
+the server's dependencies are loaded, so a restart refuses about a second less of UDP syslog. The
+plain line above works too; it only binds the port later.
+
+
 ### 6. Nginx Reverse Proxy
 
 ```bash

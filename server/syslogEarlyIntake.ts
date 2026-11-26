@@ -36,46 +36,70 @@
  */
 import cluster from "node:cluster";
 import dgram from "node:dgram";
+import { isMainThread } from "node:worker_threads";
 
 export interface EarlyLine { ip: string; d: string }
 
 const ENABLED =
   process.env.SYSLOG_ENABLED !== "false" &&
   process.env.SYSLOG_EARLY_INTAKE !== "off" &&
-  cluster.isPrimary;
+  cluster.isPrimary &&
+  // A preload given with `node --import` is run again in every worker THREAD
+  // (the parser pool), where cluster.isPrimary is also true. A socket opened
+  // there joins the port's group, is never taken over, and swallows its share
+  // of the datagrams.
+  isMainThread;
 const PORT = parseInt(process.env.SYSLOG_PORT ?? "5514", 10);
 /** Beyond this the datagrams are counted and not kept: a start that never finishes must not exhaust memory. */
 export const EARLY_MAX_DATAGRAMS = Math.max(1_000, parseInt(process.env.SYSLOG_EARLY_INTAKE_MAX ?? "250000", 10) || 250_000);
 export const EARLY_MAX_BYTES = 256 * 1024 * 1024;
 const HANDOVER_CHUNK = 2_000;
 
-let sock: dgram.Socket | null = null;
-let kept: EarlyLine[] = [];
-let keptBytes = 0;
-const stats = { boundAfterMs: -1, received: 0, handedOver: 0, overflow: 0, openedAt: 0, closedAt: 0, error: "" };
+// The state lives on globalThis, not in this module. The port is opened by
+// dist/syslog-early.js — a few lines preloaded with `node --import`, before
+// the server bundle's own dependencies are read (1.1 s, measured) — and taken
+// over by the copy of this module inside dist/index.js. Two copies, one state.
+interface EarlyState {
+  sock: dgram.Socket | null;
+  kept: EarlyLine[];
+  keptBytes: number;
+  stats: { boundAfterMs: number; received: number; handedOver: number; overflow: number; openedAt: number; closedAt: number; error: string };
+  started: boolean;
+  handingOver: boolean;
+  /** The listener the opening copy attached, so the other copy can detach exactly that one. */
+  onDatagram: ((msg: Buffer, rinfo: dgram.RemoteInfo) => void) | null;
+}
+const KEY = Symbol.for("exsiem.syslogEarlyIntake");
+const G: EarlyState = ((globalThis as any)[KEY] ??= {
+  sock: null, kept: [], keptBytes: 0,
+  stats: { boundAfterMs: -1, received: 0, handedOver: 0, overflow: 0, openedAt: 0, closedAt: 0, error: "" },
+  started: false, handingOver: false, onDatagram: null,
+} satisfies EarlyState);
+const stats = G.stats;
 
 /** What the early socket saw, for health and tests. */
 export function getEarlyIntakeStats() {
-  return { open: sock !== null, ...stats, waiting: kept.length, openForMs: stats.openedAt ? (stats.closedAt || Date.now()) - stats.openedAt : 0 };
+  return { open: G.sock !== null, ...stats, waiting: G.kept.length, openForMs: stats.openedAt ? (stats.closedAt || Date.now()) - stats.openedAt : 0 };
 }
 
 function onDatagram(msg: Buffer, rinfo: dgram.RemoteInfo): void {
   stats.received++;
-  if (kept.length >= EARLY_MAX_DATAGRAMS || keptBytes + msg.length > EARLY_MAX_BYTES) { stats.overflow++; return; }
-  keptBytes += msg.length;
-  kept.push({ ip: rinfo.address, d: msg.toString("utf8") });
+  if (G.kept.length >= EARLY_MAX_DATAGRAMS || G.keptBytes + msg.length > EARLY_MAX_BYTES) { stats.overflow++; return; }
+  G.keptBytes += msg.length;
+  G.kept.push({ ip: rinfo.address, d: msg.toString("utf8") });
 }
 
 function open(): void {
   try {
     const s = dgram.createSocket({ type: "udp4", reuseAddr: true, reusePort: true } as any);
+    G.onDatagram = onDatagram;
     s.on("message", onDatagram);
     s.on("error", (err) => {
       // A port this process may not bind fails the same way for the real
       // listener a moment later, which reports it properly.
       stats.error = err.message;
       try { s.close(); } catch { /* never bound */ }
-      if (sock === s) sock = null;
+      if (G.sock === s) G.sock = null;
     });
     s.bind(PORT, "0.0.0.0", () => {
       stats.boundAfterMs = Math.round(process.uptime() * 1000);
@@ -84,18 +108,18 @@ function open(): void {
     });
     // The socket alone must not keep a process alive that has decided to exit.
     s.unref();
-    sock = s;
+    G.sock = s;
   } catch (e: any) {
     stats.error = e?.message ?? String(e);
-    sock = null;
+    G.sock = null;
   }
 }
 
 const turn = () => new Promise<void>((r) => setImmediate(r));
 
 function takeKept(): EarlyLine[] {
-  const out = kept;
-  kept = []; keptBytes = 0;
+  const out = G.kept;
+  G.kept = []; G.keptBytes = 0;
   stats.handedOver += out.length;
   return out;
 }
@@ -108,17 +132,16 @@ function takeKept(): EarlyLine[] {
  * `message` handler in the same turn, so nothing is read by nobody.
  */
 export function takeEarlySocket(): { socket: dgram.Socket; lines: EarlyLine[] } | null {
-  const s = sock;
+  const s = G.sock;
   if (!s) return null;
-  sock = null;
-  s.removeListener("message", onDatagram);
+  G.sock = null;
+  if (G.onDatagram) s.removeListener("message", G.onDatagram);
   s.removeAllListeners("error");
   s.ref();
   stats.closedAt = Date.now();
   return { socket: s, lines: takeKept() };
 }
 
-let handingOver = false;
 /**
  * Cluster: send the socket itself to the first ingest worker that has its
  * listener open, then the lines read from it here. The worker reads the same
@@ -126,14 +149,14 @@ let handingOver = false;
  * primary's copy afterwards discards nothing.
  */
 function handOverTo(worker: import("node:cluster").Worker): void {
-  const s = sock;
-  if (handingOver || !s) return;
-  handingOver = true;
+  const s = G.sock;
+  if (G.handingOver || !s) return;
+  G.handingOver = true;
   worker.send({ type: "syslog-early-socket" }, s as any, (err: Error | null) => {
-    handingOver = false;
+    G.handingOver = false;
     if (err) { stats.error = `handover: ${err.message}`; return; }   // still open here; the next worker to announce gets it
-    sock = null;
-    s.removeListener("message", onDatagram);
+    G.sock = null;
+    if (G.onDatagram) s.removeListener("message", G.onDatagram);
     try { s.close(); } catch { /* already closed */ }
     stats.closedAt = Date.now();
     void (async () => {
@@ -147,17 +170,28 @@ function handOverTo(worker: import("node:cluster").Worker): void {
   });
 }
 
-let started = false;
 /**
  * Open the port. Called once, from server/syslogEarlyIntakeBoot.ts, which only
  * the server's entry point imports — so importing this module (a test, a tool)
  * binds nothing.
  */
-export function openEarlyIntake(): void {
-  if (started || !ENABLED) return;
-  started = true;
+export function openEarlyIntake(): Promise<void> {
+  if (G.started || !ENABLED) return Promise.resolve();
+  G.started = true;
   open();
+  // Resolves once the port is bound (or has failed, or 2 s have passed). The
+  // preload awaits this: binding is asynchronous, and node goes straight on to
+  // read the server bundle and its dependencies without returning to the event
+  // loop — unawaited, the bind happened after all of that (measured: 1.5 s).
+  const s = G.sock;
+  const bound = new Promise<void>((resolve) => {
+    if (!s) return resolve();
+    const t = setTimeout(resolve, 2000); t.unref();
+    const done = () => { clearTimeout(t); resolve(); };
+    s.once("listening", done); s.once("error", done);
+  });
   cluster.on("message", (worker, msg: any) => {
     if (msg && msg.type === "syslog-intake-open") handOverTo(worker);
   });
+  return bound;
 }
