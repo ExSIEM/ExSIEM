@@ -1561,7 +1561,7 @@ export function startSyslogServer(opts: { held?: boolean } = {}): void {
 
   // ── TCP ──────────────────────────────────────────────────────────────────
   const openTcp = () => {
-  const server = net.createServer({ allowHalfOpen: false }, (socket) => {
+  tcpServer = net.createServer({ allowHalfOpen: false }, (socket) => {
     const clientIp = socket.remoteAddress ?? "unknown";
     if (!acquireTcpIpSlot(clientIp)) { socket.destroy(); return; }
     noteSyslogProtocol(clientIp, "syslog_tcp");
@@ -1616,8 +1616,8 @@ export function startSyslogServer(opts: { held?: boolean } = {}): void {
     socket.setTimeout(120_000, () => socket.destroy());
   });
 
-  tcpServer = server;
-  server.maxConnections = 10_000;
+  tcpServer.maxConnections = 10_000;
+  const server = tcpServer;
   // Bind the CONFIGURED TCP port. This used to bind SYSLOG_PORT, so the
   // documented SYSLOG_TCP_PORT setting was silently ignored and TCP clients
   // pointed at it got ECONNREFUSED (audit DEF-001).
