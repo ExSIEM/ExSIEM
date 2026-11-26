@@ -23,6 +23,7 @@
  *
  * #StumpIndustriesLLC;)
  */
+import { cycleWatch } from "./cycleWatch";
 import { db } from "./db";
 import { logIngestionSources, DEFAULT_TENANT_ID } from "@shared/schema";
 import { eq } from "drizzle-orm";
@@ -153,8 +154,10 @@ function buildIpIndex(rows: any[]): { byIp: Map<string, ResolvedSourceConfig>; c
   return { byIp, cidrs, ambiguous: ambiguousIps.size + ambiguousCidrs.size };
 }
 
+/** Notices this job if a run never finishes, and lets the next tick run it (server/cycleWatch.ts). */
+const _watch_source_config_refresh = cycleWatch("source-config-refresh");
 export async function refreshSourceConfigs(): Promise<void> {
-  if (_refreshing) return;
+  if (_watch_source_config_refresh.busy(_refreshing)) return;
   _refreshing = true;
   try {
     const rows = await db.select().from(logIngestionSources)

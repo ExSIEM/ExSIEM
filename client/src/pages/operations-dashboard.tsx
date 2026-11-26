@@ -63,7 +63,7 @@ interface DashboardSummary {
 interface SystemHealth {
   status: string;
   timestamp: string;
-  components: Record<string, { status: string; uptimeSeconds?: number; connections?: number; eventsPerSecond?: number; droppedEvents?: number; rulesActive?: number; queueDepth?: number; usagePercent?: number | null }>;
+  components: Record<string, { status: string; uptimeSeconds?: number; connections?: number; eventsPerSecond?: number; droppedEvents?: number; rulesActive?: number; queueDepth?: number; usagePercent?: number | null; listenersDown?: string[]; stalled?: string[] }>;
   metrics: {
     cpuUsage: number;
     memoryUsage: number;
@@ -380,7 +380,8 @@ export default function OperationsDashboard({ embedded = false }: { embedded?: b
                 <CardContent>
                   <div className="space-y-4">
                     {health?.components && Object.entries(health.components).map(([name, comp]) => (
-                      <div key={name} className="flex items-center justify-between">
+                      <div key={name}>
+                      <div className="flex items-center justify-between">
                         <div className="flex items-center gap-2">
                           {comp.status === 'healthy' ? (
                             <CheckCircle className="h-4 w-4 text-green-500" />
@@ -400,6 +401,19 @@ export default function OperationsDashboard({ embedded = false }: { embedded?: b
                         }>
                           {comp.status}
                         </Badge>
+                      </div>
+                      {/* Say WHICH listener is closed or which job is stuck: "degraded"
+                          alone sends the reader to the logs to find out. */}
+                      {(comp.listenersDown?.length ?? 0) > 0 && (
+                        <p className="text-xs text-red-500 pl-6" data-testid={`text-listeners-down-${name}`}>
+                          Not listening: {comp.listenersDown!.join(", ")} — retrying
+                        </p>
+                      )}
+                      {(comp.stalled?.length ?? 0) > 0 && (
+                        <p className="text-xs text-red-500 pl-6" data-testid={`text-stalled-jobs-${name}`}>
+                          Stuck and restarted: {comp.stalled!.join(", ")}
+                        </p>
+                      )}
                       </div>
                     ))}
                   </div>

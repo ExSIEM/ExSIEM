@@ -12,6 +12,7 @@
  * #StumpIndustriesLLC;)
  */
 
+import { cycleWatch, LONG_CYCLE_LIMIT_MS } from "./cycleWatch";
 import { db } from "./db";
 import { networkAssets } from "@shared/schema";
 import { sql, eq, and } from "drizzle-orm";
@@ -405,6 +406,8 @@ export async function updateAllAssetRiskScores(tenantId: string): Promise<void> 
 
 let _riskTimer: ReturnType<typeof setInterval> | null = null;
 
+/** Notices this job if a run never finishes, and lets the next tick run it (server/cycleWatch.ts). */
+const _watch_asset_risk_scoring = cycleWatch("asset-risk-scoring", { limitMs: LONG_CYCLE_LIMIT_MS });
 /**
  * Run updateAllAssetRiskScores for every tenant every 15 minutes.
  * Call once from server/index.ts startup.
@@ -420,7 +423,7 @@ export function scheduleAssetRiskScoring(): void {
   let runAllRunning = false;
 
   async function runAll() {
-    if (runAllRunning) {
+    if (_watch_asset_risk_scoring.busy(runAllRunning)) {
       log.warn("Asset risk scoring cycle still running — skipping this tick");
       return;
     }

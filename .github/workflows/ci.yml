@@ -3773,9 +3773,14 @@ jobs:
         timeout-minutes: 16
       - name: 'A listener that could not bind is tried again, live (started with all five ingest ports taken: the node reports both syslog listeners down; once the ports are free syslog UDP and TCP, Beats, NetFlow and IPFIX open without a restart and lines are stored)'
         run: npx tsx tests/a-listener-that-could-not-bind-is-tried-again.test.ts
-        timeout-minutes: 10
+        timeout-minutes: 16
       - name: 'Every outbound HTTP call has a time limit (read from source: a call that never returns would stop the guarded cycle behind it for good)'
         run: npx tsx tests/every-outbound-call-is-bounded.test.ts
+      - name: 'A background job that never finishes is noticed (the watch on a controlled clock; facts merged across workers; read from source: every overlap guard in server/ goes through it)'
+        run: npx tsx tests/a-background-job-that-never-finishes-is-noticed.test.ts
+      - name: 'A server started without its database waits for it, live (the database is behind a relay that is closed at start: the process stays up with the syslog port bound, does not report ready, and stores every line once the relay opens)'
+        run: npx tsx tests/a-server-started-without-its-database-waits-for-it.test.ts
+        timeout-minutes: 12
       - name: Reset DB for E2E (the integration test already consumed first-user registration)
         run: |
           sudo -u postgres psql -v ON_ERROR_STOP=1 \

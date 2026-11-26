@@ -30,6 +30,7 @@
  * SLA_WARNINGS_PER_SWEEP warnings are written; a larger backlog drains over
  * subsequent minutes rather than hammering one tick.
  */
+import { cycleWatch } from "./cycleWatch";
 import { sql } from "drizzle-orm";
 import { randomUUID } from "crypto";
 import { db } from "./db";
@@ -133,11 +134,13 @@ export async function sweepCaseSlaBreaches(): Promise<{ flipped: number }> {
   return { flipped: rows.length };
 }
 
+/** Notices this job if a run never finishes, and lets the next tick run it (server/cycleWatch.ts). */
+const _watch_case_sla_sweep = cycleWatch("case-sla-sweep");
 /** Leader-only: started from index.ts's onBecomeLeader block. */
 export function startCaseSlaSweeper(): void {
   if (sweepTimer) return;
   sweepTimer = setInterval(() => {
-    if (sweepInFlight) return; // a slow pass must not stack another behind it
+    if (_watch_case_sla_sweep.busy(sweepInFlight)) return; // a slow pass must not stack another behind it
     sweepInFlight = true;
     // The triage score shares this tick because it shares this tick's reason to
     // exist: half of it is the clock (SLA runway, staleness, age), so a stored

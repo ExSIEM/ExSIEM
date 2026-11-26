@@ -22,6 +22,7 @@
  * that died and is taken over. The scheduler needs no leader for correctness —
  * it is leader-started only so N workers do not all wake to find nothing due.
  */
+import { cycleWatch, LONG_CYCLE_LIMIT_MS } from "./cycleWatch";
 import { readFileSync } from "fs";
 import { dirname, join } from "path";
 import { fileURLToPath } from "url";
@@ -498,10 +499,12 @@ export async function runDueConfigGitBackups(): Promise<number> {
 
 let _timer: NodeJS.Timeout | null = null;
 let _sweeping = false;
+/** Notices this job if a run never finishes, and lets the next tick run it (server/cycleWatch.ts). */
+const _watch_config_git_backup = cycleWatch("config-git-backup", { limitMs: LONG_CYCLE_LIMIT_MS });
 export function startConfigGitBackupScheduler(): void {
   if (_timer) return;
   const sweep = () => {
-    if (_sweeping) return;
+    if (_watch_config_git_backup.busy(_sweeping)) return;
     _sweeping = true;
     runDueConfigGitBackups()
       .catch((e: any) => log.error(`config backup sweep failed: ${e?.message ?? String(e)}`, { stack: e?.stack }))

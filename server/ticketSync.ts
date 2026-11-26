@@ -30,6 +30,7 @@
  * direct write to cases.status. A ticket status equal to the link's lastStatus
  * is a no-op, so redelivered webhooks and the poll's steady state write nothing.
  */
+import { cycleWatch, LONG_CYCLE_LIMIT_MS } from "./cycleWatch";
 import type { Express, Request, Response } from "express";
 import { createHash, timingSafeEqual } from "crypto";
 import { and, eq, sql } from "drizzle-orm";
@@ -578,6 +579,8 @@ function snakeToCamel(obj: Record<string, any>): Record<string, any> {
 let sweepTimer: NodeJS.Timeout | null = null;
 let sweepInFlight = false;
 
+/** Notices this job if a run never finishes, and lets the next tick run it (server/cycleWatch.ts). */
+const _watch_ticket_sync = cycleWatch("ticket-sync", { limitMs: LONG_CYCLE_LIMIT_MS });
 /** Leader-only: started from index.ts's onBecomeLeader block, stopped on demotion/shutdown. */
 export function startTicketSyncScheduler(): void {
   if (sweepTimer) return;
@@ -587,7 +590,7 @@ export function startTicketSyncScheduler(): void {
     return;
   }
   sweepTimer = setInterval(() => {
-    if (sweepInFlight) return;
+    if (_watch_ticket_sync.busy(sweepInFlight)) return;
     sweepInFlight = true;
     sweepTicketLinks()
       .catch((err: any) => log.error(`ticket poll sweep failed: ${err?.message ?? String(err)}`, { stack: err?.stack }))

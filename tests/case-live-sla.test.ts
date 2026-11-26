@@ -77,7 +77,7 @@ async function main() {
     "…announcing each breach live");
   ok(/sendNotificationToAllIntegrations\(tenantId, \{/.test(sweeper) && /MAX_TITLES_PER_DIGEST/.test(sweeper),
     "…and ONE capped digest notification per tenant per sweep, not a per-case storm");
-  ok(/LIMIT \$\{MAX_FLIPS_PER_SWEEP\}/.test(sweeper) && /if \(sweepInFlight\) return;/.test(sweeper),
+  ok(/LIMIT \$\{MAX_FLIPS_PER_SWEEP\}/.test(sweeper) && /if \((?:_watch_case_sla_sweep\.busy\(sweepInFlight\)|sweepInFlight)\) return;/.test(sweeper),
     "bounded per pass, and a slow pass never stacks another behind it");
   ok(/_stagger\(\(\) => startCaseSlaSweeper\(\)\);/.test(indexTs) &&
      /\["caseSlaSweeper",\s+\(\) => stopCaseSlaSweeper\(\)\],/.test(indexTs),

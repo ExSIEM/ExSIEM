@@ -20,6 +20,7 @@
  * #StumpIndustriesLLC;)
  */
 
+import { cycleWatch, LONG_CYCLE_LIMIT_MS } from "./cycleWatch";
 import { db } from "./db";
 import { iocEntries, securityLogs, alerts, tenants, threatIntelFeeds } from "@shared/schema";
 import { eq, and, desc, sql, gte, inArray, notInArray, ilike, or } from "drizzle-orm";
@@ -1092,6 +1093,8 @@ let _cycleRunning = false;
  * { feeds: 0 } for either, and the page called it "Poll Complete".
  */
 export interface ThreatIntelCycleResult { feeds: number; totalIngested: number; totalMatched: number; skipped: number; busy: boolean }
+/** Notices this job if a run never finishes, and lets the next tick run it (server/cycleWatch.ts). */
+const _watch_threat_intel_refresh = cycleWatch("threat-intel-refresh", { limitMs: LONG_CYCLE_LIMIT_MS });
 export async function runThreatIntelCycle(tenantIdFilter?: string, opts: { force?: boolean } = {}): Promise<ThreatIntelCycleResult> {
   let totalIngested = 0;
   let totalMatched = 0;
@@ -1099,7 +1102,7 @@ export async function runThreatIntelCycle(tenantIdFilter?: string, opts: { force
   let skipped = 0;
   // A multi-tenant estate routinely outran the 30-minute interval; the next
   // tick then fetched the same feeds again and the alert dedup raced.
-  if (_cycleRunning) { log.warn("Threat intel cycle skipped — previous cycle still running"); return { feeds: 0, totalIngested: 0, totalMatched: 0, skipped: 0, busy: true }; }
+  if (_watch_threat_intel_refresh.busy(_cycleRunning)) { log.warn("Threat intel cycle skipped — previous cycle still running"); return { feeds: 0, totalIngested: 0, totalMatched: 0, skipped: 0, busy: true }; }
   _cycleRunning = true;
   feedBodyMemo.clear();
 

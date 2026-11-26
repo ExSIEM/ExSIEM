@@ -37,6 +37,7 @@
  *
  * #StumpIndustriesLLC;)
  */
+import { cycleWatch, LONG_CYCLE_LIMIT_MS } from "./cycleWatch";
 import { createHash } from "node:crypto";
 import { createWriteStream } from "node:fs";
 import { lstat, mkdtemp, readdir, rm, stat, statfs } from "node:fs/promises";
@@ -687,6 +688,8 @@ export async function currentPrefixes(cfg: OsvMirrorConfig, fleet?: () => Promis
   return (await selectPrefixes(cfg, fleet)).prefixes;
 }
 
+/** Notices this job if a run never finishes, and lets the next tick run it (server/cycleWatch.ts). */
+const _watch_osv_mirror_sync = cycleWatch("osv-mirror-sync", { limitMs: LONG_CYCLE_LIMIT_MS });
 export async function syncMirror(trigger: SyncReport["trigger"], deps: SyncDeps = {}): Promise<SyncReport> {
   const startedAt = new Date();
   const cfg = deps.config ?? readOsvMirrorConfig();
@@ -694,7 +697,7 @@ export async function syncMirror(trigger: SyncReport["trigger"], deps: SyncDeps 
   const finish = (r: SyncReport): SyncReport => { r.finishedAt = new Date().toISOString(); lastReport = r; return r; };
 
   if (!cfg.enabled) return finish({ ...report, notRun: "the mirror is switched off (OSV_MIRROR_ENABLED=false)" });
-  if (running) return finish({ ...report, notRun: "a sync is already running on this node" });
+  if (_watch_osv_mirror_sync.busy(running)) return finish({ ...report, notRun: "a sync is already running on this node" });
   running = true;
   try {
     await ensureOsvMirrorSchema();

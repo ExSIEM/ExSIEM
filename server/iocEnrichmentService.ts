@@ -14,6 +14,7 @@
  * #StumpIndustriesLLC;)
  */
 
+import { cycleWatch, LONG_CYCLE_LIMIT_MS } from "./cycleWatch";
 import { db } from './db';
 import { sql } from 'drizzle-orm';
 import { createChildLogger } from './logger';
@@ -590,6 +591,8 @@ const DISCOVERY_INTERVAL_MS = Math.max(
   parseInt(process.env.IOC_ENRICH_DISCOVERY_MS ?? "", 10) || 60_000,
 );
 
+/** Notices this job if a run never finishes, and lets the next tick run it (server/cycleWatch.ts). */
+const _watch_ioc_enrichment = cycleWatch("ioc-enrichment", { limitMs: LONG_CYCLE_LIMIT_MS });
 export function startEnrichmentWorker(): void {
   if (workerInterval) return; // Idempotent
 
@@ -601,7 +604,7 @@ export function startEnrichmentWorker(): void {
     // query returns essentially the same IPs each tick. Without this, overlapping
     // cycles re-enqueue the same IPs — the unbounded semaphore queue and promise
     // closures pile up without bound and rate-limit quota is burned on duplicates.
-    if (workerRunning) return;
+    if (_watch_ioc_enrichment.busy(workerRunning)) return;
     workerRunning = true;
     try {
       // Fetch distinct sourceIps from the last hour only — without the

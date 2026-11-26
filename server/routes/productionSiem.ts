@@ -4437,17 +4437,17 @@ router.get("/system-health", isAuthenticated, requireAdmin, async (req: Request,
       // reported but un-aggregated back-pressure was the other half of the B48
       // health-misrepresentation finding.
       log_ingestion: {
-        status: (dropped > 0 || spoolEvicted > 0 || spoolBacklogBytes > 0 || fleet.syslogListenersDown > 0) ? 'degraded' : 'healthy',
+        status: (dropped > 0 || spoolEvicted > 0 || spoolBacklogBytes > 0 || fleet.syslogListenersDown > 0 || fleet.nodeHealth.listenersDown.length > 0) ? 'degraded' : 'healthy',
         eventsPerSecond: ingestEps,
         droppedEvents: dropped,
         spoolBacklogBytes,
-        spoolEvictedEvents: spoolEvicted, syslogListenersDown: fleet.syslogListenersDown,
+        spoolEvictedEvents: spoolEvicted, syslogListenersDown: fleet.syslogListenersDown, listenersDown: fleet.nodeHealth.listenersDown,
       },
       correlation_engine: {
         status: correlationRuleCount > 0 ? 'healthy' : 'inactive',
         rulesActive: correlationRuleCount,
       },
-      ai_pipeline: { status: aiModelsActive > 0 ? 'healthy' : 'inactive', queueDepth: batchStats?.queueDepths?.critical || 0 },
+      ai_pipeline: { status: aiModelsActive > 0 ? 'healthy' : 'inactive', queueDepth: batchStats?.queueDepths?.critical || 0 }, background_jobs: fleet.nodeHealth.backgroundJobs,
       storage: {
         status: diskUsagePercent === null ? 'unknown'
           : diskUsagePercent >= 90 ? 'degraded'

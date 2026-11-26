@@ -1,3 +1,4 @@
+import { cycleWatch, type CycleWatch } from "./cycleWatch";
 import { createChildLogger } from "./logger";
 import { randomBytes } from "crypto";
 const queueLog = createChildLogger("queue");
@@ -49,6 +50,13 @@ interface QueueStats {
 
 interface ProcessorCallback {
   (events: QueuedEvent[]): Promise<{ success: boolean; failedIds?: string[] }>;
+}
+/** One watch per priority lane: a lane whose run never finishes is noticed and run again (server/cycleWatch.ts). */
+const _laneWatches = new Map<string, CycleWatch>();
+function laneWatch(priority: string): CycleWatch {
+  let w = _laneWatches.get(priority);
+  if (!w) { w = cycleWatch(`event-queue-${priority}`); _laneWatches.set(priority, w); }
+  return w;
 }
 
 export class EventQueueService {
@@ -276,7 +284,7 @@ export class EventQueueService {
     
     for (const priority of priorities) {
       const interval = setInterval(() => {
-        if (this.laneBusy.has(priority)) return;
+        if (laneWatch(priority).busy(this.laneBusy.has(priority))) return;
         this.laneBusy.add(priority);
         this.processQueue(priority).catch(() => {}).finally(() => this.laneBusy.delete(priority));
       }, this.config.processingInterval[priority]);

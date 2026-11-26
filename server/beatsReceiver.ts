@@ -74,6 +74,7 @@
  * #StumpIndustriesLLC;)
  */
 
+import { setHealthFact } from "./nodeHealth";
 import net from "net";
 import tls from "tls";
 import zlib from "zlib";
@@ -1400,6 +1401,21 @@ export function startBeatsReceiver(): void {
 
   _server.maxConnections = MAX_CONNS;
 
+  // A listener that closes while it is still the listener — not by stop(), not
+  // by the error path below, which clears the handle first — is opened again.
+  const opened = _server;
+  opened.on("close", () => {
+    if (_server !== opened || _beatsStopped) return;
+    _server = null;
+    beatsStats.listening = false;
+    setHealthFact("listener_down:beats", 1);
+    beatsStats.bindRetries++;
+    log.error("[Beats] the listener closed unexpectedly — opening it again");
+    if (_beatsRetryTimer) clearTimeout(_beatsRetryTimer);
+    _beatsRetryTimer = setTimeout(() => { _beatsRetryTimer = null; if (!_beatsStopped) startBeatsReceiver(); }, 1_000);
+    _beatsRetryTimer.unref();
+  });
+
   _server.on("error", (err: any) => {
     if (err?.code === "EADDRINUSE") {
       // Port 5044 is Logstash's. On a host that already runs Logstash this is a
@@ -1414,12 +1430,14 @@ export function startBeatsReceiver(): void {
     }
     const wasListening = beatsStats.listening;
     beatsStats.listening = false;
+    setHealthFact("listener_down:beats", _beatsStopped ? 0 : 1);
+    const failed = _server;
+    _server = null;
     try {
-      _server?.close();
+      failed?.close();
     } catch {
       /* already closing */
     }
-    _server = null;
     // It used to stay closed until the process was restarted. Whatever held
     // the port may be gone in a minute; try again, 5 s doubling to 60 s.
     if (_beatsStopped) return;
@@ -1443,6 +1461,7 @@ export function startBeatsReceiver(): void {
   (_server as any).listen({ port: BEATS_PORT, host: BEATS_BIND, reusePort: true }, () => {
     beatsStats.listening = true;
     _beatsRetryMs = 0;
+    setHealthFact("listener_down:beats", 0);
     log.info(
       `[Beats] Lumberjack receiver listening on ${BEATS_BIND}:${BEATS_PORT} ` +
         `(tls=${!!tlsOpts} mtls=${!!process.env.BEATS_TLS_CLIENT_CA} token=${REQUIRE_TOKEN ? "required" : "optional"} ` +
@@ -1453,6 +1472,7 @@ export function startBeatsReceiver(): void {
 
 export async function stopBeatsReceiver(): Promise<void> {
   _beatsStopped = true;
+  setHealthFact("listener_down:beats", 0);
   if (_beatsRetryTimer) { clearTimeout(_beatsRetryTimer); _beatsRetryTimer = null; }
   const srv = _server;
   _server = null;

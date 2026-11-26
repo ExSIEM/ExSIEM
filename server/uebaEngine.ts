@@ -39,6 +39,7 @@
  * #StumpIndustriesLLC;)
  */
 
+import { cycleWatch, LONG_CYCLE_LIMIT_MS } from "./cycleWatch";
 import { createHash } from "crypto";
 import { db } from "./db";
 import {
@@ -3208,6 +3209,8 @@ let cycleTimer: NodeJS.Timeout | null = null;
 let cycleCount = 0;
 let _cycleRunning = false;
 
+/** Notices this job if a run never finishes, and lets the next tick run it (server/cycleWatch.ts). */
+const _watch_ueba_cycle = cycleWatch("ueba-cycle", { limitMs: LONG_CYCLE_LIMIT_MS });
 export function startUebaEngine(): void {
   // Idempotent: a re-promotion flap must not overwrite (orphan) a running interval —
   // stopUebaEngine can only clear the most-recent handle.
@@ -3225,7 +3228,7 @@ export function startUebaEngine(): void {
     // that outruns the 5-min interval must not get a second cycle stacked on
     // top of it — overlap doubles the CPU/DB burn exactly when the system is
     // already struggling.
-    if (_cycleRunning) {
+    if (_watch_ueba_cycle.busy(_cycleRunning)) {
       log.warn(`BLADE cycle #${cycleCount + 1} skipped — previous cycle still running`);
       return;
     }

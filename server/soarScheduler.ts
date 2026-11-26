@@ -1,3 +1,4 @@
+import { cycleWatch } from "./cycleWatch";
 import cron from "node-cron";
 import type { ScheduledTask } from "node-cron";
 import { and, eq } from "drizzle-orm";
@@ -173,8 +174,10 @@ async function dispatchScheduledPlaybook(playbookId: string, expression: string)
   }
 }
 
+/** Notices this job if a run never finishes, and lets the next tick run it (server/cycleWatch.ts). */
+const _watch_soar_schedule_reconcile = cycleWatch("soar-schedule-reconcile");
 async function reconcileSchedules(): Promise<void> {
-  if (reconciling) return;
+  if (_watch_soar_schedule_reconcile.busy(reconciling)) return;
   reconciling = true;
   try {
     const playbooks = await db.select().from(soarPlaybooks)

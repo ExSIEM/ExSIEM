@@ -97,6 +97,7 @@
  * #StumpIndustriesLLC;)
  */
 
+import { cycleWatch, LONG_CYCLE_LIMIT_MS } from "./cycleWatch";
 import crypto from "crypto";
 import { sql } from "drizzle-orm";
 import { db } from "./db";
@@ -313,6 +314,8 @@ function checkpointPayload(c: {
   return body.join("\x1f");
 }
 
+/** Notices this job if a run never finishes, and lets the next tick run it (server/cycleWatch.ts). */
+const _watch_audit_seal = cycleWatch("audit-seal", { limitMs: LONG_CYCLE_LIMIT_MS });
 /**
  * Seal every audit row written since the last checkpoint.
  *
@@ -340,7 +343,7 @@ function checkpointPayload(c: {
  */
 export async function sealAuditLog(): Promise<{ seq: number; rowCount: number; chainRoot: string } | null> {
   if (!SIGN_KEY) return null;
-  if (sealing) return null;
+  if (_watch_audit_seal.busy(sealing)) return null;
   sealing = true;
   // Test-only latency injection, held between reading the rows to seal and
   // writing the checkpoint — the exact span the advisory lock exists to

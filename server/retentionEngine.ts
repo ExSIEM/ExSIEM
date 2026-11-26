@@ -1,3 +1,4 @@
+import { cycleWatch, LONG_CYCLE_LIMIT_MS } from "./cycleWatch";
 import { createChildLogger } from "./logger";
 const rlog = createChildLogger("retention");
 /**
@@ -684,13 +685,15 @@ export async function purgeDeletionArchives(): Promise<{ offenses: number; cases
   return out;
 }
 
+/** Notices this job if a run never finishes, and lets the next tick run it (server/cycleWatch.ts). */
+const _watch_retention = cycleWatch("retention", { limitMs: 3 * LONG_CYCLE_LIMIT_MS });
 async function runRetentionEnforcement(): Promise<void> {
   // Same-process overlap guard (every sibling periodic job has one). A tenant
   // with hundreds of millions of expired rows deleted in 5000-row batches can
   // push one cycle past the 1h interval, at which point setInterval fires a
   // second concurrent run that re-scans all tenants and issues overlapping
   // DELETEs — wasted work and lock contention. Skip if a cycle is still running.
-  if (retentionRunning) {
+  if (_watch_retention.busy(retentionRunning)) {
     rlog.warn("Retention cycle still running — skipping overlapping tick");
     return;
   }

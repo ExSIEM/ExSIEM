@@ -33,6 +33,7 @@
  * #StumpIndustriesLLC;)
  */
 
+import { cycleWatch } from "./cycleWatch";
 import { db } from "./db";
 import { sql } from "drizzle-orm";
 import { createChildLogger } from "./logger";
@@ -49,8 +50,10 @@ let _refreshCount = 0;
 let _lastRefreshMs = 0;
 let _lastRowsUpserted = 0;
 
+/** Notices this job if a run never finishes, and lets the next tick run it (server/cycleWatch.ts). */
+const _watch_rollup_refresh = cycleWatch("rollup-refresh");
 async function refresh(): Promise<number> {
-  if (_running) return 0;
+  if (_watch_rollup_refresh.busy(_running)) return 0;
   _running = true;
   const startedAt = Date.now();
   try {

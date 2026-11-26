@@ -20,6 +20,7 @@
  *   T1546 - Event Triggered Execution
  */
 
+import { cycleWatch, LONG_CYCLE_LIMIT_MS } from "./cycleWatch";
 import {
   pgTable, text, varchar, timestamp, jsonb, index,
 } from "drizzle-orm/pg-core";
@@ -937,6 +938,8 @@ let scanTimer: NodeJS.Timeout | null = null;
 let scanRunning = false;
 const SCAN_INTERVAL_MS = 15 * 60 * 1000; // 15 minutes
 
+/** Notices this job if a run never finishes, and lets the next tick run it (server/cycleWatch.ts). */
+const _watch_supply_chain_scan = cycleWatch("supply-chain-scan", { limitMs: LONG_CYCLE_LIMIT_MS });
 export function startSupplyChainMonitor(): void {
   if (scanTimer) return; // double-start guard: a second call would orphan the prior interval
   ensureTablesExist().then(() => {
@@ -945,7 +948,7 @@ export function startSupplyChainMonitor(): void {
       // through 7 detectors and can exceed the 15-min interval. There is no unique
       // constraint (dedup is a pre-insert SELECT), so two overlapping runs both
       // insert duplicate risks and fire duplicate alerts. Skip if still running.
-      if (scanRunning) return;
+      if (_watch_supply_chain_scan.busy(scanRunning)) return;
       scanRunning = true;
       try {
         const allTenants = takeCapped(

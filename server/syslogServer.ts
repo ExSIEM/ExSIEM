@@ -26,6 +26,7 @@
 
 import dgram from "dgram";
 import cluster from "node:cluster";
+import { setHealthFact } from "./nodeHealth";
 import { takeEarlySocket, type EarlyLine } from "./syslogEarlyIntake";
 import { readFileSync } from "fs";
 import fs from "node:fs";
@@ -1496,9 +1497,18 @@ export function startSyslogServer(opts: { held?: boolean } = {}): void {
     // An error before the bind completed is a failed bind: there is no
     // listener. It is tried again, for as long as the process runs.
     if (_listen.udp.state === "listening") return;
-    try { sock.close(); } catch { /* never bound */ }
     if (udpServer === sock) udpServer = null;
+    try { sock.close(); } catch { /* never bound */ }
     retryListener("udp", err, () => openUdp(null));
+  });
+  // A socket that closes while it is still the listener was not closed by this
+  // module (every close here clears the handle first, or is part of a stop).
+  // Whatever closed it, the port is open again a moment later.
+  sock.on("close", () => {
+    if (udpServer !== sock || _stopping) return;
+    udpServer = null;
+    _listen.udp.state = "off";
+    retryListener("udp", new Error("the socket closed"), () => openUdp(null));
   });
 
   const onUdpBound = () => {
@@ -1632,9 +1642,16 @@ export function startSyslogServer(opts: { held?: boolean } = {}): void {
     // server was closed under it) used to stay that way until the process was
     // restarted, with nothing but this log line to say so.
     if (server.listening) return;
-    try { server.close(); } catch { /* not listening */ }
     if (tcpServer === server) tcpServer = null;
+    try { server.close(); } catch { /* not listening */ }
     retryListener("tcp", err, openTcp);
+  });
+  // As for UDP: a listener that closes while it is still the listener is reopened.
+  server.on("close", () => {
+    if (tcpServer !== server || _stopping) return;
+    tcpServer = null;
+    _listen.tcp.state = "off";
+    retryListener("tcp", new Error("the listener closed"), openTcp);
   });
   };
   openTcp();
@@ -1663,12 +1680,14 @@ function listenerUp(which: ListenerName): void {
     sysLog.warn(`[Syslog] the ${which.toUpperCase()} listener is open again after ${l.failures} failed attempt(s) over ${Math.round((Date.now() - l.since) / 1000)} s`);
   }
   l.state = "listening"; l.since = Date.now(); l.failures = 0; l.lastError = null;
+  setHealthFact(`listener_down:syslog-${which}`, 0);
 }
 
 function retryListener(which: ListenerName, err: Error, open: () => void): void {
   const l = _listen[which];
-  if (_stopping) { l.state = "off"; return; }
+  if (_stopping) { l.state = "off"; setHealthFact(`listener_down:syslog-${which}`, 0); return; }
   if (l.state !== "retrying") { l.state = "retrying"; l.since = Date.now(); l.failures = 0; }
+  setHealthFact(`listener_down:syslog-${which}`, 1);
   l.failures++;
   l.lastError = (err as NodeJS.ErrnoException).code ?? err.message;
   const wait = Math.min(LISTEN_RETRY_MAX_MS, LISTEN_RETRY_MIN_MS * 2 ** Math.min(10, l.failures - 1));

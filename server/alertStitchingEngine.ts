@@ -18,6 +18,7 @@
  * #StumpIndustriesLLC;)
  */
 
+import { cycleWatch } from "./cycleWatch";
 import { db } from "./db";
 import {
   alerts, offenses, offenseArtifacts, offenseActivities,
@@ -945,6 +946,8 @@ async function seedStitchIndex(): Promise<void> {
 
 let stitchRunning = false;
 
+/** Notices this job if a run never finishes, and lets the next tick run it (server/cycleWatch.ts). */
+const _watch_alert_stitching = cycleWatch("alert-stitching");
 export function startAlertStitching(): void {
   // Double-start guard: a second call would orphan the prior interval —
   // stopAlertStitching can only clear the most-recent handle.
@@ -955,7 +958,7 @@ export function startAlertStitching(): void {
     // Without this, setInterval fired a second concurrent run — both saw the same
     // `offense_id IS NULL` alerts and inserted DUPLICATE offenses / double-counted
     // log_count. Skip a tick if the prior one is still in flight.
-    if (stitchRunning) return;
+    if (_watch_alert_stitching.busy(stitchRunning)) return;
     stitchRunning = true;
     stitchAlerts().then(result => {
       if (result.stitched > 0 || result.newOffenses > 0) {

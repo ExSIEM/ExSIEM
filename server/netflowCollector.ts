@@ -10,6 +10,8 @@
  * to the networkFlows table via drizzle-orm.
  */
 
+import { setHealthFact } from "./nodeHealth";
+import { cycleWatch } from "./cycleWatch";
 import dgram from "dgram";
 import { createChildLogger } from "./logger";
 const nfLog = createChildLogger("netflow");
@@ -711,9 +713,11 @@ const MAX_FLUSH_BUFFER = 5000;
 // and the buffer cap below bounds memory while an insert is in flight.
 let flushInFlight = false;
 
+/** Notices this job if a run never finishes, and lets the next tick run it (server/cycleWatch.ts). */
+const _watch_netflow_flush = cycleWatch("netflow-flush");
 function scheduledFlush(): Promise<void> {
   if (flushBuffer.length === 0) return Promise.resolve();
-  if (flushInFlight) {
+  if (_watch_netflow_flush.busy(flushInFlight)) {
     // An insert is already running — let the debounce timer pick these up.
     if (!flushTimer) flushTimer = setTimeout(() => { flushTimer = null; void scheduledFlush().catch((e: any) => nfLog.warn(`scheduled flush failed: ${e?.message ?? String(e)}`)); }, 500);
     return Promise.resolve();
@@ -815,9 +819,11 @@ let _flowStopped = false;
 function createSocket(port: number, label: string, retryDelayMs = 0): dgram.Socket {
   const sock = dgram.createSocket({ type: "udp4", reuseAddr: true });
   let bound = false;
+  let retired = false;
   sock.once("listening", () => {
     bound = true;
     if (_flowListenersDown.delete(port)) nfLog.warn(`${label} port ${port} is open again`);
+    setHealthFact(`listener_down:${port === NETFLOW_PORT ? "netflow" : "ipfix"}`, 0);
   });
 
   sock.on("error", (err: NodeJS.ErrnoException) => {
@@ -829,13 +835,29 @@ function createSocket(port: number, label: string, retryDelayMs = 0): dgram.Sock
     // bind failure, retried for as long as the process runs.
     const next = Math.min(30_000, Math.max(retryDelayMs * 2, 3_000));
     _flowListenersDown.add(port);
+    setHealthFact(`listener_down:${port === NETFLOW_PORT ? "netflow" : "ipfix"}`, _flowStopped ? 0 : 1);
     nfLog.error(`${label} port ${port} is NOT open (${err.code ?? err.message}) — no flows are accepted on it; trying again in ${next / 1000}s`);
+    retired = true;
     try { sock.close(); } catch { /* never bound */ }
     setTimeout(() => {
       if (_flowStopped) return;
       const again = createSocket(port, label, next);
       if (port === NETFLOW_PORT) sock2055 = again; else sock4739 = again;
     }, next).unref();
+  });
+  // A socket that closes while it is still the collector's — not by stop(),
+  // not by the retry above — is opened again.
+  sock.on("close", () => {
+    if (retired || _flowStopped) return;
+    retired = true;
+    _flowListenersDown.add(port);
+    setHealthFact(`listener_down:${port === NETFLOW_PORT ? "netflow" : "ipfix"}`, 1);
+    nfLog.error(`${label} port ${port} closed unexpectedly — opening it again`);
+    setTimeout(() => {
+      if (_flowStopped) return;
+      const again = createSocket(port, label, 0);
+      if (port === NETFLOW_PORT) sock2055 = again; else sock4739 = again;
+    }, 1_000).unref();
   });
 
   sock.on("message", (msg: Buffer, rinfo: dgram.RemoteInfo) => {
@@ -898,6 +920,7 @@ export async function stopNetflowCollector(): Promise<void> {
   await scheduledFlush(); // flush remaining rows
 
   _flowStopped = true;
+  setHealthFact("listener_down:netflow", 0); setHealthFact("listener_down:ipfix", 0);
   if (sock2055) { try { sock2055.close(); } catch {} sock2055 = null; }
   if (sock4739) { try { sock4739.close(); } catch {} sock4739 = null; }
   nfLog.info("NetFlow collector stopped");

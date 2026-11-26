@@ -1,3 +1,4 @@
+import { cycleWatch, LONG_CYCLE_LIMIT_MS } from "./cycleWatch";
 import os from "os";
 import fs from "fs";
 import path from "path";
@@ -468,6 +469,8 @@ async function postForward(logs: any[], tenantId: string): Promise<void> {
  */
 let draining = false;
 
+/** Notices this job if a run never finishes, and lets the next tick run it (server/cycleWatch.ts). */
+const _watch_forward_spool_drain = cycleWatch("forward-spool-drain", { limitMs: LONG_CYCLE_LIMIT_MS });
 export async function drainForwardSpool(): Promise<void> {
   // NEVER concurrently with itself. nextBatch() reads at the cursor WITHOUT
   // advancing it — only ack() advances — so two overlapping drains hand the SAME
@@ -481,7 +484,7 @@ export async function drainForwardSpool(): Promise<void> {
   // guaranteed during exactly the outage the spool exists for. Whichever call
   // arrives second simply returns — the backlog is already being worked, and the
   // next tick picks up whatever is left.
-  if (draining) return;
+  if (_watch_forward_spool_drain.busy(draining)) return;
   draining = true;
   try {
     await drainForwardSpoolInner();

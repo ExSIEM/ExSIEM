@@ -261,7 +261,16 @@ export function renderPrometheus(): string {
   // A syslog listener that failed to bind is retried until it is open. While
   // this is above zero the node is up and not accepting syslog on that socket.
   out += `# HELP exsiem_syslog_listeners_down Syslog listeners (UDP, TCP) that are not open on this node and are being retried.\n# TYPE exsiem_syslog_listeners_down gauge\n`;
-  out += `exsiem_syslog_listeners_down ${getClusterStats().syslogListenersDown}\n`;
+  const fleetStats = getClusterStats();
+  out += `exsiem_syslog_listeners_down ${fleetStats.syslogListenersDown}\n`;
+  // Every ingest listener, by name, and every watched background job that has
+  // been found stuck. A series appears only while (or once) there is something to say.
+  out += `# HELP exsiem_ingest_listener_down An ingest listener (syslog-udp, syslog-tcp, beats, netflow, ipfix) that should be open and is not.\n# TYPE exsiem_ingest_listener_down gauge\n`;
+  for (const l of fleetStats.nodeHealth.listenersDown) out += `exsiem_ingest_listener_down{listener="${l}"} 1\n`;
+  out += `# HELP exsiem_background_job_stalled A background job whose run did not finish within its limit and was restarted.\n# TYPE exsiem_background_job_stalled gauge\n`;
+  for (const j of fleetStats.nodeHealth.backgroundJobs.stalled) out += `exsiem_background_job_stalled{job="${j}"} 1\n`;
+  out += `# HELP exsiem_background_job_stalls_total Times any background job was found stuck since this node started.\n# TYPE exsiem_background_job_stalls_total counter\n`;
+  out += `exsiem_background_job_stalls_total ${fleetStats.nodeHealth.backgroundJobs.stallsSinceStart}\n`;
 
   // ── Notification fan-out cap (opt-in, NOTIFICATION_RATE_LIMIT_PER_MIN) ──────
   // Suppressed notifications used to be visible ONLY as a log line emitted when

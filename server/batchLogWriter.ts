@@ -19,6 +19,7 @@
  * #StumpIndustriesLLC;)
  */
 
+import { cycleWatch, LONG_CYCLE_LIMIT_MS } from "./cycleWatch";
 import { randomUUID } from "crypto";
 import { createChildLogger } from "./logger";
 const writerLog = createChildLogger("batch-writer");
@@ -415,6 +416,8 @@ export function groupByChDedupToken(entries: BatchLogEntry[]): Map<string, Batch
   return groups;
 }
 
+/** Notices this job if a run never finishes, and lets the next tick run it (server/cycleWatch.ts). */
+const _watch_spool_replay = cycleWatch("spool-replay", { limitMs: LONG_CYCLE_LIMIT_MS });
 class BatchLogWriter {
   private static instance: BatchLogWriter;
 
@@ -1377,7 +1380,7 @@ class BatchLogWriter {
     // replay — precisely the crash-recovery path this spool exists to serve. The
     // guard belongs here rather than in each caller, so a future third caller is
     // safe by construction.
-    if (this.replayInFlight) return { replayed: 0 };
+    if (_watch_spool_replay.busy(this.replayInFlight)) return { replayed: 0 };
     this.replayInFlight = true;
     try {
       return await this.replayFromSpoolInner(writeBatch, opts);

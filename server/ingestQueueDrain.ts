@@ -31,6 +31,7 @@
  * #StumpIndustriesLLC;)
  */
 
+import { cycleWatch } from "./cycleWatch";
 import { copyPool } from "./db";
 import { createChildLogger } from "./logger";
 import { ingestQueueEnabled, ensureIngestQueueTable, runSerializedDdl, INGEST_QUEUE_DDL_LOCK as INGEST_QUEUE_DDL_LOCK_NAME, type PgConnectable } from "./ingestQueue";
@@ -341,6 +342,8 @@ let _sweeping = false;
 let _lastSweepAt = 0;
 let _lastDeadWarnAt = 0;
 
+/** Notices this job if a run never finishes, and lets the next tick run it (server/cycleWatch.ts). */
+const _watch_correlation_sweep = cycleWatch("correlation-sweep");
 /**
  * Retry owed correlation in bounded batches: claim due rows under a lease,
  * dead-letter the exhausted ones, re-read the rest from security_logs and run
@@ -352,7 +355,7 @@ export async function sweepCorrelationOutbox(
   opts: { force?: boolean } = {},
 ): Promise<{ claimed: number; succeeded: number; failed: number; dead: number; orphaned: number }> {
   const out = { claimed: 0, succeeded: 0, failed: 0, dead: 0, orphaned: 0 };
-  if (_sweeping) return out;
+  if (_watch_correlation_sweep.busy(_sweeping)) return out;
   if (!opts.force && Date.now() - _lastSweepAt < CORRELATION_SWEEP_MIN_GAP_MS) return out;
   _sweeping = true;
   _lastSweepAt = Date.now();
@@ -500,8 +503,10 @@ async function drainLane(laneId: number, deadline: number): Promise<number> {
   }
 }
 
+/** Notices this job if a run never finishes, and lets the next tick run it (server/cycleWatch.ts). */
+const _watch_ingest_queue_drain = cycleWatch("ingest-queue-drain");
 async function drainCycle(): Promise<number> {
-  if (_running) return 0;
+  if (_watch_ingest_queue_drain.busy(_running)) return 0;
   _running = true;
   const deadline = Date.now() + MAX_DRAIN_MS;
   let total = 0;

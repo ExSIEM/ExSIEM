@@ -40,6 +40,7 @@ import { errorLog } from "./logger";
 import { wsManager } from "./websocket";
 import { getSessionStore, getSession, isAuthenticated } from "./auth";
 import passport from "passport";
+import { setCycleWatchLogger } from "./cycleWatch";
 import { startSyslogServer, releaseSyslogHold, closeSyslogIntake, closeSyslogIntakeNow, stopSyslogServerKeepingEverything, getSyslogListenerState } from "./syslogServer";
 import { HEC_PATH_PREFIXES, hecRawBody, hecAuthBeforeBody } from "./hecReceiver";
 import { startBeatsReceiver, stopBeatsReceiver } from "./beatsReceiver";
@@ -1729,6 +1730,7 @@ async function startServer(): Promise<void> {
     // log is not lost to keep it. See "Accepting before the pipeline is ready"
     // in syslogServer.ts.
     provideLocalListenersDown(() => getSyslogListenerState().down.length);
+    setCycleWatchLogger((m) => log(m, "cycle-watch"));
     if (shouldBindIngestListeners()) startSyslogServer({ held: true });
     const _rulesReady = await ensureRulesLoaded();
     if (!_rulesReady) {

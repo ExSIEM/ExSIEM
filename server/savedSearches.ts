@@ -11,6 +11,7 @@
  * #StumpIndustriesLLC;)
  */
 
+import { cycleWatch, LONG_CYCLE_LIMIT_MS } from "./cycleWatch";
 import { executeExQL, type ExQLResult } from "./exqlEngine";
 import { db } from "./db";
 import { alerts, savedSearches as savedSearchesTable } from "@shared/schema";
@@ -348,8 +349,10 @@ function parseCronMinutes(cron: string): number | null {
 let schedulerTimer: NodeJS.Timeout | null = null;
 let schedulerRunning = false;
 
+/** Notices this job if a run never finishes, and lets the next tick run it (server/cycleWatch.ts). */
+const _watch_saved_search_scheduler = cycleWatch("saved-search-scheduler", { limitMs: LONG_CYCLE_LIMIT_MS });
 async function schedulerCycle(): Promise<void> {
-  if (schedulerRunning) {
+  if (_watch_saved_search_scheduler.busy(schedulerRunning)) {
     log.warn("Scheduler cycle already in-flight, skipping overlap");
     return;
   }

@@ -1,3 +1,4 @@
+import { cycleWatch, LONG_CYCLE_LIMIT_MS } from "./cycleWatch";
 import { createChildLogger } from "./logger";
 const tlog = createChildLogger("tiering");
 /**
@@ -1281,8 +1282,10 @@ export async function getWarmRetentionDays(tenantId: string): Promise<number> {
 
 let tieringCycleRunning = false;
 
+/** Notices this job if a run never finishes, and lets the next tick run it (server/cycleWatch.ts). */
+const _watch_storage_tiering = cycleWatch("storage-tiering", { limitMs: 3 * LONG_CYCLE_LIMIT_MS });
 async function runTieringCycle(): Promise<void> {
-  if (tieringCycleRunning) {
+  if (_watch_storage_tiering.busy(tieringCycleRunning)) {
     tlog.warn("Tiering cycle already in-flight, skipping overlap");
     return;
   }

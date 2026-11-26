@@ -17,6 +17,7 @@
  * #StumpIndustriesLLC;)
  */
 
+import { cycleWatch } from "./cycleWatch";
 import { copyPool } from "./db";
 import { createChildLogger } from "./logger";
 
@@ -87,8 +88,10 @@ async function drainLane(laneId: number, deadline: number): Promise<number> {
   return rowsMoved;
 }
 
+/** Notices this job if a run never finishes, and lets the next tick run it (server/cycleWatch.ts). */
+const _watch_staging_flush = cycleWatch("staging-flush");
 async function flush(): Promise<number> {
-  if (_running) return 0;
+  if (_watch_staging_flush.busy(_running)) return 0;
   _running = true;
 
   const deadline = Date.now() + MAX_DRAIN_MS;

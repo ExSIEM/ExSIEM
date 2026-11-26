@@ -31,6 +31,7 @@
  * #StumpIndustriesLLC;)
  */
 
+import { localHealthFacts, mergeHealthFacts, sanitiseHealthFacts, summariseNodeHealth, type NodeHealthSummary } from "./nodeHealth";
 import cluster from "cluster";
 import { createChildLogger } from "./logger";
 import { sendToWorker, absorbWorkerErrors } from "./clusterSend";
@@ -458,7 +459,11 @@ export function startCluster(startServer: () => Promise<void>): void {
           else clusterLog.info("[Cluster] All workers exited — primary exiting");
           process.exit(0);
         }
-      }, 250);
+        // 20 ms, not 250: the last worker's UDP syslog socket closes when it
+        // exits, and until this process exits too nothing can start that would
+        // open the port again. A quarter-second poll was a quarter second of
+        // refused datagrams on every restart (measured: 50 lines at 185/s).
+      }, 20);
     };
     process.on("SIGTERM", () => shutdownPrimary("SIGTERM"));
     process.on("SIGINT", () => shutdownPrimary("SIGINT"));
@@ -633,6 +638,8 @@ interface WorkerStats {
   forwardDropped: number;
   /** Syslog listeners this worker should have open and does not (0, 1 or 2). A gauge, not a counter. */
   syslogListenersDown: number;
+  /** What this worker knows to be wrong with itself: listeners not open, background jobs stuck (server/nodeHealth.ts). */
+  health: Record<string, number>;
   // Gate stats per worker
   gateTotal: number;
   gateStored: number;
@@ -988,6 +995,7 @@ function setupPrimaryMetrics(): void {
         // Same coercion rationale as the spool counters above.
         forwardDropped: Number(msg.forwardDropped) || 0,
         syslogListenersDown: Number(msg.syslogListenersDown) || 0,
+        health: sanitiseHealthFacts(msg.health),
         memoryMB: msg.memoryMB,
         uptime: msg.uptime,
         lastSeen: Date.now(),
@@ -1144,11 +1152,19 @@ export function reportWorkerStats(stats: {
     type: "WORKER_STATS",
     ...stats,
     ...gateSnap,
+    // Listeners that are not open and background jobs that are stuck, from
+    // whichever worker they are in to whichever worker is asked.
+    health: localHealthFacts(),
     memoryMB: Math.round(mem.heapUsed / 1024 / 1024),
     uptime: Math.floor(process.uptime()),
   });
 }
 
+// getClusterStats() below reports two things about the node's own faults:
+// `syslogListenersDown` — syslog listeners not open, the larger of the workers'
+// reports and this process's own count — and `nodeHealth`, every closed
+// listener and stuck background job by name, merged from every worker's facts
+// and this process's own (with no workers there is no report to merge).
 let localListenersDown: () => number = () => 0;
 /** The process that owns the syslog listeners says how many of its own are closed (server/index.ts). */
 export function provideLocalListenersDown(fn: () => number): void { localListenersDown = fn; }
@@ -1169,8 +1185,8 @@ export function getClusterStats(): {
   totalSpooled: number;
   spoolDroppedDiskFull: number;
   spoolBytes: number;
-  /** Syslog listeners that are not open, across the workers heard from in the last 15 s. */
   syslogListenersDown: number;
+  nodeHealth: NodeHealthSummary;
   gate: Record<string, number>;
   pipeline: Record<string, number>;
 } {
@@ -1203,9 +1219,8 @@ export function getClusterStats(): {
     totalSpooled:         sum('totalSpooled'),
     spoolDroppedDiskFull: sum('spoolDroppedDiskFull'),
     spoolBytes:           sum('spoolBytes'),
-    // The larger of the workers' reports and this process's own count: with no
-    // workers there is no report, and this process is the one listening.
     syslogListenersDown:  Math.max(sum('syslogListenersDown'), localListenersDown()),
+    nodeHealth:           summariseNodeHealth(mergeHealthFacts([...workers.map((w) => w.health), localHealthFacts()])),
     gate: {
       total:              sum('gateTotal'),
       stored:             sum('gateStored'),

@@ -30,6 +30,7 @@
  * telemetry was not recognised rather than because it stopped. The alert
  * carries the report's own confidence for that reason.
  */
+import { cycleWatch, LONG_CYCLE_LIMIT_MS } from "./cycleWatch";
 import { eq } from "drizzle-orm";
 import { db } from "./db";
 import { alerts, systemSettings, tenants } from "@shared/schema";
@@ -174,8 +175,10 @@ export async function runDecayWatch(
 let _timer: NodeJS.Timeout | null = null;
 let _running = false;
 
+/** Notices this job if a run never finishes, and lets the next tick run it (server/cycleWatch.ts). */
+const _watch_detection_decay = cycleWatch("detection-decay", { limitMs: LONG_CYCLE_LIMIT_MS });
 async function sweepAllTenants(): Promise<void> {
-  if (_running) return;
+  if (_watch_detection_decay.busy(_running)) return;
   _running = true;
   try {
     const rows = await db.select({ id: tenants.id }).from(tenants).limit(5000);

@@ -37,6 +37,7 @@
  * #StumpIndustriesLLC;)
  */
 
+import { cycleWatch, LONG_CYCLE_LIMIT_MS } from "./cycleWatch";
 import { db } from "./db";
 import {
   alerts, uebaAnomalies, securityLogs, offenses,
@@ -737,6 +738,8 @@ export async function analyzeOffense(offenseId: string, tenantId: string): Promi
 let cycleTimer: NodeJS.Timeout | null = null;
 let cycleRunning = false;
 
+/** Notices this job if a run never finishes, and lets the next tick run it (server/cycleWatch.ts). */
+const _watch_causality = cycleWatch("causality", { limitMs: LONG_CYCLE_LIMIT_MS });
 export function startCausalityEngine(): void {
   // Double-start guard: a second call would orphan the prior interval —
   // stopCausalityEngine can only clear the most-recent handle.
@@ -754,7 +757,7 @@ export function startCausalityEngine(): void {
     // setInterval fired a second concurrent run over the same event window —
     // duplicate chains and doubled DB load. Skip a tick if the prior one is
     // still in flight.
-    if (cycleRunning) {
+    if (_watch_causality.busy(cycleRunning)) {
       log.info("Causality cycle still running — skipping this tick");
       return;
     }

@@ -1,3 +1,4 @@
+import { cycleWatch, LONG_CYCLE_LIMIT_MS } from "./cycleWatch";
 import { createChildLogger } from "./logger";
 import { wsManager } from "./websocket";
 const alog = createChildLogger("artifact-lifecycle");
@@ -425,8 +426,10 @@ let lifecycleTimer: NodeJS.Timeout | null = null;
 // concurrent run over the same GROUP BY result — duplicate offense links and
 // doubled DB load. Skip a tick if the prior one is still in flight.
 let correlationRunning = false;
+/** Notices this job if a run never finishes, and lets the next tick run it (server/cycleWatch.ts). */
+const _watch_cross_case_correlation = cycleWatch("cross-case-correlation", { limitMs: LONG_CYCLE_LIMIT_MS });
 function runCorrelationTick(): void {
-  if (correlationRunning) {
+  if (_watch_cross_case_correlation.busy(correlationRunning)) {
     alog.info("Cross-case correlation still running — skipping this 5-min tick");
     return;
   }
