@@ -1471,7 +1471,11 @@ export function startSyslogServer(opts: { held?: boolean } = {}): void {
   // second start would bind a SECOND listener in this process and every
   // datagram would be ingested once per listener (duplicate logs), not fail
   // with EADDRINUSE. Guard on the existing handles.
+  // …and on "started", because a listener that is waiting to retry its bind has
+  // no handle for a moment.
   if (udpServer || tcpServer) return;
+  if (_listenersStarted) return;
+  _listenersStarted = true;
   // Per-source config (parser pins / timezones / rate limits / multi-line) from
   // the Log Sources table — refreshed every 30s, matched by device IP/CIDR.
   startSourceConfigCache();
@@ -1481,13 +1485,24 @@ export function startSyslogServer(opts: { held?: boolean } = {}): void {
   // With no workers that socket is in this process, and it becomes the
   // listener — closing it to bind a fresh one would discard what the kernel
   // has queued on it.
-  const early = cluster.isPrimary ? takeEarlySocket() : null;
-  udpServer = early ? early.socket : dgram.createSocket({ type: "udp4", reuseAddr: true, reusePort: true } as any);
+  const earlyTaken = cluster.isPrimary ? takeEarlySocket() : null;
+  const openUdp = (early: typeof earlyTaken) => {
+  const sock = early ? early.socket : dgram.createSocket({ type: "udp4", reuseAddr: true, reusePort: true } as any);
+  udpServer = sock;
 
-  udpServer.on("message", onUdpMessage);
-  udpServer.on("error", (err) => sysLog.error(`[Syslog] UDP error: ${err.message}`));
+  sock.on("message", onUdpMessage);
+  sock.on("error", (err) => {
+    sysLog.error(`[Syslog] UDP error: ${err.message}`);
+    // An error before the bind completed is a failed bind: there is no
+    // listener. It is tried again, for as long as the process runs.
+    if (_listen.udp.state === "listening") return;
+    try { sock.close(); } catch { /* never bound */ }
+    if (udpServer === sock) udpServer = null;
+    retryListener("udp", err, () => openUdp(null));
+  });
 
   const onUdpBound = () => {
+    listenerUp("udp");
     // With workers, the early socket is in the primary: ask for it.
     if (cluster.isWorker) { try { process.send?.({ type: "syslog-intake-open" }); } catch { /* the primary is gone */ } }
     // The kernel CLAMPS SO_RCVBUF to net.core.rmem_max without raising anything:
@@ -1539,11 +1554,14 @@ export function startSyslogServer(opts: { held?: boolean } = {}): void {
     }
   };
   if (early) { onUdpBound(); adoptEarlyLines(early.lines); }
-  else udpServer.bind(SYSLOG_PORT, "0.0.0.0", onUdpBound);
+  else sock.bind(SYSLOG_PORT, "0.0.0.0", onUdpBound);
+  };
+  openUdp(earlyTaken);
 
 
   // ── TCP ──────────────────────────────────────────────────────────────────
-  tcpServer = net.createServer({ allowHalfOpen: false }, (socket) => {
+  const openTcp = () => {
+  const server = net.createServer({ allowHalfOpen: false }, (socket) => {
     const clientIp = socket.remoteAddress ?? "unknown";
     if (!acquireTcpIpSlot(clientIp)) { socket.destroy(); return; }
     noteSyslogProtocol(clientIp, "syslog_tcp");
@@ -1598,15 +1616,73 @@ export function startSyslogServer(opts: { held?: boolean } = {}): void {
     socket.setTimeout(120_000, () => socket.destroy());
   });
 
-  tcpServer.maxConnections = 10_000;
+  tcpServer = server;
+  server.maxConnections = 10_000;
   // Bind the CONFIGURED TCP port. This used to bind SYSLOG_PORT, so the
   // documented SYSLOG_TCP_PORT setting was silently ignored and TCP clients
   // pointed at it got ECONNREFUSED (audit DEF-001).
-  (tcpServer as any).listen({ port: SYSLOG_TCP_PORT, host: "0.0.0.0", reusePort: true }, () => {
+  (server as any).listen({ port: SYSLOG_TCP_PORT, host: "0.0.0.0", reusePort: true }, () => {
+    listenerUp("tcp");
     sysLog.info(`[Syslog] TCP listener on port ${SYSLOG_TCP_PORT}${SYSLOG_TCP_PORT !== SYSLOG_PORT ? ` (UDP on ${SYSLOG_PORT})` : ""}`);
   });
 
-  tcpServer.on("error", (err) => sysLog.error(`[Syslog] TCP error: ${err.message}`));
+  server.on("error", (err) => {
+    sysLog.error(`[Syslog] TCP error: ${err.message}`);
+    // A listener that is not listening after an error (the bind failed, or the
+    // server was closed under it) used to stay that way until the process was
+    // restarted, with nothing but this log line to say so.
+    if (server.listening) return;
+    try { server.close(); } catch { /* not listening */ }
+    if (tcpServer === server) tcpServer = null;
+    retryListener("tcp", err, openTcp);
+  });
+  };
+  openTcp();
+}
+
+// ── A listener that could not bind is tried again ────────────────────────────
+// 2 s, doubling to 10 s, for as long as the process runs and is not stopping.
+// The state is reported (getSyslogListenerState → the node's ingest health), so
+// "the server is up and nothing is listening for syslog" is visible while it
+// lasts instead of being one line in a log.
+type ListenerName = "udp" | "tcp";
+interface ListenerState { state: "off" | "listening" | "retrying"; since: number; failures: number; lastError: string | null; recoveries: number }
+const _listen: Record<ListenerName, ListenerState> = {
+  udp: { state: "off", since: 0, failures: 0, lastError: null, recoveries: 0 },
+  tcp: { state: "off", since: 0, failures: 0, lastError: null, recoveries: 0 },
+};
+let _listenersStarted = false;
+const _listenRetryTimers: Partial<Record<ListenerName, NodeJS.Timeout>> = {};
+const LISTEN_RETRY_MIN_MS = Math.max(50, parseInt(process.env.SYSLOG_LISTEN_RETRY_MS ?? "2000", 10) || 2000);
+const LISTEN_RETRY_MAX_MS = 10_000;
+
+function listenerUp(which: ListenerName): void {
+  const l = _listen[which];
+  if (l.state === "retrying") {
+    l.recoveries++;
+    sysLog.warn(`[Syslog] the ${which.toUpperCase()} listener is open again after ${l.failures} failed attempt(s) over ${Math.round((Date.now() - l.since) / 1000)} s`);
+  }
+  l.state = "listening"; l.since = Date.now(); l.failures = 0; l.lastError = null;
+}
+
+function retryListener(which: ListenerName, err: Error, open: () => void): void {
+  const l = _listen[which];
+  if (_stopping) { l.state = "off"; return; }
+  if (l.state !== "retrying") { l.state = "retrying"; l.since = Date.now(); l.failures = 0; }
+  l.failures++;
+  l.lastError = (err as NodeJS.ErrnoException).code ?? err.message;
+  const wait = Math.min(LISTEN_RETRY_MAX_MS, LISTEN_RETRY_MIN_MS * 2 ** Math.min(10, l.failures - 1));
+  sysLog.error(`[Syslog] the ${which.toUpperCase()} listener is NOT open (${l.lastError}) — nothing is accepted on it; trying again in ${Math.round(wait / 100) / 10} s (attempt ${l.failures})`);
+  if (_listenRetryTimers[which]) clearTimeout(_listenRetryTimers[which]);
+  const t = setTimeout(() => { delete _listenRetryTimers[which]; if (!_stopping) open(); }, wait);
+  t.unref();
+  _listenRetryTimers[which] = t;
+}
+
+/** Whether each syslog listener is open, and since when — for health, metrics and tests. */
+export function getSyslogListenerState(): { started: boolean; udp: ListenerState; tcp: ListenerState; down: ListenerName[] } {
+  const down = _listenersStarted && !_stopping ? (["udp", "tcp"] as ListenerName[]).filter((k) => _listen[k].state !== "listening") : [];
+  return { started: _listenersStarted, udp: { ..._listen.udp }, tcp: { ..._listen.tcp }, down };
 }
 
 // Established TCP sessions (rsyslog / syslog-ng keep one open for hours).

@@ -807,19 +807,35 @@ function persistFlow(args: PersistArgs): void {
 
 // ── UDP listeners ─────────────────────────────────────────────────────────────
 
+/** Flow listeners that failed to bind and are being retried — for health and tests. */
+const _flowListenersDown = new Set<number>();
+export function getNetflowListenersDown(): number[] { return [..._flowListenersDown]; }
+let _flowStopped = false;
+
 function createSocket(port: number, label: string, retryDelayMs = 0): dgram.Socket {
   const sock = dgram.createSocket({ type: "udp4", reuseAddr: true });
+  let bound = false;
+  sock.once("listening", () => {
+    bound = true;
+    if (_flowListenersDown.delete(port)) nfLog.warn(`${label} port ${port} is open again`);
+  });
 
   sock.on("error", (err: NodeJS.ErrnoException) => {
-    if (err.code === "EADDRINUSE" && retryDelayMs < 30_000) {
-      // Port still held by previous process — retry with backoff (max 30s)
-      const next = Math.max(retryDelayMs * 2, 3_000);
-      nfLog.warn(`${label} port ${port} in use, retrying in ${next / 1000}s`);
-      sock.close();
-      setTimeout(() => createSocket(port, label, next), next).unref();
-    } else {
-      nfLog.error(`${label} socket error: ${err.message}`, { port, stack: err.stack });
-    }
+    if (bound) { nfLog.error(`${label} socket error: ${err.message}`, { port, stack: err.stack }); return; }
+    // The bind failed: there is no listener. It used to be retried only for
+    // EADDRINUSE and only until the wait reached 30 s — after about a minute
+    // and a half the collector stayed closed until the process was restarted,
+    // and the replacement socket was never the one stop() closed. Now: any
+    // bind failure, retried for as long as the process runs.
+    const next = Math.min(30_000, Math.max(retryDelayMs * 2, 3_000));
+    _flowListenersDown.add(port);
+    nfLog.error(`${label} port ${port} is NOT open (${err.code ?? err.message}) — no flows are accepted on it; trying again in ${next / 1000}s`);
+    try { sock.close(); } catch { /* never bound */ }
+    setTimeout(() => {
+      if (_flowStopped) return;
+      const again = createSocket(port, label, next);
+      if (port === NETFLOW_PORT) sock2055 = again; else sock4739 = again;
+    }, next).unref();
   });
 
   sock.on("message", (msg: Buffer, rinfo: dgram.RemoteInfo) => {
@@ -869,6 +885,7 @@ export function startNetflowCollector(): void {
   // when the collector started, which is exactly why clean installs shipped
   // without the relation.
 
+  _flowStopped = false;
   sock2055 = createSocket(NETFLOW_PORT, "NetFlow v5/v9");
   sock4739 = createSocket(IPFIX_PORT,   "IPFIX/v10");
 
@@ -880,6 +897,7 @@ export async function stopNetflowCollector(): Promise<void> {
   if (flushTimer) { clearTimeout(flushTimer); flushTimer = null; }
   await scheduledFlush(); // flush remaining rows
 
+  _flowStopped = true;
   if (sock2055) { try { sock2055.close(); } catch {} sock2055 = null; }
   if (sock4739) { try { sock4739.close(); } catch {} sock4739 = null; }
   nfLog.info("NetFlow collector stopped");

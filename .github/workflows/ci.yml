@@ -3771,6 +3771,11 @@ jobs:
       - name: 'A restart refuses only what no process could read, live (UDP stays open through the stop and what arrives is journaled; the port is opened by the primary before any worker exists and that socket is handed on, not reopened; a worker signalled twice finishes its stop; a stream across a restart loses nothing sent before the signal and nothing while a process had the port)'
         run: npx tsx tests/a-restart-refuses-only-what-no-process-could-read.test.ts
         timeout-minutes: 16
+      - name: 'A listener that could not bind is tried again, live (started with all five ingest ports taken: the node reports both syslog listeners down; once the ports are free syslog UDP and TCP, Beats, NetFlow and IPFIX open without a restart and lines are stored)'
+        run: npx tsx tests/a-listener-that-could-not-bind-is-tried-again.test.ts
+        timeout-minutes: 10
+      - name: 'Every outbound HTTP call has a time limit (read from source: a call that never returns would stop the guarded cycle behind it for good)'
+        run: npx tsx tests/every-outbound-call-is-bounded.test.ts
       - name: Reset DB for E2E (the integration test already consumed first-user registration)
         run: |
           sudo -u postgres psql -v ON_ERROR_STOP=1 \

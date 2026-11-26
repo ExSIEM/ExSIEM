@@ -61,8 +61,12 @@ ok(/status: aggregateStatus/.test(serverCode),
 // ── 2. Components that were constants now have conditions ───────────────────
 ok(!/log_ingestion: \{ status: 'healthy'/.test(serverCode),
   "log_ingestion is no longer unconditionally healthy");
-ok(/status: \(dropped > 0 \|\| spoolEvicted > 0 \|\| spoolBacklogBytes > 0\) \? 'degraded' : 'healthy'/.test(serverCode),
+ok(/status: \(dropped > 0 \|\| spoolEvicted > 0 \|\| spoolBacklogBytes > 0( \|\| fleet\.syslogListenersDown > 0)?\) \? 'degraded' : 'healthy'/.test(serverCode),
   "log_ingestion degrades on drops OR queue back-pressure (spool backlog / disk-full evictions)");
+// A syslog listener that could not bind is retried; while it is closed the node
+// accepts nothing on it, whatever the counters above say.
+ok(/\|\| fleet\.syslogListenersDown > 0\) \? 'degraded'/.test(serverCode) && /syslogListenersDown: fleet\.syslogListenersDown/.test(serverCode),
+  "log_ingestion also degrades, and says why, while a syslog listener is not open");
 ok(!/correlation_engine: \{ status: 'healthy'/.test(serverCode),
   "correlation_engine is no longer unconditionally healthy");
 ok(/status: correlationRuleCount > 0 \? 'healthy' : 'inactive'/.test(serverCode),

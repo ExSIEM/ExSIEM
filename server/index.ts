@@ -25,7 +25,7 @@ if (TZ_WAS_OVERRIDDEN) {
     `compared in UTC so range queries stay correct; the UI renders in the viewer's zone.`,
   );
 }
-import { startCluster, workerId, reportWorkerStats, startRateSync, workerRole, shouldBindIngestListeners, plannedExitCode, announceListening } from "./cluster";
+import { startCluster, workerId, reportWorkerStats, startRateSync, workerRole, shouldBindIngestListeners, plannedExitCode, announceListening, provideLocalListenersDown } from "./cluster";
 import { registerRoutes, resolveIngestAuth } from "./routes";
 // Static serving + log() come from staticServe, NOT ./vite: vite.ts imports the
 // devDependencies vite/@vitejs/plugin-react/vite-plugin-compression2, and a
@@ -40,7 +40,7 @@ import { errorLog } from "./logger";
 import { wsManager } from "./websocket";
 import { getSessionStore, getSession, isAuthenticated } from "./auth";
 import passport from "passport";
-import { startSyslogServer, releaseSyslogHold, closeSyslogIntake, closeSyslogIntakeNow, stopSyslogServerKeepingEverything } from "./syslogServer";
+import { startSyslogServer, releaseSyslogHold, closeSyslogIntake, closeSyslogIntakeNow, stopSyslogServerKeepingEverything, getSyslogListenerState } from "./syslogServer";
 import { HEC_PATH_PREFIXES, hecRawBody, hecAuthBeforeBody } from "./hecReceiver";
 import { startBeatsReceiver, stopBeatsReceiver } from "./beatsReceiver";
 import { startFileTailer, stopFileTailer } from "./fileTailer";
@@ -1728,6 +1728,7 @@ async function startServer(): Promise<void> {
     // (nothing is processed against a library that is not there yet) and the
     // log is not lost to keep it. See "Accepting before the pipeline is ready"
     // in syslogServer.ts.
+    provideLocalListenersDown(() => getSyslogListenerState().down.length);
     if (shouldBindIngestListeners()) startSyslogServer({ held: true });
     const _rulesReady = await ensureRulesLoaded();
     if (!_rulesReady) {
@@ -1859,6 +1860,9 @@ async function startServer(): Promise<void> {
           // node-wide SLO series would report whichever worker happened to serve
           // the scrape, and jitter between scrapes reads as a counter reset.
           forwardDropped:       getForwardBufferDropped(),
+          // A listener that could not bind is retried; until it is open the
+          // node's ingest health has to say so, from whichever worker is asked.
+          syslogListenersDown:  getSyslogListenerState().down.length,
           // Detection-pipeline counters travel the same IPC path and for the same
           // reason: the pipeline runs in whichever worker ingested, so a poll of
           // /api/system-status served by an API worker read all zeros — and with

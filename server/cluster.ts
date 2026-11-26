@@ -631,6 +631,8 @@ interface WorkerStats {
   notifySuppressed: number;
   /** Ingest-node logs lost to forward-buffer overflow, per worker. */
   forwardDropped: number;
+  /** Syslog listeners this worker should have open and does not (0, 1 or 2). A gauge, not a counter. */
+  syslogListenersDown: number;
   // Gate stats per worker
   gateTotal: number;
   gateStored: number;
@@ -985,6 +987,7 @@ function setupPrimaryMetrics(): void {
         notifySuppressed: Number(msg.notifySuppressed) || 0,
         // Same coercion rationale as the spool counters above.
         forwardDropped: Number(msg.forwardDropped) || 0,
+        syslogListenersDown: Number(msg.syslogListenersDown) || 0,
         memoryMB: msg.memoryMB,
         uptime: msg.uptime,
         lastSeen: Date.now(),
@@ -1107,6 +1110,8 @@ export function reportWorkerStats(stats: {
   // counters: an older worker mid-rolling-restart contributes 0 rather than
   // making the node-wide total undefined.
   forwardDropped?: number;
+  // Listeners that failed to bind and are being retried. Optional, as above.
+  syslogListenersDown?: number;
   // Detection-pipeline counters. Optional on the same contract as the spool
   // counters: an older worker mid-rolling-restart contributes 0 rather than
   // making the node-wide total undefined.
@@ -1144,6 +1149,10 @@ export function reportWorkerStats(stats: {
   });
 }
 
+let localListenersDown: () => number = () => 0;
+/** The process that owns the syslog listeners says how many of its own are closed (server/index.ts). */
+export function provideLocalListenersDown(fn: () => number): void { localListenersDown = fn; }
+
 /**
  * Returns aggregated stats across all known workers.
  * Only meaningful in the primary process; in workers returns this worker's data.
@@ -1160,6 +1169,8 @@ export function getClusterStats(): {
   totalSpooled: number;
   spoolDroppedDiskFull: number;
   spoolBytes: number;
+  /** Syslog listeners that are not open, across the workers heard from in the last 15 s. */
+  syslogListenersDown: number;
   gate: Record<string, number>;
   pipeline: Record<string, number>;
 } {
@@ -1192,6 +1203,9 @@ export function getClusterStats(): {
     totalSpooled:         sum('totalSpooled'),
     spoolDroppedDiskFull: sum('spoolDroppedDiskFull'),
     spoolBytes:           sum('spoolBytes'),
+    // The larger of the workers' reports and this process's own count: with no
+    // workers there is no report, and this process is the one listening.
+    syslogListenersDown:  Math.max(sum('syslogListenersDown'), localListenersDown()),
     gate: {
       total:              sum('gateTotal'),
       stored:             sum('gateStored'),

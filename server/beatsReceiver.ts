@@ -232,6 +232,8 @@ export const beatsStats = {
   bytesIn: 0,
   lastEventAt: null as string | null,
   listening: false,
+  /** How many times the listener has been reopened after failing to bind or erroring. */
+  bindRetries: 0,
   tls: false,
   port: BEATS_PORT,
 };
@@ -1361,8 +1363,14 @@ function buildTlsOptions(): tls.TlsOptions | null {
 
 // ── Lifecycle ────────────────────────────────────────────────────────────────
 
+const BEATS_RETRY_MIN_MS = Math.max(50, parseInt(process.env.BEATS_LISTEN_RETRY_MS ?? "5000", 10) || 5000);
+let _beatsRetryMs = 0;
+let _beatsRetryTimer: NodeJS.Timeout | null = null;
+let _beatsStopped = false;
+
 export function startBeatsReceiver(): void {
   if (_server) return; // idempotent; a second listener would double-ingest
+  _beatsStopped = false;
   if (!BEATS_ENABLED) {
     log.info("[Beats] receiver disabled (BEATS_ENABLED=false)");
     return;
@@ -1399,11 +1407,12 @@ export function startBeatsReceiver(): void {
       // crashing the whole ingest process.
       log.error(
         `[Beats] port ${BEATS_PORT} is already in use (Logstash also defaults to 5044). ` +
-          `Beats ingest is DISABLED. Set BEATS_PORT to a free port, or BEATS_ENABLED=false to silence this.`,
+          `Beats ingest is NOT open. Set BEATS_PORT to a free port, or BEATS_ENABLED=false to silence this.`,
       );
     } else {
       log.error(`[Beats] listener error: ${err?.message ?? String(err)}`);
     }
+    const wasListening = beatsStats.listening;
     beatsStats.listening = false;
     try {
       _server?.close();
@@ -1411,6 +1420,15 @@ export function startBeatsReceiver(): void {
       /* already closing */
     }
     _server = null;
+    // It used to stay closed until the process was restarted. Whatever held
+    // the port may be gone in a minute; try again, 5 s doubling to 60 s.
+    if (_beatsStopped) return;
+    _beatsRetryMs = wasListening ? BEATS_RETRY_MIN_MS : Math.min(60_000, Math.max(BEATS_RETRY_MIN_MS, _beatsRetryMs * 2));
+    beatsStats.bindRetries++;
+    log.warn(`[Beats] trying to open the listener again in ${Math.round(_beatsRetryMs / 100) / 10} s`);
+    if (_beatsRetryTimer) clearTimeout(_beatsRetryTimer);
+    _beatsRetryTimer = setTimeout(() => { _beatsRetryTimer = null; if (!_beatsStopped) startBeatsReceiver(); }, _beatsRetryMs);
+    _beatsRetryTimer.unref();
   });
 
   if (tlsOpts) {
@@ -1424,6 +1442,7 @@ export function startBeatsReceiver(): void {
   // module's shared-handle round-robin achieves the same distribution.
   (_server as any).listen({ port: BEATS_PORT, host: BEATS_BIND, reusePort: true }, () => {
     beatsStats.listening = true;
+    _beatsRetryMs = 0;
     log.info(
       `[Beats] Lumberjack receiver listening on ${BEATS_BIND}:${BEATS_PORT} ` +
         `(tls=${!!tlsOpts} mtls=${!!process.env.BEATS_TLS_CLIENT_CA} token=${REQUIRE_TOKEN ? "required" : "optional"} ` +
@@ -1433,6 +1452,8 @@ export function startBeatsReceiver(): void {
 }
 
 export async function stopBeatsReceiver(): Promise<void> {
+  _beatsStopped = true;
+  if (_beatsRetryTimer) { clearTimeout(_beatsRetryTimer); _beatsRetryTimer = null; }
   const srv = _server;
   _server = null;
   beatsStats.listening = false;

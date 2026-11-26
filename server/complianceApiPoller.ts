@@ -119,7 +119,9 @@ class RateBudget {
 }
 
 const defaultFetcher: Fetcher = async (url, init) => {
-  const r = await fetch(url, { headers: init.headers });
+  // Bounded: a provider that accepts the connection and never answers would
+  // otherwise hold this poll — and the cycle behind it — for good.
+  const r = await fetch(url, { headers: init.headers, signal: AbortSignal.timeout(30_000) });
   const headers: Record<string, string> = {};
   r.headers.forEach((v, k) => { headers[k.toLowerCase()] = v; });
   return { status: r.status, headers, json: () => r.json() };

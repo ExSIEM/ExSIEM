@@ -78,7 +78,7 @@ async function shasums(cache: string): Promise<{ text: string; from: string }> {
   const local = join(cache, "SHASUMS256.txt");
   if (existsSync(local)) return { text: readFileSync(local, "utf8"), from: local };
   const url = `${nodeBaseUrl()}/${NODE_DIST_VERSION}/SHASUMS256.txt`;
-  const res = await fetch(url);
+  const res = await fetch(url, { signal: AbortSignal.timeout(60_000) });
   if (!res.ok) throw new Error(`could not fetch ${url} (HTTP ${res.status}) and none is cached in ${cache}`);
   return { text: await res.text(), from: url };
 }
@@ -103,7 +103,9 @@ async function downloadVerified(name: string, dest: string): Promise<void> {
   if (!want) throw new Error(`${from} carries no entry for ${name} — refusing to use it unverified`);
 
   const url = `${nodeBaseUrl()}/${NODE_DIST_VERSION}/${name}`;
-  const res = await fetch(url);
+  // Bounded: the runtime is tens of megabytes, so the allowance is generous,
+  // but a stalled download must fail the build of the .exe rather than hang it.
+  const res = await fetch(url, { signal: AbortSignal.timeout(600_000) });
   if (!res.ok) throw new Error(`could not download ${url} (HTTP ${res.status})`);
   const buf = Buffer.from(await res.arrayBuffer());
   const got = createHash("sha256").update(buf).digest("hex");

@@ -28,7 +28,7 @@ import { getThresholdCounterStats } from "../thresholdCounters";
 import { isReplicaConfigured, isReplicaHealthy } from "../db";
 import { getDurableAuditWriteFailures } from "../security";
 import { getForwardBufferDropped } from "../ingestForwarder";
-import { getWorkerRecycles, getFleetIngestTotals } from "../cluster";
+import { getWorkerRecycles, getFleetIngestTotals, getClusterStats } from "../cluster";
 import { trippedBreakerCount } from "../lib/circuitBreaker";
 import { getOtlpExportStats } from "../otlpExporter";
 import { getNotificationsSuppressed } from "../realtimePipeline";
@@ -257,6 +257,11 @@ export function renderPrometheus(): string {
   out += `exsiem_worker_recycles_total{reason="crash"} ${rc.crash}\n`;
   out += `exsiem_worker_recycles_total{reason="heap_recycle"} ${rc.heapRecycle}\n`;
   out += `exsiem_worker_recycles_total{reason="hang"} ${rc.hangKill}\n`;
+
+  // A syslog listener that failed to bind is retried until it is open. While
+  // this is above zero the node is up and not accepting syslog on that socket.
+  out += `# HELP exsiem_syslog_listeners_down Syslog listeners (UDP, TCP) that are not open on this node and are being retried.\n# TYPE exsiem_syslog_listeners_down gauge\n`;
+  out += `exsiem_syslog_listeners_down ${getClusterStats().syslogListenersDown}\n`;
 
   // ── Notification fan-out cap (opt-in, NOTIFICATION_RATE_LIMIT_PER_MIN) ──────
   // Suppressed notifications used to be visible ONLY as a log line emitted when
