@@ -26,6 +26,11 @@ export function loadModule(rel: string, stubs: Record<string, any> = {}, tail = 
   const module = { exports: {} as any };
   const req = (key: string) => {
     if (Object.prototype.hasOwnProperty.call(stubs, key)) return stubs[key];
+    // The overlap watch and the node-health facts are plumbing every background
+    // job now imports. A gate that loads a job to exercise its body gets a watch
+    // that leaves the job's own flag in charge, unless it stubs one itself.
+    if (key === "./cycleWatch" || key === "../cycleWatch") return { cycleWatch: () => ({ busy: (flag: boolean) => flag, state: () => ({}) }), LONG_CYCLE_LIMIT_MS: 7_200_000, DEFAULT_CYCLE_LIMIT_MS: 900_000, setCycleWatchLogger() {}, getCycleStates: () => [] };
+    if (key === "./nodeHealth" || key === "../nodeHealth") return { setHealthFact() {}, getHealthFact: () => 0, localHealthFacts: () => ({}), sanitiseHealthFacts: () => ({}), mergeHealthFacts: () => ({}), summariseNodeHealth: () => ({ listenersDown: [], backgroundJobs: { status: "healthy", stalled: [], stallsSinceStart: 0 } }) };
     if (key === "./logger" || key === "../logger") return { createChildLogger: () => quietLogger, logger: quietLogger, default: quietLogger };
     if (key.startsWith("node:") || ["crypto", "path", "util", "fs", "fs/promises", "zlib", "stream", "stream/promises", "events", "os"].includes(key)) return nodeRequire(key);
     if (!key.startsWith(".") && !key.startsWith("@shared") && !key.startsWith("@/")) return nodeRequire(key);
