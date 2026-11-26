@@ -4900,10 +4900,10 @@ INITD
         # file stays writable by the service user (fixes the non-systemd restart EACCES).
         touch /var/log/exsiem/exsiem.log 2>/dev/null || true
         chown "$SERVICE_USER":"$SERVICE_USER" /var/log/exsiem/exsiem.log 2>/dev/null || true
-        # shellcheck disable=SC2024
         # Preload the early syslog socket when this build has it (see the systemd unit).
         local -a _early_import=()
         [[ -f "$INSTALL_DIR/dist/syslog-early.js" ]] && _early_import=(--import "$INSTALL_DIR/dist/syslog-early.js")
+        # shellcheck disable=SC2024
         sudo -u "$SERVICE_USER" nohup "$node_bin" \
             --env-file="$INSTALL_DIR/.env" ${_early_import[@]+"${_early_import[@]}"} "$INSTALL_DIR/dist/index.js" \
             > /var/log/exsiem/exsiem.log 2>&1 &
