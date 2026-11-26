@@ -4693,7 +4693,7 @@ WorkingDirectory=${INSTALL_DIR}
 # dist/syslog-early.js is a few lines that open the UDP syslog port before the
 # server bundle's dependencies are read (about a second on its own), so a
 # restart refuses fewer datagrams. It is preloaded only if it is there: a
-# rolled-back or older dist/ without it must still start. `exec` keeps node as
+# rolled-back or older dist/ without it must still start. exec keeps node as
 # the unit's main process.
 ExecStart=/bin/sh -c 'if [ -f dist/syslog-early.js ]; then exec ${node_bin} --import ./dist/syslog-early.js dist/index.js; else exec ${node_bin} dist/index.js; fi'
 Restart=on-failure

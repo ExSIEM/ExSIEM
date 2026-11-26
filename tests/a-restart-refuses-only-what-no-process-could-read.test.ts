@@ -346,6 +346,12 @@ if (part("e")) {
   // The service unit's own command line, run for real with a stand-in for node.
   const unit = /^ExecStart=\/bin\/sh -c '(.*)'$/m.exec(readFileSync(join(root, "install.sh"), "utf8"));
   ok(!!unit, "install.sh writes a unit whose start line can be read");
+  // The unit is written from an unquoted heredoc: a backtick in it, even in a
+  // comment, is run as a command when the installer writes the file.
+  const installer = readFileSync(join(root, "install.sh"), "utf8");
+  const from = installer.indexOf("cat > /etc/systemd/system/exsiem.service <<EOF");
+  const unitText = installer.slice(from, installer.indexOf("\nEOF\n", from));
+  ok(from > 0 && unitText.includes("ExecStart=") && !/(?<!\\)`/.test(unitText), "…and the unit's text holds no unescaped backtick");
   if (unit) {
     const { execFileSync, spawnSync } = await import("node:child_process");
     const { writeFileSync, chmodSync } = await import("node:fs");
