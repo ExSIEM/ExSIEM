@@ -4630,7 +4630,7 @@ paths:
     get:
       tags:
         - assurance
-      summary: "The ingest ledger: per source over ?hours= (1–744), lines received, filtered and why, stored, waiting on disk and lost, with a verdict per source; node-wide counters for what never reached the gate"
+      summary: "The ingest ledger: per source over ?hours= (1–744), lines received, filtered and why, stored, waiting on disk and lost, with a verdict per source; `refused` lists by sender what syslog turned away before the gate, with the reason; node-wide counters for the rest"
       operationId: get_api_assurance_ledger
       responses:
         200:

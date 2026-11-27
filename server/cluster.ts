@@ -307,6 +307,7 @@ export function assessSupervision(opts: { env: NodeJS.ProcessEnv; workerCount: n
  * the callback is called in each worker process only.
  */
 export function startCluster(startServer: () => Promise<void>): void {
+  if (isPrimary) setTimeout(() => { void import("./syslogEarlyIntake").then((m) => { const d = m.describeSyslogSocketKeeping(); if (d) clusterLog.info(d); }).catch(() => {}); }, 3000).unref();
   if (WORKER_COUNT <= 1) {
     // Single-process mode — run directly
     clusterLog.info("[Cluster] Single-process mode (CLUSTER_WORKERS=1)");

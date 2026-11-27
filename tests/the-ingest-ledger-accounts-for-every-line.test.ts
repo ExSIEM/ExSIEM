@@ -28,11 +28,12 @@
 import { requireLiveDb } from "./_require-live-db";
 import { spawn, type ChildProcess } from "node:child_process";
 import { createSocket } from "node:dgram";
+import { connect } from "node:net";
 import { existsSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { freePort } from "./_free-port";
-import { LEDGER_FIELDS, ledgerNote, summariseLedgerRow, flushIngestLedger, readIngestLedger, ensureIngestLedgerTable, _resetIngestLedgerForTest, pruneRowsOfDeletedTenants, type LedgerField } from "../server/ingestLedger";
+import { LEDGER_FIELDS, ledgerNote, summariseLedgerRow, flushIngestLedger, readIngestLedger, ensureIngestLedgerTable, _resetIngestLedgerForTest, pruneRowsOfDeletedTenants, ledgerRefuse, flushIngestRefusals, readIngestRefusals, REFUSAL_MAX_SENDERS, REFUSAL_OTHER_SENDER, type LedgerField } from "../server/ingestLedger";
 
 let passed = 0, failed = 0;
 const ok = (c: boolean, m: string) => { if (c) { passed++; console.log(`  ✓ ${m}`); } else { failed++; console.log(`  ✗ FAIL: ${m}`); } };
@@ -95,17 +96,45 @@ console.log("\n2. hourly rows");
   await pruneRowsOfDeletedTenants();
 }
 
+console.log("\n2b. turned away before the gate, by sender");
+{
+  const T = `ledger-${run}-r`;
+  const A = `45.83.64.${1 + (Date.now() % 200)}`, B = `91.92.109.${1 + (Date.now() % 200)}`;
+  await q(`INSERT INTO tenants (id, name, contact_email) VALUES ($1, $2, $3)`, [T, T, `${T}@example.test`]);
+  _resetIngestLedgerForTest();
+  ledgerRefuse(A, "sender_rate", 40); ledgerRefuse(A, "sender_rate", 2); ledgerRefuse(A, "oversized");
+  ledgerRefuse(B, "tenant_rate", 7, T);
+  ok((await flushIngestRefusals()) === 3, "a flush writes one row per sender, reason and tenant");
+  ledgerRefuse(A, "sender_rate", 8);
+  await flushIngestRefusals();
+  const all = await readIngestRefusals(null, 1, 1000);
+  const a = all.senders.find((x) => x.sender === A), b = all.senders.find((x) => x.sender === B);
+  ok(!!a && a.total === 51 && a.byReason.sender_rate === 50 && a.byReason.oversized === 1 && a.tenantId === null, `a sender's refusals add up across flushes, by reason  [${JSON.stringify(a?.byReason)}]`);
+  ok(!!b && b.total === 7 && b.tenantId === T, "a refusal that came after the tenant was known is filed under it");
+  const mine = await readIngestRefusals([T], 1, 1000);
+  ok(mine.senders.length === 1 && mine.senders[0].sender === B && mine.total === 7, "a tenant's scope sees its own, and not what was refused before any tenant was known");
+  ok((await readIngestRefusals([], 1)).senders.length === 0, "a request with no tenant in scope gets nothing");
+  ok(typeof all.reasons.sender_rate === "string" && all.reasons.sender_rate.length > 10, "each reason comes with what it means");
+  _resetIngestLedgerForTest();
+  for (let i = 0; i < REFUSAL_MAX_SENDERS + 250; i++) ledgerRefuse(`10.${(i >> 16) & 255}.${(i >> 8) & 255}.${i & 255}`, "sender_rate", 1, "", 3_600_000 * 24 * 365 * 40);
+  const written = await flushIngestRefusals();
+  const other = await q(`SELECT n::int AS n FROM ingest_refusals WHERE sender = $1 AND hour = to_timestamp($2)`, [REFUSAL_OTHER_SENDER, 3600 * 24 * 365 * 40]);
+  ok(written === REFUSAL_MAX_SENDERS + 1 && other[0]?.n === 250, `a flood of addresses is bounded: past ${REFUSAL_MAX_SENDERS} senders the rest are counted under one name, not dropped  [${written} rows, ${other[0]?.n} under it]`);
+  await q(`DELETE FROM ingest_refusals WHERE hour = to_timestamp($1) OR sender IN ($2, $3)`, [3600 * 24 * 365 * 40, A, B]);
+  await q(`DELETE FROM tenants WHERE id = $1`, [T]);
+}
+
 console.log("\n3. a real server");
 if (!existsSync(join(root, "dist/index.js"))) { console.error("dist/index.js is missing — run `npm run build` first"); process.exit(2); }
 {
   const base = mkdtempSync(join(tmpdir(), "exsiem-ledger-"));
   const PORT = await freePort(), SYSLOG = await freePort(), NETFLOW = await freePort(), IPFIX = await freePort();
   const marker = `ledger-${run}`;
-  const boot = (): ChildProcess => spawn(process.execPath, ["--import", "./dist/syslog-early.js", "dist/index.js"], {
+  const boot = (extra: Record<string, string> = {}): ChildProcess => spawn(process.execPath, ["--import", "./dist/syslog-early.js", "dist/index.js"], {
     cwd: root, stdio: "ignore", detached: true,
     env: { ...process.env, NODE_ENV: "production", PORT: String(PORT), EXSIEM_OFFLINE: "true", CLUSTER_WORKERS: "1", BEATS_ENABLED: "false",
            SYSLOG_PORT: String(SYSLOG), NETFLOW_PORT: String(NETFLOW), IPFIX_PORT: String(IPFIX), SYSLOG_JOURNAL_RETRY_MS: "2000", INGEST_LEDGER_FLUSH_MS: "1000",
-           INGEST_SPOOL_DIR: join(base, "spool"), EXSIEM_LOG_DIR: join(base, "logs") },
+           INGEST_SPOOL_DIR: join(base, "spool"), EXSIEM_LOG_DIR: join(base, "logs"), ...extra },
   });
   const ready = async () => { try { return (await fetch(`http://127.0.0.1:${PORT}/api/readiness`, { signal: AbortSignal.timeout(2000) })).ok; } catch { return false; } };
   const waitReady = async () => { for (let i = 0; i < 360; i++) { if (await ready()) return true; await sleep(500); } return false; };
@@ -162,6 +191,33 @@ if (!existsSync(join(root, "dist/index.js"))) { console.error("dist/index.js is 
       ok(again.received - kept.received === 200 && (again.filtered - kept.filtered) + (again.stored - kept.stored) === 200, `200 more lines after the restart add to the same account  [received +${again.received - kept.received}, stored +${again.stored - kept.stored}; rows in the store +${rowsAfterRestart}; filed as ${JSON.stringify(bySource)}]`);
       const viaApi = (await readIngestLedger([w.tenant_id], 2)).sources.find((x) => x.source === w.source);
       ok(!!viaApi && viaApi.verdict === "balanced", `asked the way the API asks, the source reads "${viaApi?.verdict}"`);
+
+      // Sent = received + turned away. With a cap of 100 datagrams a second per
+      // sender, most of a burst is refused before the gate — and every one of
+      // those is in the ledger under the sender's address.
+      process.kill(-node.pid!, "SIGTERM");
+      await new Promise<void>((r) => { if (node.exitCode !== null || node.signalCode !== null) r(); else node.once("exit", () => r()); });
+      node = boot({ SYSLOG_IP_RATE_LIMIT: "100" });
+      ok(await waitReady(), "the server starts with a per-sender cap of 100 a second");
+      await sleep(3000);
+      const refusedBy = async (reason: string) => Number((await q(`SELECT COALESCE(SUM(n),0)::float8 AS n FROM ingest_refusals WHERE sender = '127.0.0.1' AND reason = $1 AND hour >= NOW() - interval '2 hours'`, [reason]))[0].n);
+      const r0 = await refusedBy("sender_rate"), o0 = await refusedBy("oversized"), l0 = await ledger(w.tenant_id, w.source);
+      const BURST = 1500;
+      { const c = createSocket("udp4"); for (let i = 0; i < BURST; i++) await new Promise((r) => c.send(`<14>1 ${new Date().toISOString()} ledger-host app 1 - - ${marker} line ${20_000 + i} of the ledger test end`, SYSLOG, "127.0.0.1", () => r(null))); c.close(); }
+      // Two lines longer than the largest accepted, over TCP (a datagram cannot
+      // be that long): one a little over, discarded as a line; one far over,
+      // which closes the connection — and used to be counted nowhere.
+      for (const len of [66_500, 90_000]) await new Promise<void>((r) => { const c = connect(SYSLOG, "127.0.0.1", () => { c.end(`<14>1 ${new Date().toISOString()} ledger-host app 1 - - ${marker} oversized ${"x".repeat(len)}\n`, () => r()); }); c.on("error", () => r()); c.on("close", () => r()); });
+      let r1 = r0, l1 = l0;
+      for (let i = 0; i < 60; i++) { await sleep(1500); r1 = await refusedBy("sender_rate"); l1 = await ledger(w.tenant_id, w.source); if ((l1.received - l0.received) + (r1 - r0) >= BURST && l1.inFlight === 0) break; }
+      const got = l1.received - l0.received, turnedAway = r1 - r0;
+      console.log(`    ${BURST} sent in one burst → received ${got}, turned away over the sender's rate ${turnedAway}`);
+      ok(turnedAway > 0, `the cap turned some away (${turnedAway})`);
+      ok(got + turnedAway === BURST, `sent = received + turned away, to the line  [${got} + ${turnedAway} of ${BURST}]`);
+      const tooLong = (await refusedBy("oversized")) - o0;
+      ok(tooLong === 2, `the two lines that were too long are there too, under the same sender (${tooLong})`);
+      const api = await readIngestRefusals(null, 2, 1000);
+      ok(api.senders.some((x) => x.sender === "127.0.0.1" && (x.byReason.sender_rate ?? 0) >= turnedAway), "asked the way the API asks, the sender is listed with what it was refused");
     }
   } finally {
     try { process.kill(-node.pid!, "SIGTERM"); } catch { /* gone */ }

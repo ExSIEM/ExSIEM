@@ -128,6 +128,18 @@ export async function ensureIngestLedgerTable(): Promise<boolean> {
         PRIMARY KEY (tenant_id, source, hour)
       )`));
     await db.execute(sql.raw(`CREATE INDEX IF NOT EXISTS ingest_ledger_hour_idx ON ingest_ledger (hour)`));
+    // What was turned away BEFORE the gate, by sender. tenant_id is '' when the
+    // refusal came before any tenant was known (most do).
+    await db.execute(sql.raw(`
+      CREATE TABLE IF NOT EXISTS ingest_refusals (
+        hour      TIMESTAMPTZ NOT NULL,
+        sender    TEXT NOT NULL,
+        reason    TEXT NOT NULL,
+        tenant_id VARCHAR NOT NULL DEFAULT '',
+        n         BIGINT NOT NULL DEFAULT 0,
+        updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+        PRIMARY KEY (hour, sender, reason, tenant_id)
+      )`));
     ensured = true;
   } catch (e: any) {
     log.warn(`[IngestLedger] could not create the ledger table: ${e?.message ?? String(e)}`);
@@ -173,6 +185,8 @@ export async function flushIngestLedger(): Promise<number> {
     if (Date.now() - lastPruneAt > 6 * HOUR) {
       lastPruneAt = Date.now();
       await db.execute(sql`DELETE FROM ingest_ledger WHERE hour < NOW() - make_interval(days => ${LEDGER_RETENTION_DAYS})`).catch(() => {});
+      await db.execute(sql`DELETE FROM ingest_refusals WHERE hour < NOW() - make_interval(days => ${LEDGER_RETENTION_DAYS})`).catch(() => {});
+      await db.execute(sql`DELETE FROM ingest_refusals x WHERE tenant_id <> '' AND NOT EXISTS (SELECT 1 FROM tenants WHERE tenants.id = x.tenant_id)`).catch(() => {});
       await pruneRowsOfDeletedTenants().catch(() => {});
     }
     return rows.length;
@@ -188,11 +202,109 @@ export async function flushIngestLedger(): Promise<number> {
   }
 }
 
+// ── Refused before the gate ──────────────────────────────────────────────────
+//
+// The ledger above starts where a line is given a verdict: it has a tenant and
+// a source by then. A line turned away earlier has neither — only the address
+// it came from — and was counted in one number for the whole node, which says
+// THAT lines were refused and not WHOSE. These are filed by sender.
+
+export const REFUSAL_REASONS = {
+  sender_rate:      "over the per-sender datagram rate (SYSLOG_IP_RATE_LIMIT)",
+  oversized:        "longer than the largest line accepted",
+  untrusted_sender: "from an address outside the trusted networks, with no Log Sources entry",
+  no_source_match:  "no Log Sources entry matches the sender (SYSLOG_REQUIRE_SOURCE_MATCH)",
+  shed:             "shed under backpressure with no journal to hold it",
+  tenant_rate:      "over the tenant's events-per-second cap with no journal to hold it",
+  connection_limit: "a TCP connection over the per-sender limit (connections, not lines)",
+} as const;
+export type RefusalReason = keyof typeof REFUSAL_REASONS;
+/** Distinct senders kept between two flushes; a flood of addresses is counted under one name beyond it. */
+export const REFUSAL_MAX_SENDERS = 5_000;
+export const REFUSAL_OTHER_SENDER = "(other senders)";
+
+interface Refusal { hour: number; sender: string; reason: RefusalReason; tenantId: string; n: number }
+const refused = new Map<string, Refusal>();
+
+/** Count `n` lines from `sender` turned away before the gate. On the ingest path: one map lookup. */
+export function ledgerRefuse(sender: string | undefined | null, reason: RefusalReason, n = 1, tenantId: string | undefined | null = "", now = Date.now()): void {
+  if (!ENABLED || n <= 0) return;
+  const hour = now - (now % HOUR);
+  let who = (sender || "(unknown)").slice(0, 64);
+  let key = `${hour}|${who}|${reason}|${tenantId || ""}`;
+  let r = refused.get(key);
+  if (!r) {
+    if (refused.size >= REFUSAL_MAX_SENDERS) {
+      who = REFUSAL_OTHER_SENDER; key = `${hour}|${who}|${reason}|${tenantId || ""}`;
+      r = refused.get(key);
+    }
+    if (!r) { r = { hour, sender: who, reason, tenantId: tenantId || "", n: 0 }; refused.set(key, r); }
+  }
+  r.n += n;
+}
+
+const _watchRefusals = cycleWatch("ingest-refusals-flush");
+let flushingRefusals = false;
+/** Add what was refused since the last flush to the hourly rows; a failed write is put back. */
+export async function flushIngestRefusals(): Promise<number> {
+  if (!ENABLED || refused.size === 0) return 0;
+  if (_watchRefusals.busy(flushingRefusals)) return 0;
+  flushingRefusals = true;
+  const taken = [...refused.values()];
+  refused.clear();
+  let written = 0;
+  try {
+    if (!(await ensureIngestLedgerTable())) throw new Error("the ledger tables are not there");
+    const db = await database();
+    for (; written < taken.length; written += 500) {
+      const chunk = taken.slice(written, written + 500);
+      const values = sql.join(chunk.map((r) => sql`(to_timestamp(${r.hour / 1000}), ${r.sender}, ${r.reason}, ${r.tenantId}, ${Math.round(r.n)})`), sql`, `);
+      await db.execute(sql`INSERT INTO ingest_refusals (hour, sender, reason, tenant_id, n) VALUES ${values} ON CONFLICT (hour, sender, reason, tenant_id) DO UPDATE SET n = ingest_refusals.n + EXCLUDED.n, updated_at = NOW()`);
+    }
+    return taken.length;
+  } catch (e: any) {
+    stats.flushErrors++; stats.lastError = e?.message ?? String(e);
+    for (const r of taken.slice(written)) ledgerRefuse(r.sender, r.reason, r.n, r.tenantId, r.hour);
+    return 0;
+  } finally { flushingRefusals = false; }
+}
+
+export interface RefusedSender { sender: string; tenantId: string | null; total: number; byReason: Partial<Record<RefusalReason, number>>; lastHour: string }
+/**
+ * Who was turned away before the gate, most first. A tenant scope sees the
+ * refusals filed under its tenants; refusals that came before any tenant was
+ * known belong to the node and are returned only to the all-tenant scope (null).
+ */
+export async function readIngestRefusals(tenantIds: string[] | null, hours = 24, limit = 100): Promise<{ senders: RefusedSender[]; total: number; reasons: typeof REFUSAL_REASONS }> {
+  if (tenantIds !== null && tenantIds.length === 0) return { senders: [], total: 0, reasons: REFUSAL_REASONS };
+  if (!(await ensureIngestLedgerTable())) return { senders: [], total: 0, reasons: REFUSAL_REASONS };
+  const db = await database();
+  const h = Math.min(744, Math.max(1, Math.floor(hours) || 24));
+  const scope = tenantIds === null ? sql`TRUE` : sql`tenant_id IN (${sql.join(tenantIds.map((t) => sql`${t}`), sql`, `)})`;
+  const res: any = await db.execute(sql`
+    SELECT sender, tenant_id, reason, SUM(n)::float8 AS n, MAX(hour) AS last_hour
+    FROM ingest_refusals WHERE hour >= date_trunc('hour', NOW()) - make_interval(hours => ${h - 1}) AND ${scope}
+    GROUP BY sender, tenant_id, reason`);
+  const by = new Map<string, RefusedSender>();
+  let total = 0;
+  for (const r of (res.rows ?? res) as any[]) {
+    const key = `${r.sender}|${r.tenant_id}`;
+    let s = by.get(key);
+    if (!s) { s = { sender: r.sender, tenantId: r.tenant_id || null, total: 0, byReason: {}, lastHour: new Date(r.last_hour).toISOString() }; by.set(key, s); }
+    const n = Number(r.n) || 0;
+    s.total += n; total += n;
+    s.byReason[r.reason as RefusalReason] = (s.byReason[r.reason as RefusalReason] ?? 0) + n;
+    const lh = new Date(r.last_hour).toISOString(); if (lh > s.lastHour) s.lastHour = lh;
+  }
+  const senders = [...by.values()].sort((a, b) => b.total - a.total).slice(0, Math.min(1000, Math.max(1, Math.floor(limit) || 100)));
+  return { senders, total, reasons: REFUSAL_REASONS };
+}
+
 let timer: NodeJS.Timeout | null = null;
 export function startIngestLedger(): void {
   if (!ENABLED || timer) return;
   void ensureIngestLedgerTable();
-  timer = setInterval(() => { void flushIngestLedger(); }, LEDGER_FLUSH_MS);
+  timer = setInterval(() => { void flushIngestLedger(); void flushIngestRefusals(); }, LEDGER_FLUSH_MS);
   timer.unref();
 }
 /** Write what is still in memory. Called from the stop, after the writer has flushed. */
@@ -284,7 +396,7 @@ export async function readIngestLedger(tenantIds: string[] | null, hoursRaw: unk
 }
 
 /** For tests: forget what is in memory. */
-export function _resetIngestLedgerForTest(): void { pending.clear(); keys = 0; }
+export function _resetIngestLedgerForTest(): void { pending.clear(); keys = 0; refused.clear(); }
 
 /** The assurance tables are created at runtime and carry no foreign key, so a
  *  deleted tenant's rows would outlive it. Removes them; returns how many. */

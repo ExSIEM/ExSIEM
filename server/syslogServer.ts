@@ -27,7 +27,8 @@
 import dgram from "dgram";
 import cluster from "node:cluster";
 import { setHealthFact } from "./nodeHealth";
-import { takeEarlySocket, type EarlyLine } from "./syslogEarlyIntake";
+import { takeEarlySocket, forgetStoredSyslogSocket, type EarlyLine } from "./syslogEarlyIntake";
+import { ledgerRefuse } from "./ingestLedger";
 import { readFileSync } from "fs";
 import fs from "node:fs";
 import path from "node:path";
@@ -907,6 +908,7 @@ async function processBatchInner(rawLinesIn: string[], sourceIp: string, ctl: Ba
     if (depth >= SYSLOG_QUEUE_SHED_HARD) {
       // Hard threshold: OOM protection — shed regardless of source (old behavior).
       _attributeShed(sourceIp, rawLines.length);
+      if (!journaled) ledgerRefuse(sourceIp, "shed", rawLines.length);   // journaled, it is held and tried again
       syslogFairnessStats.shedHard++;
       ctl.retry = true;
       return;
@@ -915,6 +917,7 @@ async function processBatchInner(rawLinesIn: string[], sourceIp: string, ctl: Ba
       // Soft threshold: only HEAVY sources shed — a healthy low-volume source's
       // batch rides through the pressure the heavy source created.
       _attributeShed(sourceIp, rawLines.length);
+      if (!journaled) ledgerRefuse(sourceIp, "shed", rawLines.length);
       syslogFairnessStats.shedHeavy++;
       ctl.retry = true;
       return;
@@ -968,6 +971,7 @@ async function processBatchInner(rawLinesIn: string[], sourceIp: string, ctl: Ba
   // off = current behavior (ungated ingestion into the default tenant).
   if (!srcCfg && process.env.SYSLOG_REQUIRE_SOURCE_MATCH === "1") {
     syslogDropStats.tenantLookupFailed += rawLines.length;
+    ledgerRefuse(sourceIp, "no_source_match", rawLines.length);
     return;
   }
   // EX84-003. Short of full strict mode, an unmatched sender is accepted only
@@ -978,6 +982,7 @@ async function processBatchInner(rawLinesIn: string[], sourceIp: string, ctl: Ba
   // never reaches this check.
   if (!srcCfg && !syslogSenderTrusted(sourceIp)) {
     syslogDropStats.untrustedSourceDropped += rawLines.length;
+    ledgerRefuse(sourceIp, "untrusted_sender", rawLines.length);
     noteUntrustedSyslogSender(sourceIp, rawLines.length);
     return;
   }
@@ -1014,7 +1019,7 @@ async function processBatchInner(rawLinesIn: string[], sourceIp: string, ctl: Ba
     // the retry runs. Without the journal the tail is dropped, as before.
     const over = rawLines.length - _admittedCount;
     if (journaled && holdTail(over)) syslogDropStats.tenantRateDeferred += over;
-    else syslogDropStats.batchWriterDropped += over;
+    else { syslogDropStats.batchWriterDropped += over; ledgerRefuse(sourceIp, "tenant_rate", over, tenantId); }
     rawLines = rawLines.slice(0, _admittedCount);
     if (rawLines.length === 0) return;
   }
@@ -1373,17 +1378,17 @@ function checkUdpIpRate(ip: string): boolean {
   const now = Date.now();
   const e = _udpIpCounters.get(ip);
   if (!e || now >= e.resetAt) {
-    if (!e && _udpIpCounters.size >= UDP_IP_MAP_MAX) { syslogDropStats.ipRateLimited++; return false; }
+    if (!e && _udpIpCounters.size >= UDP_IP_MAP_MAX) { syslogDropStats.ipRateLimited++; ledgerRefuse(ip, "sender_rate"); return false; }
     _udpIpCounters.set(ip, { count: 1, resetAt: now + 1000 });
     return true;
   }
-  if (++e.count > UDP_IP_RATE_LIMIT) { syslogDropStats.ipRateLimited++; return false; }
+  if (++e.count > UDP_IP_RATE_LIMIT) { syslogDropStats.ipRateLimited++; ledgerRefuse(ip, "sender_rate"); return false; }
   return true;
 }
 
 function acquireTcpIpSlot(ip: string): boolean {
   const c = (_tcpIpConns.get(ip) ?? 0) + 1;
-  if (c > TCP_IP_MAX_CONNS) { syslogDropStats.ipConnectionLimited++; return false; }
+  if (c > TCP_IP_MAX_CONNS) { syslogDropStats.ipConnectionLimited++; ledgerRefuse(ip, "connection_limit"); return false; }
   _tcpIpConns.set(ip, c);
   return true;
 }
@@ -1404,7 +1409,7 @@ function handleRawMessage(data: Buffer, sourceIp: string): void {
   if (nl === -1) {
     const t = text.trim();
     if (!t) return;
-    if (t.length > MAX_MSG_BYTES) { syslogDropStats.oversizedMessages++; return; }
+    if (t.length > MAX_MSG_BYTES) { syslogDropStats.oversizedMessages++; ledgerRefuse(sourceIp, "oversized"); return; }
     addToAccBuf([t], sourceIp);
     return;
   }
@@ -1414,7 +1419,7 @@ function handleRawMessage(data: Buffer, sourceIp: string): void {
   for (const l of text.split(/\r?\n/)) {
     const t = l.trim();
     if (!t) continue;
-    if (t.length > MAX_MSG_BYTES) { syslogDropStats.oversizedMessages++; continue; }
+    if (t.length > MAX_MSG_BYTES) { syslogDropStats.oversizedMessages++; ledgerRefuse(sourceIp, "oversized"); continue; }
     lines.push(t);
   }
   if (lines.length > 0) addToAccBuf(lines, sourceIp);
@@ -1499,6 +1504,7 @@ export function startSyslogServer(opts: { held?: boolean } = {}): void {
     if (_listen.udp.state === "listening") return;
     if (udpServer === sock) udpServer = null;
     try { sock.close(); } catch { /* never bound */ }
+    if (early) forgetStoredSyslogSocket();   // its replacement is a new socket; the stored one would be read by nobody
     retryListener("udp", err, () => openUdp(null));
   });
   // A socket that closes while it is still the listener was not closed by this
@@ -1508,6 +1514,7 @@ export function startSyslogServer(opts: { held?: boolean } = {}): void {
     if (udpServer !== sock || _stopping) return;
     udpServer = null;
     _listen.udp.state = "off";
+    if (early) forgetStoredSyslogSocket();
     retryListener("udp", new Error("the socket closed"), () => openUdp(null));
   });
 
@@ -1601,6 +1608,8 @@ export function startSyslogServer(opts: { held?: boolean } = {}): void {
       // the buffer would grow without bound for up to socket.setTimeout duration.
       if (buf.length + decoded.length > TCP_BUF_MAX_BYTES) {
         sysLog.warn(`[Syslog] TCP buffer overflow from ${clientIp} — closing connection`);
+        // The line being sent is lost with the connection, and was counted nowhere.
+        syslogDropStats.oversizedMessages++; ledgerRefuse(clientIp, "oversized");
         socket.destroy();
         return;
       }
@@ -1616,7 +1625,7 @@ export function startSyslogServer(opts: { held?: boolean } = {}): void {
       const valid = lines.filter(l => {
         const t = l.trim();
         if (!t) return false;
-        if (t.length > MAX_MSG_BYTES) { syslogDropStats.oversizedMessages++; return false; }
+        if (t.length > MAX_MSG_BYTES) { syslogDropStats.oversizedMessages++; ledgerRefuse(clientIp, "oversized"); return false; }
         return true;
       });
       if (valid.length > 0) addToAccBuf(valid, clientIp);
@@ -1738,7 +1747,7 @@ function keepForNextStart(data: Buffer, sourceIp: string): void {
   for (const l of data.toString("utf8").split(/\r?\n/)) {
     const t = l.trim();
     if (!t) continue;
-    if (t.length > MAX_MSG_BYTES) { syslogDropStats.oversizedMessages++; continue; }
+    if (t.length > MAX_MSG_BYTES) { syslogDropStats.oversizedMessages++; ledgerRefuse(sourceIp, "oversized"); continue; }
     items.push({ ip: sourceIp, l: t });
   }
   if (items.length === 0) return;
@@ -1798,7 +1807,7 @@ function adoptEarlyLines(items: EarlyLine[]): void {
     for (const l of it.d.split(/\r?\n/)) {
       const t = l.trim();
       if (!t) continue;
-      if (t.length > MAX_MSG_BYTES) { syslogDropStats.oversizedMessages++; continue; }
+      if (t.length > MAX_MSG_BYTES) { syslogDropStats.oversizedMessages++; ledgerRefuse(it.ip, "oversized"); continue; }
       const a = byIp.get(it.ip); if (a) a.push(t); else byIp.set(it.ip, [t]);
     }
   }
@@ -1833,10 +1842,18 @@ function onUdpMessage(msg: Buffer, rinfo: dgram.RemoteInfo): void {
 
 /** Cluster: the socket the primary opened at the top of the process, read here next to this worker's own. */
 function adoptEarlySocket(s: dgram.Socket): void {
-  if (udpAdopted || (_stopping && !rawJournal())) { try { s.close(); } catch { /* already closed */ } return; }
+  if (udpAdopted || (_stopping && !rawJournal())) {
+    try { s.close(); } catch { /* already closed */ }
+    // Not read here, and the primary has closed its copy: if the service
+    // manager is keeping this socket, it must stop. (A stop keeps it: the next
+    // process reads it.)
+    if (!_stopping) forgetStoredSyslogSocket();
+    return;
+  }
   udpAdopted = s;
   s.on("message", onUdpMessage);
   s.on("error", (err) => sysLog.error(`[Syslog] UDP error on the socket opened at start: ${err.message}`));
+  s.on("close", () => { if (udpAdopted === s && !_stopping) { udpAdopted = null; forgetStoredSyslogSocket(); } });
 }
 if (cluster.isWorker) {
   process.on("message", (msg: any, handle: any) => {

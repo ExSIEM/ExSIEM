@@ -4698,6 +4698,15 @@ WorkingDirectory=${INSTALL_DIR}
 ExecStart=/bin/sh -c 'if [ -f dist/syslog-early.js ]; then exec ${node_bin} --import ./dist/syslog-early.js dist/index.js; else exec ${node_bin} dist/index.js; fi'
 Restart=on-failure
 RestartSec=10
+# The UDP syslog socket outlives a restart. Once bound, the server hands its
+# descriptor to systemd (FDSTORE=1, sent with systemd-notify, hence
+# NotifyAccess=all); systemd keeps it while the unit restarts and passes it to
+# the next process, which reads it instead of binding. Datagrams sent while no
+# process is running wait in that socket's queue. A stop that is not a restart
+# drops the store. Needs systemd 254 or later for systemd-notify to send a
+# descriptor; on an older one nothing is stored and a restart is as before.
+NotifyAccess=all
+FileDescriptorStoreMax=4
 # Cluster master spawns 4 workers and runs schema sanity checks before
 # binding — on a small VM the cold start can take 60-90s. The systemd
 # default (90s) is right at the edge; bump to 180s so 'is-active' doesn't

@@ -64,6 +64,7 @@ const BOOT_CREATED_TABLES = [
   "alert_creation",
   "alert_seals",
   "ingest_ledger",
+  "ingest_refusals",
   "rule_retro",
   "source_clock",
   // Time-bounded containment leases, created by server/containmentDispatch.ts.

@@ -5,8 +5,9 @@
  *       What came in per source, what was stored, and where the rest went
  *       (server/ingestLedger.ts). The scope is the request's own tenant, the
  *       aggregated set of a parent tenant, or every tenant for the superadmin.
- *       `node` carries the counters that have no tenant and source to be filed
- *       under — what was refused or dropped before a line was parsed.
+ *       `refused` lists, by sender, what syslog turned away before the gate
+ *       (over its rate, oversized, an untrusted address, shed with no journal);
+ *       `node` carries the counters with nobody to file them under.
  *
  *   GET /api/assurance/source-clocks?wrong=1
  *       Sources whose event times disagree with when their events arrive, and
@@ -32,7 +33,7 @@ import { enforceTenantIsolation } from "./security";
 import { requireAdmin } from "./rbac";
 import { createChildLogger } from "./logger";
 import { scopeTenantIds, tenantNamesFor } from "./tenantScope";
-import { readIngestLedger, getIngestLedgerStats } from "./ingestLedger";
+import { readIngestLedger, readIngestRefusals, getIngestLedgerStats } from "./ingestLedger";
 import { getClusterStats } from "./cluster";
 import { readSourceClocks } from "./sourceClock";
 import { explainWhyNot } from "./whyNot";
@@ -47,8 +48,11 @@ function getLedger(req: Request, res: Response): void {
     .then(async (out) => {
       const names = await tenantNamesFor([...new Set(out.sources.map((s) => s.tenantId))]).catch(() => new Map<string, string>());
       const fleet = getClusterStats();
+      // Turned away before the gate, by sender. Those filed under no tenant are the node's, and go to the all-tenant scope only.
+      const refused = await readIngestRefusals(scope, out.hours).catch(() => null);
       res.json({
         ...out,
+        refused,
         sources: out.sources.map((s) => ({ ...s, tenantName: names.get(s.tenantId) })),
         // Node-wide, since this node started: not per tenant, and not in the rows above.
         node: {

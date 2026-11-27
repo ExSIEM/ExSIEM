@@ -24,7 +24,8 @@ interface LedgerRow {
   accepted: number; stored: number; replayed: number; onDisk: number; dropped: number; inFlight: number; lostBeforeWriter: number; notGated: number;
   verdict: "balanced" | "in_flight" | "on_disk" | "loss";
 }
-interface Ledger { hours: number; sources: LedgerRow[]; totals: LedgerRow; moreSources: number; node: { writerDropped: number; spoolRefusedDiskFull: number; spoolBytesWaiting: number; listenersDown: string[] } }
+interface RefusedSender { sender: string; tenantId: string | null; total: number; byReason: Record<string, number>; lastHour: string }
+interface Ledger { hours: number; sources: LedgerRow[]; totals: LedgerRow; moreSources: number; refused: { senders: RefusedSender[]; total: number; reasons: Record<string, string> } | null; node: { writerDropped: number; spoolRefusedDiskFull: number; spoolBytesWaiting: number; listenersDown: string[] } }
 
 const VERDICT: Record<LedgerRow["verdict"], { label: string; variant: "outline" | "secondary" | "destructive" }> = {
   balanced: { label: "All accounted for", variant: "outline" },
@@ -87,8 +88,21 @@ export function IngestLedgerCard() {
               </div>
             )}
             {(data!.sources.length > 50 || data!.moreSources > 0) && <p className="text-xs text-muted-foreground">Showing the first 50 of {formatNumber(data!.sources.length + data!.moreSources)} sources; any with a loss are listed first.</p>}
+            {data!.refused && data!.refused.senders.length > 0 && (
+              <div data-testid="list-ledger-refused">
+                <p className="font-medium text-red-500">Turned away before the gate: {formatNumber(data!.refused.total)} from {formatNumber(data!.refused.senders.length)} sender{data!.refused.senders.length === 1 ? "" : "s"}</p>
+                <ul className="text-xs space-y-0.5 mt-1">
+                  {data!.refused.senders.slice(0, 20).map((r) => (
+                    <li key={`${r.sender}/${r.tenantId ?? ""}`} data-testid={`row-refused-${r.sender}`}>
+                      <span className="font-mono">{r.sender}</span> — {Object.entries(r.byReason).map(([k, v]) => `${formatNumber(v)} ${data!.refused!.reasons[k] ?? k}`).join("; ")}
+                      <span className="text-muted-foreground"> · last {formatDateTime(r.lastHour)}</span>
+                    </li>
+                  ))}
+                </ul>
+              </div>
+            )}
             <p className="text-xs text-muted-foreground">
-              Counted from the ingest gate onward, per hour. What never reached the gate has no source to be filed under and is counted for the whole node since it started:
+              Counted from the ingest gate onward, per hour. Syslog turned away before the gate is listed by sender above; the rest has nobody to be filed under and is counted for the whole node since it started:
               {" "}writer could not keep <b>{formatNumber(data!.node.writerDropped)}</b>, spool refused (disk full) <b>{formatNumber(data!.node.spoolRefusedDiskFull)}</b>
               {data!.node.listenersDown.length > 0 ? <>, <span className="text-red-500">not listening: {data!.node.listenersDown.join(", ")}</span></> : null}.
             </p>

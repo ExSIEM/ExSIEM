@@ -212,6 +212,52 @@ bash -n /usr/local/bin/exsiem-update; ok $? "exsiem-update parses"
 has msibuild; ok $? "msitools is installed, so the Agents page can build the per-agent Windows MSI"
 
 echo
+echo "=== the UDP syslog socket outlives a restart ==="
+# Last, because it restarts the service. The proof is the kernel's own table:
+# the socket bound to the syslog port has the SAME inode before, at every look
+# during, and after `systemctl restart` — so there was no moment with no socket
+# for a datagram to be queued on.
+sd_ver=$(systemctl --version 2>/dev/null | awk 'NR==1{print $2}')
+syslog_port=$(sed -n 's/^SYSLOG_PORT=//p' "$INSTALL_DIR/.env" 2>/dev/null | head -n1 | tr -d '"'"'"); syslog_port=${syslog_port:-5514}
+port_hex=$(printf '%04X' "$syslog_port")
+udp_inodes() { awk -v p=":${port_hex}" '$2 ~ p"$" {print $(NF-3)}' /proc/net/udp 2>/dev/null | sort -u; }
+grep -q '^FileDescriptorStoreMax=' /etc/systemd/system/exsiem.service; ok $? "the unit lets the service keep descriptors across a restart"
+grep -q '^NotifyAccess=all' /etc/systemd/system/exsiem.service; ok $? "…and accepts the notification that hands one over"
+if [[ "${sd_ver:-0}" -lt 254 ]]; then
+  skip "the socket surviving a restart — systemd ${sd_ver:-?} here; its systemd-notify cannot send a descriptor (254 or later can), so a restart is as before"
+else
+  stored=0
+  for _ in $(seq 1 24); do
+    stored=$(systemctl show exsiem -p NFileDescriptorStore --value 2>/dev/null); stored=${stored:-0}
+    [[ "$stored" -ge 1 ]] && break
+    sleep 5
+  done
+  [[ "$stored" -ge 1 ]]; ok $? "systemd is keeping the syslog socket for the service (NFileDescriptorStore=${stored})"
+  udp_inodes > "$SCRATCH/inodes.before"
+  systemctl restart exsiem &
+  restart_pid=$!
+  looks=0; missing=0
+  while kill -0 "$restart_pid" 2>/dev/null; do
+    looks=$((looks+1))
+    [[ -n "$(udp_inodes)" ]] || missing=$((missing+1))
+    sleep 0.02
+  done
+  wait "$restart_pid"; ok $? "systemctl restart exsiem succeeds"
+  [[ "$looks" -gt 0 && "$missing" -eq 0 ]]; ok $? "a socket was bound to ${syslog_port}/udp at every look during the restart (${looks} looks, ${missing} without one)"
+  for _ in $(seq 1 60); do
+    code=$(curl -s -o /dev/null -w '%{http_code}' --max-time 5 "http://127.0.0.1:${app_port}/api/health" || true)
+    [[ "$code" == "200" ]] && ss -Hltn 2>/dev/null | grep -Eq ":${syslog_port}[[:space:]]" && break
+    sleep 5
+  done
+  [[ "$code" == "200" ]]; ok $? "the service answers again after the restart (HTTP ${code})"
+  udp_inodes > "$SCRATCH/inodes.after"
+  same=$(comm -12 "$SCRATCH/inodes.before" "$SCRATCH/inodes.after" | head -n1)
+  [[ -n "$same" ]]; ok $? "…and a kernel socket from before the restart is still the one bound (inode ${same:-none; before: $(tr '\n' ' ' < "$SCRATCH/inodes.before")after: $(tr '\n' ' ' < "$SCRATCH/inodes.after")})"
+  stored=$(systemctl show exsiem -p NFileDescriptorStore --value 2>/dev/null)
+  [[ "${stored:-0}" -ge 1 ]]; ok $? "…which systemd is still keeping (NFileDescriptorStore=${stored:-0})"
+fi
+
+echo
 echo "${passed} passed, ${failed} failed, ${skipped} not checked on this host"
 if [[ $failed -eq 0 ]]; then
   echo "✅ install.sh produced a working ExSIEM on ${os_id} ${os_ver}."

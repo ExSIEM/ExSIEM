@@ -124,7 +124,7 @@ import { registerAgentInventoryRoutes } from "./agentInventoryRoutes";
 import { registerContainmentImpactRoutes } from "./containmentImpactRoutes";
 import { registerAttackReplayRoutes } from "./attackReplayRoutes";
 import { registerAssuranceRoutes } from "./assuranceRoutes";
-import { startIngestLedger, stopIngestLedger, flushIngestLedger } from "./ingestLedger";
+import { startIngestLedger, stopIngestLedger, flushIngestLedger, flushIngestRefusals } from "./ingestLedger";
 import { startSourceClockWatch, stopSourceClockWatch, flushSourceClocks } from "./sourceClock";
 import { startAlertSealer, stopAlertSealer } from "./alertSeal";
 import { registerFederatedRoutes, startFederatedPingCycle } from "./federatedSearch";
@@ -2067,7 +2067,7 @@ async function startServer(): Promise<void> {
         ackedEventsLost = batchLogWriter.pendingBufferedCount();
         batchLogWriter.stop();
         // The ledger's last counts, after the writer's last flush and spill.
-        stopIngestLedger(); await flushIngestLedger().catch(() => {});
+        stopIngestLedger(); await flushIngestLedger().catch(() => {}); await flushIngestRefusals().catch(() => {});
         stopSourceClockWatch(); await flushSourceClocks().catch(() => {});
         await stopAlertSealer().catch(() => {});
       } catch (e: any) { log(`batchLogWriter flush failed: ${e?.message}`); }

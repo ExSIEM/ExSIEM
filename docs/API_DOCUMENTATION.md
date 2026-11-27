@@ -454,7 +454,7 @@ Auth: session cookie (`POST /api/auth/login`) or `X-API-Key` header. All endpoin
 |--------|------|-------------|
 | `GET` | `/api/assurance/alert-seals` | The tenant's chain of alert seals verified end to end: seals checked, where it breaks, alerts not yet signed and alerts with no creation record; admin |
 | `GET` | `/api/assurance/alert-seals/:alertId` | Whether the record of what an alert said at creation is intact and signed (sealed, pending, not_sealed, tampered), and which evidence fields have changed since |
-| `GET` | `/api/assurance/ledger` | The ingest ledger: per source over ?hours= (1–744), lines received, filtered and why, stored, waiting on disk and lost, with a verdict per source; node-wide counters for what never reached the gate |
+| `GET` | `/api/assurance/ledger` | The ingest ledger: per source over ?hours= (1–744), lines received, filtered and why, stored, waiting on disk and lost, with a verdict per source; `refused` lists by sender what syslog turned away before the gate, with the reason; node-wide counters for the rest |
 | `GET` | `/api/assurance/source-clocks` | Sources whose event times disagree with arrival: ahead, a timezone, steadily behind, or merely late — with the correction that would line each up; ?wrong=1 for faults only |
 
 ## attack-chains

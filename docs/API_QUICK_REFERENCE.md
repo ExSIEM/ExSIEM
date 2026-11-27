@@ -1275,7 +1275,7 @@ Gate rules filter/drop logs before they hit the database — used to reduce nois
 | `POST` | `/api/deception/test/:id` | Trigger a test interaction against honeypot |
 | `GET` | `/api/offenses/:id/replay` | Replay an offense against the other tenants in the caller's scope (`X-Tenant-Scope: aggregated`, or superadmin): its unusual actions by one account or host, and its public addresses; `?days=` 1–90 |
 | `GET` | `/api/containment/impact` | What the logs show depending on an account (`?kind=user&target=`) or host (`?kind=host&host=&ip=`) before it is disabled or isolated; `?days=` 1–90 |
-| `GET` | `/api/assurance/ledger` | The ingest ledger: per source over `?hours=` (1–744), lines received, filtered (and why), stored, waiting on disk and lost, with a verdict per source; `node` carries the counters for what never reached the gate |
+| `GET` | `/api/assurance/ledger` | The ingest ledger: per source over `?hours=` (1–744), lines received, filtered (and why), stored, waiting on disk and lost, with a verdict per source; `refused` lists by sender what syslog turned away before the gate, with the reason; `node` carries the counters for the rest |
 | `GET` | `/api/assurance/source-clocks` | Sources whose event times disagree with arrival — ahead, a timezone, steadily behind, or merely late — and the correction for each; `?wrong=1` for faults only |
 | `GET` | `/api/correlation-rules/:id/why-not` | Why the rule did or did not fire on the stored event `?eventId=`: the first gate that refused it, with the values involved, or the alert it raised |
 | `GET` | `/api/correlation-rules/:id/retro` | What the rule would have done over the past two weeks, replayed automatically when it was created, enabled or changed |

@@ -59,8 +59,9 @@
  * NOT COVERED, because it is not fixed: between the old process exiting and
  * node itself starting in the new one (tens of milliseconds here, plus
  * whatever the supervisor waits before starting it) nothing has the port, and
- * what is sent then is lost. Closing that needs a socket that outlives the
- * process. systemd itself is not run by this test.
+ * what is sent then is lost — in THIS test, which starts the server with no
+ * supervisor keeping its socket. With one (systemd's file-descriptor store)
+ * that gap is closed: tests/the-syslog-socket-outlives-a-restart.test.ts.
  *
  * Run: npx tsx --env-file=.env tests/a-restart-refuses-only-what-no-process-could-read.test.ts
  *      (needs dist/index.js — `npm run build` — and the database)
