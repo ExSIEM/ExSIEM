@@ -128,11 +128,13 @@ function parseSyslogLine(raw: string, tzOffsetMinutes?: number) {
 export function recoverSourceIdentity(raw: string, senderIp?: string | null): string | null {
   const parsed = parseSyslogLine(String(raw ?? ""));
   if (parsed && parsed.hostname !== "unknown") return parsed.hostname;
+  const fromIsoHeader = hostOfIsoPriLine(String(raw ?? "").trim());
+  if (fromIsoHeader) return fromIsoHeader;
   try {
     const p: any = parseLogLine(String(raw ?? ""));
     if (p?.hostname) return String(p.hostname);
   } catch { /* fall through to the sender */ }
-  return hostOfIsoPriLine(String(raw ?? "").trim()) || senderIp || null;
+  return senderIp || null;
 }
 
 export interface RelayedSyslogNorm {
@@ -486,9 +488,13 @@ export default function({ lines, sourceIp, fastLane, srcTzOffsetMin }: { lines: 
     // recovered from the body (JSON endpoint_hostname, CEF dvchost, …) beats
     // the sender address — behind a relay the body name is the actual device,
     // the socket is just the relay. A header hostname still wins over both.
+    // …including the one the header parse above does not read but the
+    // header-only lane does ("<PRI>ISO-timestamp host tag:"): were the body's
+    // name to win here, the same device would be filed under the relay's name
+    // on one lane and the endpoint's on the other.
     const hostname = syslog.hostname !== "unknown"
       ? syslog.hostname
-      : (parsedFields.hostname || headerHostname);
+      : (hostOfIsoPriLine(syslog.raw) || parsedFields.hostname || headerHostname);
 
     results.push({
       raw: syslog.raw, hostname, appName: syslog.appName,

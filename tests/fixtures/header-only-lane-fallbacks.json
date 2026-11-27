@@ -1,0 +1,14 @@
+{
+  "note": "Samples the header-only lane files under the sender's address while the full lane finds a name. Only shrinks. Written by tests/the-header-only-lane-agrees-or-falls-back-to-the-sender.test.ts --write.",
+  "total": 424,
+  "byShape": {
+    "BSD timestamp, no PRI": 19,
+    "ISO timestamp first": 7,
+    "PRI, then a header the header parse does not accept": 56,
+    "XML": 19,
+    "bare CEF": 28,
+    "bare JSON": 243,
+    "bare LEEF": 1,
+    "other": 51
+  }
+}

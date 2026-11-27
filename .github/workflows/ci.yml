@@ -3789,6 +3789,8 @@ jobs:
         timeout-minutes: 12
       - name: 'A source keeps its name when the node parses header-only (a PRI + ISO-timestamp line gives the same host on the full lane and the header-only lane; other shapes unchanged)'
         run: npx tsx tests/a-source-keeps-its-name-when-the-node-parses-header-only.test.ts
+      - name: 'Every shipped parser sample on both lanes (the header-only lane agrees with the full one or falls back to the sender address, never a second name; a header that parses is enough; the number that fall back does not grow)'
+        run: npx tsx tests/the-header-only-lane-agrees-or-falls-back-to-the-sender.test.ts
       - name: 'The syslog socket outlives a restart, live (this test holds the socket as systemd does: a stream across stop, a second of nothing and start has no line missing, with one process and with two workers; without the kept socket lines are lost; a fresh start hands its socket over through the real systemd-notify; a kept socket nobody will read is removed)'
         run: SOCKET_GATE_REQUIRE_NOTIFY=1 npx tsx tests/the-syslog-socket-outlives-a-restart.test.ts
         timeout-minutes: 25
