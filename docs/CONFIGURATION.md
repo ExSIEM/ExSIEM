@@ -1496,7 +1496,7 @@ so the shipper re-sends. Loss is counted in `exsiem_forward_buffer_dropped_total
 
 ### The ingest ledger
 
-One row per tenant, source and hour: received, filtered (by which filter), accepted, stored, spooled, replayed, dropped. Shown on **Log Sources → Gate** and served by `GET /api/assurance/ledger`.
+One row per tenant, source and hour: received, filtered (by which filter), accepted, stored, spooled, replayed, dropped. Shown on **Log Sources → Stored & Dropped** and served by `GET /api/assurance/ledger`.
 
 | Variable | Default | What it does |
 |---|---|---|

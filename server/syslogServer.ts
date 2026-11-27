@@ -551,7 +551,7 @@ async function getOrResolveTenantId(): Promise<string | null> {
 // tenant rules simultaneously, saturating the DB connection pool.
 resolveTenantId().then(async (tenantId) => {
   if (tenantId) {
-    await gateLog("startup-probe", "syslog-server", "info", "system", tenantId).catch(() => {});
+    await gateLog("startup-probe", "syslog-server", "info", "system", tenantId, { probe: true }).catch(() => {});
   }
 }).catch(() => {});
 
@@ -559,7 +559,7 @@ setInterval(async () => {
   const tenantId = await getOrResolveTenantId().catch(() => null);
   if (tenantId && !getTenantRulesCached(tenantId)) {
     // Cache expired — re-warm before the next burst arrives.
-    await gateLog("cache-keepalive", "syslog-server", "info", "system", tenantId).catch(() => {});
+    await gateLog("cache-keepalive", "syslog-server", "info", "system", tenantId, { probe: true }).catch(() => {});
   }
 }, 4 * 60_000).unref(); // check every 4 min (TTL is 5 min)
 

@@ -410,6 +410,21 @@ async function main() {
     check(manifest.code === 0, "Route manifest: every frontend GET route is registered",
       manifest.out.replace(/\n+/g, " | ").slice(0, 300));
 
+    // 16. Routes under /api/correlation-rules/:id/ that are NOT in the siem
+    //     router must be exempt from the prefix rewrite to /api/siem/…, or the
+    //     request is moved to a path nothing serves and answers the bare 404
+    //     guard. why-not and retro shipped that way: every function behind
+    //     them was tested, and neither could be reached over HTTP.
+    {
+      const anyRule = "00000000-0000-4000-8000-000000000000";
+      const whyNot = await api(`/api/correlation-rules/${anyRule}/why-not?eventId=short`, { auth: true });
+      check(whyNot.status === 400 && /eventId/.test(JSON.stringify(whyNot.json)), "why-not reaches its handler (a bad eventId is refused by it, not by the 404 guard)", `${whyNot.status} ${JSON.stringify(whyNot.json).slice(0, 120)}`);
+      const whyNotUnknown = await api(`/api/correlation-rules/${anyRule}/why-not?eventId=${anyRule}`, { auth: true });
+      check(whyNotUnknown.status === 404 && /Rule or event not found/.test(JSON.stringify(whyNotUnknown.json)), "…and says so itself when the rule does not exist", `${whyNotUnknown.status} ${JSON.stringify(whyNotUnknown.json).slice(0, 120)}`);
+      const retro = await api(`/api/correlation-rules/${anyRule}/retro`, { auth: true });
+      check(retro.status === 200 && typeof (retro.json as any)?.status === "string", "retro reaches its handler", `${retro.status} ${JSON.stringify(retro.json).slice(0, 120)}`);
+    }
+
   } finally {
     shutdown();
   }

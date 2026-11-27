@@ -1834,7 +1834,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
         // NOT mirrored under /api/siem/correlation-rules. Skip the
         // alias for those.
         if (from === "/api/correlation-rules"
-            && /^\/api\/correlation-rules\/[^/]+\/(backtest|stats)$/.test(path)) {
+            && /^\/api\/correlation-rules\/[^/]+\/(backtest|stats|why-not|retro)$/.test(path)) {
           break;
         }
         // Bulk alert ops live on dedicated /api/alerts/bulk/* handlers in this

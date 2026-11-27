@@ -183,7 +183,7 @@ async function acrossARestart(name: string, kept: boolean, workers = 1): Promise
   const holder = kept ? await keptSocket(p.SYSLOG) : null;
   // One spool for both processes, as on a real host: the second replays what the first journaled while stopping.
   const opts = { ...(holder ? { fd: holder.fd } : {}), spool: name, env: { CLUSTER_WORKERS: String(workers) } };
-  let node = boot(`${name}-1`, p, opts);
+  const node = boot(`${name}-1`, p, opts);
   let second: Node | null = null;
   const inodesSeen = new Set<number>();
   let looks = 0, looksWithNone = 0;

@@ -1090,6 +1090,13 @@ export interface GateOptions {
    * of calling parseLogLine again; everything after the parse is unchanged.
    */
   preParsed?: ReturnType<typeof parseLogLine>;
+  /**
+   * The server's own line, sent through the gate only to load a tenant's rules
+   * into the cache. It is not a log: nothing stores it, so it must not be
+   * counted as received (the ingest ledger would show it as lost), nor as a
+   * source that parses badly.
+   */
+  probe?: boolean;
   /** The event's own stable id, where the transport has one (see dedupKeyFor). */
   identity?: string;
   /** The caller's structured record already says this is a sign-in event (its text alone may not). */
@@ -1175,7 +1182,7 @@ async function gateLogInner(
       const ff = parsed.fields ? Object.keys(parsed.fields).length : 0;
       depth = { tokens: Math.min(tokens, 64), extracted: pf + ff };
     }
-    recordParse(tenantId, source, parsed?.parserUsed ?? "unparsed", depth, coreFieldMask(parsed as any));
+    if (!opts?.probe) recordParse(tenantId, source, parsed?.parserUsed ?? "unparsed", depth, coreFieldMask(parsed as any));
   }
 
   if (parsed) {
@@ -1314,6 +1321,7 @@ export async function gateLog(
   tenantId?: string, opts?: GateOptions,
 ): Promise<GateResult> {
   const r = await gateLogInner(raw, source, level, category, tenantId, opts);
+  if (opts?.probe) return r;
   recordGateVerdict(tenantId, source, { action: r.action, reason: r.reason, category: r.category, level: r.level, parserUsed: r.parserUsed }, String(raw));
   return r;
 }

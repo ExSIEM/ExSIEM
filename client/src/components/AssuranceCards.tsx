@@ -74,7 +74,12 @@ export function IngestLedgerCard() {
                   <tbody>
                     {data!.sources.slice(0, 50).map((s) => (
                       <tr key={`${s.tenantId}/${s.source}`} className="border-t" data-testid={`row-ledger-${s.source}`}>
-                        <td className="py-1 pr-3 font-mono">{s.source}{s.tenantName ? <span className="text-muted-foreground"> · {s.tenantName}</span> : null}</td>
+                        <td className="py-1 pr-3">
+                          <span className="font-mono break-all">{s.source}</span>
+                          {s.tenantName ? <span className="block text-muted-foreground">{s.tenantName}</span> : null}
+                          {/* On a phone the last columns are off the screen, and the verdict is the one that matters. */}
+                          <span className={`sm:hidden block mt-0.5 text-[10px] uppercase tracking-wide whitespace-nowrap ${s.verdict === "loss" ? "text-red-500 font-semibold" : "text-muted-foreground"}`}>{VERDICT[s.verdict].label}</span>
+                        </td>
                         <td className="pr-3">{formatNumber(s.received)}{s.notGated > 0 ? <span className="text-muted-foreground" title="Reached the store without passing the ingest gate"> +{formatNumber(s.notGated)}</span> : null}</td>
                         <td className="pr-3" title={Object.entries(s.filteredBy).map(([k, v]) => `${k}: ${v}`).join(", ")}>{formatNumber(s.filtered)}</td>
                         <td className="pr-3">{formatNumber(s.stored + s.replayed)}</td>
@@ -102,7 +107,7 @@ export function IngestLedgerCard() {
               </div>
             )}
             <p className="text-xs text-muted-foreground">
-              Counted from the ingest gate onward, per hour. Syslog turned away before the gate is listed by sender above; the rest has nobody to be filed under and is counted for the whole node since it started:
+              Counted from the ingest gate onward, per hour. {data!.refused && data!.refused.senders.length > 0 ? "Syslog turned away before the gate is listed by sender above." : "No syslog was turned away before the gate in this window."} The rest has nobody to be filed under and is counted for the whole node since it started:
               {" "}writer could not keep <b>{formatNumber(data!.node.writerDropped)}</b>, spool refused (disk full) <b>{formatNumber(data!.node.spoolRefusedDiskFull)}</b>
               {data!.node.listenersDown.length > 0 ? <>, <span className="text-red-500">not listening: {data!.node.listenersDown.join(", ")}</span></> : null}.
             </p>

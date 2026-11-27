@@ -114,6 +114,8 @@ console.log("\n2b. turned away before the gate, by sender");
   const mine = await readIngestRefusals([T], 1, 1000);
   ok(mine.senders.length === 1 && mine.senders[0].sender === B && mine.total === 7, "a tenant's scope sees its own, and not what was refused before any tenant was known");
   ok((await readIngestRefusals([], 1)).senders.length === 0, "a request with no tenant in scope gets nothing");
+  const platform = await readIngestRefusals([T], 1, 1000, true);
+  ok(platform.senders.some((x) => x.sender === A && x.tenantId === null) && platform.senders.some((x) => x.sender === B), "whoever runs the platform sees the node's refusals too, whichever tenant they are looking at");
   ok(typeof all.reasons.sender_rate === "string" && all.reasons.sender_rate.length > 10, "each reason comes with what it means");
   _resetIngestLedgerForTest();
   for (let i = 0; i < REFUSAL_MAX_SENDERS + 250; i++) ledgerRefuse(`10.${(i >> 16) & 255}.${(i >> 8) & 255}.${i & 255}`, "sender_rate", 1, "", 3_600_000 * 24 * 365 * 40);
@@ -153,6 +155,12 @@ if (!existsSync(join(root, "dist/index.js"))) { console.error("dist/index.js is 
     const r = (await q(`SELECT ${LEDGER_FIELDS.map((f) => `COALESCE(SUM(${f}),0)::float8 AS ${f}`).join(", ")} FROM ingest_ledger WHERE tenant_id = $1 AND source = $2 AND hour >= NOW() - interval '2 hours'`, [t, s]))[0];
     return summariseLedgerRow(t, s, Object.fromEntries(LEDGER_FIELDS.map((f) => [f, Number(r[f]) || 0])) as any);
   };
+  // The server sends a line of its own through the gate at start, to load the
+  // tenant's rules into the cache. Nothing stores it. Counted as received, it
+  // showed in the ledger as a source, "syslog-server", that had lost every
+  // line it sent — on every install, from the first minute.
+  const probeRows = async () => Number((await q(`SELECT COALESCE(SUM(received),0)::float8 AS n FROM ingest_ledger WHERE source = 'syslog-server'`))[0].n);
+  const probesBefore = await probeRows();
   let node = boot();
   try {
     ok(await waitReady(), "the server starts");
@@ -191,6 +199,7 @@ if (!existsSync(join(root, "dist/index.js"))) { console.error("dist/index.js is 
       ok(again.received - kept.received === 200 && (again.filtered - kept.filtered) + (again.stored - kept.stored) === 200, `200 more lines after the restart add to the same account  [received +${again.received - kept.received}, stored +${again.stored - kept.stored}; rows in the store +${rowsAfterRestart}; filed as ${JSON.stringify(bySource)}]`);
       const viaApi = (await readIngestLedger([w.tenant_id], 2)).sources.find((x) => x.source === w.source);
       ok(!!viaApi && viaApi.verdict === "balanced", `asked the way the API asks, the source reads "${viaApi?.verdict}"`);
+      ok((await probeRows()) === probesBefore, `the server's own cache-warming line is not counted as a log received  [${(await probeRows()) - probesBefore} counted across two starts]`);
 
       // Sent = received + turned away. With a cap of 100 datagrams a second per
       // sender, most of a burst is refused before the gate — and every one of

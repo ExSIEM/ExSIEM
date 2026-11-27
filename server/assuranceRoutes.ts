@@ -30,7 +30,7 @@
 import type { Express, Request, Response, NextFunction, RequestHandler } from "express";
 import { isAuthenticated } from "./auth";
 import { enforceTenantIsolation } from "./security";
-import { requireAdmin } from "./rbac";
+import { requireAdmin, effectiveRoleFor } from "./rbac";
 import { createChildLogger } from "./logger";
 import { scopeTenantIds, tenantNamesFor } from "./tenantScope";
 import { readIngestLedger, readIngestRefusals, getIngestLedgerStats } from "./ingestLedger";
@@ -48,8 +48,8 @@ function getLedger(req: Request, res: Response): void {
     .then(async (out) => {
       const names = await tenantNamesFor([...new Set(out.sources.map((s) => s.tenantId))]).catch(() => new Map<string, string>());
       const fleet = getClusterStats();
-      // Turned away before the gate, by sender. Those filed under no tenant are the node's, and go to the all-tenant scope only.
-      const refused = await readIngestRefusals(scope, out.hours).catch(() => null);
+      // Turned away before the gate, by sender. Those filed under no tenant are the node's: for the all-tenant scope and for a superadmin.
+      const refused = await readIngestRefusals(scope, out.hours, 100, effectiveRoleFor(req) === "superadmin").catch(() => null);
       res.json({
         ...out,
         refused,

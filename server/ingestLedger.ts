@@ -140,6 +140,11 @@ export async function ensureIngestLedgerTable(): Promise<boolean> {
         updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
         PRIMARY KEY (hour, sender, reason, tenant_id)
       )`));
+    // The server's own cache-warming line was counted as received for a day
+    // (2.1405.0) and never stored, so it showed as a source that had lost every
+    // line. Those rows say nothing true: remove the ones with nothing behind
+    // them. A real device of that name has lines accepted, and is left alone.
+    await db.execute(sql.raw(`DELETE FROM ingest_ledger WHERE source = 'syslog-server' AND accepted = 0 AND stored = 0 AND spooled = 0 AND replayed = 0 AND dropped = 0`)).catch(() => {});
     ensured = true;
   } catch (e: any) {
     log.warn(`[IngestLedger] could not create the ledger table: ${e?.message ?? String(e)}`);
@@ -274,14 +279,19 @@ export interface RefusedSender { sender: string; tenantId: string | null; total:
 /**
  * Who was turned away before the gate, most first. A tenant scope sees the
  * refusals filed under its tenants; refusals that came before any tenant was
- * known belong to the node and are returned only to the all-tenant scope (null).
+ * known belong to the node: they are returned to the all-tenant scope (null)
+ * and to a caller who runs the platform (`withNode`).
  */
-export async function readIngestRefusals(tenantIds: string[] | null, hours = 24, limit = 100): Promise<{ senders: RefusedSender[]; total: number; reasons: typeof REFUSAL_REASONS }> {
-  if (tenantIds !== null && tenantIds.length === 0) return { senders: [], total: 0, reasons: REFUSAL_REASONS };
+export async function readIngestRefusals(tenantIds: string[] | null, hours = 24, limit = 100, withNode = false): Promise<{ senders: RefusedSender[]; total: number; reasons: typeof REFUSAL_REASONS }> {
+  if (tenantIds !== null && tenantIds.length === 0 && !withNode) return { senders: [], total: 0, reasons: REFUSAL_REASONS };
   if (!(await ensureIngestLedgerTable())) return { senders: [], total: 0, reasons: REFUSAL_REASONS };
   const db = await database();
   const h = Math.min(744, Math.max(1, Math.floor(hours) || 24));
-  const scope = tenantIds === null ? sql`TRUE` : sql`tenant_id IN (${sql.join(tenantIds.map((t) => sql`${t}`), sql`, `)})`;
+  // withNode: the caller runs the platform (a superadmin), whatever tenant the
+  // request is looking at — on an install with one tenant that is the only
+  // person there is to show the node's refusals to.
+  const ids = tenantIds === null ? null : withNode ? [...tenantIds, ""] : tenantIds;
+  const scope = ids === null ? sql`TRUE` : sql`tenant_id IN (${sql.join(ids.map((t) => sql`${t}`), sql`, `)})`;
   const res: any = await db.execute(sql`
     SELECT sender, tenant_id, reason, SUM(n)::float8 AS n, MAX(hour) AS last_hour
     FROM ingest_refusals WHERE hour >= date_trunc('hour', NOW()) - make_interval(hours => ${h - 1}) AND ${scope}
