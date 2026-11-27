@@ -58,6 +58,14 @@ const BOOT_CREATED_TABLES = [
   "case_ticket_links",
   "cases",
   "cloudtrail_collectors",
+  // Assurance: the ingest ledger (server/ingestLedger.ts), source clocks
+  // (server/sourceClock.ts), past replays (server/ruleRetro.ts) and the alert
+  // creation records and seals (server/alertSeal.ts).
+  "alert_creation",
+  "alert_seals",
+  "ingest_ledger",
+  "rule_retro",
+  "source_clock",
   // Time-bounded containment leases, created by server/containmentDispatch.ts.
   // Dropping it would silently make every automated block permanent again.
   "containment_leases",
