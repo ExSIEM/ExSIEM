@@ -223,6 +223,7 @@ async function checkSourceHealth(): Promise<void> {
   // (server/sourceClock.ts). One alert per source per day while it is wrong.
   try {
     for (const c of await readSourceClocks(null, true)) {
+      if (c.applied) continue;   // an administrator has applied the correction: it is known, and handled
       const alertTitle = `Log Source Clock Wrong: ${c.source}`;
       const existing = await db.select({ id: alerts.id }).from(alerts)
         .where(and(eq(alerts.tenantId, c.tenantId), eq(alerts.title, alertTitle), ne(alerts.status, "resolved"), sql`${alerts.createdAt} > NOW() - interval '24 hours'`))

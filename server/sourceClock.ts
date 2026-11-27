@@ -119,7 +119,100 @@ export function readClock(offsets: ArrayLike<number>): ClockReading {
   return { ...base, kind: "ok", correctionSeconds: 0, detail: "Event times agree with arrival." };
 }
 
-export interface SourceClock extends ClockReading { tenantId: string; source: string; lastEventAt: string }
+export interface SourceClock extends ClockReading {
+  tenantId: string; source: string; lastEventAt: string;
+  /** Seconds being added to this source's event times at ingest, when a correction has been applied; else null. */
+  applied?: number | null; appliedAt?: string | null; appliedBy?: string | null;
+}
+
+// ── Applying a correction, on request ────────────────────────────────────────
+//
+// A reading says how far off a source is and what would line it up. Nothing is
+// changed unless an administrator applies that correction to the source. From
+// then on its event times are shifted at ingest — and the time the source gave
+// is kept beside the event (rawPayload.originalTimestamp).
+//
+// The correction is checked against EACH event, not assumed: it is applied
+// only if the shifted time lands where an event from a source that is off by
+// that much would — no further in the future than CORRECTION_AHEAD_S, no
+// older than CORRECTION_LATE_S. So the day the device's clock is fixed, its
+// (now correct) times are left alone from the first event, with no window in
+// which good timestamps are moved by hours. Nothing already stored is changed.
+
+/** A correction larger than this is not a clock or a timezone. */
+export const CORRECTION_MAX_S = 15 * 3600;
+export const CORRECTION_AHEAD_S = 120;
+export const CORRECTION_LATE_S = 3600;
+
+const corrections = new Map<string, Map<string, number>>();   // tenant → source → seconds to add
+const correctionStats = { applied: 0, leftAlone: 0, refreshedAt: 0 };
+export function getClockCorrectionStats() { return { ...correctionStats, sources: [...corrections.values()].reduce((n, m) => n + m.size, 0) }; }
+
+/** Milliseconds to add to this event's time: the source's applied correction if this event is off by about that much, else 0. On the ingest path. */
+export function clockCorrectionMs(tenantId: string | undefined | null, source: string | undefined | null, eventMs: number, nowMs: number): number {
+  if (corrections.size === 0 || !tenantId || !source) return 0;
+  const sec = corrections.get(tenantId)?.get(source);
+  if (!sec) return 0;
+  const after = (eventMs + sec * 1000 - nowMs) / 1000;   // where the shifted time lands, relative to now
+  if (after > CORRECTION_AHEAD_S || after < -CORRECTION_LATE_S) { correctionStats.leftAlone++; return 0; }
+  correctionStats.applied++;
+  return sec * 1000;
+}
+
+/** For tests, and for the process that has just changed one. */
+export function _setClockCorrectionForTest(tenantId: string, source: string, seconds: number | null): void {
+  let m = corrections.get(tenantId);
+  if (seconds === null || seconds === 0) { m?.delete(source); if (m && m.size === 0) corrections.delete(tenantId); return; }
+  if (!m) { m = new Map(); corrections.set(tenantId, m); }
+  m.set(source, seconds);
+}
+
+/** Load the applied corrections. Every worker does, on a timer: the one that took the request is not the only one ingesting. */
+export async function refreshClockCorrections(): Promise<number> {
+  if (!ENABLED || !(await ensureSourceClockTable())) return 0;
+  const db = await database();
+  const r: any = await db.execute(sql`SELECT tenant_id, source, seconds FROM source_clock_correction`);
+  const next = new Map<string, Map<string, number>>();
+  let n = 0;
+  for (const x of (r.rows ?? r) as any[]) {
+    const sec = Number(x.seconds);
+    if (!Number.isFinite(sec) || sec === 0 || Math.abs(sec) > CORRECTION_MAX_S) continue;
+    let m = next.get(x.tenant_id); if (!m) { m = new Map(); next.set(x.tenant_id, m); }
+    m.set(x.source, sec); n++;
+  }
+  corrections.clear(); for (const [k, v] of next) corrections.set(k, v);
+  correctionStats.refreshedAt = Date.now();
+  return n;
+}
+
+export type ApplyCorrectionResult = { ok: true; seconds: number | null } | { ok: false; reason: string };
+/**
+ * Apply the correction the source's CURRENT reading gives, or stop applying
+ * one (`apply: false`). The amount is never the caller's: it is what was
+ * measured, and only for a reading that says the clock is wrong.
+ */
+export async function setSourceClockCorrection(tenantId: string, source: string, apply: boolean, by: string): Promise<ApplyCorrectionResult> {
+  if (!ENABLED) return { ok: false, reason: "The source clock watch is off (SOURCE_CLOCK_WATCH)." };
+  if (!(await ensureSourceClockTable())) return { ok: false, reason: "The clock tables are not there." };
+  const db = await database();
+  if (!apply) {
+    await db.execute(sql`DELETE FROM source_clock_correction WHERE tenant_id = ${tenantId} AND source = ${source}`);
+    _setClockCorrectionForTest(tenantId, source, null);
+    return { ok: true, seconds: null };
+  }
+  await flushSourceClocks().catch(() => 0);
+  const r: any = await db.execute(sql`SELECT kind, correction_seconds, samples FROM source_clock WHERE tenant_id = ${tenantId} AND source = ${source} AND last_event_at > NOW() - interval '24 hours'`);
+  const row = ((r.rows ?? r) as any[])[0];
+  if (!row) return { ok: false, reason: "There is no recent reading for that source." };
+  const sec = Number(row.correction_seconds);
+  if (!["ahead", "timezone", "behind"].includes(row.kind) || !sec) return { ok: false, reason: "The current reading does not say this source's clock is wrong, so there is nothing to apply." };
+  if (Math.abs(sec) > CORRECTION_MAX_S) return { ok: false, reason: `The difference is ${hm(sec)}: more than a clock or a timezone can be off. Not applied.` };
+  await db.execute(sql`
+    INSERT INTO source_clock_correction (tenant_id, source, seconds, applied_by) VALUES (${tenantId}, ${source}, ${sec}, ${by.slice(0, 200)})
+    ON CONFLICT (tenant_id, source) DO UPDATE SET seconds = EXCLUDED.seconds, applied_by = EXCLUDED.applied_by, applied_at = NOW()`);
+  _setClockCorrectionForTest(tenantId, source, sec);
+  return { ok: true, seconds: sec };
+}
 
 /** This process's own readings. */
 export function localSourceClocks(): SourceClock[] {
@@ -147,6 +240,15 @@ export async function ensureSourceClockTable(): Promise<boolean> {
         detail             TEXT NOT NULL DEFAULT '',
         last_event_at      TIMESTAMPTZ NOT NULL DEFAULT NOW(),
         updated_at         TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+        PRIMARY KEY (tenant_id, source)
+      )`);
+    await db.execute(sql`
+      CREATE TABLE IF NOT EXISTS source_clock_correction (
+        tenant_id  VARCHAR NOT NULL,
+        source     TEXT NOT NULL,
+        seconds    BIGINT NOT NULL,
+        applied_by TEXT NOT NULL DEFAULT '',
+        applied_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
         PRIMARY KEY (tenant_id, source)
       )`);
     ensured = true;
@@ -189,10 +291,15 @@ export function startSourceClockWatch(): void {
   void ensureSourceClockTable();
   timer = setInterval(() => { void flushSourceClocks(); }, Math.max(1_000, parseInt(process.env.SOURCE_CLOCK_FLUSH_MS ?? "60000", 10) || 60_000));
   timer.unref();
+  void refreshClockCorrections().catch(() => 0);
+  correctionTimer = setInterval(() => { void refreshClockCorrections().catch(() => 0); }, 30_000);
+  correctionTimer.unref();
 }
+let correctionTimer: NodeJS.Timeout | null = null;
 /** Stops the timer. The caller writes what is still in memory with flushSourceClocks(). */
 export function stopSourceClockWatch(): void {
   if (timer) { clearInterval(timer); timer = null; }
+  if (correctionTimer) { clearInterval(correctionTimer); correctionTimer = null; }
 }
 
 /** What every worker has written, for a set of tenants (null: all). Sources not heard from in a day are left out. */
@@ -203,16 +310,18 @@ export async function readSourceClocks(tenantIds: string[] | null, onlyWrong = f
   const db = await database();
   const scope = tenantIds === null ? sql`TRUE` : sql`tenant_id IN (${sql.join(tenantIds.map((t) => sql`${t}`), sql`, `)})`;
   const r: any = await db.execute(sql`
-    SELECT tenant_id, source, kind, offset_seconds, spread_seconds, samples, correction_seconds, detail, last_event_at
-      FROM source_clock
-     WHERE ${scope} AND last_event_at > NOW() - interval '24 hours' ${onlyWrong ? sql`AND kind IN ('ahead', 'timezone', 'behind')` : sql``}
+    SELECT c.tenant_id, c.source, c.kind, c.offset_seconds, c.spread_seconds, c.samples, c.correction_seconds, c.detail, c.last_event_at,
+           k.seconds AS applied, k.applied_at, k.applied_by
+      FROM source_clock c LEFT JOIN source_clock_correction k ON k.tenant_id = c.tenant_id AND k.source = c.source
+     WHERE ${tenantIds === null ? sql`TRUE` : sql`c.tenant_id IN (${sql.join(tenantIds.map((t) => sql`${t}`), sql`, `)})`} AND c.last_event_at > NOW() - interval '24 hours' ${onlyWrong ? sql`AND c.kind IN ('ahead', 'timezone', 'behind')` : sql``}
      ORDER BY (kind IN ('ahead', 'timezone', 'behind')) DESC, abs(offset_seconds) DESC
      LIMIT 1000`);
   return ((r.rows ?? r) as any[]).map((x) => ({
     tenantId: x.tenant_id, source: x.source, kind: x.kind, offsetSeconds: Number(x.offset_seconds), spreadSeconds: Number(x.spread_seconds),
     samples: Number(x.samples), correctionSeconds: Number(x.correction_seconds), detail: x.detail, lastEventAt: new Date(x.last_event_at).toISOString(),
+    applied: x.applied === null || x.applied === undefined ? null : Number(x.applied), appliedAt: x.applied_at ? new Date(x.applied_at).toISOString() : null, appliedBy: x.applied_by ?? null,
   }));
 }
 
 /** For tests. */
-export function _resetSourceClockForTest(): void { rings.clear(); ringCount = 0; }
+export function _resetSourceClockForTest(): void { rings.clear(); ringCount = 0; corrections.clear(); correctionStats.applied = 0; correctionStats.leftAlone = 0; }

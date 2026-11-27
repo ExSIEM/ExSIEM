@@ -42,7 +42,7 @@
 import "../server/bootTimezone";
 import { randomUUID } from "node:crypto";
 import { requireLiveDb } from "./_require-live-db";
-import { readClock, noteClockSample, flushSourceClocks, readSourceClocks, _resetSourceClockForTest, CLOCK_MIN_SAMPLES } from "../server/sourceClock";
+import { readClock, noteClockSample, flushSourceClocks, readSourceClocks, _resetSourceClockForTest, CLOCK_MIN_SAMPLES, clockCorrectionMs, setSourceClockCorrection, refreshClockCorrections } from "../server/sourceClock";
 import { retroReasonFor } from "../server/ruleRetro";
 
 let passed = 0, failed = 0;
@@ -196,6 +196,36 @@ try {
     ok(mine.length === 2 && mine[0].source === "fw-local-time" && mine[0].kind === "timezone" && mine[0].correctionSeconds === -5 * 3600, "the wrong one is listed first, with its correction");
     ok((await readSourceClocks([T], true)).length === 1, "asked for wrong clocks only, the good one is left out");
     ok(mine.every((c) => c.tenantId === T) && (await readSourceClocks([])).length === 0, "another tenant's sources are not returned");
+
+    console.log("\nC3. a correction, applied on request");
+    const H = 3600_000, now = Date.now();
+    ok(clockCorrectionMs(T, "fw-local-time", now + 5 * H, now) === 0, "nothing is shifted until a correction is applied");
+    const refused = await setSourceClockCorrection(T, "fw-good", true, "gate");
+    ok(!refused.ok, `a source whose reading says its clock is right cannot be given one  [${refused.ok ? "applied" : refused.reason}]`);
+    const applied = await setSourceClockCorrection(T, "fw-local-time", true, "gate@example.test");
+    ok(applied.ok && applied.seconds === -5 * 3600, "applying takes the MEASURED amount — the caller does not supply one");
+    ok(clockCorrectionMs(T, "fw-local-time", now + 5 * H, now) === -5 * H, "an event five hours ahead is brought back by five hours");
+    ok(clockCorrectionMs(T, "fw-local-time", now + 5 * H - 20 * 60_000, now) === -5 * H, "…and so is one delivered twenty minutes late");
+    ok(clockCorrectionMs(T, "fw-local-time", now - 2_000, now) === 0, "an event whose time is already right is left alone — the day the device is fixed, nothing good is moved");
+    ok(clockCorrectionMs(T, "fw-local-time", now + 9 * H, now) === 0 && clockCorrectionMs(T, "fw-local-time", now + 5 * H - 2 * H, now) === 0, "…as is one that is off by some other amount");
+    ok(clockCorrectionMs(T, "fw-good", now + 5 * H, now) === 0 && clockCorrectionMs(T2, "fw-local-time", now + 5 * H, now) === 0, "another source, and the same name in another tenant, are not touched");
+    const listed = (await readSourceClocks([T])).find((c) => c.source === "fw-local-time");
+    ok(!!listed && listed.applied === -5 * 3600 && listed.appliedBy === "gate@example.test" && !!listed.appliedAt, "the card is told what is applied, since when, and by whom");
+    _resetSourceClockForTest();
+    ok(clockCorrectionMs(T, "fw-local-time", now + 5 * H, now) === 0 && (await refreshClockCorrections()) >= 1 && clockCorrectionMs(T, "fw-local-time", now + 5 * H, now) === -5 * H, "another worker learns of it from the table");
+    // Through the writer: the stored time is shifted and the source's own time is kept.
+    {
+      // normalize() is what every enqueue runs first; calling it alone queues and stores nothing.
+      const { batchLogWriter } = await import("../server/batchLogWriter");
+      const said = new Date(Date.now() + 5 * H);
+      const kept: any[] = [{ tenantId: T, source: "fw-local-time", level: "info", category: "system", message: "corrected through the writer", timestamp: said, rawPayload: { raw: "x" } }];
+      (batchLogWriter as any).normalize(kept[0]);
+      const e = kept[0];
+      ok(!!e && Math.abs((e.timestamp as Date).getTime() - Date.now()) < 5_000 && e.rawPayload?.originalTimestamp === said.toISOString() && e.rawPayload?.raw === "x" && e.rawPayload?.clockCorrectionSeconds === -5 * 3600,
+        `through the writer the event is stored at the corrected time, with the time the source gave kept beside it  [${e ? `${Math.round(((e.timestamp as Date).getTime() - Date.now()) / 1000)} s from now, original ${e.rawPayload?.originalTimestamp}` : "not queued"}]`);
+    }
+    const stopped = await setSourceClockCorrection(T, "fw-local-time", false, "gate");
+    ok(stopped.ok && clockCorrectionMs(T, "fw-local-time", Date.now() + 5 * H, Date.now()) === 0 && !(await readSourceClocks([T])).find((c) => c.source === "fw-local-time")?.applied, "stopped, nothing is shifted and the card says so");
   }
 
   console.log("\nD. an alert is sealed as it is written");

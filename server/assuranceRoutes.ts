@@ -13,6 +13,10 @@
  *       Sources whose event times disagree with when their events arrive, and
  *       the correction that would line each up (server/sourceClock.ts).
  *
+ *   POST /api/assurance/source-clocks/correction  { source, apply }   (admin)
+ *       Apply the correction a source's current reading gives to its event
+ *       times from now on, or stop. The time the source gave is kept.
+ *
  *   GET /api/correlation-rules/:id/why-not?eventId=…
  *       Why this rule did, or did not, fire on this stored event: the first
  *       gate that refused it, with the values involved (server/whyNot.ts).
@@ -35,7 +39,8 @@ import { createChildLogger } from "./logger";
 import { scopeTenantIds, tenantNamesFor } from "./tenantScope";
 import { readIngestLedger, readIngestRefusals, getIngestLedgerStats } from "./ingestLedger";
 import { getClusterStats } from "./cluster";
-import { readSourceClocks } from "./sourceClock";
+import { readSourceClocks, setSourceClockCorrection } from "./sourceClock";
+import { auditLog } from "./logger";
 import { explainWhyNot } from "./whyNot";
 import { readRuleRetro } from "./ruleRetro";
 import { verifyAlertSeal, verifyAlertChain, getAlertSealStats } from "./alertSeal";
@@ -85,6 +90,23 @@ function getSourceClocks(req: Request, res: Response): void {
     .catch(fail(res, "GET /assurance/source-clocks"));
 }
 
+/** Apply the correction a source's current reading gives, or stop applying one. The amount is the measured one, never the caller's. */
+function postClockCorrection(req: Request, res: Response): void {
+  const tenantId = (req as any).tenantId as string;
+  const source = typeof req.body?.source === "string" ? req.body.source.trim() : "";
+  const apply = req.body?.apply;
+  if (!source || source.length > 512) { res.status(400).json({ message: "source is required: the name of a source on the clocks card" }); return; }
+  if (typeof apply !== "boolean") { res.status(400).json({ message: "apply is required: true to apply the measured correction, false to stop" }); return; }
+  const user = (req as any).user;
+  setSourceClockCorrection(tenantId, source, apply, String(user?.email ?? user?.id ?? "unknown"))
+    .then((out) => {
+      if (!out.ok) { res.status(409).json({ message: out.reason }); return; }
+      auditLog("source_clock_correction", { tenantId, source, apply, seconds: out.seconds }, user, req);
+      res.json({ source, applied: out.seconds });
+    })
+    .catch(fail(res, "POST /assurance/source-clocks/correction"));
+}
+
 function getWhyNot(req: Request, res: Response): void {
   const tenantId = (req as any).tenantId as string;
   const ruleId = String(req.params.id ?? ""), eventId = String(req.query.eventId ?? "");
@@ -125,6 +147,7 @@ const guard = (fn: (req: Request, res: Response, next: NextFunction) => unknown)
 export function registerAssuranceRoutes(app: Express): void {
   app.get("/api/assurance/ledger", guard(isAuthenticated), guard(enforceTenantIsolation), getLedger);
   app.get("/api/assurance/source-clocks", guard(isAuthenticated), guard(enforceTenantIsolation), getSourceClocks);
+  app.post("/api/assurance/source-clocks/correction", guard(isAuthenticated), guard(requireAdmin), guard(enforceTenantIsolation), postClockCorrection);
   app.get("/api/correlation-rules/:id/why-not", guard(isAuthenticated), guard(enforceTenantIsolation), getWhyNot);
   app.get("/api/correlation-rules/:id/retro", guard(isAuthenticated), guard(enforceTenantIsolation), getRetro);
   app.get("/api/assurance/alert-seals", guard(isAuthenticated), guard(requireAdmin), guard(enforceTenantIsolation), getAlertChain);

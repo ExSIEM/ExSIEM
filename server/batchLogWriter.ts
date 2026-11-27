@@ -20,7 +20,7 @@
  */
 
 import { ledgerNote, ledgerNoteEntries } from "./ingestLedger";
-import { noteClockSample } from "./sourceClock";
+import { noteClockSample, clockCorrectionMs } from "./sourceClock";
 import { cycleWatch, LONG_CYCLE_LIMIT_MS } from "./cycleWatch";
 import { randomUUID } from "crypto";
 import { createChildLogger } from "./logger";
@@ -760,10 +760,17 @@ class BatchLogWriter {
     // expires. The Beats receiver clamped the future only; Azure, CloudTrail and
     // the cloud API poller clamped nothing.
     {
-      const ms = (entry.timestamp as Date).getTime();
+      let ms = (entry.timestamp as Date).getTime();
       const now = Date.now();
       // Before the clamp below: what the source SAYS the time is, against now.
       noteClockSample(entry.tenantId, entry.source, ms, now);
+      // A correction an administrator applied to this source (server/sourceClock.ts):
+      // the time is shifted, and the time the source gave is kept with the event.
+      const shift = clockCorrectionMs(entry.tenantId, entry.source, ms, now);
+      if (shift !== 0) {
+        (entry as any).rawPayload = { ...((entry as any).rawPayload ?? {}), originalTimestamp: new Date(ms).toISOString(), clockCorrectionSeconds: shift / 1000 };
+        ms += shift; entry.timestamp = new Date(ms);
+      }
       if (ms < MIN_PLAUSIBLE_EVENT_MS || ms > now + MAX_FUTURE_SKEW_MS) {
         this.stats.implausibleTimestampsClamped++;
         entry.timestamp = new Date(now);

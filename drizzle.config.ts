@@ -67,6 +67,7 @@ const BOOT_CREATED_TABLES = [
   "ingest_refusals",
   "rule_retro",
   "source_clock",
+  "source_clock_correction",
   // Time-bounded containment leases, created by server/containmentDispatch.ts.
   // Dropping it would silently make every automated block permanent again.
   "containment_leases",

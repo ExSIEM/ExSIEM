@@ -423,6 +423,11 @@ async function main() {
       check(whyNotUnknown.status === 404 && /Rule or event not found/.test(JSON.stringify(whyNotUnknown.json)), "…and says so itself when the rule does not exist", `${whyNotUnknown.status} ${JSON.stringify(whyNotUnknown.json).slice(0, 120)}`);
       const retro = await api(`/api/correlation-rules/${anyRule}/retro`, { auth: true });
       check(retro.status === 200 && typeof (retro.json as any)?.status === "string", "retro reaches its handler", `${retro.status} ${JSON.stringify(retro.json).slice(0, 120)}`);
+      // The clock correction is refused BY ITS HANDLER for a source with no reading (409), not by a 404 or a missing route.
+      const corr = await api("/api/assurance/source-clocks/correction", { auth: true, body: { source: "no-such-source-" + Date.now(), apply: true } });
+      check(corr.status === 409 && /no recent reading/.test(JSON.stringify(corr.json)), "the clock-correction route reaches its handler, which refuses a source it has no reading for", `${corr.status} ${JSON.stringify(corr.json).slice(0, 140)}`);
+      const corrBad = await api("/api/assurance/source-clocks/correction", { auth: true, body: { source: "x" } });
+      check(corrBad.status === 400, "…and a request that does not say apply or stop", `${corrBad.status}`);
     }
 
   } finally {

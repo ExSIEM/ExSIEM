@@ -1,6 +1,6 @@
 # ExSIEM API Reference
 
-> Version 2.1405.0 · 1251 endpoints · generated from the live route table.
+> Version 2.1405.0 · 1252 endpoints · generated from the live route table.
 
 > Two kinds of endpoint are deliberately absent, because a walk of the router stack cannot see them. The `/api/detection-coverage/*` routes are reached through a closure that forwards to their router (server/routes.ts mounts them that way on purpose, so the router's blanket `isAuthenticated` does not gate all of `/api`), and nothing can enumerate a router held inside a closure. `/api/login`, `/api/callback` and `/api/logout` exist only when OIDC SSO is configured, so they are absent from a default install's table. Said here rather than left for a reader to discover.
 
@@ -40,7 +40,7 @@ Auth: session cookie (`POST /api/auth/login`) or `X-API-Key` header. All endpoin
 - [api-keys](#api-keys) (7)
 - [artifacts](#artifacts) (1)
 - [assets](#assets) (4)
-- [assurance](#assurance) (4)
+- [assurance](#assurance) (5)
 - [attack-chains](#attack-chains) (5)
 - [attack-paths](#attack-paths) (6)
 - [audit-events](#audit-events) (1)
@@ -456,6 +456,7 @@ Auth: session cookie (`POST /api/auth/login`) or `X-API-Key` header. All endpoin
 | `GET` | `/api/assurance/alert-seals/:alertId` | Whether the record of what an alert said at creation is intact and signed (sealed, pending, not_sealed, tampered), and which evidence fields have changed since |
 | `GET` | `/api/assurance/ledger` | The ingest ledger: per source over ?hours= (1–744), lines received, filtered and why, stored, waiting on disk and lost, with a verdict per source; `refused` lists by sender what syslog turned away before the gate, with the reason; node-wide counters for the rest |
 | `GET` | `/api/assurance/source-clocks` | Sources whose event times disagree with arrival: ahead, a timezone, steadily behind, or merely late — with the correction that would line each up; ?wrong=1 for faults only |
+| `POST` | `/api/assurance/source-clocks/correction` | Apply the correction a source's current reading gives to its event times from now on ({ source, apply: true }), or stop ({ apply: false }); the amount is the measured one, the time the source gave is kept with each event; admin |
 
 ## attack-chains
 

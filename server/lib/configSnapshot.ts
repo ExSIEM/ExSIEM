@@ -195,6 +195,7 @@ export const NOT_CONFIGURATION: Readonly<Record<string, string>> = {
   // Created at runtime by the module that owns them (not in shared/schema.ts).
   ingest_ledger: "ingest accounting", ingest_refusals: "ingest accounting", source_clock: "engine output", rule_retro: "engine output",
   alert_creation: "tamper-evidence records", alert_seals: "tamper-evidence records",
+  source_clock_correction: "a correction to one device's measured clock error; it is re-applied from the card, not restored",
   community_shares: "shared threat data", breach_likelihood_scores: "engine output", backup_records: "run records",
   breach_assessments: "assessment output", investigation_reports: "generated reports", correlation_outbox: "queue", correlation_outbox_dead: "queue",
   eps_counters: "metrics", source_hourly: "rollup", threat_hourly: "rollup",

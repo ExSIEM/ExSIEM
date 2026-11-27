@@ -12,6 +12,7 @@
  */
 import { useState } from "react";
 import { useQuery } from "@tanstack/react-query";
+import { apiJson, queryClient } from "@/lib/queryClient";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
@@ -118,12 +119,21 @@ export function IngestLedgerCard() {
   );
 }
 
-interface ClockRow { tenantId: string; tenantName?: string; source: string; kind: "ok" | "ahead" | "timezone" | "behind" | "late"; offsetSeconds: number; samples: number; correctionSeconds: number; detail: string; lastEventAt: string }
+interface ClockRow { applied?: number | null; appliedAt?: string | null; appliedBy?: string | null; tenantId: string; tenantName?: string; source: string; kind: "ok" | "ahead" | "timezone" | "behind" | "late"; offsetSeconds: number; samples: number; correctionSeconds: number; detail: string; lastEventAt: string }
 
 export function SourceClocksCard() {
   const { data, error } = useQuery<{ sources: ClockRow[]; wrong: number }>({ queryKey: ["/api/assurance/source-clocks"], refetchInterval: 120_000, retry: false });
   const wrong = (data?.sources ?? []).filter((s) => s.kind === "ahead" || s.kind === "timezone" || s.kind === "behind");
   const late = (data?.sources ?? []).filter((s) => s.kind === "late");
+  const [busy, setBusy] = useState<string | null>(null);
+  const [failed, setFailed] = useState<string | null>(null);
+  const span = (sec: number) => { const a = Math.abs(sec), h = Math.floor(a / 3600), m = Math.round((a % 3600) / 60); return h ? (m ? `${h} h ${m} min` : `${h} h`) : a >= 120 ? `${m} min` : `${Math.round(a)} s`; };
+  const setCorrection = async (s: ClockRow, apply: boolean) => {
+    setBusy(s.source); setFailed(null);
+    try { await apiJson("/api/assurance/source-clocks/correction", "POST", { source: s.source, apply }); await queryClient.invalidateQueries({ queryKey: ["/api/assurance/source-clocks"] }); }
+    catch (e: any) { setFailed(String(e?.message ?? e).slice(0, 300)); }
+    finally { setBusy(null); }
+  };
   return (
     <Card data-testid="card-source-clocks">
       <CardHeader className="pb-2"><CardTitle className="text-base flex items-center gap-2"><Clock className="h-4 w-4" /> Source clocks</CardTitle></CardHeader>
@@ -139,10 +149,23 @@ export function SourceClocksCard() {
               <Badge variant="destructive">{s.kind === "timezone" ? "Timezone" : s.kind === "ahead" ? "Clock ahead" : "Clock behind"}</Badge>
             </div>
             <p className="text-xs text-muted-foreground mt-1">{s.detail} Seen over {formatNumber(s.samples)} events, last {formatDateTime(s.lastEventAt)}.</p>
+            <div className="flex flex-wrap items-center gap-2 mt-2 text-xs">
+              {s.applied ? (
+                <>
+                  <span data-testid={`text-clock-applied-${s.source}`}>Being corrected: {s.applied > 0 ? "+" : "−"}{span(s.applied)} added to its event times since {s.appliedAt ? formatDateTime(s.appliedAt) : "it was applied"}{s.appliedBy ? ` (${s.appliedBy})` : ""}. The time the source gave is kept with each event.</span>
+                  <Button size="sm" variant="outline" disabled={busy === s.source} onClick={() => void setCorrection(s, false)} data-testid={`button-clock-stop-${s.source}`}>Stop correcting</Button>
+                </>
+              ) : (
+                <Button size="sm" variant="outline" disabled={busy === s.source} onClick={() => void setCorrection(s, true)} data-testid={`button-clock-apply-${s.source}`}>
+                  Correct its times by {s.correctionSeconds > 0 ? "+" : "−"}{span(s.correctionSeconds)} from now on
+                </Button>
+              )}
+            </div>
           </div>
         ))}
         {late.length > 0 && <p className="text-xs text-muted-foreground">{formatNumber(late.length)} source(s) deliver late by varying amounts ({late.slice(0, 5).map((s) => s.source).join(", ")}{late.length > 5 ? "…" : ""}). That is a batch collector or a backlog, not a clock fault.</p>}
-        <p className="text-xs text-muted-foreground">Event times are reported, never rewritten: fix the clock or the zone at the source.</p>
+        {failed && <p className="text-xs text-red-500" data-testid="text-clock-correction-error">Not changed: {failed}</p>}
+        <p className="text-xs text-muted-foreground">Nothing is rewritten unless a correction is applied here. Applied, it shifts that source's event times from then on, only while they are still off by that much, and never what is already stored. Fixing the clock or the zone at the source is the real fix.</p>
       </CardContent>
     </Card>
   );

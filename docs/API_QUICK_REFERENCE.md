@@ -1277,6 +1277,7 @@ Gate rules filter/drop logs before they hit the database — used to reduce nois
 | `GET` | `/api/containment/impact` | What the logs show depending on an account (`?kind=user&target=`) or host (`?kind=host&host=&ip=`) before it is disabled or isolated; `?days=` 1–90 |
 | `GET` | `/api/assurance/ledger` | The ingest ledger: per source over `?hours=` (1–744), lines received, filtered (and why), stored, waiting on disk and lost, with a verdict per source; `refused` lists by sender what syslog turned away before the gate, with the reason; `node` carries the counters for the rest |
 | `GET` | `/api/assurance/source-clocks` | Sources whose event times disagree with arrival — ahead, a timezone, steadily behind, or merely late — and the correction for each; `?wrong=1` for faults only |
+| `POST` | `/api/assurance/source-clocks/correction` | Apply the correction a source's current reading gives to its event times from now on (`{ source, apply: true }`), or stop (`apply: false`). The amount is the measured one; the time the source gave is kept with each event (admin) |
 | `GET` | `/api/correlation-rules/:id/why-not` | Why the rule did or did not fire on the stored event `?eventId=`: the first gate that refused it, with the values involved, or the alert it raised |
 | `GET` | `/api/correlation-rules/:id/retro` | What the rule would have done over the past two weeks, replayed automatically when it was created, enabled or changed |
 | `GET` | `/api/assurance/alert-seals` | The tenant's chain of alert seals, verified end to end (admin) |

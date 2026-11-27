@@ -411,7 +411,7 @@ export function _resetIngestLedgerForTest(): void { pending.clear(); keys = 0; r
 
 /** The assurance tables are created at runtime and carry no foreign key, so a
  *  deleted tenant's rows would outlive it. Removes them; returns how many. */
-export const ASSURANCE_TENANT_TABLES = ["ingest_ledger", "source_clock", "rule_retro", "alert_creation", "alert_seals"] as const;
+export const ASSURANCE_TENANT_TABLES = ["ingest_ledger", "source_clock", "source_clock_correction", "rule_retro", "alert_creation", "alert_seals"] as const;
 export async function pruneRowsOfDeletedTenants(): Promise<number> {
   const db = await database();
   let removed = 0;

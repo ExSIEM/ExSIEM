@@ -23,6 +23,8 @@ export const OVERRIDES: Record<string, string> = {
     "The ingest ledger: per source over ?hours= (1–744), lines received, filtered and why, stored, waiting on disk and lost, with a verdict per source; `refused` lists by sender what syslog turned away before the gate, with the reason; node-wide counters for the rest",
   "GET /api/assurance/source-clocks":
     "Sources whose event times disagree with arrival: ahead, a timezone, steadily behind, or merely late — with the correction that would line each up; ?wrong=1 for faults only",
+  "POST /api/assurance/source-clocks/correction":
+    "Apply the correction a source's current reading gives to its event times from now on ({ source, apply: true }), or stop ({ apply: false }); the amount is the measured one, the time the source gave is kept with each event; admin",
   "GET /api/correlation-rules/:id/why-not":
     "Why this rule did or did not fire on the stored event ?eventId=: the first gate that refused it (enabled, existed, each condition with the event's value, group, threshold and by how many it missed, cooldown) or the alert it raised",
   "GET /api/correlation-rules/:id/retro":

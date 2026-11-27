@@ -1508,7 +1508,7 @@ One row per tenant, source and hour: received, filtered (by which filter), accep
 
 | Variable | Default | What it does |
 |---|---|---|
-| `SOURCE_CLOCK_WATCH` | `on` | Compares each source's event times with arrival and reports a clock that is ahead, in the wrong timezone or steadily behind. `off` stops it. Timestamps are never rewritten. |
+| `SOURCE_CLOCK_WATCH` | `on` | Compares each source's event times with arrival and reports a clock that is ahead, in the wrong timezone or steadily behind. `off` stops it, and with it any correction applied from the clocks card. Timestamps are not rewritten unless an administrator applies a source's measured correction there. |
 | `SOURCE_CLOCK_FLUSH_MS` | `60000` | How often each worker writes its readings (minimum 1000). |
 
 ### Replaying a new rule over the past
