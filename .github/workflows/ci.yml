@@ -3787,6 +3787,8 @@ jobs:
       - name: 'Detection assurance (why a rule did not fire, gate by gate; a new rule replayed over stored logs; source clocks told apart; an alert sealed at creation and a later edit detected)'
         run: npx tsx tests/detection-assurance.test.ts
         timeout-minutes: 12
+      - name: 'A source keeps its name when the node parses header-only (a PRI + ISO-timestamp line gives the same host on the full lane and the header-only lane; other shapes unchanged)'
+        run: npx tsx tests/a-source-keeps-its-name-when-the-node-parses-header-only.test.ts
       - name: Reset DB for E2E (the integration test already consumed first-user registration)
         run: |
           sudo -u postgres psql -v ON_ERROR_STOP=1 \

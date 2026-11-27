@@ -41,6 +41,20 @@ const rfc3164 = /^<(\d{1,3})>(\w{3}\s+\d{1,2}\s+\d{2}:\d{2}:\d{2})\s+(\S+)\s+([^
 const bsdNoPri = /^(\w{3}\s+\d{1,2}\s+\d{2}:\d{2}:\d{2})\s+(\S+)\s+([^\s:[]+)(?:\[\d+\])?:\s*(.*)$/s;
 const isoNoPri = /^(\d{4}-\d{2}-\d{2}[T ]\d{2}:\d{2}:\d{2}(?:[.,]\d+)?(?:Z|[+-]\d{2}:?\d{2})?)\s+(\S+)\s+([^\s:[]+)(?:\[\d+\])?:\s*(.*)$/s;
 
+// "<PRI>ISO-timestamp host tag: …" — rsyslog's high-precision forward format.
+// It is neither RFC 5424 (no version) nor RFC 3164 (no month name), so the
+// header parse above gives it no hostname and the FORMAT parser supplies one.
+// A node that is parsing header-only (fast lane, a slow-parse degrade, a
+// quarantined source) never runs the format parser, and filed the same
+// sender's lines under its address instead — one device, two sources,
+// depending on load. This reads only the host, and only for that shape; the
+// rest of the header parse, and what the relay path relies on, is unchanged.
+const isoPriHost = /^<\d{1,3}>\d{4}-\d{2}-\d{2}[T ]\d{2}:\d{2}:\d{2}(?:[.,]\d+)?(?:Z|[+-]\d{2}:?\d{2})?\s+(\S+)\s+[^\s:[]+(?:\[\d+\])?:/;
+export function hostOfIsoPriLine(raw: string): string | null {
+  const m = isoPriHost.exec(raw);
+  return m && m[1] !== "-" ? m[1] : null;
+}
+
 function parseSyslogLine(raw: string, tzOffsetMinutes?: number) {
   const text = raw.trim();
   if (!text) return null;
@@ -118,7 +132,7 @@ export function recoverSourceIdentity(raw: string, senderIp?: string | null): st
     const p: any = parseLogLine(String(raw ?? ""));
     if (p?.hostname) return String(p.hostname);
   } catch { /* fall through to the sender */ }
-  return senderIp || null;
+  return hostOfIsoPriLine(String(raw ?? "").trim()) || senderIp || null;
 }
 
 export interface RelayedSyslogNorm {
@@ -385,7 +399,7 @@ export default function({ lines, sourceIp, fastLane, srcTzOffsetMin }: { lines: 
     // analyst can act on, so it replaces "unknown" here; when the format
     // parser recovers a better name from the body (a JSON event's
     // endpoint_hostname, a CEF host field) that wins below.
-    const headerHostname = syslog.hostname !== "unknown" ? syslog.hostname : (sourceIp || "unknown");
+    const headerHostname = syslog.hostname !== "unknown" ? syslog.hostname : (hostOfIsoPriLine(syslog.raw) || sourceIp || "unknown");
 
     if (fastLane) {
       // Fast lane: header parse only — skip noise/parsers/scoring entirely.
