@@ -54,6 +54,8 @@ export const SEALED_ALERT_COLUMNS: ReadonlyArray<[key: string, column: string]> 
 ];
 const snapshotExpr = (row: string) => `jsonb_build_object(${SEALED_ALERT_COLUMNS.map(([k, c]) => `'${k}', to_jsonb(${row}.${c})`).join(", ")})`;
 
+/** The channel the insert trigger notifies on. */
+export const SEAL_NOTIFY_CHANNEL = "exsiem_alert_created";
 export const SEAL_INTERVAL_MS = Math.max(1_000, parseInt(process.env.ALERT_SEAL_INTERVAL_MS ?? "10000", 10) || 10_000);
 const SEAL_BATCH = 2_000;
 const GENESIS = crypto.createHash("sha256").update("EXSIEM-ALERT-SEAL-GENESIS").digest("hex");
@@ -105,6 +107,9 @@ export async function ensureAlertSeal(): Promise<boolean> {
           INSERT INTO alert_creation (alert_id, tenant_id, created, hash)
           VALUES (NEW.id, NEW.tenant_id, snap, encode(sha256(convert_to(snap::text, 'UTF8')), 'hex'))
           ON CONFLICT (alert_id) DO NOTHING;
+          -- Delivered when the insert commits: the signer is woken then, not
+          -- up to ALERT_SEAL_INTERVAL_MS later.
+          PERFORM pg_notify('${SEAL_NOTIFY_CHANNEL}', '');
         EXCEPTION WHEN OTHERS THEN
           NULL;
         END;
@@ -122,7 +127,9 @@ export async function ensureAlertSeal(): Promise<boolean> {
   return ensured;
 }
 
-const stats = { sealed: 0, runs: 0, errors: 0, lastError: null as string | null, lastSealAt: 0 };
+const stats = { sealed: 0, runs: 0, errors: 0, lastError: null as string | null, lastSealAt: 0, woken: 0, listening: false };
+/** Set by a run that found another signer at work: what it was woken for may not have been visible to that signer. */
+let lockWasBusy = false;
 export function getAlertSealStats() { return { enabled: alertSealEnabled(), ...stats }; }
 
 const _watch = cycleWatch("alert-seal");
@@ -143,7 +150,7 @@ export async function sealNewAlerts(): Promise<number> {
     const db = await database();
     await db.transaction(async (tx: any) => {
       const got: any = await tx.execute(sql`SELECT pg_try_advisory_xact_lock(hashtext('exsiem:alert_seal')) AS ok`);
-      if (!((got.rows ?? got)[0]?.ok)) return;
+      if (!((got.rows ?? got)[0]?.ok)) { lockWasBusy = true; return; }
       const r: any = await tx.execute(sql`
         SELECT c.alert_id, c.tenant_id, c.hash
           FROM alert_creation c LEFT JOIN alert_seals s ON s.alert_id = c.alert_id
@@ -176,8 +183,81 @@ export async function sealNewAlerts(): Promise<number> {
   } finally { sealing = false; }
 }
 
+// ── Signing as the alert is written ──────────────────────────────────────────
+//
+// Until its record is signed, an alert is only as protected as the database:
+// someone who can write to it could change the alert and the record together.
+// The timer left that open for up to ALERT_SEAL_INTERVAL_MS (10 s). The trigger
+// now notifies on insert, the notification is delivered when the insert
+// commits, and one process — listening on a connection of its own — signs
+// then. Measured: tens of milliseconds. It is not zero, and cannot be without
+// the signing key being in the database, which is what it is kept out of. The
+// timer stays, for an alert written while nothing was listening.
+
+let listener: any = null, listenerStarting = false, listenerStopped = false, wake: NodeJS.Timeout | null = null, retryListen: NodeJS.Timeout | null = null;
+
+function sealSoon(attempt = 0): void {
+  if (wake) return;
+  wake = setTimeout(() => {
+    wake = null;
+    lockWasBusy = false;
+    void sealNewAlerts().then(() => {
+      // Another signer held the lock: the alert this wake-up was for may have
+      // been committed after that signer looked. Look again shortly.
+      if (lockWasBusy && attempt < 5) sealSoon(attempt + 1);
+    });
+  }, attempt === 0 ? 5 : 60);
+  wake.unref();
+}
+
+/** Listen for the trigger's notification. One process per node does; never throws. */
+export async function startAlertSealListener(): Promise<boolean> {
+  if (!alertSealEnabled() || listener || listenerStarting) return listener !== null;
+  listenerStarting = true; listenerStopped = false;
+  let client: any = null;
+  try {
+    if (!(await ensureAlertSeal())) return false;
+    const url = process.env.DATABASE_URL;
+    if (!url) return false;
+    // A dedicated connection, not a pool client: it is held for the life of the process.
+    const { Client } = await import("pg");
+    const c: any = new Client({ connectionString: url, application_name: "exsiem-alert-seal-listen" });
+    client = c;
+    const lost = () => {
+      if (listener !== c) return;
+      listener = null; stats.listening = false;
+      if (!listenerStopped && !retryListen) { retryListen = setTimeout(() => { retryListen = null; void startAlertSealListener(); }, 5_000); retryListen.unref(); }
+    };
+    c.on("error", lost); c.on("end", lost);
+    c.on("notification", (m: any) => { if (m?.channel === SEAL_NOTIFY_CHANNEL) { stats.woken++; sealSoon(); } });
+    await c.connect();
+    await c.query(`LISTEN ${SEAL_NOTIFY_CHANNEL}`);
+    try { c.connection?.stream?.unref?.(); } catch { /* best effort */ }
+    if (listenerStopped) { await c.end().catch(() => {}); return false; }
+    listener = c; stats.listening = true;
+    sealSoon();          // whatever was written while nothing was listening
+    return true;
+  } catch (e: any) {
+    if (client) client.end().catch(() => {});
+    log.warn(`[AlertSeal] could not listen for new alerts (they are still signed on the timer): ${e?.message ?? String(e)}`);
+    return false;
+  } finally { listenerStarting = false; }
+}
+export async function stopAlertSealListener(): Promise<void> {
+  listenerStopped = true;
+  if (retryListen) { clearTimeout(retryListen); retryListen = null; }
+  if (wake) { clearTimeout(wake); wake = null; }
+  const c = listener; listener = null; stats.listening = false;
+  if (!c) return;
+  // The connection was unref'd so that it alone would not keep the process
+  // alive; closing it needs the loop to stay for the reply, briefly.
+  try { c.connection?.stream?.ref?.(); } catch { /* best effort */ }
+  await Promise.race([c.end().catch(() => {}), new Promise<void>((r) => setTimeout(r, 2_000))]);
+}
+
 let timer: NodeJS.Timeout | null = null;
-export function startAlertSealer(): void {
+export function startAlertSealer(opts: { listen?: boolean } = {}): void {
+  if (opts.listen !== false) void startAlertSealListener();
   if (timer) return;
   if (!alertSealEnabled()) { log.warn("[AlertSeal] no signing key (FIELD_ENCRYPTION_KEY or SESSION_SECRET): alerts are fingerprinted but not signed"); }
   void ensureAlertSeal();
@@ -186,6 +266,7 @@ export function startAlertSealer(): void {
 }
 export async function stopAlertSealer(): Promise<void> {
   if (timer) { clearInterval(timer); timer = null; }
+  await stopAlertSealListener();
   await sealNewAlerts().catch(() => 0);
 }
 

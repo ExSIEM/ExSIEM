@@ -1737,7 +1737,7 @@ async function startServer(): Promise<void> {
     provideLocalListenersDown(() => getSyslogListenerState().down.length);
     startIngestLedger();
     startSourceClockWatch();
-    startAlertSealer();
+    startAlertSealer({ listen: workerId() <= 1 });   // one process per node listens for new alerts; every process keeps the timer
     void import("./ruleRetro").then((m) => m.ensureRuleRetroTable()).catch(() => {});
     setCycleWatchLogger((m) => log(m, "cycle-watch"));
     if (shouldBindIngestListeners()) startSyslogServer({ held: true });

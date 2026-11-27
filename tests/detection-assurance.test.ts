@@ -232,6 +232,11 @@ try {
   if (!seal.alertSealEnabled()) { ok(false, "this environment has no FIELD_ENCRYPTION_KEY or SESSION_SECRET, so nothing can be signed — the seal cannot be tested"); }
   else {
     ok(await seal.ensureAlertSeal(), "the tables and the trigger are set up");
+    // A server left running against this database signs each alert as it is
+    // written, before the steps below can show it unsigned. Say that, rather
+    // than fail five checks that look like a broken sealer.
+    const others = (await rows(sql`SELECT count(*)::int AS n FROM pg_stat_activity WHERE application_name = 'exsiem-alert-seal-listen'`))[0].n;
+    ok(others === 0, `no other ExSIEM process is signing alerts in this database while this runs  [${others} listening — stop it and run again]`);
     await seal.sealNewAlerts();
     const mk = async (title: string, tenant = T) => {
       const id = randomUUID();
@@ -276,6 +281,29 @@ try {
     await db.execute(sql`ALTER TABLE alerts ENABLE TRIGGER exsiem_alert_created`);
     ok((await seal.verifyAlertSeal(T, bare))?.state === "not_sealed", "an alert written while the trigger was off is \"not sealed\" — never reported as verified");
     ok((await seal.verifyAlertChain(T)).alertsWithoutRecord >= 1, "…and the chain report counts it");
+
+    console.log("\nD2. signed as it is written, not on the next tick");
+    // Nothing here calls sealNewAlerts(): the insert trigger notifies, the
+    // notification arrives when the insert commits, and the listener signs.
+    ok(await seal.startAlertSealListener(), "a process listens for the trigger's notification");
+    await new Promise((r) => setTimeout(r, 400));          // its catch-up run for what was written before it listened
+    const waits: number[] = [];
+    for (let k = 0; k < 5; k++) {
+      const t0 = Date.now();
+      const id = await mk(`signed at once ${k} ${S}`, T2);
+      let state = "";
+      while (Date.now() - t0 < 5_000) { state = (await seal.verifyAlertSeal(T2, id))?.state ?? ""; if (state === "sealed") break; await new Promise((r) => setTimeout(r, 10)); }
+      waits.push(state === "sealed" ? Date.now() - t0 : -1);
+    }
+    ok(waits.every((w) => w >= 0), `five alerts written one after another are each signed without the timer  [${waits.join(", ")} ms]`);
+    ok(waits.every((w) => w >= 0 && w < 1_000), `…each within a second of being written — it was up to ten  [slowest ${Math.max(...waits)} ms]`);
+    const chain2 = await seal.verifyAlertChain(T2);
+    ok(chain2.ok && chain2.checked >= 5, `and their chain verifies  [${chain2.checked} seals]`);
+    await seal.stopAlertSealListener();
+    const late = await mk(`after the listener stopped ${S}`, T2);
+    await new Promise((r) => setTimeout(r, 600));
+    ok((await seal.verifyAlertSeal(T2, late))?.state === "pending", "with nothing listening an alert waits, as before, for the timer — which is why the timer stays");
+    ok((await seal.sealNewAlerts()) >= 1 && (await seal.verifyAlertSeal(T2, late))?.state === "sealed", "…and the timer's run signs it");
   }
 } finally {
   await cleanup();

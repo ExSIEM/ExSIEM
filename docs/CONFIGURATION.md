@@ -1524,7 +1524,7 @@ One row per tenant, source and hour: received, filtered (by which filter), accep
 | Variable | Default | What it does |
 |---|---|---|
 | `ALERT_SEAL` | `on` when `FIELD_ENCRYPTION_KEY` or `SESSION_SECRET` is set | Signs and chains the record of what each alert said at creation. `off` stops the signing; the creation record is still kept. |
-| `ALERT_SEAL_INTERVAL_MS` | `10000` | How often unsigned records are signed (minimum 1000). An alert is unsigned for at most this long. |
+| `ALERT_SEAL_INTERVAL_MS` | `10000` | The fallback timer (minimum 1000). An alert's record is normally signed as its insert commits — the trigger notifies and one process per node, listening on a connection of its own, signs then (about 15 ms). The timer signs whatever was written while nothing was listening, so that is the longest a record can stay unsigned. |
 
 ## What a planned stop writes down
 
