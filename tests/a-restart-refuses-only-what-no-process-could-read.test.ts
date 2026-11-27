@@ -264,6 +264,20 @@ async function acrossARestart(workers: number): Promise<void> {
     // then tears down) to the new one's bind.
     const outside = lost.filter((i) => sentAt[i] < tExit - 700 || sentAt[i] > tBound + 150).length;
     console.log(`    sent ${sentAt.length}, stored ${have.size}, missing ${lost.length}; stop took ${tExit - tTerm} ms, port closed for about ${tBound - tExit} ms`);
+    if (lost.length > 0) {
+      // Where a missing line is says what kind of miss it is. On disk in the
+      // journal or the spool, it was accepted and is waiting to be processed
+      // again (a shed batch, a source over its rate): late, not lost. Nowhere,
+      // it was never read by any process — or was read and let go.
+      const onDisk = new Set<number>();
+      for (const f of filesUnder(spool)) {
+        let text = ""; try { text = readFileSync(f, "utf8"); } catch { continue; }
+        for (const hit of text.matchAll(new RegExp(`${marker} seq (\\d+) end`, "g"))) onDisk.add(Number(hit[1]));
+      }
+      const waiting = lost.filter((i) => onDisk.has(i));
+      const rel = (xs: number[]) => xs.length ? `${Math.min(...xs.map((i) => sentAt[i] - tTerm))} to ${Math.max(...xs.map((i) => sentAt[i] - tTerm))} ms from the signal` : "none";
+      console.log(`    of the ${lost.length} missing: ${waiting.length} are on disk under the spool, waiting (sent ${rel(waiting)}); ${lost.length - waiting.length} are nowhere (sent ${rel(lost.filter((i) => !onDisk.has(i)))})`);
+    }
     ok(sentAt.length > 1200, `the stream ran the whole time (${sentAt.length} lines)`);
     ok(beforeSignal === 0, `no line sent before the stop signal is missing (${beforeSignal})`);
     ok(outside === 0, `every missing line was sent while no process had the port (${outside} were not)`);

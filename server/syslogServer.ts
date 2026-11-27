@@ -938,7 +938,7 @@ async function processBatchInner(rawLinesIn: string[], sourceIp: string, ctl: Ba
         // come back when the retry runs, so the cap smooths a burst instead of
         // deleting its tail. Without the journal they are dropped, as before.
         if (journaled && holdTail(overage)) sourceEnforcementStats.perSourceRateDeferred += overage;
-        else sourceEnforcementStats.perSourceRateDropped += overage;
+        else { sourceEnforcementStats.perSourceRateDropped += overage; ledgerRefuse(sourceIp, "source_rate", overage, srcCfg.tenantId); }
         rawLines = rawLines.slice(0, rawLines.length - overage);
         if (rawLines.length === 0) return;
       }

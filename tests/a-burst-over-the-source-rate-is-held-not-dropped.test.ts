@@ -45,6 +45,8 @@ const q = async (text: string, params: any[] = []) => (await sqlPool.query(text,
 const stored = async (marker: string) => Number((await q(`SELECT count(DISTINCT message)::int AS n FROM security_logs WHERE message LIKE $1`, [`%${marker} c%`]))[0].n);
 const storedRows = async (marker: string) => Number((await q(`SELECT count(*)::int AS n FROM security_logs WHERE message LIKE $1`, [`%${marker} c%`]))[0].n);
 
+const refusedOver = async (reason: string) => Number((await q(`SELECT COALESCE(SUM(n),0)::float8 AS n FROM ingest_refusals WHERE sender = '127.0.0.1' AND reason = $1 AND hour >= NOW() - interval '2 hours'`, [reason]).catch(() => [{ n: 0 }]))[0].n);
+const refusedOverSourceCap = () => refusedOver("source_rate");
 const children: ChildProcess[] = [];
 function boot(port: number, spool: string, extra: Record<string, string> = {}): ChildProcess {
   const c = spawn(process.execPath, ["dist/index.js"], {
@@ -118,8 +120,19 @@ try {
   ok(on.rows === N, `…once each  [${on.rows} rows]`);
 
   console.log("\n=== 2. control: the same burst with the journal off ===");
-  const off = await burst("dropped", { INGEST_JOURNAL: "off" });
-  ok(off.sent === N && off.distinct < N && off.distinct >= PER, `only what fits under the cap is kept — this is what the burst cost before  [${off.distinct}/${off.sent}]`);
+  // The cap is per second, and a busy machine reads four connections' worth
+  // over more than one: less of the burst is then over the cap, and once, under
+  // load, none of it was — every line stored, and this control failed for
+  // asserting a loss that had not happened. What it can always say is where
+  // each line went: stored, or turned away over the source's cap, which the
+  // ingest ledger counts by sender. (INGEST_LEDGER_FLUSH_MS is set below.)
+  const refusedBefore = await refusedOverSourceCap();
+  const off = await burst("dropped", { INGEST_JOURNAL: "off", INGEST_LEDGER_FLUSH_MS: "1000" });
+  const turnedAway = (await refusedOverSourceCap()) - refusedBefore;
+  ok(off.sent === N && off.distinct >= PER, `at least what fits under the cap is kept  [${off.distinct}/${off.sent}]`);
+  ok(off.distinct + turnedAway === N, `every line is stored or counted as turned away over the source's cap  [${off.distinct} + ${turnedAway} of ${N}]`);
+  if (turnedAway === 0) console.log("  - the burst did not arrive inside one second on this machine, so nothing was over the cap: the control shows no loss this run");
+  else ok(off.distinct < N, `…and without the journal the tail of the burst is gone — this is what it cost before  [${N - off.distinct} lines]`);
 
   // The tenant's own events-per-second cap dropped its tail the same way: counted
   // as "batch writer dropped", and gone. 3,000 lines is under the source's cap, so
@@ -131,8 +144,12 @@ try {
   ok(capped.rows === T, `…once each  [${capped.rows} rows]`);
 
   console.log("\n=== 4. control: the same lines with the journal off ===");
-  const cappedOff = await burst("tenant-dropped", { SYSLOG_TENANT_EPS_LIMIT: "500", INGEST_JOURNAL: "off" }, T, 1);
-  ok(cappedOff.sent === T && cappedOff.distinct < T, `the tail over the cap is gone — this is what the tenant cap cost before  [${cappedOff.distinct}/${cappedOff.sent}]`);
+  const tenantRefusedBefore = await refusedOver("tenant_rate");
+  const cappedOff = await burst("tenant-dropped", { SYSLOG_TENANT_EPS_LIMIT: "500", INGEST_JOURNAL: "off", INGEST_LEDGER_FLUSH_MS: "1000" }, T, 1);
+  const tenantTurnedAway = (await refusedOver("tenant_rate")) - tenantRefusedBefore;
+  ok(cappedOff.sent === T && cappedOff.distinct + tenantTurnedAway === T, `every line is stored or counted as turned away over the tenant's cap  [${cappedOff.distinct} + ${tenantTurnedAway} of ${T}]`);
+  if (tenantTurnedAway === 0) console.log("  - the lines did not arrive faster than the cap on this machine: the control shows no loss this run");
+  else ok(cappedOff.distinct < T, `…and without the journal the tail over the cap is gone — this is what the tenant cap cost before  [${T - cappedOff.distinct} lines]`);
 } finally {
   for (const c of children) killNode(c);
   await sqlPool.end().catch(() => {});

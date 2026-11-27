@@ -215,6 +215,7 @@ export const REFUSAL_REASONS = {
   untrusted_sender: "from an address outside the trusted networks, with no Log Sources entry",
   no_source_match:  "no Log Sources entry matches the sender (SYSLOG_REQUIRE_SOURCE_MATCH)",
   shed:             "shed under backpressure with no journal to hold it",
+  source_rate:      "over the source's own events-per-second cap with no journal to hold it",
   tenant_rate:      "over the tenant's events-per-second cap with no journal to hold it",
   connection_limit: "a TCP connection over the per-sender limit (connections, not lines)",
 } as const;
