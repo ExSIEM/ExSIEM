@@ -1,3 +1,4 @@
+import { IngestLedgerCard, SourceClocksCard } from "@/components/AssuranceCards";
 import { useState, useEffect, useCallback } from "react";
 import { AddSourceGuide, SourceStatusCard } from "@/components/logsources/GetLogsIn";
 import { useLocation, useSearch } from "wouter";
@@ -1537,11 +1538,13 @@ export default function LogSources() {
               <CustomParsersSection />
             </TabsContent>
 
-            <TabsContent value="parse-health">
+            <TabsContent value="parse-health" className="space-y-4">
               <ParseHealthSection />
+              <SourceClocksCard />
             </TabsContent>
 
-            <TabsContent value="gate">
+            <TabsContent value="gate" className="space-y-4">
+              <IngestLedgerCard />
               <GateVerdictsSection />
             </TabsContent>
           </Tabs>
@@ -2471,7 +2474,7 @@ interface ParseHealthSourceRow {
   extractionDepthPct?: number;
   distribution: Record<string, number>;
   windowStart: string;
-  drift?: "fallback-spike" | "dominant-change";
+  drift?: "fallback-spike" | "dominant-change" | "field-loss";
 }
 interface ParseHealthResponse {
   parserHealth: {
@@ -2564,6 +2567,7 @@ function ParseHealthSection() {
                       <td className="py-2 pr-4">
                         {s.drift === "fallback-spike" && <Badge variant="destructive">Parse degraded</Badge>}
                         {s.drift === "dominant-change" && <Badge variant="destructive">Parser changed</Badge>}
+                        {s.drift === "field-loss" && <Badge variant="destructive">Fields stopped extracting</Badge>}
                         {!s.drift && s.fallbackPct < 10 && <Badge variant="outline">Healthy</Badge>}
                         {!s.drift && s.fallbackPct >= 10 && <Badge variant="secondary">Partial</Badge>}
                       </td>

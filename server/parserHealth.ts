@@ -52,13 +52,28 @@ interface SourceWindow {
   // the same way fallback rate exposes NO-parse.
   depthTokens: number;
   depthExtracted: number;
+  // How many lines carried each core field (CORE_FIELDS order). A parser that
+  // still claims the lines but has stopped lifting `user` out of them changes
+  // neither the dominant parser nor the fallback rate; this is what shows it.
+  fieldSeen: number[];
 }
+
+/** The fields a detection most often needs. A bit per field in the `fields` mask of recordParse. */
+export const CORE_FIELDS = ["sourceIp", "destinationIp", "user", "action", "hostname", "protocol"] as const;
+/** The mask of core fields that have a value in a parser's output. */
+export function coreFieldMask(f: Partial<Record<(typeof CORE_FIELDS)[number], unknown>> | null | undefined): number {
+  if (!f) return 0;
+  let m = 0;
+  for (let i = 0; i < CORE_FIELDS.length; i++) { const v = (f as any)[CORE_FIELDS[i]]; if (v !== undefined && v !== null && v !== "") m |= 1 << i; }
+  return m;
+}
+const newWindow = (now: number): SourceWindow => ({ parsers: new Map(), total: 0, fallback: 0, windowStart: now, depthTokens: 0, depthExtracted: 0, fieldSeen: new Array(CORE_FIELDS.length).fill(0) });
 
 interface SourceHealth {
   tenantId: string;
   source: string;
   cur: SourceWindow;
-  prev?: { dominant: string; dominantSharePct: number; fallbackPct: number; total: number };
+  prev?: { dominant: string; dominantSharePct: number; fallbackPct: number; total: number; fieldPct?: number[] };
   lastSeen: number;
 }
 
@@ -74,7 +89,7 @@ function dominantOf(w: SourceWindow): { parser: string; sharePct: number } {
 }
 
 /** Record one parsed line's parser attribution. O(1); called on the gate hot path. */
-export function recordParse(tenantId: string | undefined, source: string, parserUsed: string | undefined, depth?: { tokens: number; extracted: number }): void {
+export function recordParse(tenantId: string | undefined, source: string, parserUsed: string | undefined, depth?: { tokens: number; extracted: number }, fields?: number): void {
   const key = `${tenantId ?? ""}\u0000${source}`;
   const now = Date.now();
   let sh = sources.get(key);
@@ -85,7 +100,7 @@ export function recordParse(tenantId: string | undefined, source: string, parser
     }
     sh = {
       tenantId: tenantId ?? "", source,
-      cur: { parsers: new Map(), total: 0, fallback: 0, windowStart: now, depthTokens: 0, depthExtracted: 0 },
+      cur: newWindow(now),
       lastSeen: now,
     };
     sources.set(key, sh);
@@ -105,9 +120,10 @@ export function recordParse(tenantId: string | undefined, source: string, parser
         dominantSharePct: dom.sharePct,
         fallbackPct: (sh.cur.fallback / sh.cur.total) * 100,
         total: sh.cur.total,
+        fieldPct: sh.cur.fieldSeen.map((n) => (n / sh!.cur.total) * 100),
       };
     }
-    sh.cur = { parsers: new Map(), total: 0, fallback: 0, windowStart: now, depthTokens: 0, depthExtracted: 0 };
+    sh.cur = newWindow(now);
     totals.windowRolls++;
   }
 
@@ -115,6 +131,7 @@ export function recordParse(tenantId: string | undefined, source: string, parser
     sh.cur.depthTokens += Math.min(depth.tokens, 64);
     sh.cur.depthExtracted += Math.min(depth.extracted, depth.tokens, 64);
   }
+  if (fields) { for (let i = 0; i < CORE_FIELDS.length; i++) if (fields & (1 << i)) sh.cur.fieldSeen[i]++; }
   const p = parserUsed || "unparsed";
   sh.cur.parsers.set(p, (sh.cur.parsers.get(p) ?? 0) + 1);
   sh.cur.total++;
@@ -132,7 +149,7 @@ export interface ParserHealthSource {
   extractionDepthPct?: number;
   distribution: Record<string, number>;
   windowStart: string;
-  drift?: "fallback-spike" | "dominant-change";
+  drift?: "fallback-spike" | "dominant-change" | "field-loss";
 }
 
 /** Snapshot for the API/UI: top sources by fallback severity + volume. */
@@ -176,7 +193,23 @@ export function getParserHealthStats(limit = 50): {
   };
 }
 
-function classifyDrift(sh: SourceHealth): "fallback-spike" | "dominant-change" | undefined {
+/** A field counts as "was being extracted" at this share of a window's lines… */
+export const FIELD_PRESENT_PCT = 60;
+/** …and as lost when it falls to this share or below in the next. */
+export const FIELD_LOST_PCT = 15;
+
+/** Core fields that were on most of the previous window's lines and are on few of this one's. */
+function lostFields(sh: SourceHealth): Array<{ field: string; wasPct: number; nowPct: number }> {
+  if (!sh.prev?.fieldPct || sh.cur.total < MIN_WINDOW_EVENTS) return [];
+  const out: Array<{ field: string; wasPct: number; nowPct: number }> = [];
+  for (let i = 0; i < CORE_FIELDS.length; i++) {
+    const was = sh.prev.fieldPct[i] ?? 0, now = (sh.cur.fieldSeen[i] / sh.cur.total) * 100;
+    if (was >= FIELD_PRESENT_PCT && now <= FIELD_LOST_PCT) out.push({ field: CORE_FIELDS[i], wasPct: was, nowPct: now });
+  }
+  return out;
+}
+
+function classifyDrift(sh: SourceHealth): "fallback-spike" | "dominant-change" | "field-loss" | undefined {
   if (!sh.prev || sh.cur.total < MIN_WINDOW_EVENTS) return undefined;
   const curFallbackPct = (sh.cur.fallback / sh.cur.total) * 100;
   if (curFallbackPct >= FALLBACK_SPIKE_PCT && sh.prev.fallbackPct < FALLBACK_FLOOR_PCT) {
@@ -192,13 +225,17 @@ function classifyDrift(sh: SourceHealth): "fallback-spike" | "dominant-change" |
   ) {
     return "dominant-change";
   }
+  // The parser is the same and nothing fell to a fallback — and a field that
+  // was on most lines is now on almost none. Events keep arriving and keep
+  // "parsing"; every rule that reads that field has gone quiet.
+  if (lostFields(sh).length > 0) return "field-loss";
   return undefined;
 }
 
 export interface ParserDriftFinding {
   tenantId: string;
   source: string;
-  kind: "fallback-spike" | "dominant-change";
+  kind: "fallback-spike" | "dominant-change" | "field-loss";
   detail: string;
 }
 
@@ -224,7 +261,9 @@ export function sweepParserDrift(): ParserDriftFinding[] {
       tenantId: sh.tenantId,
       source: sh.source,
       kind,
-      detail: kind === "fallback-spike"
+      detail: kind === "field-loss"
+        ? `${lostFields(sh).map((f) => `"${f.field}" was extracted from ${f.wasPct.toFixed(0)}% of events in the previous window and from ${f.nowPct.toFixed(0)}% in this one`).join("; ")}. The parser ("${dom.parser}") still claims the lines, so nothing else looks wrong — but every detection that reads ${lostFields(sh).length > 1 ? "those fields" : "that field"} has stopped seeing ${lostFields(sh).length > 1 ? "them" : "it"}. The device's log format has most likely changed.`
+        : kind === "fallback-spike"
         ? `fallback parsing jumped to ${curFallbackPct}% of events (previous window: ${sh.prev.fallbackPct.toFixed(1)}%). The device format may have changed (firmware update, config change) — field extraction and detection coverage are degraded while events keep flowing.`
         : `dominant parser changed from "${sh.prev.dominant}" (${sh.prev.dominantSharePct.toFixed(0)}% of traffic) to "${dom.parser}" (${dom.sharePct.toFixed(0)}%). Verify the source is still being parsed as the intended product.`,
     });

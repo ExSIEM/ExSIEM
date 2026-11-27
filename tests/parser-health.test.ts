@@ -9,6 +9,8 @@
  *   6. raw↔kv-generic dominant swaps are NOT drift (fallback noise)
  *   7. drift findings are deduped within the cooldown
  *   8. the source map is bounded with eviction
+ *   9. field-loss drift: same parser, no fallback, and a core field that was on
+ *      most lines is on almost none ⇒ finding, naming the field
  *
  * Pure module test (no DB). Run: npx tsx tests/parser-health.test.ts
  */
@@ -97,6 +99,32 @@ async function main() {
     const stats = getParserHealthStats();
     ok(stats.sources <= 10_000, `source map bounded (${stats.sources} ≤ 10000)`);
     ok(stats.evictions >= 100, "evictions counted");
+  }
+
+  console.log("\n── 9. field-loss drift: the parser still matches and a field stops being extracted ──");
+  {
+    // The failure the other two kinds cannot see: after a firmware update the
+    // same parser claims every line, nothing falls back — and `user` is no
+    // longer lifted out of them.
+    const { coreFieldMask } = await import("../server/parserHealth");
+    _resetParserHealthForTest();
+    const full = coreFieldMask({ sourceIp: "45.83.64.77", user: "alice", action: "deny" });
+    const noUser = coreFieldMask({ sourceIp: "45.83.64.77", user: "", action: "deny" });
+    ok(full !== noUser && coreFieldMask(null) === 0, "an empty value is not an extracted field");
+    for (let i = 0; i < 40; i++) recordParse("t-fl", "fw-loss", "fortinet-fortigate", undefined, full);
+    for (let i = 0; i < 40; i++) recordParse("t-fl", "fw-steady", "fortinet-fortigate", undefined, full);
+    for (let i = 0; i < 40; i++) recordParse("t-fl", "fw-never", "fortinet-fortigate", undefined, noUser);
+    await sleep(70);
+    for (let i = 0; i < 40; i++) recordParse("t-fl", "fw-loss", "fortinet-fortigate", undefined, i < 2 ? full : noUser);
+    for (let i = 0; i < 40; i++) recordParse("t-fl", "fw-steady", "fortinet-fortigate", undefined, full);
+    for (let i = 0; i < 40; i++) recordParse("t-fl", "fw-never", "fortinet-fortigate", undefined, noUser);
+    const findings = sweepParserDrift();
+    const f = findings.find((x: any) => x.source === "fw-loss");
+    ok(findings.length === 1 && f?.kind === "field-loss", `only the source that lost a field is reported, as field-loss  [${findings.map((x: any) => `${x.source}:${x.kind}`).join(", ")}]`);
+    ok(/"user" was extracted from 100% .* and from 5%/.test(f?.detail ?? ""), `it names the field and both shares  [${(f?.detail ?? "").slice(0, 90)}…]`);
+    ok(!/"sourceIp"|"action"/.test(f?.detail ?? ""), "fields that are still extracted are not named");
+    ok(getParserHealthStats().top.find((r: any) => r.source === "fw-loss")?.drift === "field-loss", "the source's health row carries it");
+    ok(sweepParserDrift().length === 0, "it is reported once per cooldown");
   }
 
   console.log("\n═══════════════════════════════════════════");

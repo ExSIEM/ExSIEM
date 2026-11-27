@@ -239,7 +239,7 @@ export async function recordRuleVersion(input: RecordRuleVersionInput): Promise<
     // it holds the lock, and each gets its own number. A retry loop on the
     // unique index was the first version of this and lost a row under six-way
     // contention — the last loser in line ran out of attempts.
-    return await db.transaction(async (tx: any) => {
+    const recorded: RecordedRuleVersion | null = await db.transaction(async (tx: any) => {
       await tx.execute(sql`SELECT pg_advisory_xact_lock(hashtext(${"exsiem:rule_version:" + input.ruleId}))`);
       let diff: Record<string, RuleFieldDiff> | null = null;
       if (!input.skipDiff) {
@@ -288,6 +288,17 @@ export async function recordRuleVersion(input: RecordRuleVersionInput): Promise<
         changedFields: diff ? Object.keys(diff) : [],
       };
     });
+    // A rule a person just created, enabled or re-pointed is replayed over the
+    // past, unasked (server/ruleRetro.ts). Loaded on use: that module reaches
+    // the engine, and the engine imports this one.
+    if (recorded) {
+      try {
+        const { retroReasonFor, queueRuleRetro } = await import("./ruleRetro");
+        const reason = retroReasonFor(recorded.action, actorType, recorded.changedFields, (input.rule as any)?.isEnabled);
+        if (reason) queueRuleRetro(input.tenantId, input.ruleId, reason);
+      } catch { /* a replay that cannot be queued must not fail the edit */ }
+    }
+    return recorded;
   } catch (e: any) {
     log.error(`could not record version for rule ${input.ruleId} (${input.action}): ${e?.message ?? String(e)}`);
     return null;

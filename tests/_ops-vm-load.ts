@@ -31,6 +31,8 @@ export function loadModule(rel: string, stubs: Record<string, any> = {}, tail = 
     // that leaves the job's own flag in charge, unless it stubs one itself.
     if (key === "./cycleWatch" || key === "../cycleWatch") return { cycleWatch: () => ({ busy: (flag: boolean) => flag, state: () => ({}) }), LONG_CYCLE_LIMIT_MS: 7_200_000, DEFAULT_CYCLE_LIMIT_MS: 900_000, setCycleWatchLogger() {}, getCycleStates: () => [] };
     if (key === "./nodeHealth" || key === "../nodeHealth") return { setHealthFact() {}, getHealthFact: () => 0, localHealthFacts: () => ({}), sanitiseHealthFacts: () => ({}), mergeHealthFacts: () => ({}), summariseNodeHealth: () => ({ listenersDown: [], backgroundJobs: { status: "healthy", stalled: [], stallsSinceStart: 0 } }) };
+    if (key === "./sourceClock" || key === "../sourceClock") return { noteClockSample() {} };
+    if (key === "./ingestLedger" || key === "../ingestLedger") return { ledgerNote() {}, ledgerNoteEntries() {}, ledgerGateVerdict() {} };
     if (key === "./logger" || key === "../logger") return { createChildLogger: () => quietLogger, logger: quietLogger, default: quietLogger };
     if (key.startsWith("node:") || ["crypto", "path", "util", "fs", "fs/promises", "zlib", "stream", "stream/promises", "events", "os"].includes(key)) return nodeRequire(key);
     if (!key.startsWith(".") && !key.startsWith("@shared") && !key.startsWith("@/")) return nodeRequire(key);

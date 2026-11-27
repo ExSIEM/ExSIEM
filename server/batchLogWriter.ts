@@ -19,6 +19,8 @@
  * #StumpIndustriesLLC;)
  */
 
+import { ledgerNote, ledgerNoteEntries } from "./ingestLedger";
+import { noteClockSample } from "./sourceClock";
 import { cycleWatch, LONG_CYCLE_LIMIT_MS } from "./cycleWatch";
 import { randomUUID } from "crypto";
 import { createChildLogger } from "./logger";
@@ -574,6 +576,10 @@ class BatchLogWriter {
     const { appended, dropped, unserializable } = spool.append(entries);
     if (dropped > 0) this.stats.spoolDroppedDiskFull += dropped;
     if (appended > 0) this.stats.totalSpooled += appended;
+    // The spool does not say WHICH lines it refused, so a batch it took any of
+    // is counted as spooled in the per-source ledger; the refusals are the
+    // node-wide counters above (see server/ingestLedger.ts, what it cannot say).
+    if (appended > 0) ledgerNoteEntries(entries, "spooled");
     if (unserializable > 0) {
       // A genuine, counted loss: the event cannot be represented on disk, so no
       // amount of retrying will spool it. Surfaced rather than swallowed.
@@ -756,6 +762,8 @@ class BatchLogWriter {
     {
       const ms = (entry.timestamp as Date).getTime();
       const now = Date.now();
+      // Before the clamp below: what the source SAYS the time is, against now.
+      noteClockSample(entry.tenantId, entry.source, ms, now);
       if (ms < MIN_PLAUSIBLE_EVENT_MS || ms > now + MAX_FUTURE_SKEW_MS) {
         this.stats.implausibleTimestampsClamped++;
         entry.timestamp = new Date(now);
@@ -781,8 +789,9 @@ class BatchLogWriter {
     if (lane.buffer.length >= lane.maxSize || this.totalQueueDepth >= BatchLogWriter.GLOBAL_QUEUE_MAX) {
       // Zero-drop: spill this valid log to the durable spool rather than drop it.
       // A drop happens ONLY when the spool is disabled or physically out of disk.
-      if (this.spill([entry])) return true;
+      if (this.spill([entry])) { ledgerNote(entry.tenantId, entry.source, "accepted"); return true; }
       this.stats.totalDropped++;
+      ledgerNote(entry.tenantId, entry.source, "accepted"); ledgerNote(entry.tenantId, entry.source, "dropped");
       return false;
     }
 
@@ -798,6 +807,7 @@ class BatchLogWriter {
       if (token >= 0) this.journalTokens.set(entry, token);
     }
     this.stats.totalEnqueued++;
+    ledgerNote(entry.tenantId, entry.source, "accepted");
     this.stats.queueDepths[priority] = lane.buffer.length;
     this.epsBuckets[this.currentBucket]++;
 
@@ -975,6 +985,7 @@ class BatchLogWriter {
       const elapsed = Date.now() - t0;
 
       this.stats.totalWritten += batch.length;
+      ledgerNoteEntries(batch, "stored");
       this.journalDone(batch);
       this.stats.totalBatches++;
       this.stats.lastFlushMs = elapsed;
@@ -1124,7 +1135,7 @@ class BatchLogWriter {
         // Zero-drop: spill the remainder that didn't fit back into the lane to the
         // durable spool (this IS the DB-outage case) instead of dropping it.
         const tail = batch.slice(requeued);
-        if (!this.spill(tail)) this.stats.totalDropped += overflow;
+        if (!this.spill(tail)) { this.stats.totalDropped += overflow; ledgerNoteEntries(tail, "dropped"); }
       }
     }
   }
@@ -1452,6 +1463,7 @@ class BatchLogWriter {
       // If this throws (DB still down), we do NOT ack → the same segment is
       // retried next call. No loss.
       await writeBatch(b.events);
+      ledgerNoteEntries(b.events as any, "replayed");
       b.ack();
       // Replayed events never went through the flush publish (they spilled to
       // the spool instead), so publish them to the live tail here — otherwise

@@ -14,6 +14,7 @@
  * saved rule or the editor's unsaved body: the shape it sends is the shape the
  * engine compiles.
  */
+import { RuleRetroLine, WhyNotPanel } from "@/components/AssuranceCards";
 import { useState, useMemo } from "react";
 import { useMutation } from "@tanstack/react-query";
 import { Dialog, DialogContent, DialogHeader, DialogTitle } from "@/components/ui/dialog";
@@ -133,6 +134,10 @@ export function RuleTesterDialog({ rule, open, onClose }: Props) {
         </DialogHeader>
 
         <div className="space-y-4">
+          {/* A saved rule: what it would have done over the past two weeks, and
+              why it did or did not fire on one stored event. */}
+          {rule?.id && <RuleRetroLine ruleId={rule.id} />}
+          {rule?.id && conditions.length > 0 && <WhyNotPanel ruleId={rule.id} />}
           {conditions.length === 0 ? (
             <div className="flex items-center gap-2 p-3 bg-amber-50 dark:bg-amber-900/20 rounded-lg border border-amber-200 dark:border-amber-800 text-sm text-amber-800 dark:text-amber-300">
               <AlertTriangle className="h-4 w-4 shrink-0" />

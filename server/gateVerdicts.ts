@@ -15,6 +15,8 @@
  * and the one before it. Sample lines are the tenant's own logs, held only in
  * memory, truncated, and served only to that tenant's admins.
  */
+import { ledgerGateVerdict } from "./ingestLedger";
+
 export type GateDropClass = "noise" | "gate_rule" | "low_score" | "duplicate" | "rate" | "classifier";
 export const GATE_DROP_CLASSES: readonly GateDropClass[] = ["noise", "gate_rule", "low_score", "duplicate", "rate", "classifier"];
 
@@ -53,6 +55,10 @@ export function recordGateVerdict(
   verdict: { action: "store" | "drop"; reason: string; category?: string; level?: string; parserUsed?: string },
   raw: string,
 ): void {
+  // The ledger counts every verdict, per source, into hourly rows that outlive
+  // this process (server/ingestLedger.ts). The tally below is the recent window
+  // with samples; the ledger is the account.
+  ledgerGateVerdict(tenantId, source, verdict.action === "drop" ? gateDropClass(verdict.reason) : undefined);
   const key = `${tenantId ?? ""}\u0000${source}`;
   const now = Date.now();
   let s = sources.get(key);

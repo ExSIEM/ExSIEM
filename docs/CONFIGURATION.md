@@ -1492,6 +1492,38 @@ so the shipper re-sends. Loss is counted in `exsiem_forward_buffer_dropped_total
 | `EXSIEM_SPOOL_OWNER` | *(unset)* | A name for this server instance, stable for as long as the instance is — set it when **several instances share one spool volume**. The Helm chart sets it to the pod name; a single host, Compose, and a bare-metal cluster (each node on its own disk) leave it unset and nothing changes for them. With it, the spool lives in `INGEST_SPOOL_DIR/owners/<owner>/w<N>` instead of `INGEST_SPOOL_DIR/w<N>`. Without it, replicas on a shared volume all opened the same `w0`, and two of them replayed and delivered the same events. An instance that is gone leaves its directory to be adopted: each owner renews a lease file, and once a lease is older than `EXSIEM_SPOOL_LEASE_TTL_SEC` a running instance claims that directory (an atomic rename — exactly one instance gets it) and replays its segments. Adoption never evicts: segments that do not fit under `INGEST_SPOOL_MAX_DISK_MB` stay on disk where they are and are taken as the spool drains. A backlog written before owners existed (`INGEST_SPOOL_DIR/w<N>`) is adopted once nothing in it has changed for 10 minutes. Delivery across an adoption is at-least-once. |
 | `EXSIEM_SPOOL_LEASE_TTL_SEC` | `60` | How long an instance's spool lease may go unrenewed before another instance adopts its backlog (it is renewed four times per period). Only read when `EXSIEM_SPOOL_OWNER` is set. Minimum 10. |
 
+### The ingest ledger
+
+One row per tenant, source and hour: received, filtered (by which filter), accepted, stored, spooled, replayed, dropped. Shown on **Log Sources → Gate** and served by `GET /api/assurance/ledger`.
+
+| Variable | Default | What it does |
+|---|---|---|
+| `INGEST_LEDGER` | `on` | `off` stops the counting. Nothing else depends on it. |
+| `INGEST_LEDGER_FLUSH_MS` | `30000` | How often each worker adds its counts to the table (minimum 1000). A killed process loses the counts since its last flush — not the logs. |
+| `INGEST_LEDGER_RETENTION_DAYS` | `35` | Hours older than this are deleted. |
+
+### Source clocks
+
+| Variable | Default | What it does |
+|---|---|---|
+| `SOURCE_CLOCK_WATCH` | `on` | Compares each source's event times with arrival and reports a clock that is ahead, in the wrong timezone or steadily behind. `off` stops it. Timestamps are never rewritten. |
+| `SOURCE_CLOCK_FLUSH_MS` | `60000` | How often each worker writes its readings (minimum 1000). |
+
+### Replaying a new rule over the past
+
+| Variable | Default | What it does |
+|---|---|---|
+| `RULE_RETRO` | `on` | A rule that is created, enabled or has its logic changed is replayed over stored logs, and one alert is raised if it would have fired. `off` stops it. |
+| `RULE_RETRO_DAYS` | `14` | How far back, 1–90 days. |
+| `RULE_RETRO_DELAY_MS` | `5000` | Wait after the change before replaying, so several quick edits replay once. |
+
+### Alert seals
+
+| Variable | Default | What it does |
+|---|---|---|
+| `ALERT_SEAL` | `on` when `FIELD_ENCRYPTION_KEY` or `SESSION_SECRET` is set | Signs and chains the record of what each alert said at creation. `off` stops the signing; the creation record is still kept. |
+| `ALERT_SEAL_INTERVAL_MS` | `10000` | How often unsigned records are signed (minimum 1000). An alert is unsigned for at most this long. |
+
 ## What a planned stop writes down
 
 A SIGTERM is not an exceptional event: it is what `exsiem-update` does on every

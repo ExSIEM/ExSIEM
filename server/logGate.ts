@@ -18,7 +18,7 @@ import { createHash } from 'crypto';
 import { endpointIp } from './lib/ipAddress';
 import { parseLogLine, getParserAffinityStats } from './logParsers';
 import { normalizeParsedLine } from './logNormalizer';
-import { recordParse } from './parserHealth';
+import { recordParse, coreFieldMask } from './parserHealth';
 import { isSafeRegex, testParser, type FieldExtractionRule } from './customParserEngine';
 import { db } from './db';
 import { aiModels, gateRules, customParsers } from '@shared/schema';
@@ -392,7 +392,7 @@ function gateLogSyncInner(
   // Parser-health tally (worker already attributed the parse; noise lines are
   // excluded — they are dropped before parsing and say nothing about format fit).
   if (!entry.isNoise) {
-    recordParse(tenantId, entry.source, entry.parsedOk ? (entry.parserUsed ?? "unknown") : "unparsed");
+    recordParse(tenantId, entry.source, entry.parsedOk ? (entry.parserUsed ?? "unknown") : "unparsed", undefined, coreFieldMask(entry.parsedFields));
   }
 
   if (!GATE_ENABLED) {
@@ -1175,7 +1175,7 @@ async function gateLogInner(
       const ff = parsed.fields ? Object.keys(parsed.fields).length : 0;
       depth = { tokens: Math.min(tokens, 64), extracted: pf + ff };
     }
-    recordParse(tenantId, source, parsed?.parserUsed ?? "unparsed", depth);
+    recordParse(tenantId, source, parsed?.parserUsed ?? "unparsed", depth, coreFieldMask(parsed as any));
   }
 
   if (parsed) {

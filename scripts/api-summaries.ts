@@ -19,6 +19,18 @@
  */
 
 export const OVERRIDES: Record<string, string> = {
+  "GET /api/assurance/ledger":
+    "The ingest ledger: per source over ?hours= (1–744), lines received, filtered and why, stored, waiting on disk and lost, with a verdict per source; node-wide counters for what never reached the gate",
+  "GET /api/assurance/source-clocks":
+    "Sources whose event times disagree with arrival: ahead, a timezone, steadily behind, or merely late — with the correction that would line each up; ?wrong=1 for faults only",
+  "GET /api/correlation-rules/:id/why-not":
+    "Why this rule did or did not fire on the stored event ?eventId=: the first gate that refused it (enabled, existed, each condition with the event's value, group, threshold and by how many it missed, cooldown) or the alert it raised",
+  "GET /api/correlation-rules/:id/retro":
+    "What the rule would have done over the past two weeks, replayed automatically when it was created, enabled or changed: firings, first and last, for whom; status waiting or none when there is no result",
+  "GET /api/assurance/alert-seals":
+    "The tenant's chain of alert seals verified end to end: seals checked, where it breaks, alerts not yet signed and alerts with no creation record; admin",
+  "GET /api/assurance/alert-seals/:alertId":
+    "Whether the record of what an alert said at creation is intact and signed (sealed, pending, not_sealed, tampered), and which evidence fields have changed since",
   "GET /api/offenses/:id/replay":
     "Did this happen to anyone else? The offense's unusual actions and public addresses, looked for in the other tenants of the caller's aggregated scope over ?days= (1–90); read-only",
   "GET /api/containment/impact":

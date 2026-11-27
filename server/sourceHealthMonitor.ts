@@ -16,6 +16,7 @@ import { eq, and, ne, sql } from "drizzle-orm";
 import { createChildLogger } from "./logger";
 import { wsManager } from "./websocket";
 import { sweepParserDrift } from "./parserHealth";
+import { readSourceClocks } from "./sourceClock";
 import { probe, takeCapped } from "./sweepCoverage";
 
 const log = createChildLogger("source-health-monitor");
@@ -188,6 +189,8 @@ async function checkSourceHealth(): Promise<void> {
       if (!f.tenantId) continue; // can't attribute an alert without a tenant
       const alertTitle = f.kind === "fallback-spike"
         ? `Log Source Parse Degraded: ${f.source}`
+        : f.kind === "field-loss"
+        ? `Log Source Stopped Extracting Fields: ${f.source}`
         : `Log Source Parser Changed: ${f.source}`;
       // Cross-node dedup, same pattern as the liveness alerts above.
       const existing = await db.select({ id: alerts.id }).from(alerts)
@@ -214,6 +217,27 @@ async function checkSourceHealth(): Promise<void> {
     }
   } catch (err: any) {
     log.error(`Parse-drift sweep failed: ${err?.message ?? String(err)}`, { stack: err?.stack });
+  }
+  // ── Clock sweep: a source whose event times disagree with arrival ──
+  // Readings come from every worker through the source_clock table
+  // (server/sourceClock.ts). One alert per source per day while it is wrong.
+  try {
+    for (const c of await readSourceClocks(null, true)) {
+      const alertTitle = `Log Source Clock Wrong: ${c.source}`;
+      const existing = await db.select({ id: alerts.id }).from(alerts)
+        .where(and(eq(alerts.tenantId, c.tenantId), eq(alerts.title, alertTitle), ne(alerts.status, "resolved"), sql`${alerts.createdAt} > NOW() - interval '24 hours'`))
+        .limit(1);
+      if (existing.length > 0) continue;
+      await db.insert(alerts).values({
+        tenantId: c.tenantId, title: alertTitle,
+        description: `${c.detail} Median difference ${c.offsetSeconds} s over ${c.samples} events. Until it is fixed, time-window correlation between this source and others is unreliable.`,
+        severity: "medium", status: "new", category: "other", sourceLogIds: [], mitreTechniqueIds: ["T1070.006"], // Timestomp — same effect on the timeline, whatever the cause
+      } as any);
+      log.warn(`Clock alert raised for ${c.source} (${c.kind}, ${c.offsetSeconds}s)`, { tenantId: c.tenantId });
+      wsManager.broadcastToTenant(c.tenantId, "alert_created", { title: alertTitle, severity: "medium" });
+    }
+  } catch (err: any) {
+    log.error(`Clock sweep failed: ${err?.message ?? String(err)}`, { stack: err?.stack });
   }
 }
 

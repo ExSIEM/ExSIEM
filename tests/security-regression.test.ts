@@ -7943,7 +7943,7 @@ function goCaseWords(src: string, probe: string): string[] {
   ok(/depthTokens/.test(ph) && /extractionDepthPct/.test(ph) && /depthTokens >= 20/.test(ph),
     "parserHealth: extraction depth aggregated per source, reported only with a meaningful sample");
   const lg = read("server/logGate.ts");
-  ok(/tokens >= 4 && parsed/.test(lg) && /recordParse\(tenantId, source, parsed\?\.parserUsed \?\? "unparsed", depth\)/.test(lg),
+  ok(/tokens >= 4 && parsed/.test(lg) && /recordParse\(tenantId, source, parsed\?\.parserUsed \?\? "unparsed", depth[,)]/.test(lg),
     "logGate: depth computed for structured lines and passed to recordParse");
   ok(/normalizeParsedLine\(parsed as any, undefined, text\)/.test(lg),
     "logGate: raw text threaded to the normalizer so the residual harvest runs on stored rows");

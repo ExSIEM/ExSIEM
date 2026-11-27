@@ -193,6 +193,8 @@ export const NOT_CONFIGURATION: Readonly<Record<string, string>> = {
   correlation_rule_versions: "history; Git is the history here", data_sources: "topology view with live status",
   data_source_connections: "topology view with live status", reference_set_entries: "written inside its reference set",
   // Created at runtime by the module that owns them (not in shared/schema.ts).
+  ingest_ledger: "ingest accounting", source_clock: "engine output", rule_retro: "engine output",
+  alert_creation: "tamper-evidence records", alert_seals: "tamper-evidence records",
   community_shares: "shared threat data", breach_likelihood_scores: "engine output", backup_records: "run records",
   breach_assessments: "assessment output", investigation_reports: "generated reports", correlation_outbox: "queue", correlation_outbox_dead: "queue",
   eps_counters: "metrics", source_hourly: "rollup", threat_hourly: "rollup",

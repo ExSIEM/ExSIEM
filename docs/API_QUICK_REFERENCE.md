@@ -1275,6 +1275,12 @@ Gate rules filter/drop logs before they hit the database — used to reduce nois
 | `POST` | `/api/deception/test/:id` | Trigger a test interaction against honeypot |
 | `GET` | `/api/offenses/:id/replay` | Replay an offense against the other tenants in the caller's scope (`X-Tenant-Scope: aggregated`, or superadmin): its unusual actions by one account or host, and its public addresses; `?days=` 1–90 |
 | `GET` | `/api/containment/impact` | What the logs show depending on an account (`?kind=user&target=`) or host (`?kind=host&host=&ip=`) before it is disabled or isolated; `?days=` 1–90 |
+| `GET` | `/api/assurance/ledger` | The ingest ledger: per source over `?hours=` (1–744), lines received, filtered (and why), stored, waiting on disk and lost, with a verdict per source; `node` carries the counters for what never reached the gate |
+| `GET` | `/api/assurance/source-clocks` | Sources whose event times disagree with arrival — ahead, a timezone, steadily behind, or merely late — and the correction for each; `?wrong=1` for faults only |
+| `GET` | `/api/correlation-rules/:id/why-not` | Why the rule did or did not fire on the stored event `?eventId=`: the first gate that refused it, with the values involved, or the alert it raised |
+| `GET` | `/api/correlation-rules/:id/retro` | What the rule would have done over the past two weeks, replayed automatically when it was created, enabled or changed |
+| `GET` | `/api/assurance/alert-seals` | The tenant's chain of alert seals, verified end to end (admin) |
+| `GET` | `/api/assurance/alert-seals/:alertId` | Whether the record of what the alert said at creation is intact and signed, and which evidence fields have changed since |
 | `GET` | `/api/estate/ai-agents` | AI agents, model servers and tool servers seen in the last `?hours=` (1–168) of logs, per host and user, with the evidence behind each |
 | `GET` | `/api/deception/agent-decoys` | List decoy credentials with their format, use counts and the lines to plant (admin) |
 | `POST` | `/api/deception/agent-decoys` | Create a decoy credential `{"name","format","plantedIn","alertSeverity"}`; returns the lines to paste into the file (admin) |

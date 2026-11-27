@@ -123,6 +123,10 @@ import { registerAgentTripwireRoutes } from "./agentTripwireRoutes";
 import { registerAgentInventoryRoutes } from "./agentInventoryRoutes";
 import { registerContainmentImpactRoutes } from "./containmentImpactRoutes";
 import { registerAttackReplayRoutes } from "./attackReplayRoutes";
+import { registerAssuranceRoutes } from "./assuranceRoutes";
+import { startIngestLedger, stopIngestLedger, flushIngestLedger } from "./ingestLedger";
+import { startSourceClockWatch, stopSourceClockWatch, flushSourceClocks } from "./sourceClock";
+import { startAlertSealer, stopAlertSealer } from "./alertSeal";
 import { registerFederatedRoutes, startFederatedPingCycle } from "./federatedSearch";
 import { startAttackChainAnalyzer } from "./attackChainPredictor";
 import { registerThreatHuntingRoutes } from "./threatHuntingRoutes";
@@ -1051,6 +1055,7 @@ async function startServer(): Promise<void> {
   registerAgentInventoryRoutes(app);
   registerContainmentImpactRoutes(app);
   registerAttackReplayRoutes(app);
+  registerAssuranceRoutes(app);
   registerFederatedRoutes(app);
   registerThreatHuntingRoutes(app);
   registerOffenseLogLinkRoutes(app);
@@ -1730,6 +1735,10 @@ async function startServer(): Promise<void> {
     // log is not lost to keep it. See "Accepting before the pipeline is ready"
     // in syslogServer.ts.
     provideLocalListenersDown(() => getSyslogListenerState().down.length);
+    startIngestLedger();
+    startSourceClockWatch();
+    startAlertSealer();
+    void import("./ruleRetro").then((m) => m.ensureRuleRetroTable()).catch(() => {});
     setCycleWatchLogger((m) => log(m, "cycle-watch"));
     if (shouldBindIngestListeners()) startSyslogServer({ held: true });
     const _rulesReady = await ensureRulesLoaded();
@@ -2057,6 +2066,10 @@ async function startServer(): Promise<void> {
         // supervisors and operators see the loss instead of a green restart.
         ackedEventsLost = batchLogWriter.pendingBufferedCount();
         batchLogWriter.stop();
+        // The ledger's last counts, after the writer's last flush and spill.
+        stopIngestLedger(); await flushIngestLedger().catch(() => {});
+        stopSourceClockWatch(); await flushSourceClocks().catch(() => {});
+        await stopAlertSealer().catch(() => {});
       } catch (e: any) { log(`batchLogWriter flush failed: ${e?.message}`); }
 
       // IOC detection counters are coalesced in memory between flush windows

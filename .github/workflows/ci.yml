@@ -3781,6 +3781,12 @@ jobs:
       - name: 'A server started without its database waits for it, live (the database is behind a relay that is closed at start: the process stays up with the syslog port bound, does not report ready, and stores every line once the relay opens)'
         run: npx tsx tests/a-server-started-without-its-database-waits-for-it.test.ts
         timeout-minutes: 12
+      - name: 'The ingest ledger accounts for every line (verdicts from counts; live: 400 lines sent are 400 received and 400 stored in the ledger and in the table, and the row survives a restart)'
+        run: npx tsx tests/the-ingest-ledger-accounts-for-every-line.test.ts
+        timeout-minutes: 12
+      - name: 'Detection assurance (why a rule did not fire, gate by gate; a new rule replayed over stored logs; source clocks told apart; an alert sealed at creation and a later edit detected)'
+        run: npx tsx tests/detection-assurance.test.ts
+        timeout-minutes: 12
       - name: Reset DB for E2E (the integration test already consumed first-user registration)
         run: |
           sudo -u postgres psql -v ON_ERROR_STOP=1 \

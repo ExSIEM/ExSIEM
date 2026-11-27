@@ -1,6 +1,6 @@
 # ExSIEM API Reference
 
-> Version 2.1405.0 · 1245 endpoints · generated from the live route table.
+> Version 2.1405.0 · 1251 endpoints · generated from the live route table.
 
 > Two kinds of endpoint are deliberately absent, because a walk of the router stack cannot see them. The `/api/detection-coverage/*` routes are reached through a closure that forwards to their router (server/routes.ts mounts them that way on purpose, so the router's blanket `isAuthenticated` does not gate all of `/api`), and nothing can enumerate a router held inside a closure. `/api/login`, `/api/callback` and `/api/logout` exist only when OIDC SSO is configured, so they are absent from a default install's table. Said here rather than left for a reader to discover.
 
@@ -40,6 +40,7 @@ Auth: session cookie (`POST /api/auth/login`) or `X-API-Key` header. All endpoin
 - [api-keys](#api-keys) (7)
 - [artifacts](#artifacts) (1)
 - [assets](#assets) (4)
+- [assurance](#assurance) (4)
 - [attack-chains](#attack-chains) (5)
 - [attack-paths](#attack-paths) (6)
 - [audit-events](#audit-events) (1)
@@ -64,7 +65,7 @@ Auth: session cookie (`POST /api/auth/login`) or `X-API-Key` header. All endpoin
 - [compliance](#compliance) (6)
 - [config-backup](#config-backup) (7)
 - [containment](#containment) (1)
-- [correlation-rules](#correlation-rules) (2)
+- [correlation-rules](#correlation-rules) (4)
 - [cost-metrics](#cost-metrics) (2)
 - [credential-breaches](#credential-breaches) (4)
 - [credential-monitoring](#credential-monitoring) (6)
@@ -447,6 +448,15 @@ Auth: session cookie (`POST /api/auth/login`) or `X-API-Key` header. All endpoin
 | `POST` | `/api/assets/bulk-import` | Create bulk import |
 | `GET` | `/api/assets/risk-summary` | List risk summarys |
 
+## assurance
+
+| Method | Path | Description |
+|--------|------|-------------|
+| `GET` | `/api/assurance/alert-seals` | The tenant's chain of alert seals verified end to end: seals checked, where it breaks, alerts not yet signed and alerts with no creation record; admin |
+| `GET` | `/api/assurance/alert-seals/:alertId` | Whether the record of what an alert said at creation is intact and signed (sealed, pending, not_sealed, tampered), and which evidence fields have changed since |
+| `GET` | `/api/assurance/ledger` | The ingest ledger: per source over ?hours= (1–744), lines received, filtered and why, stored, waiting on disk and lost, with a verdict per source; node-wide counters for what never reached the gate |
+| `GET` | `/api/assurance/source-clocks` | Sources whose event times disagree with arrival: ahead, a timezone, steadily behind, or merely late — with the correction that would line each up; ?wrong=1 for faults only |
+
 ## attack-chains
 
 | Method | Path | Description |
@@ -730,7 +740,9 @@ Auth: session cookie (`POST /api/auth/login`) or `X-API-Key` header. All endpoin
 | Method | Path | Description |
 |--------|------|-------------|
 | `POST` | `/api/correlation-rules/:id/backtest` | Backtest backtest |
+| `GET` | `/api/correlation-rules/:id/retro` | What the rule would have done over the past two weeks, replayed automatically when it was created, enabled or changed: firings, first and last, for whom; status waiting or none when there is no result |
 | `GET` | `/api/correlation-rules/:id/stats` | Get stat stat |
+| `GET` | `/api/correlation-rules/:id/why-not` | Why this rule did or did not fire on the stored event ?eventId=: the first gate that refused it (enabled, existed, each condition with the event's value, group, threshold and by how many it missed, cooldown) or the alert it raised |
 
 ## cost-metrics
 

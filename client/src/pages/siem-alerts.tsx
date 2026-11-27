@@ -1,3 +1,4 @@
+import { AlertSealBadge } from "@/components/AssuranceCards";
 import { useState, useEffect, useMemo } from "react";
 import { RoleGuard } from "@/components/RoleGuard";
 import { coalesce } from "@/lib/coalesce";
@@ -1043,6 +1044,7 @@ export default function SIEMAlerts({ embedded = false }: { embedded?: boolean } 
                 </div>
                 <h3 className="text-lg font-semibold">{selectedAlert.title}</h3>
                 <p className="text-muted-foreground dark:text-muted-foreground">{selectedAlert.description}</p>
+                <AlertSealBadge alertId={selectedAlert.id} />
                 <div className="grid grid-cols-2 gap-4 text-sm">
                   <div><span className="text-muted-foreground">Source:</span> {selectedAlert.source}</div>
                   <div className="flex items-center gap-2 flex-wrap">
