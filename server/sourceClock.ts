@@ -308,7 +308,6 @@ export async function readSourceClocks(tenantIds: string[] | null, onlyWrong = f
   await flushSourceClocks().catch(() => 0);
   if (!(await ensureSourceClockTable())) return [];
   const db = await database();
-  const scope = tenantIds === null ? sql`TRUE` : sql`tenant_id IN (${sql.join(tenantIds.map((t) => sql`${t}`), sql`, `)})`;
   const r: any = await db.execute(sql`
     SELECT c.tenant_id, c.source, c.kind, c.offset_seconds, c.spread_seconds, c.samples, c.correction_seconds, c.detail, c.last_event_at,
            k.seconds AS applied, k.applied_at, k.applied_by
