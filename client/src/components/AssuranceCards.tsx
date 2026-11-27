@@ -152,7 +152,7 @@ export function SourceClocksCard() {
             <div className="flex flex-wrap items-center gap-2 mt-2 text-xs">
               {s.applied ? (
                 <>
-                  <span data-testid={`text-clock-applied-${s.source}`}>Being corrected: {s.applied > 0 ? "+" : "−"}{span(s.applied)} added to its event times since {s.appliedAt ? formatDateTime(s.appliedAt) : "it was applied"}{s.appliedBy ? ` (${s.appliedBy})` : ""}. The time the source gave is kept with each event.</span>
+                  <span data-testid={`text-clock-applied-${s.source}`}>Being corrected: its event times are shifted by {s.applied > 0 ? "+" : "−"}{span(s.applied)}, since {s.appliedAt ? formatDateTime(s.appliedAt) : "it was applied"}{s.appliedBy ? ` (${s.appliedBy})` : ""}. The time the source gave is kept with each event.</span>
                   <Button size="sm" variant="outline" disabled={busy === s.source} onClick={() => void setCorrection(s, false)} data-testid={`button-clock-stop-${s.source}`}>Stop correcting</Button>
                 </>
               ) : (
