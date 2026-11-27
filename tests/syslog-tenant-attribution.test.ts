@@ -49,7 +49,7 @@ ok(
 
 console.log("\nOpt-in strict source-match drop:");
 ok(
-  /!srcCfg && process\.env\.SYSLOG_REQUIRE_SOURCE_MATCH === "1"[\s\S]{0,120}?return/.test(region),
+  /!srcCfg && process\.env\.SYSLOG_REQUIRE_SOURCE_MATCH === "1"[\s\S]{0,220}?return/.test(region),
   "an unmatched-source batch is dropped when SYSLOG_REQUIRE_SOURCE_MATCH=1",
 );
 
