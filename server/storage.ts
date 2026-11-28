@@ -262,7 +262,7 @@ export function evaluateIpAccessRules(
   return { allowed: true };
 }
 import { Readable } from 'stream';
-import { encryptField, decryptField, isEncrypted } from "./security";
+import { encryptField, decryptField, isEncrypted, withKeysDerived } from "./security";
 
 // AI-model apiKey at-rest crypto. The key is a bearer credential to a paid
 // third-party API; storing it plaintext meant any DB read/replica/backup leaked it.
@@ -3348,10 +3348,10 @@ export class DatabaseStorage implements IStorage {
         .where(eq(mispConfigurations.tenantId, tenantId))
         .orderBy(desc(mispConfigurations.createdAt))
         .limit(100);
-      return rows.map((r: MispConfiguration) => decryptMispKey(r)!);
+      return (await withKeysDerived<MispConfiguration>(rows)).map((r: MispConfiguration) => decryptMispKey(r)!);
     }
     const rows = await db.select().from(mispConfigurations).orderBy(desc(mispConfigurations.createdAt)).limit(100);
-    return rows.map((r: MispConfiguration) => decryptMispKey(r)!);
+    return (await withKeysDerived<MispConfiguration>(rows)).map((r: MispConfiguration) => decryptMispKey(r)!);
   }
 
   async getMispConfiguration(id: string): Promise<MispConfiguration | undefined> {
@@ -4698,13 +4698,13 @@ export class DatabaseStorage implements IStorage {
         .orderBy(asc(aiModels.priority), asc(aiModels.name))
         .limit(AI_MODEL_FETCH_CAP);
       warnIfAiModelsTruncated(rows.length, tenantId);
-      return rows.map((r: AiModel) => decryptAiKey(r)!);
+      return (await withKeysDerived<AiModel>(rows)).map((r: AiModel) => decryptAiKey(r)!);
     }
     const rows = await db.select().from(aiModels)
       .orderBy(asc(aiModels.priority), asc(aiModels.name))
       .limit(AI_MODEL_FETCH_CAP);
     warnIfAiModelsTruncated(rows.length, undefined);
-    return rows.map((r: AiModel) => decryptAiKey(r)!);
+    return (await withKeysDerived<AiModel>(rows)).map((r: AiModel) => decryptAiKey(r)!);
   }
 
   async createAiModel(model: InsertAiModel): Promise<AiModel> {

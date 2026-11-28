@@ -65,6 +65,8 @@ const BOOT_CREATED_TABLES = [
   "alert_seals",
   "ingest_ledger",
   "ingest_refusals",
+  // One row per statement that changed a correlation rule (server/rulesChangeLog.ts).
+  "correlation_rules_changes",
   "rule_retro",
   "source_clock",
   "source_clock_correction",

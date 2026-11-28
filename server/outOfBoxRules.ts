@@ -3156,22 +3156,33 @@ async function libraryFingerprint(rules: SeedRule[]): Promise<string> {
 // ── Seed function (runs on first startup) ────────────────────────────────────
 
 /**
- * EXSIEM-110-R04 readiness gate: true once EVERY tenant is marked as holding
- * the CURRENT shipped library (tenant_content_seed.fingerprint, written last by
- * seedOutOfBoxRules, only for tenants it completed). Until then the rule cache
- * may hold only the small packs that are seeded first, and a node that reports
- * ready would accept events the library never sees. Any error (table not yet
- * created, DB hiccup) answers false; ensureRulesLoaded's timeout fails open.
+ * EXSIEM-110-R04 readiness gate: true once every tenant holds A shipped
+ * library — it has a row in tenant_content_seed, which seedOutOfBoxRules
+ * writes last and only for tenants it completed. Until then a tenant's rule
+ * cache may hold only the small packs that are seeded first, and a node that
+ * reports ready would accept its events with the library not there to see them.
+ *
+ * A library, not THIS RELEASE's library. This used to require the current
+ * fingerprint, so after any update that changed one rule every tenant was
+ * "unsettled" until the seeder had rewritten all of them: every node held its
+ * syslog and answered not-ready for as long as that took, and at 80 tenants it
+ * took longer than the 60 s this gate waits before failing open — so every
+ * restart after an update cost a full minute of held lines and a not-ready
+ * node, to wait for a refresh that was never going to finish in time. A tenant
+ * still on the last release's library detects with the last release's
+ * library; the seeder brings it forward a few tenants at a time, and each
+ * batch reaches every worker's cache within RULES_CHANGE_POLL_MS.
+ *
+ * Any error (table not yet created, DB hiccup) answers false;
+ * ensureRulesLoaded's timeout fails open.
  */
 export async function shippedRuleContentSettled(): Promise<boolean> {
   const { db } = await import("./db");
-  const fingerprint = await libraryFingerprint(await getResolvedRules());
   let r: any;
   try {
     r = await db.execute(sql`
       SELECT count(*)::int AS unsettled FROM tenants t
-       WHERE NOT EXISTS (SELECT 1 FROM tenant_content_seed s
-                          WHERE s.tenant_id = t.id AND s.fingerprint = ${fingerprint})`);
+       WHERE NOT EXISTS (SELECT 1 FROM tenant_content_seed s WHERE s.tenant_id = t.id)`);
   } catch {
     return false; // tenant_content_seed not created yet — the seeder has not run
   }
@@ -3179,6 +3190,13 @@ export async function shippedRuleContentSettled(): Promise<boolean> {
   if (!row) return false;
   return Number(row.unsettled) === 0;
 }
+
+let _stopSeedAfterBatches: number | null = null;
+/** Tests only: make the next pass stop after this many batches, as a restart would. null to clear. */
+export function _stopSeedAfterBatchesForTest(n: number | null): void { _stopSeedAfterBatches = n; }
+
+/** Tenants whose rules are read, compared, written and marked done together. */
+export const SEED_TENANT_BATCH = Math.max(1, Math.min(50, parseInt(process.env.RULE_SEED_TENANT_BATCH ?? "5", 10) || 5));
 
 export async function seedOutOfBoxRules(): Promise<{ seeded: number; skipped: number }> {
   const { db } = await import("./db");
@@ -3281,7 +3299,9 @@ export async function seedOutOfBoxRules(): Promise<{ seeded: number; skipped: nu
         if (stale.length < tenantIds.length) {
           rulesLog.info(`[Seed] ${stale.length} of ${tenantIds.length} tenant(s) need content work; the rest are current`);
         }
-        tenantIds = stale;
+        // A tenant that has never been seeded detects nothing until it is; one
+        // holding an earlier release's library detects with that. First things first.
+        tenantIds = [...stale.filter((id) => !mark.has(id)), ...stale.filter((id) => mark.has(id))];
       } catch (e: any) {
         // The fingerprint is an optimisation, never a gate: if it cannot be read
         // or written, fall back to processing every tenant exactly as before.
@@ -3302,7 +3322,38 @@ export async function seedOutOfBoxRules(): Promise<{ seeded: number; skipped: nu
       const retirements = Object.entries(RETIRED_RULE_NAMES);
       if (retirements.length > 0) {
         let renamed = 0, withdrawn = 0, keptTuned = 0;
+        // Which retired names are in the table AT ALL? Each retirement below is
+        // four or five statements, every one a scan of correlation_rules by
+        // name — there is no index on name, and the table holds every tenant's
+        // copy of every rule. With 833 retirements that was ~4,000 scans of the
+        // whole table on every pass: 98 s measured at 110 tenants, before the
+        // first tenant was touched, and growing with every tenant added. On an
+        // install that has already applied them — every install, after the
+        // first start on a release — all of it found nothing. Two scans answer
+        // the question for the whole map; only a retirement that still has a
+        // row to act on runs its statements.
+        const present = new Set<string>();
+        let presenceKnown = false;
+        try {
+          const exact: any = await db.execute(sql`
+            SELECT DISTINCT name FROM correlation_rules
+             WHERE name IN (SELECT jsonb_array_elements_text(${JSON.stringify(retirements.map(([n]) => n))}::jsonb))`);
+          for (const r of (exact?.rows ?? exact ?? [])) present.add(String(r.name));
+          const suffixedRows: any = await db.execute(sql`
+            SELECT DISTINCT name FROM correlation_rules
+             WHERE name ~ ${' \\((variant [0-9]+|pattern match|threshold|sequence|anomaly|correlation)( [0-9]+)?\\)$'}`);
+          const retired = new Set(retirements.map(([n]) => n));
+          for (const r of (suffixedRows?.rows ?? suffixedRows ?? [])) {
+            const base = String(r.name).replace(/ \((variant [0-9]+|pattern match|threshold|sequence|anomaly|correlation)( [0-9]+)?\)$/, "");
+            if (retired.has(base)) present.add(base);
+          }
+          presenceKnown = true;
+        } catch (e: any) {
+          // Not knowing is not a reason to skip: fall back to trying every one.
+          rulesLog.warn(`[Seed] could not pre-check retired rule names (${e?.message ?? String(e)}) — applying every retirement`);
+        }
         for (const [oldName, newName] of retirements) {
+          if (presenceKnown && !present.has(oldName)) continue;
           try {
             // Only rows untouched since creation — a customer who tuned this rule
             // owns it now, and silently renaming or deleting their work would be
@@ -3394,6 +3445,26 @@ export async function seedOutOfBoxRules(): Promise<{ seeded: number; skipped: nu
       // The extra columns are affordable because the fingerprint above means this
       // pass runs only when the library actually changed; steady state is still
       // one aggregate count for the whole database.
+      // ── A few tenants at a time ──────────────────────────────────────────────
+      // Everything below once ran for every stale tenant in one pass: all their
+      // rules read into memory, compared, inserted — and only THEN was any tenant
+      // marked done. At 80 tenants that is 90,000 rows held at once, more than a
+      // minute of work on one core with every request on the worker waiting
+      // behind it, and nothing recorded until the last statement. A restart
+      // before the end — an impatient operator, a deploy, a health check that
+      // gave up on a node that was not answering — lost all of it, and the next
+      // start began again from nothing. With enough tenants it never finished.
+      //
+      // Now each batch is read, compared, written and MARKED before the next
+      // begins, the event loop gets a turn between batches and inside the long
+      // loops, and a restart resumes where the last one stopped.
+      const staleTenantIds = tenantIds;
+      let totalRefreshed = 0, totalSkippedUserEdited = 0, totalInserted = 0, tenantsToppedUp = 0;
+      const turn = () => new Promise<void>((r) => setImmediate(r));
+      for (let batchAt = 0; batchAt < staleTenantIds.length; batchAt += SEED_TENANT_BATCH) {
+      const tenantIds = staleTenantIds.slice(batchAt, batchAt + SEED_TENANT_BATCH);
+      await turn();
+      let sliceAt = Date.now();
       const existing = await db
         .select({
           id: correlationRules.id,
@@ -3494,6 +3565,7 @@ export async function seedOutOfBoxRules(): Promise<{ seeded: number; skipped: nu
         && (row.isEnabled ?? true) === (b.isEnabled ?? true);
       let refreshed = 0, skippedUserEdited = 0;
       for (const row of existingRows) {
+        if (Date.now() - sliceAt > 12) { await turn(); sliceAt = Date.now(); }
         const builtin = BUILTIN_BY_NAME.get(row.name);
         if (!builtin) continue;                                   // user-authored rule
         if (sameDefinition(row, builtin)) continue;               // already current
@@ -3549,10 +3621,7 @@ export async function seedOutOfBoxRules(): Promise<{ seeded: number; skipped: nu
           refreshed++;
         } catch { /* one bad row must not abort the whole seed */ }
       }
-      if (refreshed > 0 || skippedUserEdited > 0) {
-        rulesLog.info(`[Seed] Refreshed ${refreshed} built-in rule(s) to current detection logic` +
-          (skippedUserEdited > 0 ? `; left ${skippedUserEdited} customer-modified rule(s) untouched` : ""));
-      }
+      totalRefreshed += refreshed; totalSkippedUserEdited += skippedUserEdited;
 
       // ── Orphaned generated-variant rows ────────────────────────────────────
       // RETIRED_RULE_NAMES handles renames someone DECLARED. This handles the
@@ -3625,7 +3694,7 @@ export async function seedOutOfBoxRules(): Promise<{ seeded: number; skipped: nu
         }
         return out;
       });
-      skipped = tenantIds.length * RESOLVED_RULES.length - ruleValues.length;
+      skipped += tenantIds.length * RESOLVED_RULES.length - ruleValues.length;
 
       if (ruleValues.length > 0) {
         // Chunk so each INSERT statement stays a sane size on a big top-up.
@@ -3633,9 +3702,9 @@ export async function seedOutOfBoxRules(): Promise<{ seeded: number; skipped: nu
         for (let i = 0; i < ruleValues.length; i += CHUNK) {
           await db.insert(correlationRules).values(ruleValues.slice(i, i + CHUNK)).onConflictDoNothing();
         }
-        seeded = ruleValues.length;
-        const toppedTenants = new Set(ruleValues.map((r: any) => r.tenantId)).size;
-        rulesLog.info(`[Seed] Seeded/topped-up ${ruleValues.length} correlation rules across ${toppedTenants} tenant(s)`);
+        seeded += ruleValues.length;
+        totalInserted += ruleValues.length;
+        tenantsToppedUp += new Set(ruleValues.map((r: any) => r.tenantId)).size;
       }
 
       // Record what each processed tenant now holds, so the next boot can skip
@@ -3664,6 +3733,20 @@ export async function seedOutOfBoxRules(): Promise<{ seeded: number; skipped: nu
           rulesLog.warn(`[Seed] could not record content fingerprint: ${e?.message ?? String(e)}`);
         }
       }
+      // What a restart in the middle of a pass looks like, for the gate that
+      // checks the batches before it are kept.
+      if (_stopSeedAfterBatches !== null && batchAt / SEED_TENANT_BATCH + 1 >= _stopSeedAfterBatches) throw new Error("the seed pass was stopped part-way (test)");
+      if (staleTenantIds.length > SEED_TENANT_BATCH) {
+        const done = Math.min(batchAt + SEED_TENANT_BATCH, staleTenantIds.length);
+        if (done === staleTenantIds.length || (done / SEED_TENANT_BATCH) % 5 === 0) rulesLog.info(`[Seed] ${done} of ${staleTenantIds.length} tenant(s) done`);
+      }
+      }   // ← the batch
+      if (totalRefreshed > 0 || totalSkippedUserEdited > 0) {
+        const refreshed = totalRefreshed;   // every batch's, under the name the security pin (864) brackets the refresh block with
+        rulesLog.info(`[Seed] Refreshed ${refreshed} built-in rule(s) to current detection logic` +
+          (totalSkippedUserEdited > 0 ? `; left ${totalSkippedUserEdited} customer-modified rule(s) untouched` : ""));
+      }
+      if (totalInserted > 0) rulesLog.info(`[Seed] Seeded/topped-up ${totalInserted} correlation rules across ${tenantsToppedUp} tenant(s)`);
     } finally {
       try {
         await _lockClient.query("SELECT pg_advisory_unlock($1)", [15204669]);

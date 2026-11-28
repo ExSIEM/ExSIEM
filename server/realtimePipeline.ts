@@ -22,6 +22,7 @@
  * #StumpIndustriesLLC;)
  */
 
+import { readRulesChangeMark, pruneRulesChangeLog } from "./rulesChangeLog";
 import { AsyncLocalStorage } from "node:async_hooks";
 import { batchLogWriter, type BatchLogEntry, type LogPriority } from "./batchLogWriter";
 import { setRuleInterestProbe, type GateRuleEvent, type RuleInterest } from "./logGate";
@@ -43,7 +44,7 @@ import { db, pool } from "./db";
 import { recordRuleVersion } from "./ruleVersioning";
 import { correlationRules, alerts, offenses, iocEntries, aiInsights as aiInsightsTable, securityAuditEvents } from "@shared/schema";
 import { REFERENCE_SET_LIMITS } from "@shared/referenceSets";
-import { eq, and, desc, sql, inArray, or, isNotNull, ne } from "drizzle-orm";
+import { eq, and, desc, sql, inArray, or, isNotNull, ne, gt } from "drizzle-orm";
 import { createChildLogger } from "./logger";
 import { recordThresholdHit, startThresholdCounters, streamingThresholdsEnabled, wireThresholdCounters, type ThresholdEngineHooks } from "./thresholdCounters";
 import { ClusterRateLimiter } from "./clusterRateLimiter";
@@ -829,11 +830,42 @@ const RULES_REFRESH_INTERVAL = 120_000;
 // later, and the brute-force rules it carried stayed invisible for the full
 // 120 s — longer than the lane, or an analyst trying a new rule, waits.
 const RULES_CHANGE_POLL_MS = 10_000;
+/** How long a rebuild works before giving the event loop a turn. */
+const RULES_BUILD_SLICE_MS = 12;
+/** Rules read from the table per query during a rebuild. */
+const RULES_LOAD_PAGE = 2_000;
+// With the change log, a rebuild on the timer is skipped when no statement has
+// touched a rule since the cache was loaded. Not skipped: when some rule
+// propagates to child tenants (the plan also depends on the hierarchy and the
+// opt-out table, which the log does not watch), and once every
+// RULES_SAFETY_REBUILD_MS regardless — a belt for a trigger someone dropped.
+const RULES_SAFETY_REBUILD_MS = 30 * 60_000;
+let rulesLastFullBuild = 0;
+let rulesPlanInUse = false;
+const ruleRebuildStats = { built: 0, skippedUnchanged: 0, lastBuildMs: 0 };
+export function getRuleRebuildStats() { return { ...ruleRebuildStats, exact: rulesFingerprint.startsWith("log:"), rules: compiledRules.length }; }
+
+/** The timer's rebuild: skipped when the change log says nothing changed. */
+async function timedRuleRefresh(): Promise<void> {
+  if (rulesFingerprint.startsWith("log:") && !rulesPlanInUse && Date.now() - rulesLastFullBuild < RULES_SAFETY_REBUILD_MS) {
+    const now = await readRulesFingerprint().catch(() => "");
+    if (now !== "" && now === rulesFingerprint) { rulesLastRefreshed = Date.now(); ruleRebuildStats.skippedUnchanged++; return; }
+  }
+  // The safety rebuild is also when the change log is trimmed: entries older
+  // than an hour go (the newest always stays). Trimming changes the mark, which
+  // costs each worker at most one extra rebuild per half hour in which rules changed — sliced, like every other.
+  if (rulesFingerprint.startsWith("log:")) await pruneRulesChangeLog().catch(() => 0);
+  await refreshCorrelationRules();
+}
+export async function _refreshRulesOnTimerForTests(): Promise<void> { await timedRuleRefresh(); }
 let rulesFingerprint = "";
 let rulesChangePollInProgress = false;
 
 /** Count + newest insert/update over the rules the cache loads. Cheap enough to run every 10 s. */
 async function readRulesFingerprint(): Promise<string> {
+  // Exact, and one tiny read, when the change log is installed (server/rulesChangeLog.ts).
+  const mark = await readRulesChangeMark();
+  if (mark !== null) return mark;
   const r = await pool.query(
     `SELECT count(*)::int AS n, coalesce(max(created_at), 'epoch')::text AS c, coalesce(max(updated_at), 'epoch')::text AS u
        FROM correlation_rules WHERE is_enabled = true AND tenant_id IS NOT NULL AND tenant_id <> ''`,
@@ -1484,19 +1516,49 @@ const SECURITY_LOG_COLUMN_MAP: Record<string, string> = {
   user: '"user"', category: "category", level: "level",
 };
 
-async function refreshCorrelationRules(): Promise<void> {
+// One build at a time. A build now gives the event loop turns, so a second
+// caller can arrive while one is running; two at once would each hold every
+// tenant's rules in memory. A caller that arrives during a build is asking
+// about a table that may have changed since that build read it, so it gets one
+// more build after this one — and waits for it, because callers act on the
+// result (the seeders, the readiness latch).
+let rulesBuild: Promise<void> | null = null;
+let rulesBuildWantedAgain = false;
+function refreshCorrelationRules(): Promise<void> {
+  if (rulesBuild) { rulesBuildWantedAgain = true; return rulesBuild; }
+  rulesBuild = (async () => {
+    do { rulesBuildWantedAgain = false; await refreshCorrelationRulesBody(); } while (rulesBuildWantedAgain);
+  })().finally(() => { rulesBuild = null; });
+  return rulesBuild;
+}
+
+async function refreshCorrelationRulesBody(): Promise<void> {
   try {
+    const buildStartedAt = Date.now();
     const fingerprintBefore = await readRulesFingerprint().catch(() => "");
     // Exclude BOTH NULL and empty-string tenants: a rule with tenant_id = ''
     // would otherwise be loaded and (because the `rule.tenantId && …` guards
     // short-circuit on a falsy value) evaluated against EVERY tenant's log
     // stream, contaminating all tenants with its alerts/offenses.
-    const rules = await db.select().from(correlationRules)
+    // Read in pages, by primary key. One query for every tenant's rules hands
+    // the driver 100,000+ rows to turn into objects in a single uninterrupted
+    // pass — most of a second during which nothing else on this worker runs.
+    // A page is a few milliseconds, and the loop gets a turn between pages. A
+    // rule changed while the pages are read is picked up by the next poll: the
+    // fingerprint this build is filed under was read before the first page.
+    const rules: any[] = [];
+    for (let after = ""; ;) {
+      const page = await db.select().from(correlationRules)
       .where(and(
         eq(correlationRules.isEnabled, true),
         isNotNull(correlationRules.tenantId),
         ne(correlationRules.tenantId, ""),
-      ));
+        gt(correlationRules.id, after),
+      )).orderBy(correlationRules.id).limit(RULES_LOAD_PAGE);
+      for (const row of page) rules.push(row);
+      if (page.length < RULES_LOAD_PAGE) break;
+      after = page[page.length - 1].id;
+    }
     // Policy propagation (phase 2): which child tenants each propagated rule
     // also applies to — from the hierarchy snapshot and the opt-out table, once
     // per refresh. Read only when some rule needs it, so an install that never
@@ -1520,7 +1582,15 @@ async function refreshCorrelationRules(): Promise<void> {
     // "Failed to refresh correlation rules: conditions.map is not a function".
     // A rule that cannot be compiled is now skipped and named; the rest load.
     const skipped: Array<{ id: string; reason: string }> = [];
-    const nextRules: CompiledRule[] = rules.flatMap((rule: any) => {
+    // Every tenant holds its own copy of each shipped rule, with the same
+    // conditions text. The compiled conditions (their RegExps) depend on that
+    // text alone, so they are built once per distinct text and shared by every
+    // copy. The MATCHER is not shared: it closes over the rule's own tenant —
+    // reference sets, the non-scalar catalog and source identities are all
+    // resolved for that tenant — and one tenant's matcher answering for
+    // another's rule would read the wrong tenant's lists.
+    const sharedByText = new Map<string, CompiledRule["conditions"]>();
+    const compileOne = (rule: any): CompiledRule[] => {
       try {
       // NOT coerced to []: `conditions.every(...)` on an empty array returns
       // true, so a rule with no conditions matches EVERY log line. Silently
@@ -1531,12 +1601,13 @@ async function refreshCorrelationRules(): Promise<void> {
       }
       const conditions = rule.conditions;
       const ruleLogic = (rule.ruleLogic as any) || {};
+      let textKey = "";
       const compiled: CompiledRule = {
         id: rule.id,
         name: rule.name,
         tenantId: rule.tenantId || "",
         severity: rule.outputSeverity || "medium",
-        conditions: (conditions as any[]).map((c: any) => ({
+        conditions: sharedByText.get(textKey = JSON.stringify(conditions)) ?? (conditions as any[]).map((c: any) => ({
           field: c.field || "message",
           operator: c.operator || "contains",
           // A number or boolean from the API (`port equals 3389`) threw at
@@ -1558,6 +1629,7 @@ async function refreshCorrelationRules(): Promise<void> {
         enabled: true,
         childTenants: childTenantsOf(rule, plan),
       };
+      if (!sharedByText.has(textKey)) sharedByText.set(textKey, compiled.conditions);
       // Build the tight match closure once per rule. See compileRule.
       compiled.match = compileRule(compiled);
       // Find the source discriminator (an `equals` condition on `source`)
@@ -1571,7 +1643,19 @@ async function refreshCorrelationRules(): Promise<void> {
         skipped.push({ id: String(rule?.id ?? "unknown"), reason: err?.message ?? String(err) });
         return [];
       }
-    });
+    };
+    // In slices, giving the event loop a turn between them: the structures
+    // being built are local until the swap below, so nothing reads them half
+    // made, and a rebuild no longer holds every request on this worker.
+    const nextRules: CompiledRule[] = [];
+    let sliceAt = Date.now();
+    for (let i = 0; i < rules.length; i++) {
+      // By the clock, not by count: the first copy of each rule compiles its
+      // regexes and measures them, and costs a thousand times what a later copy does.
+      if (Date.now() - sliceAt > RULES_BUILD_SLICE_MS) { await new Promise<void>((r) => setImmediate(r)); sliceAt = Date.now(); }
+      const one = compileOne(rules[i]);
+      if (one.length > 0) nextRules.push(one[0]);
+    }
     if (skipped.length > 0) {
       // Loud, not silent: a rule the operator believes is armed is not.
       plog.error(
@@ -1597,6 +1681,7 @@ async function refreshCorrelationRules(): Promise<void> {
     // disable decision now reads the very object the matcher runs, so the two
     // cannot disagree.
     const unusableRules = nextRules.filter((r) => rejectedCompiledRegexConditions(r).length > 0);
+    await new Promise<void>((res) => setImmediate(res));
     if (unusableRules.length > 0) {
       const ids = unusableRules.map((r) => r.id);
       try {
@@ -1667,7 +1752,8 @@ async function refreshCorrelationRules(): Promise<void> {
     // for the fields the haystack covers — see PREFILTER_COVERED_FIELDS.
     const nextPrefilter = new LiteralPrefilter<CompiledRule>();
     const nextAlways: CompiledRule[] = [];
-    const requiredSetMemo = new Map<string, ReturnType<typeof extractRequiredSet>>();
+    const requiredSetMemo = new Map<CompiledRule["conditions"], ReturnType<typeof extractRequiredSet>>();
+    let prefilterTurn = 0;
     for (const r of usableRules) {
       // A rule's required SET is an OR-group of literals of which at least one
       // must be present. Index the rule under each member; it becomes a
@@ -1676,9 +1762,11 @@ async function refreshCorrelationRules(): Promise<void> {
       // The set is a function of the conditions' text, and every tenant's copy
       // of a shipped rule has the same text: derive it once per distinct rule,
       // not once per tenant (at 100 tenants this was ~5 s of each refresh).
-      const setKey = r.conditions.map((c) => `${c.field}\u0000${c.operator}\u0000${c.value}`).join("\u0001");
-      let set = requiredSetMemo.get(setKey);
-      if (set === undefined) { set = extractRequiredSet(r.conditions, PREFILTER_COVERED_FIELDS); requiredSetMemo.set(setKey, set); }
+      // Copies of one rule now share one conditions array (sharedByText), so
+      // the array itself is the key: no string is built per tenant's copy.
+      if (++prefilterTurn % 256 === 0 && Date.now() - sliceAt > RULES_BUILD_SLICE_MS) { await new Promise<void>((res) => setImmediate(res)); sliceAt = Date.now(); }
+      let set = requiredSetMemo.get(r.conditions);
+      if (set === undefined) { set = extractRequiredSet(r.conditions, PREFILTER_COVERED_FIELDS); requiredSetMemo.set(r.conditions, set); }
       // Partitioned by the tenants the rule applies to (its own, and each child a
       // propagated rule reaches) — the same set ruleAppliesTo accepts — so an
       // event is offered its own tenant's rules and no other's.
@@ -1707,6 +1795,9 @@ async function refreshCorrelationRules(): Promise<void> {
     for (const r of usableRules) if (r.childTenants) propagatedRules++;
     if (propagatedRules > 0) plog.info(`${propagatedRules} correlation rule(s) propagate to child tenants (evaluated from the parent's row, never copied)`);
 
+    rulesPlanInUse = plan !== null;
+    rulesLastFullBuild = Date.now();
+    ruleRebuildStats.built++; ruleRebuildStats.lastBuildMs = rulesLastFullBuild - buildStartedAt;
     compiledRules = usableRules;
     rulesBySource = nextBySource;
     rulesWithoutSource = nextWithoutSource;
@@ -4204,7 +4295,7 @@ async function processFlushBatch(batch: BatchLogEntry[], priority: LogPriority):
   // Refresh rules if stale (lock prevents concurrent refreshes from multiple flush calls)
   if (!rulesRefreshInProgress && Date.now() - rulesLastRefreshed > RULES_REFRESH_INTERVAL) {
     rulesRefreshInProgress = true;
-    refreshCorrelationRules()
+    timedRuleRefresh()
       .catch(err => plog.warn(`Rule refresh failed: ${(err as any)?.message ?? String(err)}`, { stack: (err as any)?.stack }))
       .finally(() => { rulesRefreshInProgress = false; });
   }
@@ -5355,7 +5446,7 @@ export function startRealtimePipeline(): void {
 
   // Periodically refresh rules
   const ruleRefreshTimer = setInterval(() => {
-    refreshCorrelationRules().catch(err => plog.warn(`Rule refresh failed: ${(err as any)?.message ?? String(err)}`, { stack: (err as any)?.stack }));
+    timedRuleRefresh().catch(err => plog.warn(`Rule refresh failed: ${(err as any)?.message ?? String(err)}`, { stack: (err as any)?.stack }));
   }, RULES_REFRESH_INTERVAL);
   ruleRefreshTimer.unref();
 

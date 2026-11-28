@@ -91,6 +91,7 @@ export function scheduleCadenceOk(expression: string): boolean {
   return fires !== null && fires <= MAX_SCHEDULE_FIRES_PER_HOUR;
 }
 
+const warnedUnusable = new Set<string>();
 function scheduleConfig(playbook: any): { expression: string; timezone: string } | null {
   const raw = playbook?.triggerConditions;
   const conditions = raw && typeof raw === "object" && !Array.isArray(raw) ? raw : {};
@@ -100,7 +101,15 @@ function scheduleConfig(playbook: any): { expression: string; timezone: string }
     : "UTC";
 
   if (!scheduleCadenceOk(expression)) {
-    log.warn("Skipping scheduled SOAR playbook with an unusable cron expression", { playbookId: playbook?.id, expression });
+    // Said once per playbook and expression, not on every reconcile: three of
+    // the shipped scheduled playbooks have no schedule, every tenant holds a
+    // copy, and at 100 tenants this was 600 warnings a minute saying the same thing.
+    const key = `${playbook?.id}\u0000${expression}`;
+    if (!warnedUnusable.has(key)) {
+      if (warnedUnusable.size >= 20_000) warnedUnusable.clear();
+      warnedUnusable.add(key);
+      log.warn("Skipping scheduled SOAR playbook with an unusable cron expression", { playbookId: playbook?.id, expression });
+    }
     return null;
   }
   try {

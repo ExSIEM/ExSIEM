@@ -193,6 +193,7 @@ export const NOT_CONFIGURATION: Readonly<Record<string, string>> = {
   correlation_rule_versions: "history; Git is the history here", data_sources: "topology view with live status",
   data_source_connections: "topology view with live status", reference_set_entries: "written inside its reference set",
   // Created at runtime by the module that owns them (not in shared/schema.ts).
+  correlation_rules_changes: "engine bookkeeping: one row per statement that changed a rule",
   ingest_ledger: "ingest accounting", ingest_refusals: "ingest accounting", source_clock: "engine output", rule_retro: "engine output",
   alert_creation: "tamper-evidence records", alert_seals: "tamper-evidence records",
   source_clock_correction: "a correction to one device's measured clock error; it is re-applied from the card, not restored",

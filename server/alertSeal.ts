@@ -73,6 +73,18 @@ let ensured = false;
 /** The two tables, the trigger function and the trigger. Idempotent. */
 export async function ensureAlertSeal(): Promise<boolean> {
   if (ensured) return true;
+  // One at a time. The sealer and its listener both start with this, and so
+  // does every worker: two CREATE OR REPLACE FUNCTION statements at once fail
+  // with "tuple concurrently updated" — which is what this did at every start
+  // once the listener existed, leaving sealing off until a later run retried.
+  ensuring ??= ensureAlertSealOnce().finally(() => { ensuring = null; });
+  return ensuring;
+}
+let ensuring: Promise<boolean> | null = null;
+/** Tests only: forget that setup ran, so it can be run again. */
+export function _resetAlertSealSetupForTest(): void { ensured = false; }
+async function ensureAlertSealOnce(): Promise<boolean> {
+  if (ensured) return true;
   try {
     const db = await database();
     await db.execute(sql`
@@ -98,7 +110,11 @@ export async function ensureAlertSeal(): Promise<boolean> {
     // The function never lets its own failure fail the alert: an alert that is
     // written without a fingerprint is reported as not sealed; an alert that is
     // not written is lost.
-    await db.execute(sql.raw(`
+    // The function and the trigger, under a lock other processes take too
+    // (the single-flight above only covers this one).
+    await db.transaction(async (tx: any) => {
+    await tx.execute(sql`SELECT pg_advisory_xact_lock(hashtext('exsiem:alert_seal_setup'))`);
+    await tx.execute(sql.raw(`
       CREATE OR REPLACE FUNCTION exsiem_alert_created() RETURNS trigger AS $fn$
       DECLARE snap jsonb;
       BEGIN
@@ -116,12 +132,13 @@ export async function ensureAlertSeal(): Promise<boolean> {
         RETURN NEW;
       END
       $fn$ LANGUAGE plpgsql`));
-    await db.execute(sql.raw(`
+    await tx.execute(sql.raw(`
       DO $do$ BEGIN
         IF NOT EXISTS (SELECT 1 FROM pg_trigger WHERE tgname = 'exsiem_alert_created' AND tgrelid = 'alerts'::regclass) THEN
           CREATE TRIGGER exsiem_alert_created AFTER INSERT ON alerts FOR EACH ROW EXECUTE FUNCTION exsiem_alert_created();
         END IF;
       END $do$`));
+    });
     ensured = true;
   } catch (e: any) { log.warn(`[AlertSeal] could not set up alert sealing: ${e?.message ?? String(e)}`); }
   return ensured;

@@ -1238,7 +1238,7 @@ export const SecurityEvents = {
 // FIELD ENCRYPTION UTILITIES
 // ==========================================
 
-import { createCipheriv, createDecipheriv, randomBytes, scryptSync, createHash } from "crypto";
+import { createCipheriv, createDecipheriv, randomBytes, scryptSync, scrypt as scryptAsync, createHash } from "crypto";
 import { createChildLogger as _secLog } from './logger';
 import { isPrivateOrReservedIp } from "./ipScope";
 import { ClusterRateLimitStore } from "./lib/clusterRateLimitStore";
@@ -1311,6 +1311,57 @@ function deriveFieldKey(masterKey: string, salt: Buffer, saltHex: string): Buffe
   }
   _scryptCache.set(saltHex, key);
   return key;
+}
+
+/**
+ * Derive the keys for a LIST of stored values off the event loop, before they
+ * are decrypted one by one.
+ *
+ * Every stored value has its own salt, so the first decrypt of each is one
+ * scryptSync — about 33 ms in which this process answers nothing. A list read
+ * maps decrypt over its rows: 19 AI-model keys held the loop for 624 ms at
+ * every start (profiled, 2026-11-27), and the cost grows with every tenant
+ * that stores a key of its own. The same derivation through the thread pool
+ * leaves the loop free; decryptField then finds each key in the cache.
+ *
+ * Nothing here decides anything: a value that is not an encrypted frame, or a
+ * derivation that fails, is skipped and decryptField treats it as before.
+ */
+export async function warmFieldKeys(values: Array<string | null | undefined>): Promise<number> {
+  let masterKey: string;
+  try { masterKey = getEncryptionKey(); } catch { return 0; }
+  const salts = new Set<string>();
+  for (const v of values) {
+    if (typeof v !== "string" || !isEncrypted(v)) continue;
+    const saltHex = v.split(":")[0];
+    if (/^[0-9a-f]{32}$/i.test(saltHex) && !_scryptCache.has(saltHex)) salts.add(saltHex);
+  }
+  // At most the cache can hold, newest kept — and four at a time, the size of
+  // the default thread pool, so a long list does not queue behind itself.
+  const todo = [...salts].slice(-SCRYPT_CACHE_MAX);
+  let derived = 0;
+  for (let i = 0; i < todo.length; i += 4) {
+    await Promise.all(todo.slice(i, i + 4).map((saltHex) => new Promise<void>((resolve) => {
+      scryptAsync(masterKey, Buffer.from(saltHex, "hex"), 32, (err, key) => {
+        if (!err && !_scryptCache.has(saltHex)) {
+          if (_scryptCache.size >= SCRYPT_CACHE_MAX) {
+            const oldest = _scryptCache.keys().next().value;
+            if (oldest !== undefined) _scryptCache.delete(oldest);
+          }
+          _scryptCache.set(saltHex, key);
+          derived++;
+        }
+        resolve();
+      });
+    })));
+  }
+  return derived;
+}
+
+/** The same rows, once the keys their `apiKey` values need have been derived off the event loop. */
+export async function withKeysDerived<T>(rows: T[]): Promise<T[]> {
+  await warmFieldKeys(rows.map((r) => (r as { apiKey?: string | null } | null)?.apiKey));
+  return rows;
 }
 
 /**

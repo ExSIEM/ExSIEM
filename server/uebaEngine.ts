@@ -757,11 +757,22 @@ export function canonicalUser(u: string | null | undefined): string | null | und
 // cycle — the exact "UI is slow at times" cadence.
 const yieldToEventLoop = () => new Promise<void>((resolve) => setImmediate(resolve));
 const YIELD_EVERY_ENTITIES = 100;
+// By the clock as well as by count. Entities are not the same size: one user
+// or one firewall can own most of a tenant's 50,000 logs, and a hundred of
+// those between two turns of the event loop was half a second during which no
+// request on the worker was answered — every five minutes, per busy tenant.
+const YIELD_AFTER_MS = 15;
+/** Rows per query when a tenant's baseline logs are read. */
+const BASELINE_PAGE = 5_000;
+let _lastYieldAt = 0;
+let _rowN = 0;
+const yieldIfDue = async (): Promise<void> => { if (Date.now() - _lastYieldAt > YIELD_AFTER_MS) { await yieldToEventLoop(); _lastYieldAt = Date.now(); } };
 
 async function buildUserProfiles(tenantId: string, logs: BladeLog[]): Promise<void> {
   // Group by user
   const byUser = new Map<string, BladeLog[]>();
   for (const l of logs) {
+    if ((++_rowN & 2047) === 0) await yieldIfDue();
     const userId = l.user || l.sourceIp || "unknown";
     if (!byUser.has(userId)) byUser.set(userId, []);
     byUser.get(userId)!.push(l);
@@ -782,7 +793,7 @@ async function buildUserProfiles(tenantId: string, logs: BladeLog[]): Promise<vo
 
   let _entityN = 0;
   for (const [userId, userLogs] of byUser) {
-    if (++_entityN % YIELD_EVERY_ENTITIES === 0) await yieldToEventLoop();
+    if (++_entityN % YIELD_EVERY_ENTITIES === 0) { await yieldToEventLoop(); _lastYieldAt = Date.now(); } else await yieldIfDue();
     const profileKey = `user:${tenantId}:${userId}`;
     const existing = profileCache.get(profileKey) || {
       entityId: userId, entityType: "user" as const,
@@ -799,6 +810,7 @@ async function buildUserProfiles(tenantId: string, logs: BladeLog[]): Promise<vo
     // Events per hour
     const hourBuckets = new Map<number, number>();
     for (const l of userLogs) {
+      if ((++_rowN & 2047) === 0) await yieldIfDue();
       const bucket = Math.floor(new Date(l.timestamp).getTime() / 3600000);
       hourBuckets.set(bucket, (hourBuckets.get(bucket) || 0) + 1);
     }
@@ -818,6 +830,7 @@ async function buildUserProfiles(tenantId: string, logs: BladeLog[]): Promise<vo
     // short-window noise and the z-score is meaningful.
     const failedByHour = new Map<number, { failed: number; total: number }>();
     for (const l of userLogs) {
+      if ((++_rowN & 2047) === 0) await yieldIfDue();
       if (l.category !== "authentication") continue;
       const bucket = Math.floor(new Date(l.timestamp).getTime() / 3600000);
       if (!failedByHour.has(bucket)) failedByHour.set(bucket, { failed: 0, total: 0 });
@@ -843,6 +856,7 @@ async function buildUserProfiles(tenantId: string, logs: BladeLog[]): Promise<vo
     // auth so the baseline compares like with like (mirrors remoteDestsPerHour).
     const ipsByHour = new Map<number, Set<string>>();
     for (const l of userLogs) {
+      if ((++_rowN & 2047) === 0) await yieldIfDue();
       if (l.category !== "authentication" || !l.sourceIp) continue;
       const bucket = Math.floor(new Date(l.timestamp).getTime() / 3600000);
       if (!ipsByHour.has(bucket)) ipsByHour.set(bucket, new Set());
@@ -853,6 +867,7 @@ async function buildUserProfiles(tenantId: string, logs: BladeLog[]): Promise<vo
     // Distinct destinations per hour
     const dstsByHour = new Map<number, Set<string>>();
     for (const l of userLogs) {
+      if ((++_rowN & 2047) === 0) await yieldIfDue();
       if (!l.destinationIp) continue;
       const bucket = Math.floor(new Date(l.timestamp).getTime() / 3600000);
       if (!dstsByHour.has(bucket)) dstsByHour.set(bucket, new Set());
@@ -870,6 +885,7 @@ async function buildUserProfiles(tenantId: string, logs: BladeLog[]): Promise<vo
     // (identical remote-service matcher) so the detector compares like with like.
     const remoteDstByHour = new Map<number, Set<string>>();
     for (const l of userLogs) {
+      if ((++_rowN & 2047) === 0) await yieldIfDue();
       if (!l.destinationIp) continue;
       if (!/ssh|rdp|smb|winrm|wmi|psexec|remote/i.test(`${l.protocol ?? ""} ${l.message ?? ""} ${l.category ?? ""}`)) continue;
       const bucket = Math.floor(new Date(l.timestamp).getTime() / 3600000);
@@ -883,6 +899,7 @@ async function buildUserProfiles(tenantId: string, logs: BladeLog[]): Promise<vo
     // counts as a file event; without this baseline the detector was dead code.
     const fileByHour = new Map<number, number>();
     for (const l of userLogs) {
+      if ((++_rowN & 2047) === 0) await yieldIfDue();
       const m = l.message || "";
       if (!(/\b(file.access|file.open|file.read|readfile|open.*\.)\b/i.test(m) || /\b(accessed|opened|read)\s+\d+\s+file/i.test(m))) continue;
       const bucket = Math.floor(new Date(l.timestamp).getTime() / 3600000);
@@ -897,6 +914,7 @@ async function buildUserProfiles(tenantId: string, logs: BladeLog[]): Promise<vo
     // Unique categories accessed
     const catsByDay = new Map<string, Set<string>>();
     for (const l of userLogs) {
+      if ((++_rowN & 2047) === 0) await yieldIfDue();
       const day = new Date(l.timestamp).toISOString().split("T")[0];
       if (!catsByDay.has(day)) catsByDay.set(day, new Set());
       catsByDay.get(day)!.add(l.category || "unknown");
@@ -1015,6 +1033,7 @@ async function buildEndpointProfiles(tenantId: string, logs: BladeLog[]): Promis
   // result, but no extra round-trip and no second 50k-row scan.
   const byEndpoint = new Map<string, BladeLog[]>();
   for (const l of logs) {
+    if ((++_rowN & 2047) === 0) await yieldIfDue();
     if (!l.sourceIp) continue;
     const ep = l.sourceIp;
     if (!byEndpoint.has(ep)) byEndpoint.set(ep, []);
@@ -1023,7 +1042,7 @@ async function buildEndpointProfiles(tenantId: string, logs: BladeLog[]): Promis
 
   let _entityN = 0;
   for (const [epId, epLogs] of byEndpoint) {
-    if (++_entityN % YIELD_EVERY_ENTITIES === 0) await yieldToEventLoop();
+    if (++_entityN % YIELD_EVERY_ENTITIES === 0) { await yieldToEventLoop(); _lastYieldAt = Date.now(); } else await yieldIfDue();
     const profileKey = `endpoint:${tenantId}:${epId}`;
     const existing = profileCache.get(profileKey) || {
       entityId: epId, entityType: "endpoint" as const,
@@ -1034,6 +1053,7 @@ async function buildEndpointProfiles(tenantId: string, logs: BladeLog[]): Promis
     // Outbound connections per hour
     const connsByHour = new Map<number, number>();
     for (const l of epLogs) {
+      if ((++_rowN & 2047) === 0) await yieldIfDue();
       if (!l.destinationIp) continue;
       const bucket = Math.floor(new Date(l.timestamp).getTime() / 3600000);
       connsByHour.set(bucket, (connsByHour.get(bucket) || 0) + 1);
@@ -1046,6 +1066,7 @@ async function buildEndpointProfiles(tenantId: string, logs: BladeLog[]): Promis
     // detectConnectionSpike and misses the low-connection/high-volume exfil case.
     const bytesByHour = new Map<number, number>();
     for (const l of epLogs) {
+      if ((++_rowN & 2047) === 0) await yieldIfDue();
       if (!l.destinationIp) continue;
       const bucket = Math.floor(new Date(l.timestamp).getTime() / 3600000);
       bytesByHour.set(bucket, (bytesByHour.get(bucket) || 0) + (l.message || "").length);
@@ -1055,6 +1076,7 @@ async function buildEndpointProfiles(tenantId: string, logs: BladeLog[]): Promis
     // Distinct destination IPs per hour
     const dstByHour = new Map<number, Set<string>>();
     for (const l of epLogs) {
+      if ((++_rowN & 2047) === 0) await yieldIfDue();
       if (!l.destinationIp) continue;
       const bucket = Math.floor(new Date(l.timestamp).getTime() / 3600000);
       if (!dstByHour.has(bucket)) dstByHour.set(bucket, new Set());
@@ -1065,6 +1087,7 @@ async function buildEndpointProfiles(tenantId: string, logs: BladeLog[]): Promis
     // Distinct destination ports
     const portsByHour = new Map<number, Set<number>>();
     for (const l of epLogs) {
+      if ((++_rowN & 2047) === 0) await yieldIfDue();
       if (!l.port) continue;
       const bucket = Math.floor(new Date(l.timestamp).getTime() / 3600000);
       if (!portsByHour.has(bucket)) portsByHour.set(bucket, new Set());
@@ -1077,6 +1100,7 @@ async function buildEndpointProfiles(tenantId: string, logs: BladeLog[]): Promis
     // baseline (which zScore would reject as count<10).
     const errByHour = new Map<number, { errs: number; total: number }>();
     for (const l of epLogs) {
+      if ((++_rowN & 2047) === 0) await yieldIfDue();
       const bucket = Math.floor(new Date(l.timestamp).getTime() / 3600000);
       if (!errByHour.has(bucket)) errByHour.set(bucket, { errs: 0, total: 0 });
       const b = errByHour.get(bucket)!;
@@ -1121,6 +1145,7 @@ async function buildNetworkProfiles(tenantId: string, logs: BladeLog[]): Promise
   // Total events per hour
   const eventsByHour = new Map<number, number>();
   for (const l of logs) {
+    if ((++_rowN & 2047) === 0) await yieldIfDue();
     const bucket = Math.floor(new Date(l.timestamp).getTime() / 3600000);
     eventsByHour.set(bucket, (eventsByHour.get(bucket) || 0) + 1);
   }
@@ -1129,6 +1154,7 @@ async function buildNetworkProfiles(tenantId: string, logs: BladeLog[]): Promise
   // Unique source IPs per hour
   const srcsByHour = new Map<number, Set<string>>();
   for (const l of logs) {
+    if ((++_rowN & 2047) === 0) await yieldIfDue();
     if (!l.sourceIp) continue;
     const bucket = Math.floor(new Date(l.timestamp).getTime() / 3600000);
     if (!srcsByHour.has(bucket)) srcsByHour.set(bucket, new Set());
@@ -1140,6 +1166,7 @@ async function buildNetworkProfiles(tenantId: string, logs: BladeLog[]): Promise
   // Baseline has count>=10 and can actually drive a z-score.
   const blkByHour = new Map<number, { blocked: number; total: number }>();
   for (const l of logs) {
+    if ((++_rowN & 2047) === 0) await yieldIfDue();
     const bucket = Math.floor(new Date(l.timestamp).getTime() / 3600000);
     if (!blkByHour.has(bucket)) blkByHour.set(bucket, { blocked: 0, total: 0 });
     const b = blkByHour.get(bucket)!;
@@ -2784,18 +2811,35 @@ async function runAnalysisCycle(onlyTenantId?: string): Promise<{ anomaliesFound
       // OLDEST 50k, so any tenant exceeding 50k logs in the window baselined
       // only its earliest slice — baselines froze to the window's start and
       // never saw recent behavior. DESC caps the query on the newest rows.
-      const baselineLogs = ((await db.select(BLADE_COLS).from(securityLogs)
+      // In pages. One query for 50,000 rows hands the driver all of them to
+      // turn into objects in a single pass, and the collector then pauses over
+      // what that allocated: together about 0.4 s in which no request on the
+      // worker is answered, every five minutes, for every busy tenant. A page
+      // is a few milliseconds and the event loop gets a turn between pages.
+      // Keyset on (timestamp, id), newest first: rows arriving while the pages
+      // are read are newer than the first page and cannot shift a later one.
+      const newestFirst: BladeLog[] = [];
+      for (let lastTs: Date | null = null, lastId = ""; newestFirst.length < 50000;) {
+        const page = (await db.select(BLADE_COLS).from(securityLogs)
         .where(and(
           eq(securityLogs.tenantId, tenantId),
           gte(securityLogs.timestamp, baselineWindowStart),
+          lastTs === null ? undefined : sql`(${securityLogs.timestamp}, ${securityLogs.id}) < (${lastTs}, ${lastId})`,
         ))
-        .orderBy(desc(securityLogs.timestamp))
-        .limit(50000)) as unknown as BladeLog[]).reverse();
+        .orderBy(desc(securityLogs.timestamp), desc(securityLogs.id))
+        .limit(Math.min(BASELINE_PAGE, 50000 - newestFirst.length))) as unknown as BladeLog[];
+        for (const row of page) newestFirst.push(row);
+        if (page.length < BASELINE_PAGE) break;
+        lastTs = new Date(page[page.length - 1].timestamp as any); lastId = String((page[page.length - 1] as any).id);
+        await yieldToEventLoop();
+      }
+      const baselineLogs = newestFirst.reverse();
 
       // Canonicalize usernames ONCE here, at the log-load boundary, so every
       // downstream profile/detector keys on one entity per principal (recentLogs
       // below is derived from this same array, so it inherits the normalization).
       for (const l of baselineLogs) { if (l.user) (l as any).user = canonicalUser(l.user); }
+      await yieldToEventLoop();
 
       // Historical ONLY for the numeric baselines — the analysis window is what
       // we are about to judge. Feeding the window's own logs into the baselines
@@ -2807,14 +2851,23 @@ async function runAnalysisCycle(onlyTenantId?: string): Promise<{ anomaliesFound
       const analysisWindowStartMs = Date.now() - CONFIG.ANALYSIS_WINDOW_MINUTES * 60 * 1000;
       const historicalLogs = baselineLogs.filter(l => new Date(l.timestamp).getTime() < analysisWindowStartMs);
 
+      // A turn of the event loop between the builders. Awaiting one that
+      // resolved without waiting on anything does NOT give the loop a turn, so
+      // without these the builders ran back to back as one block.
+      await yieldToEventLoop(); _lastYieldAt = Date.now();
       await buildUserProfiles(tenantId, historicalLogs);
+      await yieldToEventLoop(); _lastYieldAt = Date.now();
       await buildEndpointProfiles(tenantId, historicalLogs);
+      await yieldToEventLoop(); _lastYieldAt = Date.now();
       await buildNetworkProfiles(tenantId, historicalLogs);
+      await yieldToEventLoop(); _lastYieldAt = Date.now();
       // Categorical (set-membership) profiles for AI agent identities. Synchronous
       // and query-free: it reads the same baselineLogs array the three above use.
       buildAgentProfiles(tenantId, baselineLogs);
+      await yieldToEventLoop();
       buildAgentPaceHistory(tenantId, historicalLogs);
       buildTempoHistory(tenantId, historicalLogs);
+      await yieldToEventLoop(); _lastYieldAt = Date.now();
 
       // Phase 2: Recent logs for detection. Reuse the baseline fetch's tail
       // if the analysis window fits inside it — for the default config the

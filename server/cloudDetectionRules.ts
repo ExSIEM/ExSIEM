@@ -1135,7 +1135,7 @@ export async function seedCloudDetectionRules(
       ).onConflictDoNothing();
       inserted = newRules.length;
     } catch (err: any) {
-      log.warn("Failed to batch-insert cloud detection rules", { error: err.message });
+      log.warn("Failed to batch-insert cloud detection rules", { error: err.message, cause: err?.cause?.message });
     }
   }
 

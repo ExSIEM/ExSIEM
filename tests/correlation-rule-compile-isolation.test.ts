@@ -34,8 +34,10 @@ console.log("\n── why coercion is not the fix ──");
 
 console.log("\n── one bad rule is skipped, not fatal ──");
 {
-  const block = src.slice(src.indexOf("const nextRules: CompiledRule[]"), src.indexOf("const nextRules: CompiledRule[]") + 4200);
-  ok(/rules\.flatMap\(\(rule: any\) => \{\s*try \{/.test(block),
+  // The per-rule body is a function now (compileOne), called from a loop that
+  // gives the event loop a turn between slices; the isolation is the same try.
+  const block = src.slice(src.indexOf("const compileOne = (rule: any)"), src.indexOf("const compileOne = (rule: any)") + 5200);
+  ok(/const compileOne = \(rule: any\): CompiledRule\[\] => \{\s*try \{/.test(block) && /const one = compileOne\(rules\[i\]\);/.test(block),
     "each rule compiles inside its own try, so a throw cannot abort the batch");
   ok(/skipped\.push\(\{ id: String\(rule\?\.id \?\? "unknown"\), reason:/.test(block) && /return \[\];/.test(block),
     "a rule that throws is dropped from the batch and recorded with its id");

@@ -908,7 +908,7 @@ export async function seedAiSecurityRules(
       ).onConflictDoNothing();
       inserted = newRules.length;
     } catch (err: any) {
-      log.warn("Failed to batch-insert AI security rules", { error: err.message });
+      log.warn("Failed to batch-insert AI security rules", { error: err.message, cause: err?.cause?.message });
     }
   }
 
@@ -957,7 +957,7 @@ export async function seedAiSecurityRules(
     }
     if (refreshed > 0) log.info("Refreshed built-in AI rules to current logic", { tenantId, refreshed });
   } catch (err: any) {
-    log.warn("AI rule refresh failed", { error: err?.message });
+    log.warn("AI rule refresh failed", { error: err?.message, cause: err?.cause?.message });
   }
 
   if (inserted > 0) {

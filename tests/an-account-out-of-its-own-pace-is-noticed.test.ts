@@ -58,7 +58,14 @@ const mk = (t: number, [source, category, action]: [string, string, string], i =
 /** `days` working days of routine activity: `perDay` events, a handful at a time. */
 function routineHistory(days: number, perDay: number, kinds = ROUTINE): TempoLog[] {
   const out: TempoLog[] = [];
-  for (let d = 1; d <= days; d++) for (let i = 0; i < perDay; i++) out.push(mk(NOW - d * DAY + i * 11 * 60_000, kinds[i % kinds.length], out.length));
+  // Each day's routine starts at 08:00 UTC of that day, not at the time of day
+  // the test happens to run. A "day" here is 24 events 11 minutes apart — 4.4
+  // hours — and the history is bucketed by UTC calendar day: counted back from
+  // the real clock, a day begun after 19:36 UTC ran past midnight and counted
+  // as two, "8 active days" read 9, and this gate failed for every run between
+  // 19:36 and 24:00 UTC (found on an unmodified tree, 2026-11-27 23:32 UTC).
+  const dayStart = (d: number) => Math.floor((NOW - d * DAY) / DAY) * DAY + 8 * 3_600_000;
+  for (let d = 1; d <= days; d++) for (let i = 0; i < perDay; i++) out.push(mk(dayStart(d) + i * 11 * 60_000, kinds[i % kinds.length], out.length));
   return out;
 }
 const burst = (kinds: Array<[string, string, string]>, n: number): TempoLog[] => Array.from({ length: n }, (_, i) => mk(NOW - 8 * 60_000 + i * 3000, kinds[i % kinds.length], 100_000 + i));
