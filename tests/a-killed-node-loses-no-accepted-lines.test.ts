@@ -102,6 +102,16 @@ function bytesUnder(d: string): number {
   return n;
 }
 const waitStored = async (marker: string, want: number, ms = 90_000) => { await until(async () => (await stored(marker)) >= want, ms, 1000); return stored(marker); };
+// Past the start-up hold, shown by a line going all the way through. A line
+// that arrives while the hold is on is processed the moment the hold ends, not
+// SYSLOG_DRAIN_MS later — and the hold can end after /api/health and
+// /api/readiness both answer. Sections 2 and 3 count on the drain delay to
+// keep lines unparsed until the kill, and sent as soon as the node answered:
+// when the hold ended inside the 2.5 s before the kill the lines were stored,
+// and the control read "200/200 stored" (CI run 46089253969; two runs in
+// four here). One probe line stored means the hold is over and the drain
+// timer is idle again, so the lines that follow get the full delay.
+const pastTheHold = async (marker: string) => { await send(SYSLOG, marker, 1); return (await waitStored(marker, 1, 60_000)) >= 1; };
 
 const base = mkdtempSync(join(tmpdir(), "exsiem-kill-"));
 // Every listener gets a port the kernel says is unused, so a second copy of the
@@ -173,6 +183,7 @@ try {
     // Lines are held 20 s before they are parsed: the kill lands long before.
     const node = boot(PORT, spool, { SYSLOG_DRAIN_MS: "20000" });
     ok((await until(() => healthy(PORT), 120_000)) >= 0, "a node that holds accepted lines for 20 s is up");
+    ok(await pastTheHold(`kill-${run}-accept-probe`), "…and past its start-up hold (a probe line sent first has been stored)");
     const sent = await send(SYSLOG, m, N);
     const journaled = await until(() => bytesUnder(join(spool, "syslog-journal")) > N * 60, 15_000, 200);
     ok(sent === N && journaled >= 0, `${N} lines are accepted and journaled, unparsed  [journal ${bytesUnder(join(spool, "syslog-journal"))} bytes]`);
@@ -193,6 +204,7 @@ try {
     const m = `kill-${run}-control`;
     const node = boot(PORT, spool, { SYSLOG_DRAIN_MS: "20000", INGEST_JOURNAL: "off" });
     ok((await until(() => healthy(PORT), 120_000)) >= 0, "a node with INGEST_JOURNAL=off is up");
+    ok(await pastTheHold(`kill-${run}-control-probe`), "…and past its start-up hold");
     const sent = await send(SYSLOG, m, N);
     await sleep(2500);
     killNode(node); await gone(node);
