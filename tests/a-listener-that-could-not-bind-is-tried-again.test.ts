@@ -100,7 +100,14 @@ async function startedWithEveryPortTaken(workers: number): Promise<void> {
     const ready = await until(async () => { try { return (await fetch(`http://127.0.0.1:${PORT}/api/readiness`, { signal: AbortSignal.timeout(2000) })).ok; } catch { return false; } }, 180_000, 500);
     ok(ready >= 0, "the server comes up anyway");
     ok((await until(async () => metric("exsiem_syslog_listeners_down") === 2 || (await refresh(), false), 30_000)) >= 0, `it reports both syslog listeners as not open  [exsiem_syslog_listeners_down ${metric("exsiem_syslog_listeners_down")}]`);
-    const named = ["syslog-udp", "syslog-tcp", "beats", "netflow", "ipfix"].filter((l) => text.includes(`exsiem_ingest_listener_down{listener="${l}"} 1`));
+    // Waited for, not read once: the syslog listeners are tried before the
+    // server is ready, Beats and the flow collectors a moment after it, and
+    // this read the list as soon as the first two showed — on a slow runner,
+    // before the other three had been tried at all (CI run 46093591719:
+    // "[syslog-udp, syslog-tcp]").
+    const namedNow = () => ["syslog-udp", "syslog-tcp", "beats", "netflow", "ipfix"].filter((l) => text.includes(`exsiem_ingest_listener_down{listener="${l}"} 1`));
+    await until(async () => namedNow().length === 5 || (await refresh(), false), 30_000);
+    const named = namedNow();
     ok(named.length === 5, `…and names every listener that is closed, from whichever worker answers  [${named.join(", ")}]`);
     ok(metric("exsiem_background_job_stalls_total") === 0, "no background job is reported stuck");
     ok(udpSocketsOn(SYSLOG) === 1 && udpSocketsOn(NETFLOW) === 1 && udpSocketsOn(IPFIX) === 1, "and has bound none of the UDP ports — only the holder is there");
