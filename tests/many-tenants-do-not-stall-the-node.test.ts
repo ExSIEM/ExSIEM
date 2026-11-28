@@ -188,9 +188,55 @@ try {
   for (const r of mine) { const a = byName.get(r.name); if (a) a.push(r); else byName.set(r.name, [r]); }
   const copies = [...byName.values()].find((a) => a.length >= 2 && new Set(a.map((r) => r.tenantId)).size >= 2)!;
   ok(!!copies && copies[0].conditions === copies[1].conditions, "two tenants' copies of one rule share their compiled conditions");
-  ok(!!copies && typeof copies[0].match === "function" && copies[0].match !== copies[1].match, "…and each keeps its own matcher — it is bound to the rule's tenant (reference sets, source identities)");
-  ok(/const tenant = r\.tenantId;/.test(read("server/realtimePipeline.ts").slice(read("server/realtimePipeline.ts").indexOf("export function compileRule"), read("server/realtimePipeline.ts").indexOf("export function compileRule") + 20_000)),
-    "(the matcher does close over the tenant — were that to stop, sharing it would become safe, and until then it is not)");
+  ok(!!copies && typeof copies[0].match === "function" && copies[0].match !== copies[1].match, "…and each has its own handle on the matcher");
+
+  // ── 3b. One matcher per rule text, and never another tenant's answer ───────
+  console.log("\n3b. the copies of a rule share one compiled matcher, and each is still asked as its own tenant");
+  const pipelineSrc = read("server/realtimePipeline.ts");
+  ok(/let sharedMatch = sharedMatchers\.get\(textKey\);[\s\S]{0,400}compiled\.match = bindSharedMatcher\(sharedMatch, compiled\.tenantId\);/.test(pipelineSrc), "the rebuild compiles a matcher once per rule text and binds each copy to its tenant");
+  const compiler = pipelineSrc.slice(pipelineSrc.indexOf("export function compileRule"), pipelineSrc.indexOf("export function compileRule") + 22_000);
+  ok(/const bound: RuleTenantCell = cell \?\? \{ tenant: r\.tenantId \};/.test(compiler) && !/const tenant = r\.tenantId|, tenant\)|\(tenant,/.test(compiler) && (compiler.match(/bound\.tenant/g) ?? []).length === 4,
+    "every per-tenant question the matcher asks — reference sets (two operators), non-scalar fields, source identities — reads the tenant from the cell, none from a captured string");
+  // Two tenants, a reference set of the SAME name with different members, the
+  // same rule in each: "user not in the allow-list". A copy answered as the
+  // other tenant would alert on its own allowed user and stay silent on a
+  // stranger — the worst way for sharing to go wrong.
+  const [tA, tB] = [TENANTS[1], TENANTS[2]];
+  rp.__setReferenceSetCacheForTests(rp.buildReferenceSetCache([
+    { tenantId: tA, name: "Allowed Admins", value: "alice" }, { tenantId: tB, name: "Allowed Admins", value: "bob" },
+  ]));
+  const ruleName = `Admin not on the allow-list ${RUN}`;
+  for (const t of [tA, tB]) {
+    await q(`INSERT INTO correlation_rules (tenant_id, name, rule_type, conditions, rule_logic, is_enabled) VALUES ($1, $2, 'pattern_match', $3::jsonb, '{"threshold":1}'::jsonb, true)`,
+      [t, ruleName, JSON.stringify([{ field: "user", operator: "not_in_referenceset", value: "Allowed Admins" }, { field: "source", operator: "equals", value: "gate-admin" }])]);
+  }
+  await rp._refreshCorrelationRulesForTests();
+  const pair = rp._compiledRulesSnapshot().filter((r: any) => r.name === ruleName);
+  const cpA = pair.find((r: any) => r.tenantId === tA)!, cpB = pair.find((r: any) => r.tenantId === tB)!;
+  const ev = (user: string, tenantId: string) => ({ user, source: "gate-admin", tenantId, message: "" }) as any;
+  const lcOf = (e: any) => ({ user: e.user, source: e.source, message: "" });
+  ok(!!cpA && !!cpB && cpA.conditions === cpB.conditions && cpA.match !== cpB.match, "the two tenants' copies are in the cache, sharing conditions");
+  let wrong = 0;
+  for (let i = 0; i < 2_000; i++) {
+    // Interleaved, so each call follows one made as the other tenant.
+    const ea = ev(i % 2 ? "alice" : "bob", tA), eb = ev(i % 2 ? "alice" : "bob", tB);
+    if (cpA.match!(ea, lcOf(ea)) !== (ea.user !== "alice")) wrong++;
+    if (cpB.match!(eb, lcOf(eb)) !== (eb.user !== "bob")) wrong++;
+    if (cpB.match!(ea, lcOf(ea)) !== (ea.user !== "bob")) wrong++;
+  }
+  ok(wrong === 0, `4,000 interleaved evaluations: tenant A's copy never fires on its allowed admin and always on B's, and the reverse  [${wrong} wrong]`);
+  await q(`DELETE FROM correlation_rules WHERE name = $1`, [ruleName]);
+  await rp._refreshCorrelationRulesForTests();   // the cache is level with the table again for what follows
+  // What it buys: memory per copy. Measured, with a collection forced before each reading.
+  const v8 = await import("node:v8"); const vm = await import("node:vm");
+  v8.setFlagsFromString("--expose-gc"); const gc = vm.runInNewContext("gc") as () => void;
+  const heap = () => { gc(); return process.memoryUsage().heapUsed; };
+  const defs = rp._compiledRulesSnapshot().filter((r: any) => r.tenantId === TENANTS[3]).slice(0, 600);
+  const measureCopies = (make: (d: any, t: number) => unknown) => { const keep: unknown[] = []; const h0 = heap(); for (let t = 0; t < 20; t++) for (const d of defs) keep.push(make(d, t)); const per = (heap() - h0) / keep.length; return { per, keep }; };
+  const ownCost = measureCopies((d, t) => rp.compileRule({ ...d, tenantId: `m-${t}`, match: undefined }));
+  const cells = new Map<any, any>();
+  const sharedCost = measureCopies((d, t) => { let s = cells.get(d); if (!s) { const cell = { tenant: "" }; s = { cell, fn: rp.compileRule({ ...d, match: undefined }, cell) }; cells.set(d, s); } return rp.bindSharedMatcher(s, `m-${t}`); });
+  ok(defs.length === 600 && sharedCost.per * 4 < ownCost.per, `a copy's matcher costs ${Math.round(sharedCost.per)} bytes shared against ${Math.round(ownCost.per)} of its own (${(ownCost.per / sharedCost.per).toFixed(1)}× less) — what lets hundreds of tenants fit one worker's memory`);
 
   console.log("\n2. on the timer, nothing changed means nothing rebuilt");
   const s0 = rp.getRuleRebuildStats();
@@ -232,7 +278,7 @@ try {
   const tWarm = Date.now(); const openedWarm = made.slice(0, 12).map((v) => sec.decryptField(v)); const warmMs = Date.now() - tWarm;
   const tCold = Date.now(); made.slice(12).map((v) => sec.decryptField(v)); const coldMs = Date.now() - tCold;
   ok(openedWarm.every((v, i) => v === "key-" + i), "values whose keys were derived ahead decrypt to what was stored");
-  ok(warm.block < 60 && warmMs < 40, `deriving 12 keys ahead holds the event loop ${warm.block} ms and the decrypts after it take ${warmMs} ms…`);
+  ok(warm.block < coldMs / 2 && warmMs < 40, `deriving 12 keys ahead holds the event loop ${warm.block} ms and the decrypts after it take ${warmMs} ms…`);
   ok(coldMs > 4 * Math.max(warmMs, 10), `…where 12 decrypted cold hold it for all of ${coldMs} ms (the measure this check stands on)`);
   ok((await sec.warmFieldKeys([null, undefined, "plain", "zz:zz:zz:zz", ...made])) === 0, "values that are not encrypted, and keys already derived, are nothing to do");
   const store = read("server/storage.ts");

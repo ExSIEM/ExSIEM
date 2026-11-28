@@ -70,7 +70,8 @@ async function main(): Promise<void> {
   {
     ok(/mitreTechniqueIds\?: string\[\] \| null;/.test(pipeline),
       "the compiled rule has somewhere to put them");
-    ok(/mitreTechniqueIds: Array\.isArray\(rule\.mitreTechniqueIds\) \? rule\.mitreTechniqueIds : null,/.test(pipeline),
+    // internList keeps ONE copy of a technique list that every tenant's copy of a rule repeats; the values are the row's.
+    ok(/mitreTechniqueIds: Array\.isArray\(rule\.mitreTechniqueIds\) \? (internList\()?rule\.mitreTechniqueIds\)? : null,/.test(pipeline) && /const kept = v\.map\(internText\); lists\.set\(k, kept\); return kept;/.test(pipeline),
       "…the refresh loads them off correlation_rules");
     ok(/fingerprint, duplicate_count, tags, mitre_technique_ids/.test(pipeline),
       "…and the alert INSERT names the column");

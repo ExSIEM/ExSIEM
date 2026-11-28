@@ -1,3 +1,6 @@
+import { ContentPackDialog } from "@/components/ContentPackDialog";
+import { Share2 } from "lucide-react";
+import { TenantPicker } from "@/components/TenantPicker";
 import { IngestLedgerCard, SourceClocksCard } from "@/components/AssuranceCards";
 import { useState, useEffect, useCallback } from "react";
 import { AddSourceGuide, SourceStatusCard } from "@/components/logsources/GetLogsIn";
@@ -1982,19 +1985,16 @@ export default function LogSources() {
             {isSuperAdmin && tenants.length > 0 && (
               <div>
                 <Label htmlFor="tenantId">Tenant (data isolation)</Label>
-                <Select
-                  value={formData.tenantId}
-                  onValueChange={(v) => setFormData({ ...formData, tenantId: v })}
-                >
-                  <SelectTrigger data-testid="select-tenant">
-                    <SelectValue placeholder="Current tenant" />
-                  </SelectTrigger>
-                  <SelectContent>
-                    {(tenants as any[]).map((t: any) => (
-                      <SelectItem key={t.id} value={t.id}>{t.name}</SelectItem>
-                    ))}
-                  </SelectContent>
-                </Select>
+                <TenantPicker
+                  mode="single"
+                  options={(tenants as any[]).map((t: any) => ({ id: t.id, name: t.name }))}
+                  selected={new Set(formData.tenantId ? [formData.tenantId] : [])}
+                  onChange={(next) => { const [v] = [...next]; setFormData({ ...formData, tenantId: v ?? "" }); }}
+                  placeholder="Current tenant"
+                  label="Tenant this source's logs are stored under"
+                  className="w-full"
+                  testId="select-tenant"
+                />
                 <p className="text-xs text-muted-foreground mt-1">Logs from this source are stored under the selected tenant.</p>
               </div>
             )}
@@ -2648,6 +2648,7 @@ function CustomParsersSection() {
   const queryClient = useQueryClient();
   const { toast } = useToast();
 
+  const [packOpen, setPackOpen] = useState(false);
   const { data: parsers = [], isLoading, isError: parsersError } = useQuery<any[]>({
     queryKey: ["/api/custom-parsers"],
     retry: 1,
@@ -2955,10 +2956,18 @@ function CustomParsersSection() {
               ) : null}
             </CardDescription>
           </div>
-          <Button size="sm" onClick={() => { resetForm(); setShowCreate(!showCreate); }}>
-            <Plus className="h-4 w-4 mr-1" />
-            {showCreate ? "Cancel" : "New Parser"}
-          </Button>
+          <div className="flex items-center gap-2">
+            <Button size="sm" variant="outline" onClick={() => setPackOpen(true)} data-testid="btn-share-parsers"
+              title="Export parsers and rules as one signed file, or import a pack into this tenant or many at once">
+              <Share2 className="h-4 w-4 mr-1" />
+              Share
+            </Button>
+            <Button size="sm" onClick={() => { resetForm(); setShowCreate(!showCreate); }}>
+              <Plus className="h-4 w-4 mr-1" />
+              {showCreate ? "Cancel" : "New Parser"}
+            </Button>
+            <ContentPackDialog open={packOpen} onOpenChange={setPackOpen} />
+          </div>
         </div>
       </CardHeader>
       <CardContent>

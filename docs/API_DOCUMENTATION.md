@@ -1,6 +1,6 @@
 # ExSIEM API Reference
 
-> Version 2.1405.0 · 1252 endpoints · generated from the live route table.
+> Version 2.1405.0 · 1260 endpoints · generated from the live route table.
 
 > Two kinds of endpoint are deliberately absent, because a walk of the router stack cannot see them. The `/api/detection-coverage/*` routes are reached through a closure that forwards to their router (server/routes.ts mounts them that way on purpose, so the router's blanket `isAuthenticated` does not gate all of `/api`), and nothing can enumerate a router held inside a closure. `/api/login`, `/api/callback` and `/api/logout` exist only when OIDC SSO is configured, so they are absent from a default install's table. Said here rather than left for a reader to discover.
 
@@ -65,6 +65,7 @@ Auth: session cookie (`POST /api/auth/login`) or `X-API-Key` header. All endpoin
 - [compliance](#compliance) (6)
 - [config-backup](#config-backup) (7)
 - [containment](#containment) (1)
+- [content-packs](#content-packs) (8)
 - [correlation-rules](#correlation-rules) (4)
 - [cost-metrics](#cost-metrics) (2)
 - [credential-breaches](#credential-breaches) (4)
@@ -735,6 +736,19 @@ Auth: session cookie (`POST /api/auth/login`) or `X-API-Key` header. All endpoin
 | Method | Path | Description |
 |--------|------|-------------|
 | `GET` | `/api/containment/impact` | What the last ?days= (1–90) of logs show depending on an account (?kind=user&target=) or a host (?kind=host&host=&ip=) before it is contained; read-only |
+
+## content-packs
+
+| Method | Path | Description |
+|--------|------|-------------|
+| `POST` | `/api/content-packs/export` | Create export |
+| `POST` | `/api/content-packs/import` | Create import |
+| `POST` | `/api/content-packs/preview` | Create preview |
+| `GET` | `/api/content-packs/signing-key` | List signing keys |
+| `GET` | `/api/content-packs/targets` | List targets |
+| `GET` | `/api/content-packs/trusted-signers` | List trusted signers |
+| `POST` | `/api/content-packs/trusted-signers` | Create trusted signer |
+| `DELETE` | `/api/content-packs/trusted-signers/:keyId` | Delete trusted signer by keyId |
 
 ## correlation-rules
 

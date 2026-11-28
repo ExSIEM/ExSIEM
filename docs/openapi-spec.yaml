@@ -104,6 +104,8 @@ tags:
   -
     name: containment
   -
+    name: content-packs
+  -
     name: correlation-rules
   -
     name: cost-metrics
@@ -9244,6 +9246,225 @@ paths:
           description: Not found
         500:
           description: Server error
+      security:
+        -
+          cookieAuth: []
+        -
+          apiKeyAuth: []
+  /api/content-packs/export:
+    post:
+      tags:
+        - content-packs
+      summary: Create export
+      operationId: post_api_content_packs_export
+      responses:
+        200:
+          description: Success
+        400:
+          description: Bad request
+        401:
+          description: Authentication required
+        403:
+          description: Forbidden (insufficient role / tenant)
+        404:
+          description: Not found
+        500:
+          description: Server error
+      requestBody:
+        content:
+          application/json:
+            schema:
+              type: object
+      security:
+        -
+          cookieAuth: []
+        -
+          apiKeyAuth: []
+  /api/content-packs/import:
+    post:
+      tags:
+        - content-packs
+      summary: Create import
+      operationId: post_api_content_packs_import
+      responses:
+        200:
+          description: Success
+        400:
+          description: Bad request
+        401:
+          description: Authentication required
+        403:
+          description: Forbidden (insufficient role / tenant)
+        404:
+          description: Not found
+        500:
+          description: Server error
+      requestBody:
+        content:
+          application/json:
+            schema:
+              type: object
+      security:
+        -
+          cookieAuth: []
+        -
+          apiKeyAuth: []
+  /api/content-packs/preview:
+    post:
+      tags:
+        - content-packs
+      summary: Create preview
+      operationId: post_api_content_packs_preview
+      responses:
+        200:
+          description: Success
+        400:
+          description: Bad request
+        401:
+          description: Authentication required
+        403:
+          description: Forbidden (insufficient role / tenant)
+        404:
+          description: Not found
+        500:
+          description: Server error
+      requestBody:
+        content:
+          application/json:
+            schema:
+              type: object
+      security:
+        -
+          cookieAuth: []
+        -
+          apiKeyAuth: []
+  /api/content-packs/signing-key:
+    get:
+      tags:
+        - content-packs
+      summary: List signing keys
+      operationId: get_api_content_packs_signing_key
+      responses:
+        200:
+          description: Success
+        400:
+          description: Bad request
+        401:
+          description: Authentication required
+        403:
+          description: Forbidden (insufficient role / tenant)
+        404:
+          description: Not found
+        500:
+          description: Server error
+      security:
+        -
+          cookieAuth: []
+        -
+          apiKeyAuth: []
+  /api/content-packs/targets:
+    get:
+      tags:
+        - content-packs
+      summary: List targets
+      operationId: get_api_content_packs_targets
+      responses:
+        200:
+          description: Success
+        400:
+          description: Bad request
+        401:
+          description: Authentication required
+        403:
+          description: Forbidden (insufficient role / tenant)
+        404:
+          description: Not found
+        500:
+          description: Server error
+      security:
+        -
+          cookieAuth: []
+        -
+          apiKeyAuth: []
+  /api/content-packs/trusted-signers:
+    get:
+      tags:
+        - content-packs
+      summary: List trusted signers
+      operationId: get_api_content_packs_trusted_signers
+      responses:
+        200:
+          description: Success
+        400:
+          description: Bad request
+        401:
+          description: Authentication required
+        403:
+          description: Forbidden (insufficient role / tenant)
+        404:
+          description: Not found
+        500:
+          description: Server error
+      security:
+        -
+          cookieAuth: []
+        -
+          apiKeyAuth: []
+    post:
+      tags:
+        - content-packs
+      summary: Create trusted signer
+      operationId: post_api_content_packs_trusted_signers
+      responses:
+        200:
+          description: Success
+        400:
+          description: Bad request
+        401:
+          description: Authentication required
+        403:
+          description: Forbidden (insufficient role / tenant)
+        404:
+          description: Not found
+        500:
+          description: Server error
+      requestBody:
+        content:
+          application/json:
+            schema:
+              type: object
+      security:
+        -
+          cookieAuth: []
+        -
+          apiKeyAuth: []
+  /api/content-packs/trusted-signers/{keyId}:
+    delete:
+      tags:
+        - content-packs
+      summary: Delete trusted signer by keyId
+      operationId: delete_api_content_packs_trusted_signers_keyId
+      responses:
+        200:
+          description: Success
+        400:
+          description: Bad request
+        401:
+          description: Authentication required
+        403:
+          description: Forbidden (insufficient role / tenant)
+        404:
+          description: Not found
+        500:
+          description: Server error
+      parameters:
+        -
+          name: keyId
+          in: path
+          required: true
+          schema:
+            type: string
+          description: keyId identifier
       security:
         -
           cookieAuth: []

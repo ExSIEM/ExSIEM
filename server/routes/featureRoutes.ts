@@ -398,30 +398,44 @@ const parserOptOut = optOutHandlersFor({
   inheritedFor: inheritedParserFor,
 });
 
+/**
+ * A new custom parser's body, validated the way POST /custom-parsers stores it:
+ * the schema, then every regex compiled and checked for catastrophic
+ * backtracking. One function, because a content-pack import
+ * (server/contentPack.ts) creates parsers too, and a parser that arrives in a
+ * pack must pass exactly what one typed into the editor passes.
+ */
+export function validateNewCustomParser(body: any): { ok: false; status: number; body: Record<string, unknown> } | { ok: true; data: any } {
+  const parsed = customParserSchema.safeParse(withDetectRegex(body));
+  if (!parsed.success) return { ok: false, status: 400, body: { error: parserValidationMessage(parsed.error.issues), details: parsed.error.issues } };
+
+  // Validate regex safety (ReDoS + compilation)
+  if (!isSafeRegex(parsed.data.detectRegex)) {
+    return { ok: false, status: 400, body: { error: "detectRegex rejected: potential ReDoS pattern or too complex" } };
+  }
+  try { new RegExp(parsed.data.detectRegex); } catch (e: any) {
+    return { ok: false, status: 400, body: { error: `Invalid detect regex: ${e.message}` } };
+  }
+  for (const rule of parsed.data.fieldRules) {
+    if (rule.regex) {
+      if (!isSafeRegex(rule.regex)) {
+        return { ok: false, status: 400, body: { error: `Field "${rule.field}" regex rejected: potential ReDoS pattern or too complex` } };
+      }
+      try { new RegExp(rule.regex); } catch (e: any) {
+        return { ok: false, status: 400, body: { error: `Invalid regex for field "${rule.field}": ${e.message}` } };
+      }
+    }
+  }
+  return { ok: true, data: parsed.data };
+}
+
 router.post("/custom-parsers", isAuthenticated, requireContentDev, enforceTenantIsolation, async (req: Request, res: Response) => {
   try {
     const tenantId = (req as any).tenantId;
     const userId = (req.user as any)?.claims?.sub;
-    const parsed = customParserSchema.safeParse(withDetectRegex(req.body));
-    if (!parsed.success) return res.status(400).json({ error: parserValidationMessage(parsed.error.issues), details: parsed.error.issues });
-
-    // Validate regex safety (ReDoS + compilation)
-    if (!isSafeRegex(parsed.data.detectRegex)) {
-      return res.status(400).json({ error: "detectRegex rejected: potential ReDoS pattern or too complex" });
-    }
-    try { new RegExp(parsed.data.detectRegex); } catch (e: any) {
-      return res.status(400).json({ error: `Invalid detect regex: ${e.message}` });
-    }
-    for (const rule of parsed.data.fieldRules) {
-      if (rule.regex) {
-        if (!isSafeRegex(rule.regex)) {
-          return res.status(400).json({ error: `Field "${rule.field}" regex rejected: potential ReDoS pattern or too complex` });
-        }
-        try { new RegExp(rule.regex); } catch (e: any) {
-          return res.status(400).json({ error: `Invalid regex for field "${rule.field}": ${e.message}` });
-        }
-      }
-    }
+    const checked = validateNewCustomParser(req.body);
+    if (!checked.ok) return res.status(checked.status).json(checked.body);
+    const parsed = { data: checked.data };
 
     // B47-P2-02 — deliberate global scope. The runtime has always supported a
     // NULL-tenant parser that runs for EVERY tenant's stream, but no supported

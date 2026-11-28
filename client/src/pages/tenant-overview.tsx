@@ -10,6 +10,7 @@
  * of this (server/routes/tenantHierarchy.ts); the page only shows what it is
  * told it may do.
  */
+import { TenantPicker } from "@/components/TenantPicker";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useLocation } from "wouter";
@@ -258,13 +259,17 @@ function DetailsPanel({ node, data, byId, onSelect, onPatch, onSetParent, onClea
           <div className="rounded-md border border-border p-3" data-testid="details-set-parent">
             <p className="text-xs font-semibold uppercase tracking-wide text-muted-foreground">Parent tenant (superadmin)</p>
             <div className="mt-2 flex items-center gap-2">
-              <Select value={parentChoice} onValueChange={setParentChoice}>
-                <SelectTrigger className="flex-1" data-testid="select-parent"><SelectValue placeholder="Choose a parent" /></SelectTrigger>
-                <SelectContent className="max-h-72">
-                  <SelectItem value={TOP_LEVEL}>None — top-level</SelectItem>
-                  {candidates.map((c) => <SelectItem key={c.id} value={c.id}>{c.path.join(" › ")}</SelectItem>)}
-                </SelectContent>
-              </Select>
+              <TenantPicker
+                mode="single"
+                options={candidates.map((c) => ({ id: c.id, name: c.path[c.path.length - 1] ?? c.id, path: c.path.slice(0, -1) }))}
+                extra={[{ id: TOP_LEVEL, label: "None — top-level" }]}
+                selected={new Set(parentChoice ? [parentChoice] : [])}
+                onChange={(next) => { const [v] = [...next]; if (v) setParentChoice(v); }}
+                placeholder="Choose a parent"
+                label="Parent tenant"
+                className="flex-1"
+                testId="select-parent"
+              />
               <Button
                 size="sm"
                 disabled={busy || parentChoice === (node.parentTenantId ?? TOP_LEVEL)}

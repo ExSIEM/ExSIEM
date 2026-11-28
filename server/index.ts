@@ -101,6 +101,7 @@ import { rowSecurityMode } from "./lib/rowSecurityContext";
 import { startConfigGitBackupScheduler, stopConfigGitBackupScheduler } from "./configGitBackup";
 import { db, warmupPool, withStartupDdlLock } from "./db";
 import { ensureRuleVersionsTable } from "./ruleVersioning";
+import { ensureContentPackTables } from "./contentPack";
 import { storage } from "./storage";
 import * as schema from "../shared/schema";
 import { sql } from "drizzle-orm";
@@ -611,6 +612,8 @@ async function startServer(): Promise<void> {
   // edit, and the runtime-tables gate expects it present after boot.
   ensureRuleVersionsTable()
     .catch((e: any) => startLog.warn(`correlation_rule_versions table creation skipped: ${e?.message ?? String(e)}`, { stack: e?.stack })),
+  // Content packs' trusted signers (server/contentPack.ts): created here so it is there before the first import.
+  ensureContentPackTables().catch((e: any) => startLog.warn(`content_pack_trusted_signers table creation skipped: ${e?.message ?? String(e)}`, { stack: e?.stack })),
   // SCIM provisioning: scim_tokens + the users.scim_* columns, so an upgraded
   // install has them before the first IdP call (fresh installs get them from
   // db:push; both are declared in shared/schema.ts).
@@ -835,7 +838,9 @@ async function startServer(): Promise<void> {
     // Everything else that legitimately batches.
     [["/api/logs", "/api/siem/logs", "/api/agents",
       "/api/ingest", "/services/collector", "/api/hec",
-      "/api/soar", "/api/ioc/enrich"], "10mb"],
+      "/api/soar", "/api/ioc/enrich",
+      // A content pack is a file of rules and parsers; a whole library is a few MB.
+      "/api/content-packs"], "10mb"],
   ];
   // Fluent Bit's http output sends `json_stream` — records back to back,
   // `{…}{…}` — under Content-Type application/json. That is not one JSON

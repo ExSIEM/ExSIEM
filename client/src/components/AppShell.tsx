@@ -5,7 +5,7 @@ import { Link, useLocation } from "wouter";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { cn } from "@/lib/utils";
 import {
-  Shield, Globe, Settings, ChevronLeft, ChevronRight, ChevronDown,
+  Shield, Settings, ChevronLeft, ChevronRight, ChevronDown,
   RefreshCw, User, Lock, Building2, LogOut, Moon, Sun, Check, Clock, AlertTriangle, X,
 } from "lucide-react";
 import { useAuth } from "@/hooks/useAuth";
@@ -27,6 +27,7 @@ import { useTenantBranding } from "@/hooks/useTenantBranding";
 // entry chunk of every cold load.
 const LiveEpsWidget = lazy(() => import("@/components/LiveEpsWidget").then((m) => ({ default: m.LiveEpsWidget })));
 import { getSelectedTenant, setSelectedTenant, clearSelectedTenant } from "@/lib/queryClient";
+import { TenantPicker } from "@/components/TenantPicker";
 import { TenantScopeToggle } from "@/components/TenantScopeControls";
 import {
   DropdownMenu,
@@ -354,7 +355,8 @@ export function offenseQueueHref(severity?: string | null): string {
 // convenience, not authority. It never lists the home tenant's parent or a
 // sibling — the server does not send them. Renders nothing for an account with
 // neither descendants nor grants.
-const SWITCHER_FILTER_AT = 12;
+// The search box is there from five tenants up — below that the whole list is in view.
+const SWITCHER_FILTER_AT = 4;
 function GrantedTenantSwitcher() {
   const [selected, setSelected] = useState<string>(() => getSelectedTenant());
   const [filter, setFilter] = useState("");
@@ -387,8 +389,8 @@ function GrantedTenantSwitcher() {
     : (descendants.find((d) => d.tenantId === selected)?.tenantName
       ?? grants.find((g) => g.tenantId === selected)?.tenantName ?? "My tenant");
   const q = filter.trim().toLowerCase();
-  const shownDescendants = q ? descendants.filter((d) => d.path.join(" ").toLowerCase().includes(q)) : descendants;
-  const shownGrants = q ? grants.filter((g) => g.tenantName.toLowerCase().includes(q)) : grants;
+  const shownDescendants = q ? descendants.filter((d) => `${d.path.join(" ")} ${d.tenantId}`.toLowerCase().includes(q)) : descendants;
+  const shownGrants = q ? grants.filter((g) => `${g.tenantName} ${g.tenantId}`.toLowerCase().includes(q)) : grants;
 
   return (
     <DropdownMenu>
@@ -476,43 +478,23 @@ function TenantSwitcher() {
     : selected === "" ? "Default tenant"
     : (tenants.find((t) => t.id === selected)?.name ?? `Tenant ${selected.slice(0, 8)}`);
 
+  // A searchable list with a tick, not a menu to scroll: this is the control a
+  // superadmin of an MSSP uses most, over every tenant on the install
+  // (components/TenantPicker).
+  const DEFAULT = "__default";
   return (
-    <DropdownMenu>
-      <DropdownMenuTrigger asChild>
-        <Button
-          variant="ghost"
-          size="sm"
-          className="h-7 gap-1.5 px-2 text-xs text-muted-foreground hover:text-foreground max-w-[180px]"
-          title="Tenant view (superadmin)"
-        >
-          <Building2 className="h-3.5 w-3.5 shrink-0" />
-          <span className="truncate">{label}</span>
-        </Button>
-      </DropdownMenuTrigger>
-      <DropdownMenuContent align="end" className="w-56 max-h-80 overflow-y-auto">
-        <div className="px-2 py-1.5 text-[11px] font-medium uppercase tracking-wider text-muted-foreground">
-          Tenant view
-        </div>
-        <DropdownMenuItem onSelect={(e) => { e.preventDefault(); apply("all"); }}>
-          <Globe className="h-3.5 w-3.5 mr-2" />
-          <span className="flex-1">All tenants</span>
-          {selected === "all" && <Check className="h-3.5 w-3.5" />}
-        </DropdownMenuItem>
-        <DropdownMenuItem onSelect={(e) => { e.preventDefault(); apply(""); }}>
-          <Building2 className="h-3.5 w-3.5 mr-2" />
-          <span className="flex-1">Default tenant</span>
-          {selected === "" && <Check className="h-3.5 w-3.5" />}
-        </DropdownMenuItem>
-        {tenants.length > 0 && <DropdownMenuSeparator />}
-        {tenants.map((t) => (
-          <DropdownMenuItem key={t.id} onSelect={(e) => { e.preventDefault(); apply(t.id); }}>
-            <Building2 className="h-3.5 w-3.5 mr-2" />
-            <span className="flex-1 truncate">{t.name}</span>
-            {selected === t.id && <Check className="h-3.5 w-3.5" />}
-          </DropdownMenuItem>
-        ))}
-      </DropdownMenuContent>
-    </DropdownMenu>
+    <TenantPicker
+      mode="single"
+      options={tenants.map((t) => ({ id: t.id, name: t.name }))}
+      extra={[{ id: "all", label: "All tenants" }, { id: DEFAULT, label: "Default tenant" }]}
+      selected={new Set([selected === "" ? DEFAULT : selected])}
+      onChange={(next) => { const [v] = [...next]; if (v !== undefined) apply(v === DEFAULT ? "" : v); }}
+      placeholder={label}
+      label="Tenant view (superadmin)"
+      align="end"
+      className="h-7 max-w-[220px] px-2 text-xs"
+      testId="superadmin-tenant-switcher"
+    />
   );
 }
 

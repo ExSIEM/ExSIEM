@@ -3794,6 +3794,9 @@ jobs:
       - name: 'Many tenants do not stall the node (a rule cache rebuild over tens of thousands of rules never holds the event loop; an unchanged library is not rebuilt at all and a changed rule is picked up; a firing rule is not a change; the seeder works in batches and the node is ready once every tenant has rules)'
         run: npx tsx tests/many-tenants-do-not-stall-the-node.test.ts
         timeout-minutes: 15
+      - name: 'Content packs and the tenant picker (rules and parsers exported as a signed file through the real routes: no ids, tenant or counters; a changed pack and a bad signature refused; an untrusted signer needs confirming; import stores what the editor stores, disabled, never over an existing row; many tenants in one request, and one tenant the caller may not manage refuses all of it; tenants chosen from a searchable list with a tick)'
+        run: npx tsx tests/content-packs-carry-rules-and-parsers.test.ts
+        timeout-minutes: 15
       - name: 'The syslog socket outlives a restart, live (this test holds the socket as systemd does: a stream across stop, a second of nothing and start has no line missing, with one process and with two workers; without the kept socket lines are lost; a fresh start hands its socket over through the real systemd-notify; a kept socket nobody will read is removed)'
         run: SOCKET_GATE_REQUIRE_NOTIFY=1 npx tsx tests/the-syslog-socket-outlives-a-restart.test.ts
         timeout-minutes: 25

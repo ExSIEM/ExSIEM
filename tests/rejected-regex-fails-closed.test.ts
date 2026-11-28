@@ -166,7 +166,15 @@ console.log("\n── 3. Save/enable refuses a rule carrying one ──");
     for (const [label, head] of [["create", 'router.post("/correlation-rules",'],
                                  ["update", 'router.patch("/correlation-rules/:id",'],
                                  ["restore", 'router.post("/correlation-rules/:id/versions/:version/restore",']] as const) {
-      const body = routeBody(head);
+      // The create route hands its body to prepareCorrelationRuleInsert
+      // (server/correlationRuleCreate.ts, shared with content-pack import) and
+      // answers with what it returns — so for create, the gate and the 400 are
+      // read there, together with the route's call and its relay of the refusal.
+      const routeText = routeBody(head);
+      const viaPrepare = label === "create" && /const prepared = prepareCorrelationRuleInsert\(req\.body\);\s+if \(!prepared\.ok\) return res\.status\(prepared\.status\)\.json\(prepared\.body\);/.test(routeText);
+      const body = viaPrepare
+        ? read("server/correlationRuleCreate.ts").replace(/if \(refusal\) return \{ ok: false, status: 400, body: refusal \};/, "if (refusal) return res.status(400).json(refusal);")
+        : routeText;
       ok(body.includes("unsupportedRuleRefusal(") || body.includes("rejectedRegexConditions("),
         `correlation rules: the ${label} path runs the regex safety gate`);
       ok(/status\(400\)\.json\((refusal|\{[\s\S]{0,600}rejectedRegex)/.test(body),

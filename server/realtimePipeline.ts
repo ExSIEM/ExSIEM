@@ -127,6 +127,34 @@ export interface CompiledRule {
 // Inverted index from source value → rules with `source equals X`. Rules
 // without a source discriminator live in `noSource`. Rebuilt on every
 // refresh alongside compiledRules.
+/** The tenant a matcher is being asked about. One per matcher; set before every call of a shared one. */
+export interface RuleTenantCell { tenant: string }
+type RuleMatcher = (log: BatchLogEntry, lc: Record<string, string>) => boolean;
+
+/**
+ * One tenant's handle on a matcher its copy of a rule shares with every other
+ * tenant's copy.
+ *
+ * WHY. Each tenant holds its own copy of the shipped library, and the matcher
+ * compiled for a rule is by far the largest thing about it in memory — 4.9 KB a
+ * copy against 0.2 KB for the rest (measured over the 1,143 shipped rules,
+ * 2026-11-27). At ~1,100 rules a tenant that is over 5 MB per tenant in every
+ * worker: 500 tenants did not fit a default heap. The matchers of two tenants'
+ * copies differ in ONE thing — which tenant's reference sets and source
+ * identities they consult — so the compiled matcher is built once per rule
+ * text and reads that tenant from a cell.
+ *
+ * WHY THIS IS SAFE. A matcher runs synchronously from start to finish, and
+ * this sets the cell immediately before each call: nothing can run between the
+ * set and the read. A copy can therefore never be evaluated as another tenant
+ * — the property tests/many-tenants-do-not-stall-the-node.test.ts holds with
+ * two tenants whose reference sets of the same name hold different members.
+ */
+export function bindSharedMatcher(shared: { cell: RuleTenantCell; fn: RuleMatcher }, tenant: string): RuleMatcher {
+  const { cell, fn } = shared;
+  return (log, lc) => { cell.tenant = tenant; return fn(log, lc); };
+}
+
 let rulesBySource: Map<string, CompiledRule[]> = new Map();
 let rulesWithoutSource: CompiledRule[] = [];
 
@@ -436,7 +464,15 @@ export function _prefilterMatchIds(log: BatchLogEntry): Set<string> {
   return ids;
 }
 
-export function compileRule(r: CompiledRule): (log: BatchLogEntry, lc: Record<string, string>) => boolean {
+export function compileRule(r: CompiledRule, cell?: RuleTenantCell): (log: BatchLogEntry, lc: Record<string, string>) => boolean {
+  // Whose rule this is, for the three things a matcher asks per tenant
+  // (reference sets, non-scalar fields, source identities). Read through a
+  // cell rather than captured as a string, so the rule cache can build ONE
+  // matcher for the copies of a rule that every tenant holds and say, before
+  // each call, which tenant is asking (see bindSharedMatcher). A caller that
+  // passes no cell gets one of its own, fixed to the rule's tenant — exactly
+  // the matcher it always got.
+  const bound: RuleTenantCell = cell ?? { tenant: r.tenantId };
   const checks: ((log: BatchLogEntry, lc: Record<string, string>) => boolean)[] = [];
   for (const c of r.conditions) {
     const field = c.field || "message";
@@ -660,14 +696,12 @@ export function compileRule(r: CompiledRule): (log: BatchLogEntry, lc: Record<st
         // `value` is the reference set NAME; membership is resolved live against
         // the per-tenant cache so member edits take effect without a recompile.
         const setName = value.toLowerCase().trim();
-        const tenant = r.tenantId;
-        checks.push((log, lc) => referenceSetMember(tenant, (log as any).tenantId, setName, lcValWide(log, lc), "positive"));
+        checks.push((log, lc) => referenceSetMember(bound.tenant, (log as any).tenantId, setName, lcValWide(log, lc), "positive"));
         break;
       }
       case "not_in_referenceset": {
         const setName = value.toLowerCase().trim();
-        const tenant = r.tenantId;
-        checks.push((log, lc) => !referenceSetMember(tenant, (log as any).tenantId, setName, lcVal(log, lc), "negative"));
+        checks.push((log, lc) => !referenceSetMember(bound.tenant, (log as any).tenantId, setName, lcVal(log, lc), "negative"));
         break;
       }
       case "exists":
@@ -705,17 +739,16 @@ export function compileRule(r: CompiledRule): (log: BatchLogEntry, lc: Record<st
     const op = c.operator;
     const value = c.value || "";
     const rx = c.regex;
-    const tenant = r.tenantId;
     const scalarCheck = checks[i];
-    checks[i] = (log, lc) => scalarCheck(log, lc) || matchNonScalarCondition(log, field, op, value, rx, tenant);
+    checks[i] = (log, lc) => scalarCheck(log, lc) || matchNonScalarCondition(log, field, op, value, rx, bound.tenant);
   }
   // `source` also answers to the product the record came from (sourceIdentities).
   for (let i = 0; i < r.conditions.length && i < checks.length; i++) {
     const c = r.conditions[i];
     if ((c.field || "message") !== "source") continue;
-    const op = c.operator, value = c.value || "", rx = c.regex, tenant = r.tenantId;
+    const op = c.operator, value = c.value || "", rx = c.regex;
     const columnCheck = checks[i];
-    checks[i] = (log, lc) => columnCheck(log, lc) || matchSourceIdentity(log, op, value, rx, tenant);
+    checks[i] = (log, lc) => columnCheck(log, lc) || matchSourceIdentity(log, op, value, rx, bound.tenant);
   }
 
   if (checks.length === 0) return () => false;
@@ -1590,6 +1623,10 @@ async function refreshCorrelationRulesBody(): Promise<void> {
     // resolved for that tenant — and one tenant's matcher answering for
     // another's rule would read the wrong tenant's lists.
     const sharedByText = new Map<string, CompiledRule["conditions"]>();
+    const sharedMatchers = new Map<string, { cell: RuleTenantCell; fn: RuleMatcher }>();
+    const texts = new Map<string, string>(), lists = new Map<string, string[]>();
+    const internText = (v: string): string => { const k = String(v); const have = texts.get(k); if (have !== undefined) return have; texts.set(k, k); return k; };
+    const internList = (v: string[]): string[] => { const k = v.join("\u0000"); const have = lists.get(k); if (have) return have; const kept = v.map(internText); lists.set(k, kept); return kept; };
     const compileOne = (rule: any): CompiledRule[] => {
       try {
       // NOT coerced to []: `conditions.every(...)` on an empty array returns
@@ -1604,9 +1641,11 @@ async function refreshCorrelationRulesBody(): Promise<void> {
       let textKey = "";
       const compiled: CompiledRule = {
         id: rule.id,
-        name: rule.name,
-        tenantId: rule.tenantId || "",
-        severity: rule.outputSeverity || "medium",
+        // The same name, severity, category and technique list arrive from the
+        // database as a separate copy for every tenant's row; one is kept.
+        name: internText(rule.name),
+        tenantId: internText(rule.tenantId || ""),
+        severity: internText(rule.outputSeverity || "medium"),
         conditions: sharedByText.get(textKey = JSON.stringify(conditions)) ?? (conditions as any[]).map((c: any) => ({
           field: c.field || "message",
           operator: c.operator || "contains",
@@ -1625,13 +1664,20 @@ async function refreshCorrelationRulesBody(): Promise<void> {
         groupByField: normalizeGroupByField(ruleLogic.groupBy),
         uniqueField: normalizeGroupByField(ruleLogic.uniqueField),
         outputCategory: rule.outputCategory ?? null,
-        mitreTechniqueIds: Array.isArray(rule.mitreTechniqueIds) ? rule.mitreTechniqueIds : null,
+        mitreTechniqueIds: Array.isArray(rule.mitreTechniqueIds) ? internList(rule.mitreTechniqueIds) : null,
         enabled: true,
         childTenants: childTenantsOf(rule, plan),
       };
       if (!sharedByText.has(textKey)) sharedByText.set(textKey, compiled.conditions);
-      // Build the tight match closure once per rule. See compileRule.
-      compiled.match = compileRule(compiled);
+      // Build the tight match closure once per rule TEXT, and give this copy a
+      // handle on it that names its tenant. See compileRule and bindSharedMatcher.
+      let sharedMatch = sharedMatchers.get(textKey);
+      if (!sharedMatch) {
+        const cell: RuleTenantCell = { tenant: compiled.tenantId };
+        sharedMatch = { cell, fn: compileRule(compiled, cell) };
+        sharedMatchers.set(textKey, sharedMatch);
+      }
+      compiled.match = bindSharedMatcher(sharedMatch, compiled.tenantId);
       // Find the source discriminator (an `equals` condition on `source`)
       // so this rule can be bucketed in the by-source inverted index. Most
       // SIEM rules target a specific log source; this lets us skip ~90% of

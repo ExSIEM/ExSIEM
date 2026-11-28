@@ -14,7 +14,7 @@
 import { Building2, Layers } from "lucide-react";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
-import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
+import { TenantPicker } from "@/components/TenantPicker";
 import { AGGREGATED_SCOPE } from "@/lib/queryClient";
 import { useAggregatedView, useAggregationScope, useTenantScopeMode } from "@/lib/tenantScope";
 
@@ -65,22 +65,23 @@ export function TenantFacet({ value, onChange, counts, className, testId }: {
   const { on, scope } = useAggregatedView();
   if (!on || !scope) return null;
   const n = (id: string) => (counts && id in counts ? ` (${counts[id]})` : "");
+  // One searchable list with a tick, not a dropdown to scroll: an MSSP's
+  // aggregated view is routinely hundreds of tenants (components/TenantPicker).
+  const options = [
+    ...(scope.homeTenantId ? [{ id: scope.homeTenantId, name: scope.homeTenantName ?? "This tenant", hint: `this tenant${n(scope.homeTenantId)}` }] : []),
+    ...scope.tenants.map((t) => ({ id: t.tenantId, name: t.tenantName, hint: `${t.access === "triage" ? "triage" : ""}${n(t.tenantId)}`.trim() || undefined })),
+  ];
   return (
-    <Select value={value || "all"} onValueChange={(v) => onChange(v === "all" ? "" : v)}>
-      <SelectTrigger className={className} data-testid={testId ?? "select-scope-tenant"} aria-label="Tenant">
-        <SelectValue placeholder="Tenant" />
-      </SelectTrigger>
-      <SelectContent>
-        <SelectItem value="all">All {1 + scope.tenants.length} tenants</SelectItem>
-        {scope.homeTenantId && (
-          <SelectItem value={scope.homeTenantId}>{scope.homeTenantName ?? "This tenant"}{n(scope.homeTenantId)}</SelectItem>
-        )}
-        {scope.tenants.map((t) => (
-          <SelectItem key={t.tenantId} value={t.tenantId} data-testid={`scope-tenant-${t.tenantId}`}>
-            {" ".repeat(Math.min(t.depth - 1, 4) * 2)}{t.tenantName}{t.access === "triage" ? " · triage" : ""}{n(t.tenantId)}
-          </SelectItem>
-        ))}
-      </SelectContent>
-    </Select>
+    <TenantPicker
+      mode="single"
+      options={options}
+      extra={[{ id: "all", label: `All ${1 + scope.tenants.length} tenants` }]}
+      selected={new Set([value || "all"])}
+      onChange={(next) => { const [v] = [...next]; onChange(!v || v === "all" ? "" : v); }}
+      placeholder="Tenant"
+      label="Tenant"
+      className={className}
+      testId={testId ?? "select-scope-tenant"}
+    />
   );
 }

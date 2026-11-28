@@ -217,7 +217,8 @@ console.log("\n=== V91-CORRELATION: grouping survives the schema and reaches the
   ok(/export function mergeGroupingIntoRuleLogic\(/.test(read("server/correlationRuleLogic.ts"))
      && /import \{ mergeRuleLogicPatch, mergeGroupingIntoRuleLogic \} from "\.\.\/correlationRuleLogic"/.test(siem),
     "one helper folds them into the ruleLogic the engine reads");
-  ok(/ruleLogic:\s*persistedRuleLogic \|\| null/.test(siem),
+  // Create's derivation lives in server/correlationRuleCreate.ts (shared with content-pack import); the route stores its values.
+  ok(/ruleLogic:\s*persistedRuleLogic \|\| null/.test(read("server/correlationRuleCreate.ts")) && /\.values\(\{ \.\.\.prepared\.values, tenantId, createdBy: userId \}\)/.test(siem),
     "…and create persists the merged ruleLogic, not the raw payload");
 
   // 3. The engine really does read them from there, so this is a live path.

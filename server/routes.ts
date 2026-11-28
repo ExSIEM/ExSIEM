@@ -269,6 +269,7 @@ import { updateAgentConfigSchema, updateAgentHealthPolicySchema, THREAT_RULE_KIN
 import { computeActionSignature, verifyActionSignature, validateAction, quarantineRecordFromResult, canonicalRestoreParams, computeActionSigEd25519 } from './activeResponse';
 import { agentSigningKeyDescriptor } from './agentSigning';
 import { registerAgentSigningRoutes } from './routes/agentSigning';
+import { registerContentPackRoutes } from './routes/contentPackRoutes';
 import { registerAgentInstallerCapabilitiesRoute } from './routes/agentInstallerCapabilities';
 import { rolloutTick, haltRollout } from './agentRollout';
 import { normalizeHealthMetrics, resolveHealthPolicy, buildLastHealth, computeDesiredStatus, DEFAULT_HEALTH_POLICY, type HealthStatus } from './agentHealth';
@@ -21336,6 +21337,7 @@ ${briefCtx}
   // time, inflating API-key usage_count and tripping the per-key rate limit early.
   // Mount with only the shared limiter; the router owns auth + isolation.
   app.use('/api', apiLimiter, entityProfilingRoutes);
+  registerContentPackRoutes(app); // rules and parsers as a signed file, into one tenant or many
   app.use('/api', apiLimiter, featureRoutes);
   app.use('/api', apiLimiter, missingRoutes);
   app.use('/api/v1', apiLimiter, socOperations);   // SOC automation API (also at /api and /api/soc for convenience)

@@ -1,5 +1,7 @@
 import { useState, useEffect, useMemo } from "react";
 import { useSearch, Link } from "wouter";
+import { ContentPackDialog } from "@/components/ContentPackDialog";
+import { Share2 } from "lucide-react";
 import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
 import { Button } from "@/components/ui/button";
@@ -225,6 +227,7 @@ export default function CorrelationRules({ embedded = false }: { embedded?: bool
   });
   const { toast } = useToast();
   const queryClient = useQueryClient();
+  const [packOpen, setPackOpen] = useState(false);
 
   // wouter's useLocation() returns the PATHNAME only (never the query
   // string) — location.split("?")[1] was always undefined, so a deep link
@@ -766,6 +769,11 @@ export default function CorrelationRules({ embedded = false }: { embedded?: bool
               >
                 <FileDown className="h-4 w-4 mr-2" />
                 Export Sigma
+              </Button>
+              <Button variant="outline" onClick={() => setPackOpen(true)} data-testid="btn-share-rules"
+                title="Export rules and parsers as one signed file, or import a pack into this tenant or many at once">
+                <Share2 className="h-4 w-4 mr-2" />
+                Share
               </Button>
               <Button onClick={() => setIsCreateOpen(true)} data-testid="btn-create-rule">
                 <Plus className="h-4 w-4 mr-2" />
@@ -1986,6 +1994,7 @@ export default function CorrelationRules({ embedded = false }: { embedded?: bool
           )}
         </DialogContent>
       </Dialog>
+      <ContentPackDialog open={packOpen} onOpenChange={setPackOpen} />
     </div>
     </RoleGuard>
   );

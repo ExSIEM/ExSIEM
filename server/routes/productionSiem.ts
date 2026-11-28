@@ -35,6 +35,7 @@ import { registerInheritedRuleRoutes } from "./inheritedRuleRoutes";
 import { registerAlertListRoutes } from "./alertListRoutes";
 import { bindRequestToRowTenant } from "../tenantScope";
 import { RULE_CONTENT, answerRuleNotOwned, clearOptOutsOfContent, inheritedRuleFor, inheritedRulesFor, presentInheritedRule, tenantNames } from "../inheritedContent";
+import { prepareCorrelationRuleInsert } from "../correlationRuleCreate";
 import { presentCorrelationRule } from "../correlationRulePresenter";
 import { ruleNameMap, ruleFieldsFor } from "../alertRuleNames";
 import { recordAlertFeedback, correlationRuleStats, correlationRuleEfficacy } from "../alertFeedback";
@@ -254,7 +255,7 @@ const alertEscalateSchema = z.object({ escalatedTo: z.string().max(255).optional
 // sigmaStatus, provenance, suppressedUntil, … — so the known keys are validated
 // and the rest KEPT (.passthrough()); a plain z.object stripped them on every
 // edit (server/correlationRuleLogic.ts).
-const ruleLogicSchema = z.object({
+export const ruleLogicSchema = z.object({
   conditions: z.array(z.record(z.string(), z.unknown())).optional().default([]).superRefine(refineRuleConditions),
   timeWindow: z.number().int().min(1).max(10080).optional(),
   threshold: z.number().int().min(1).optional(),
@@ -263,7 +264,7 @@ const ruleLogicSchema = z.object({
   customExpression: customExpressionSchema,
 }).passthrough();
 
-const correlationRuleSchema = z.object({
+export const correlationRuleSchema = z.object({
   name: z.string().min(1).max(255),
   description: z.string().max(2000).optional(),
   ruleType: z.enum(['threshold', 'sequence', 'aggregation', 'pattern_match', 'baseline_deviation']).optional().default('threshold'),
@@ -2319,7 +2320,7 @@ router.post("/correlation-rules/ai-generate", aiSearchLimiter, isAuthenticated, 
  * the V90-001 harm (fires on five users' single failures, or never fires) with
  * a 201 to say it worked. Returns the name of the conflicting property, or null.
  */
-function conflictingGrouping(d: any): string | null {
+export function conflictingGrouping(d: any): string | null {
   for (const k of ["groupBy", "uniqueField"] as const) {
     const top = d?.[k];
     const nested = d?.ruleLogic?.[k];
@@ -2336,72 +2337,14 @@ router.post("/correlation-rules", isAuthenticated, requireContentDev, enforceTen
       return res.status(400).json({ error: "Tenant context required" });
     }
     
-    const validation = correlationRuleSchema.safeParse(req.body);
-    if (!validation.success) {
-      return res.status(400).json({ error: "Validation failed", details: validation.error.issues });
-    }
-    
-    // A catalogued field used in a way the engine cannot evaluate is inert in
-    // exactly the same way an unknown operator is: the rule stores, lists as
-    // enabled, and never fires (V87-001). Refuse it, and say which use is the
-    // problem — this is the canonical correlation-rule table, so it is the path
-    // the rule editor actually writes through.
-    {
-      // The refusals the engine's limits dictate (server/correlationRuleValidation.ts),
-      // then the MITRE id shape; an id the library does not know is a warning on the response.
-      const d = validation.data as any;
-      const refusal = unsupportedRuleRefusal(d.conditions?.length ? d.conditions : d.ruleLogic?.conditions, d.groupBy ?? d.ruleLogic?.groupBy, d.uniqueField ?? d.ruleLogic?.uniqueField) // nested too: the editor sends grouping only inside ruleLogic (2026-10-12)
-        ?? techniqueIdRefusal(d.mitreTechniqueIds ?? d.mitreAttackIds);
-      if (refusal) return res.status(400).json(refusal);
-    }
+    // Validation, the engine's refusals, and the values a rule is stored with
+    // are worked out in ONE place (server/correlationRuleCreate.ts) — this route
+    // and a content-pack import both go through it, so a rule imported from a
+    // pack is the rule this route would have stored from the same body.
+    const prepared = prepareCorrelationRuleInsert(req.body);
+    if (!prepared.ok) return res.status(prepared.status).json(prepared.body);
 
-    const { severity, category, mitreAttackIds, timeWindow, threshold, ruleLogic, conditions, mitreTechniqueIds, groupBy, uniqueField, ...rest } = validation.data as any;
-    {
-      const conflict = conflictingGrouping(validation.data);
-      if (conflict) {
-        return res.status(400).json({
-          error: "Conflicting grouping",
-          message: `${conflict} is given at the top level and inside ruleLogic with different values — send one, or the same value in both.`,
-          conflict,
-        });
-      }
-    }
-    // groupBy/uniqueField are destructured OUT of `rest` deliberately: there is no
-    // column for them, so leaving them in the spread is what silently dropped them.
-    //
-    // The same was true of `threshold`: destructured, validated, and then never
-    // written anywhere. The engine reads `ruleLogic.threshold || 1`, so a rule
-    // authored through the documented API contract ({ threshold: 5, groupBy })
-    // with no nested ruleLogic block stored as threshold 1 and fired on the FIRST
-    // event. When the author gave no ruleLogic, one is synthesized from the
-    // top-level fields; an explicitly sent top-level threshold also wins over a
-    // nested one (zod's default(1) is not "explicit", so the raw body decides).
-    // Precedence when both are sent explicitly: the nested value wins — ruleLogic
-    // is the engine's own location, and a client that spreads a GET (which
-    // mirrors threshold to the top level) into a PATCH after editing the nested
-    // one must not have its edit overridden by the stale mirror.
-    const nestedThresholdSent = req.body?.ruleLogic?.threshold !== undefined;
-    const explicitThreshold = (req.body?.threshold !== undefined && !nestedThresholdSent) ? threshold : undefined;
-    // One unit, one number: the window is MINUTES (the engine reads time_window_minutes), a nested-only value reaches the column, and ruleLogic.timeWindow mirrors the column so every reader agrees (2026-10-12).
-    const windowMinutes: number = timeWindow ?? ruleLogic?.timeWindow ?? 5;
-    const baseLogic: any = { ...(ruleLogic ?? { conditions: conditions ?? [], customExpression: "" }), timeWindow: windowMinutes };
-    if (explicitThreshold !== undefined || baseLogic.threshold === undefined) {
-      baseLogic.threshold = explicitThreshold ?? threshold ?? 1;
-    }
-    // mergeRuleLogicPatch({}, …) drops the nulls the editor sends to mean "no grouping".
-    const persistedRuleLogic = mergeGroupingIntoRuleLogic(mergeRuleLogicPatch({}, baseLogic), groupBy, uniqueField);
-
-    const [rule] = await db.insert(correlationRules).values({
-      ...rest,
-      tenantId,
-      createdBy: userId,
-      outputSeverity: severity || 'medium',
-      outputCategory: category || 'threat_detection',
-      mitreTechniqueIds: mitreTechniqueIds || mitreAttackIds || [],
-      timeWindowMinutes: windowMinutes,
-      conditions: (conditions?.length ? conditions : null) ?? ruleLogic?.conditions ?? [],
-      ruleLogic: persistedRuleLogic || null,
-    }).returning();
+    const [rule] = await db.insert(correlationRules).values({ ...prepared.values, tenantId, createdBy: userId }).returning();
 
     auditLog(SecurityEvents.CONFIG_CHANGE, { userId,
       action: 'correlation_rule_created',

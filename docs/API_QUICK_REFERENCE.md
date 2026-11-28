@@ -1197,6 +1197,19 @@ Gate rules filter/drop logs before they hit the database — used to reduce nois
 
 ---
 
+#### Content packs — rules and parsers as a signed file
+
+| Method | Path | Description |
+|--------|------|-------------|
+| `GET` | `/api/content-packs/signing-key` | This server's pack-signing public key (what another server adds to its trusted signers) |
+| `GET` | `/api/content-packs/targets` | The tenants the caller may import into: the current one, plus those below it they manage (all, for a superadmin) |
+| `GET` | `/api/content-packs/trusted-signers` | Signers this tenant trusts |
+| `POST` | `/api/content-packs/trusted-signers` | Trust a signer `{"publicKey":"…","label":"Partner MSSP"}` (admin) |
+| `DELETE` | `/api/content-packs/trusted-signers/:keyId` | Stop trusting a signer (admin) |
+| `POST` | `/api/content-packs/export` | Export this tenant's own rules and parsers as one signed pack `{"name":"…","ruleIds":[…],"parserIds":[…]}` |
+| `POST` | `/api/content-packs/preview` | What an import would do — verification, refused items with reasons, per-tenant name conflicts; writes nothing `{"pack":{…},"targets":[…]}` |
+| `POST` | `/api/content-packs/import` | Import into one tenant or many `{"pack":{…},"targets":[…],"enable":false,"onConflict":"skip"|"rename","acceptUnverified":false}` |
+
 ### Threat Hunting
 
 | Method | Path | Description |

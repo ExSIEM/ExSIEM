@@ -63,9 +63,12 @@ console.log("\n=== 2. the API schema invents no window and validates the nested 
   const top = ps.slice(ps.indexOf("const correlationRuleSchema = z.object({"), ps.indexOf("const correlationRulePatchSchema"));
   ok(/timeWindow: z\.number\(\)\.int\(\)\.min\(1\)\.max\(10080\)\.optional\(\),/.test(top) && !/default\(300\)/.test(top),
     "top-level timeWindow: minutes, no default (300 was documented as seconds and stored as minutes)");
-  ok(/const windowMinutes: number = timeWindow \?\? ruleLogic\?\.timeWindow \?\? 5;/.test(ps) && /timeWindowMinutes: windowMinutes,/.test(ps),
+  // The create route's derivation moved to server/correlationRuleCreate.ts, which the route and a
+  // content-pack import both call (2026-11-27); the pins follow it there.
+  const create = read("server/correlationRuleCreate.ts");
+  ok(/const windowMinutes: number = timeWindow \?\? ruleLogic\?\.timeWindow \?\? 5;/.test(create) && /timeWindowMinutes: windowMinutes,/.test(create) && /const prepared = prepareCorrelationRuleInsert\(req\.body\);/.test(ps),
     "create: the column takes the top-level value, else the nested one, else 5 — a nested-only window reaches the engine");
-  ok(/timeWindow: windowMinutes \}/.test(ps), "…and the stored ruleLogic carries the same number");
+  ok(/timeWindow: windowMinutes \}/.test(create), "…and the stored ruleLogic carries the same number");
   ok(/if \(updateFields\.timeWindowMinutes !== undefined\) base = \{ \.\.\.\(base && typeof base === "object" \? base : \{\}\), timeWindow: updateFields\.timeWindowMinutes \}/.test(ps),
     "PATCH: a changed window is mirrored into the stored ruleLogic, so the next editor save cannot write a stale copy back");
   ok(/\|\| threshold !== undefined \|\| timeWindow !== undefined\) \{/.test(ps), "…including when only the top-level window was sent");
@@ -109,7 +112,8 @@ console.log("\n=== 5. the rest of the rule audit: values, lists, grouping guard,
   ok(/const parts = parseAnyList\(v\);\n      return parts\.length \? sql`AND lower/.test(rp) && /case "not_in": \{\n      const parts = parseAnyList\(v\);/.test(rp),
     "…and in the threshold SQL");
   const ps = read("server/routes/productionSiem.ts");
-  ok((ps.match(/unsupportedRuleRefusal\(d\.conditions\?\.length \? d\.conditions : d\.ruleLogic\?\.conditions, d\.groupBy \?\? d\.ruleLogic\?\.groupBy, d\.uniqueField \?\? d\.ruleLogic\?\.uniqueField\)/g) ?? []).length === 2,
+  // One in the PATCH route, one in the create derivation (server/correlationRuleCreate.ts).
+  ok((`${ps}\n${read("server/correlationRuleCreate.ts")}`.match(/unsupportedRuleRefusal\(d\.conditions\?\.length \? d\.conditions : d\.ruleLogic\?\.conditions, d\.groupBy \?\? d\.ruleLogic\?\.groupBy, d\.uniqueField \?\? d\.ruleLogic\?\.uniqueField\)/g) ?? []).length === 2,
     "the non-scalar grouping guard reads the nested groupBy/uniqueField the editor sends (it checked the top level only, which the editor never sends)");
   const rbo = read("client/src/lib/ruleBuilderOptions.ts");
   ok(/level:\s+\["error", "warn", "info", "debug"\],/.test(rbo) && !/"critical", "error", "warning"/.test(rbo),

@@ -120,7 +120,14 @@ async function run() {
   // already committed, so the initial refresh picks it up; give it a moment to
   // land before ingesting.
   startRealtimePipeline();
-  await new Promise((res) => setTimeout(res, 3000));
+  // Until the rule is IN the cache, not for a fixed three seconds: the first
+  // build measures every regex and reads every tenant's rules, and on a
+  // database holding sixty tenants' libraries it takes longer than that — the
+  // event was then ingested before the rule existed and this gate failed for a
+  // reason that had nothing to do with API ingest (2026-11-27, three times).
+  const { _compiledRuleIdsForTests } = await import("../server/realtimePipeline");
+  const loaded = await waitFor("the rule in the engine's cache", async () => (_compiledRuleIdsForTests().includes(RULE_ID) ? true : null), 120_000);
+  ok(loaded, "the correlation engine did not load the gate's rule within two minutes");
 
   // This is byte-for-byte how cloudApiPoller.pollSource and
   // edrCollectors.runCollector hand their fetched events to the platform.
