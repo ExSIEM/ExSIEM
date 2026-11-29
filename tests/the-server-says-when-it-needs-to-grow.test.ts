@@ -147,5 +147,86 @@ console.log("\n5. started, and shown");
   ok(g.GROWTH_SAMPLE_MS === 60_000 && g.GROWTH_WINDOW === 60 && g.GROWTH_MIN_SAMPLES === 15, "one sample a minute, an hour kept, fifteen minutes before anything is said");
 }
 
+console.log("\n6. how long the room lasts");
+{
+  const h = await import("../server/growthHistory");
+  const line = (n: number, start: number, perDay: number, from = 20_000) => Array.from({ length: n }, (_, i) => ({ day: from + i, value: start + perDay * i }));
+  const six = h.projectTrend(line(6, 1000, 100), 8000);
+  ok(six.status === "short" && six.haveDays === 6, "six days of history: no trend is claimed");
+  const rising = h.projectTrend(line(10, 1000, 100), 2900);
+  ok(rising.status === "rising" && Math.abs(rising.perDay - 100) < 0.001 && rising.daysToLimit === 10, `ten days rising 100 a day from 1,000, now at 1,900, limit 2,900: ten days to go  [${JSON.stringify(rising)}]`);
+  const flat = h.projectTrend(line(20, 5000, 1), 8000);
+  ok(flat.status === "flat", "a rise of under 2% of the limit a month is not called a trend");
+  ok(h.projectTrend(line(20, 5000, -50), 8000).status === "flat", "nor is a fall");
+  const spike = h.projectTrend([...line(9, 1000, 100), { day: 20_009, value: 2600 }], 2900);
+  ok(spike.status === "rising" && spike.daysToLimit <= 3, "it counts from where the server stands — a high last day is not averaged away");
+  const peaks = h.projectTrend([...line(10, 1000, 100), ...line(10, 10, 0)], 2900);
+  ok(peaks.status === "rising" && Math.abs(peaks.perDay - 100) < 0.001, "several readings in a day count as that day's PEAK");
+  const old = h.projectTrend([...line(40, 9000, -200, 19_900), ...line(8, 1000, 100, 20_000)], 2900);
+  ok(old.status === "rising" && old.haveDays <= h.TREND_WINDOW_DAYS, "only the last thirty days are fitted");
+  ok(h.projectTrend(line(10, 3000, 100), 2900).status === "rising" && (h.projectTrend(line(10, 3000, 100), 2900) as any).daysToLimit === 0, "already past the limit is zero days, not a negative number");
+  const mb = (d: number) => `${Math.round(d)} MB`;
+  ok(/needs 7 days of history; this server has 6/.test(h.trendSentence(six, "Memory in use", mb, "the limit")) && /No upward trend over the last 20 days/.test(h.trendSentence(flat, "Memory in use", mb, "the limit")), "the sentence says when there is too little history, and when there is no trend");
+  ok(/rising by 100 MB a day over the last 10 days; at this rate it reaches the limit in about 10 days/.test(h.trendSentence(rising, "Memory in use", mb, "the limit")), "…and otherwise the rate and how long, as \"at this rate\"");
+  ok(/more than three months away/.test(h.trendSentence(h.projectTrend(line(10, 1000, 100), 50_000), "Memory in use", mb, "the limit")), "a limit more than three months off is said to be that, not given a date");
+
+  // Joined to the advice.
+  const days = (n: number, rss0: number, rssPerDay: number, busy0 = 10, busyPerDay = 0) => Array.from({ length: n }, (_, i) => ({ day: 20_000 + i, rssMb: rss0 + rssPerDay * i, memLimitMb: 16_000, busyAvgPct: busy0 + busyPerDay * i, tenants: 100 + i, dbMb: 50_000 + 2_048 * i }));
+  const fineMem = g.adviseGrowth({ minutes: 60, busyPct: 0, busyAvgPct: 10, heapPct: 30, laggingPct: 0, rssTotalMb: 8_000, memLimitMb: 16_000, workers: 4, cores: 8 }).find((a) => a.resource === "memory")!;
+  const fineCpu = g.adviseGrowth({ minutes: 60, busyPct: 0, busyAvgPct: 10, heapPct: 30, laggingPct: 0, rssTotalMb: 8_000, memLimitMb: 16_000, workers: 4, cores: 8 }).find((a) => a.resource === "cpu")!;
+  const soon = g.withTrend(fineMem, h.trendsFromDays(days(10, 8_000, 500)));   // 12,500 now; limit 13,600; 500/day → 3 days
+  ok(soon.level === "act" && /needs more memory within about 3 days/.test(soon.headline) && /rising by 500 MB a day/.test(soon.evidence) && /RAM/.test(soon.action), `room now, but two weeks or less of it at this rate: advice to act — "${soon.headline}"`);
+  const later = g.withTrend(fineMem, h.trendsFromDays(days(10, 8_000, 100)));  // 8,900 now; 4,700 to go; 47 days
+  ok(later.level === "watch" && /in about 7 weeks/.test(later.headline), `seven weeks of room: worth watching, not an alert — "${later.headline}"`);
+  const far = g.withTrend(fineMem, h.trendsFromDays(days(10, 2_000, 40)));
+  ok(far.level === "fine" && /Memory has room/.test(far.headline) && /more than three months away/.test(far.evidence), "more than three months of room: still \"has room\", with the rate said");
+  const steady = g.withTrend(fineMem, h.trendsFromDays(days(10, 8_000, 0)));
+  ok(steady.level === "fine" && /No upward trend over the last 10 days/.test(steady.evidence), "no rise: \"has room\", and it says there is no upward trend");
+  ok(/needs 7 days of history; this server has 3/.test(g.withTrend(fineMem, h.trendsFromDays(days(3, 8_000, 500))).evidence) && g.withTrend(fineMem, h.trendsFromDays(days(3, 8_000, 500))).level === "fine", "three days of history changes nothing but says a trend needs seven");
+  const cpuSoon = g.withTrend(fineCpu, h.trendsFromDays(days(10, 8_000, 0, 30, 4)));   // 66 now; limit 80; 4/day → 4 days
+  ok(cpuSoon.level === "act" && /needs more CPU within about 4 days/.test(cpuSoon.headline) && /workers, cores, or another node/.test(cpuSoon.action), "the same for CPU, from the average load");
+  const acting = g.adviseGrowth({ minutes: 60, busyPct: 90, busyAvgPct: 95, heapPct: 30, laggingPct: 0, rssTotalMb: 8_000, memLimitMb: 16_000, workers: 4, cores: 8 }).find((a) => a.resource === "cpu")!;
+  ok(g.withTrend(acting, h.trendsFromDays(days(10, 8_000, 0))) === acting && g.withTrend(fineMem, null) === fineMem, "advice to act now is left as it is, and no history leaves the advice as it was");
+  const hour = g.growthHourFrom({ "grow:minutes": 20, "grow:busy_pct": 10, "grow:busy_avg_pct": 30, "grow:heap_pct": 40, "grow_rss_mb:1": 1000, "grow_rss_mb:2": 500 }, 8_000);
+  ok(hour?.rssMb === 1500 && hour.busyAvgPct === 30 && g.growthHourFrom({ "grow:minutes": 14 }, 8_000) === null, "the hourly record takes the node's added memory, and nothing before there are fifteen minutes to stand on");
+
+  // The record itself, on the database.
+  const { requireLiveDb } = await import("./_require-live-db");
+  if (requireLiveDb("capacity history")) {
+    const pg = (await import("pg")).default;
+    const pool = new pg.Pool({ connectionString: process.env.DATABASE_URL! });
+    const node = `gate-node-${Date.now()}`;
+    try {
+      ok(await h.ensureCapacityHistoryTable(), "the capacity_history table is created on demand");
+      const now = Date.now();
+      for (let d = 11; d >= 0; d--) {
+        const at = new Date(now - d * 86_400_000);
+        await h.recordCapacityHour({ busyPct: 0, busyAvgPct: 20, heapPct: 30, rssMb: 4_000 + (11 - d) * 600, memLimitMb: 16_000, laggingPct: 0 }, node, at);
+      }
+      // The same hour again, lower then higher: the row keeps the peak.
+      await h.recordCapacityHour({ busyPct: 0, busyAvgPct: 5, heapPct: 1, rssMb: 100, memLimitMb: 16_000, laggingPct: 0 }, node, new Date(now));
+      await h.recordCapacityHour({ busyPct: 0, busyAvgPct: 20, heapPct: 31, rssMb: 10_700, memLimitMb: 16_000, laggingPct: 0 }, node, new Date(now));
+      const rows = (await pool.query(`SELECT count(*)::int AS n, max(rss_mb)::int AS peak, min(tenants)::int AS tenants, min(db_mb)::bigint AS db FROM capacity_history WHERE node = $1`, [node])).rows[0];
+      ok(rows.n === 12 && rows.peak === 10_700 && rows.tenants >= 1 && Number(rows.db) > 0, `twelve days, one row an hour per node, keeping the hour's peak — with the tenant count and database size alongside  [${rows.n} rows, peak ${rows.peak}]`);
+      h._resetCapacityTrendCacheForTest();
+      const t = await h.readCapacityTrends(node);
+      ok(t?.memory.status === "rising" && Math.abs((t.memory as any).perDay - 600) < 60 && (t.memory as any).daysToLimit >= 4 && (t.memory as any).daysToLimit <= 6, `read back: memory rising about 600 MB a day, about five days from 85% of 16 GB  [${JSON.stringify(t?.memory)}]`);
+      ok(t?.cpu.status === "flat" && t?.latest?.memLimitMb === 16_000, "and a steady average load is flat");
+      const other = await h.readCapacityTrends(`${node}-other`);
+      ok(other?.memory.status === "short" && other.latest === null, "another node's history is its own: a node with none has no trend");
+      const mon = await import("../server/maintenanceMonitor");
+      ok(mon.MAINTENANCE_CHECKS.some((c: any) => c.key === "capacity_growth"), "a fourth check reports how fast the install itself is growing");
+      const growth = await (mon.MAINTENANCE_PROBES as any[]).find((p) => p.key === "capacity_growth").run();
+      ok(growth.status === "ok" || growth.status === "not_verified", `it never alerts: "${growth.status}" — ${String(growth.message).slice(0, 110)}`);
+    } finally {
+      await pool.query(`DELETE FROM capacity_history WHERE node LIKE $1`, [`${node}%`]).catch(() => {});
+      await pool.end().catch(() => {});
+    }
+  }
+  const monSrc = read("server/maintenanceMonitor.ts");
+  ok(/const advice = withTrend\(hour, hour\.level === "measuring" \|\| resource === "ingest" \? null : await readCapacityTrends\(\)\);/.test(monSrc), "the capacity checks join the last hour to the trend");
+  ok(/if \(workerId\(\) <= 1\) startCapacityHistory\(\(\) => growthHourFrom\(getNodeHealthFacts\(\)\)\);/.test(read("server/index.ts")), "one worker per node writes the node's hour");
+}
+
 console.log(`\n${failed === 0 ? "✅" : "❌"} the-server-says-when-it-needs-to-grow: ${passed} passed, ${failed} failed`);
 process.exit(failed === 0 ? 0 : 1);

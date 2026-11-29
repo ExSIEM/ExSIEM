@@ -68,6 +68,7 @@ const BOOT_CREATED_TABLES = [
   // One row per statement that changed a correlation rule (server/rulesChangeLog.ts).
   "correlation_rules_changes",
   "content_pack_trusted_signers",
+  "capacity_history",
   "rule_retro",
   "source_clock",
   "source_clock_correction",

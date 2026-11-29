@@ -25,7 +25,7 @@ if (TZ_WAS_OVERRIDDEN) {
     `compared in UTC so range queries stay correct; the UI renders in the viewer's zone.`,
   );
 }
-import { startCluster, workerId, reportWorkerStats, startRateSync, workerRole, shouldBindIngestListeners, plannedExitCode, announceListening, provideLocalListenersDown } from "./cluster";
+import { startCluster, getNodeHealthFacts, workerId, reportWorkerStats, startRateSync, workerRole, shouldBindIngestListeners, plannedExitCode, announceListening, provideLocalListenersDown } from "./cluster";
 import { registerRoutes, resolveIngestAuth } from "./routes";
 // Static serving + log() come from staticServe, NOT ./vite: vite.ts imports the
 // devDependencies vite/@vitejs/plugin-react/vite-plugin-compression2, and a
@@ -69,7 +69,8 @@ import { optimizeDatabase, optimizeBrinIndexes, startPartitionScheduler } from "
 import { startStagingFlusher } from "./stagingFlusher";
 import { startIngestQueueDrain } from "./ingestQueueDrain";
 import { startCapacityMonitor, getCapacityState } from "./capacityMonitor";
-import { startGrowthAdvisor } from "./growthAdvisor";
+import { startGrowthAdvisor, growthHourFrom } from "./growthAdvisor";
+import { startCapacityHistory, ensureCapacityHistoryTable } from "./growthHistory";
 import { startLeaderElection, stopLeaderElection, onBecomeLeader, onLoseLeader, isClusterLeader } from "./leaderElection";
 import { ensureRevocationTable, startRevocationRefresh } from "./aiAgentRevocation";
 import { ensureAgentServiceTables, sweepExpiredInstances } from "./aiAgentService";
@@ -614,6 +615,7 @@ async function startServer(): Promise<void> {
   ensureRuleVersionsTable()
     .catch((e: any) => startLog.warn(`correlation_rule_versions table creation skipped: ${e?.message ?? String(e)}`, { stack: e?.stack })),
   // Content packs' trusted signers (server/contentPack.ts): created here so it is there before the first import.
+  ensureCapacityHistoryTable(),   // the hourly record the growth trend is read from; logs its own failure
   ensureContentPackTables().catch((e: any) => startLog.warn(`content_pack_trusted_signers table creation skipped: ${e?.message ?? String(e)}`, { stack: e?.stack })),
   // SCIM provisioning: scim_tokens + the users.scim_* columns, so an upgraded
   // install has them before the first IdP call (fresh installs get them from
@@ -1301,6 +1303,9 @@ async function startServer(): Promise<void> {
     // also notes when ingest is behind. The maintenance monitor turns the
     // node's hour into advice (server/growthAdvisor.ts).
     startGrowthAdvisor(workerId() <= 1 ? () => getCapacityState() !== "healthy" : undefined);
+    // …and one worker per node writes the node's hour to capacity_history, so
+    // the advice can also say how long the room lasts (server/growthHistory.ts).
+    if (workerId() <= 1) startCapacityHistory(() => growthHourFrom(getNodeHealthFacts()));
 
     // Cluster leader election (Tier 2 HA). One election participant per node
     // (worker ≤1). When CLUSTER_LEADER_ELECTION=true it acquires a Postgres

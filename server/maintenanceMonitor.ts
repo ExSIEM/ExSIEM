@@ -395,7 +395,11 @@ const PROBES: Probe[] = [
         const { getClusterStats, getNodeHealthFacts } = await import("./cluster");
         const { growthAdviceFrom } = await import("./growthAdvisor");
         const stats = getClusterStats();
-        const advice = growthAdviceFrom(getNodeHealthFacts(), { workers: stats.workerCount || 1 }).find((a) => a.resource === resource)!;
+        const { withTrend } = await import("./growthAdvisor");
+        const { readCapacityTrends } = await import("./growthHistory");
+        const hour = growthAdviceFrom(getNodeHealthFacts(), { workers: stats.workerCount || 1 }).find((a) => a.resource === resource)!;
+        // The last hour, then what the weeks behind it add: how long the room lasts.
+        const advice = withTrend(hour, hour.level === "measuring" || resource === "ingest" ? null : await readCapacityTrends());
         const details = { resource, level: advice.level, action: advice.action, workers: stats.workerCount || 1 };
         if (advice.level === "measuring") return { status: "not_verified", title: advice.headline, message: advice.evidence, details };
         if (advice.level === "act") return { status: "warning", title: advice.headline, message: `${advice.evidence} What to do: ${advice.action}`, details };
@@ -405,6 +409,31 @@ const PROBES: Probe[] = [
       }
     },
   })),
+  // How fast the install itself is growing — tenants and the database — from
+  // the same hourly record. Information for planning: it never alerts.
+  {
+    key: "capacity_growth",
+    label: "Capacity: growth of the install",
+    run: async () => {
+      try {
+        const { readCapacityTrends, TREND_MIN_DAYS } = await import("./growthHistory");
+        const t = await readCapacityTrends();
+        if (!t || !t.latest || t.database.status === "short") {
+          return { status: "not_verified", title: "Not yet measured", message: `How fast this install is growing is worked out from ${TREND_MIN_DAYS} days of hourly records; it has ${t?.database.status === "short" ? t.database.haveDays : 0}.`, details: {} };
+        }
+        const gbOf = (mb: number) => (mb / 1024).toFixed(1);
+        const db = t.database.status === "rising" ? `growing by about ${gbOf(t.database.perDay)} GB a day (${gbOf(t.database.perDay * 30)} GB a month)` : "not growing measurably";
+        const tenants = t.tenants.status === "rising" ? `tenants are being added at about ${(t.tenants.perDay * 30).toFixed(1)} a month` : "the number of tenants is steady";
+        return {
+          status: "ok", title: "Growth of the install",
+          message: `The database is ${gbOf(t.latest.dbMb)} GB and ${db} over the last ${t.database.haveDays} days; there are ${t.latest.tenants} tenants and ${tenants}. Size the database's disk for the first and this server's memory for the second (about 2 GB per worker per thousand tenants).`,
+          details: { dbMb: t.latest.dbMb, dbMbPerDay: t.database.perDay, tenants: t.latest.tenants },
+        };
+      } catch (e: any) {
+        return { status: "unknown", title: "Growth check failed", message: `Cannot read the capacity history — probe error: ${e?.message ?? String(e)}`, details: {} };
+      }
+    },
+  },
 ];
 
 /** The set of checks this engine runs (for the System Health UI). */

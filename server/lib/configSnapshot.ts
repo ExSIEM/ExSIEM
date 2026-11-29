@@ -194,6 +194,7 @@ export const NOT_CONFIGURATION: Readonly<Record<string, string>> = {
   data_source_connections: "topology view with live status", reference_set_entries: "written inside its reference set",
   // Created at runtime by the module that owns them (not in shared/schema.ts).
   correlation_rules_changes: "engine bookkeeping: one row per statement that changed a rule",
+  capacity_history: "engine output: each node's hourly capacity figures, for the growth trend",
   content_pack_trusted_signers: "public keys an admin chose to trust for content packs; kept beside the tenant, not in the snapshot",
   ingest_ledger: "ingest accounting", ingest_refusals: "ingest accounting", source_clock: "engine output", rule_retro: "engine output",
   alert_creation: "tamper-evidence records", alert_seals: "tamper-evidence records",

@@ -38,6 +38,7 @@ import { readFileSync } from "fs";
 import { getHeapStatistics } from "v8";
 import { performance } from "perf_hooks";
 import { setHealthFact } from "./nodeHealth";
+import { trendSentence, TREND_ALERT_DAYS, TREND_MENTION_DAYS, type CapacityTrends } from "./growthHistory";
 
 /** One sample a minute, an hour kept. */
 export const GROWTH_SAMPLE_MS = 60_000;
@@ -200,6 +201,38 @@ export function memoryLimitMb(): number {
     } catch { /* not in a container, or not this cgroup version */ }
   }
   return Math.round(machine);
+}
+
+/** This node's figures for the hourly record (server/growthHistory.ts) — null until there are enough minutes to stand on. */
+export function growthHourFrom(facts: Record<string, number>, memLimitMb = memoryLimitMb()): { busyPct: number; busyAvgPct: number; heapPct: number; rssMb: number; memLimitMb: number; laggingPct: number } | null {
+  if ((facts["grow:minutes"] ?? 0) < GROWTH_MIN_SAMPLES) return null;
+  let rss = 0;
+  for (const [k, v] of Object.entries(facts)) if (k.startsWith("grow_rss_mb:")) rss += v;
+  return { busyPct: facts["grow:busy_pct"] ?? 0, busyAvgPct: facts["grow:busy_avg_pct"] ?? 0, heapPct: facts["grow:heap_pct"] ?? 0, rssMb: rss, memLimitMb, laggingPct: facts["grow:lagging_pct"] ?? 0 };
+}
+
+/**
+ * The same advice with what the weeks behind it show (server/growthHistory.ts).
+ *
+ * Advice to act now is left as it is — a trend adds nothing to "grow now".
+ * Where the last hour had room, the trend says how long the room lasts: a
+ * projection inside two weeks becomes advice to act ("…within about 9 days"),
+ * one inside ninety days makes it worth watching, and otherwise the sentence
+ * is added so "has room" is not read as "will always have".
+ */
+export function withTrend(advice: GrowthAdvice, trends: CapacityTrends | null): GrowthAdvice {
+  if (!trends || advice.level === "act" || advice.level === "measuring" || advice.resource === "ingest") return advice;
+  const t = advice.resource === "memory" ? trends.memory : trends.cpu;
+  const sentence = advice.resource === "memory"
+    ? trendSentence(t, "Memory in use", (d) => (d >= 1024 ? `${(d / 1024).toFixed(1)} GB` : `${Math.round(d)} MB`), "the point where this server needs more")
+    : trendSentence(t, "Its average load", (d) => `${d.toFixed(1)} points`, "the point where it needs more CPU");
+  const evidence = `${advice.evidence} ${sentence}`;
+  if (t.status !== "rising" || t.daysToLimit > TREND_MENTION_DAYS) return { ...advice, evidence };
+  const soon = t.daysToLimit <= TREND_ALERT_DAYS;
+  const noun = advice.resource === "memory" ? "memory" : "CPU";
+  const when = t.daysToLimit <= 0 ? "now" : t.daysToLimit < 21 ? `within about ${t.daysToLimit} day${t.daysToLimit === 1 ? "" : "s"}` : `in about ${Math.round(t.daysToLimit / 7)} weeks`;
+  const action = advice.action || (advice.resource === "memory" ? "Plan for more RAM (or a higher container memory limit) before then." : "Plan for more workers, cores, or another node before then.");
+  return { ...advice, level: soon ? "act" : "watch", headline: `At this rate this server needs more ${noun} ${when}`, evidence, action };
 }
 
 /** The advice for this node, from the facts every process on it published. */
