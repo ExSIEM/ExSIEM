@@ -409,6 +409,26 @@ const PROBES: Probe[] = [
       }
     },
   })),
+  // Every node's figures read together (server/growthFleet.ts): more nodes,
+  // bigger nodes, or the database? One node is a fleet of one, and says so.
+  {
+    key: "capacity_fleet",
+    label: "Capacity: the whole fleet",
+    run: async () => {
+      try {
+        const { readFleet } = await import("./growthFleet");
+        const fleet = await readFleet();
+        if (!fleet) return { status: "unknown", title: "Fleet check failed", message: "Cannot read the nodes' capacity figures from the database.", details: {} };
+        const a = fleet.advice;
+        const details = { nodes: a.nodes, needing: a.needing, moreNodesHelp: a.moreNodesHelp, action: a.action, level: a.level };
+        if (a.level === "measuring") return { status: "not_verified", title: a.headline, message: a.evidence, details };
+        if (a.level === "act") return { status: "warning", title: a.headline, message: `${a.evidence} What to do: ${a.action}`, details };
+        return { status: "ok", title: a.headline, message: a.action ? `${a.evidence} ${a.action}` : a.evidence, details };
+      } catch (e: any) {
+        return { status: "unknown", title: "Fleet check failed", message: `Cannot tell whether the fleet needs to grow — probe error: ${e?.message ?? String(e)}`, details: {} };
+      }
+    },
+  },
   // How fast the install itself is growing — tenants and the database — from
   // the same hourly record. Information for planning: it never alerts.
   {

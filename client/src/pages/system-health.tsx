@@ -69,6 +69,8 @@ interface CheckConfig {
   label: string;
   enabled: boolean;
   status?: CheckStatus;
+  /** The check's one-line conclusion — "The fleet needs more nodes". */
+  title?: string;
   message?: string;
   checkedAt?: string;
 }
@@ -127,6 +129,11 @@ export default function SystemHealthPage({ embedded = false }: { embedded?: bool
   // but its ABSENCE is no longer read as "ok". With no alert we report what the
   // probe actually measured, which may be "never demonstrated" or "not
   // configured here".
+  const { data: fleet } = useQuery<{ nodes: Array<{ node: string; workers: number; cores: number; busyAvgPct: number; rssMb: number; memLimitMb: number; laggingPct: number; needs: string[] }> }>({
+    queryKey: ["/api/maintenance-alerts/capacity-fleet"],
+    refetchInterval: 5 * 60_000,
+    retry: false,
+  });
   const statusForCheck = (c: CheckConfig): CheckStatus => {
     const open = openAlerts.find((a) => a.check_key === c.key);
     if (open) return open.status;
@@ -340,10 +347,39 @@ export default function SystemHealthPage({ embedded = false }: { embedded?: bool
                         {statusBadge(s)}
                         <span className="font-medium">{c.label.replace(/^Capacity: /, "").replace(/^./, (ch) => ch.toUpperCase())}</span>
                       </div>
+                      {/* The conclusion in a line — "The fleet needs more nodes" — before the figures it rests on. */}
+                      {c.title && c.title !== c.label && <p className="text-sm font-medium mt-1" data-testid={`capacity-headline-${c.key}`}>{c.title}</p>}
                       {c.message && <p className="text-sm text-muted-foreground mt-1">{c.message}</p>}
                     </div>
                   );
                 })}
+                {/* The fleet, node by node — shown when there is more than one, so
+                    "which node?" has an answer beside "what should the fleet do?". */}
+                {fleet && fleet.nodes.length > 1 && (
+                  <div className="overflow-x-auto" data-testid="capacity-fleet-nodes">
+                    <p className="text-sm font-medium mt-2 mb-1">{fleet.nodes.length} nodes reporting</p>
+                    <table className="w-full text-sm">
+                      <thead>
+                        <tr className="text-left text-xs text-muted-foreground">
+                          <th className="py-1 pr-3 font-normal">Node</th><th className="py-1 pr-3 font-normal">Workers / cores</th><th className="py-1 pr-3 font-normal">Busy (avg)</th>
+                          <th className="py-1 pr-3 font-normal">Memory</th><th className="py-1 pr-3 font-normal">Ingest behind</th><th className="py-1 font-normal">Needs</th>
+                        </tr>
+                      </thead>
+                      <tbody>
+                        {fleet.nodes.map((n) => (
+                          <tr key={n.node} className="border-t border-gray-200 dark:border-gray-700" data-testid={`fleet-node-${n.node}`}>
+                            <td className="py-1 pr-3 font-mono text-xs">{n.node}</td>
+                            <td className="py-1 pr-3">{n.workers || "–"} / {n.cores || "–"}</td>
+                            <td className="py-1 pr-3">{n.busyAvgPct}%</td>
+                            <td className="py-1 pr-3">{(n.rssMb / 1024).toFixed(1)} of {(n.memLimitMb / 1024).toFixed(1)} GB</td>
+                            <td className="py-1 pr-3">{n.laggingPct}% of the hour</td>
+                            <td className="py-1">{n.needs.length === 0 ? <span className="text-muted-foreground">has room</span> : <Badge variant="outline" className="border-amber-500 text-amber-700 dark:text-amber-400">more {n.needs.join(", ")}</Badge>}</td>
+                          </tr>
+                        ))}
+                      </tbody>
+                    </table>
+                  </div>
+                )}
               </CardContent>
             </Card>
           )}

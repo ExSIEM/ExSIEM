@@ -18107,6 +18107,30 @@ paths:
           cookieAuth: []
         -
           apiKeyAuth: []
+  /api/maintenance-alerts/capacity-fleet:
+    get:
+      tags:
+        - maintenance-alerts
+      summary: List capacity fleets
+      operationId: get_api_maintenance_alerts_capacity_fleet
+      responses:
+        200:
+          description: Success
+        400:
+          description: Bad request
+        401:
+          description: Authentication required
+        403:
+          description: Forbidden (insufficient role / tenant)
+        404:
+          description: Not found
+        500:
+          description: Server error
+      security:
+        -
+          cookieAuth: []
+        -
+          apiKeyAuth: []
   /api/maintenance-alerts/config:
     get:
       tags:

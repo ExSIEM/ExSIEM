@@ -204,11 +204,13 @@ export function memoryLimitMb(): number {
 }
 
 /** This node's figures for the hourly record (server/growthHistory.ts) — null until there are enough minutes to stand on. */
-export function growthHourFrom(facts: Record<string, number>, memLimitMb = memoryLimitMb()): { busyPct: number; busyAvgPct: number; heapPct: number; rssMb: number; memLimitMb: number; laggingPct: number } | null {
+export function growthHourFrom(facts: Record<string, number>, memLimitMb = memoryLimitMb()): { busyPct: number; busyAvgPct: number; heapPct: number; rssMb: number; memLimitMb: number; laggingPct: number; workers: number; cores: number } | null {
   if ((facts["grow:minutes"] ?? 0) < GROWTH_MIN_SAMPLES) return null;
-  let rss = 0;
-  for (const [k, v] of Object.entries(facts)) if (k.startsWith("grow_rss_mb:")) rss += v;
-  return { busyPct: facts["grow:busy_pct"] ?? 0, busyAvgPct: facts["grow:busy_avg_pct"] ?? 0, heapPct: facts["grow:heap_pct"] ?? 0, rssMb: rss, memLimitMb, laggingPct: facts["grow:lagging_pct"] ?? 0 };
+  let rss = 0, workers = 0;
+  // Every measuring process files its memory under its pid: adding them is the node's memory, counting them its workers.
+  for (const [k, v] of Object.entries(facts)) if (k.startsWith("grow_rss_mb:")) { rss += v; workers++; }
+  return { workers, cores: typeof os.availableParallelism === "function" ? os.availableParallelism() : os.cpus().length,
+    busyPct: facts["grow:busy_pct"] ?? 0, busyAvgPct: facts["grow:busy_avg_pct"] ?? 0, heapPct: facts["grow:heap_pct"] ?? 0, rssMb: rss, memLimitMb, laggingPct: facts["grow:lagging_pct"] ?? 0 };
 }
 
 /**

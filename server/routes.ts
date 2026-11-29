@@ -270,6 +270,7 @@ import { computeActionSignature, verifyActionSignature, validateAction, quaranti
 import { agentSigningKeyDescriptor } from './agentSigning';
 import { registerAgentSigningRoutes } from './routes/agentSigning';
 import { registerContentPackRoutes } from './routes/contentPackRoutes';
+import { registerCapacityFleetRoutes } from './routes/capacityFleetRoutes';
 import { registerAgentInstallerCapabilitiesRoute } from './routes/agentInstallerCapabilities';
 import { rolloutTick, haltRollout } from './agentRollout';
 import { normalizeHealthMetrics, resolveHealthPolicy, buildLastHealth, computeDesiredStatus, DEFAULT_HEALTH_POLICY, type HealthStatus } from './agentHealth';
@@ -1641,7 +1642,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
           ...c,
           enabled: cfg[c.key] !== false,
           status: states[c.key]?.status ?? "not_verified",
-          message: states[c.key]?.message ?? "",
+          title: states[c.key]?.title ?? "", message: states[c.key]?.message ?? "",
           checkedAt: states[c.key]?.checkedAt ?? "",
         })),
       });
@@ -21338,6 +21339,7 @@ ${briefCtx}
   // Mount with only the shared limiter; the router owns auth + isolation.
   app.use('/api', apiLimiter, entityProfilingRoutes);
   registerContentPackRoutes(app); // rules and parsers as a signed file, into one tenant or many
+  registerCapacityFleetRoutes(app); // every node's capacity figures, read together
   app.use('/api', apiLimiter, featureRoutes);
   app.use('/api', apiLimiter, missingRoutes);
   app.use('/api/v1', apiLimiter, socOperations);   // SOC automation API (also at /api and /api/soc for convenience)

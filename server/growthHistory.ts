@@ -102,6 +102,10 @@ export function ensureCapacityHistoryTable(): Promise<boolean> {
         db_mb         BIGINT NOT NULL DEFAULT 0,
         PRIMARY KEY (node, hour)
       )`);
+    // How many workers the node ran on how many cores — what a fleet view needs
+    // to say which fix applies to which node (server/growthFleet.ts).
+    await db.execute(sql`ALTER TABLE capacity_history ADD COLUMN IF NOT EXISTS workers INTEGER NOT NULL DEFAULT 0`);
+    await db.execute(sql`ALTER TABLE capacity_history ADD COLUMN IF NOT EXISTS cores INTEGER NOT NULL DEFAULT 0`);
     return true;
   })().catch((e: any) => { ensured = null; log.warn(`[Growth] could not create capacity_history: ${e?.message ?? String(e)}`); return false; });
   return ensured;
@@ -110,7 +114,7 @@ export function ensureCapacityHistoryTable(): Promise<boolean> {
 /** This node's name in the record. One row an hour per node. */
 export function capacityNodeName(): string { return (process.env.EXSIEM_NODE_NAME || os.hostname() || "node").slice(0, 200); }
 
-export interface CapacityHour { busyPct: number; busyAvgPct: number; heapPct: number; rssMb: number; memLimitMb: number; laggingPct: number }
+export interface CapacityHour { busyPct: number; busyAvgPct: number; heapPct: number; rssMb: number; memLimitMb: number; laggingPct: number; workers?: number; cores?: number }
 
 /** Write this hour's figures — the PEAK of each within the hour, however often it is called. */
 export async function recordCapacityHour(h: CapacityHour, node = capacityNodeName(), at: Date = new Date()): Promise<boolean> {
@@ -119,14 +123,14 @@ export async function recordCapacityHour(h: CapacityHour, node = capacityNodeNam
     const db = await database();
     const int = (v: number) => Math.max(0, Math.round(Number.isFinite(v) ? v : 0));
     await db.execute(sql`
-      INSERT INTO capacity_history (node, hour, busy_pct, busy_avg_pct, heap_pct, rss_mb, mem_limit_mb, lagging_pct, tenants, db_mb)
-      VALUES (${node}, date_trunc('hour', ${at.toISOString()}::timestamptz), ${int(h.busyPct)}, ${int(h.busyAvgPct)}, ${int(h.heapPct)}, ${int(h.rssMb)}, ${int(h.memLimitMb)}, ${int(h.laggingPct)},
+      INSERT INTO capacity_history (node, hour, busy_pct, busy_avg_pct, heap_pct, rss_mb, mem_limit_mb, lagging_pct, workers, cores, tenants, db_mb)
+      VALUES (${node}, date_trunc('hour', ${at.toISOString()}::timestamptz), ${int(h.busyPct)}, ${int(h.busyAvgPct)}, ${int(h.heapPct)}, ${int(h.rssMb)}, ${int(h.memLimitMb)}, ${int(h.laggingPct)}, ${int(h.workers ?? 0)}, ${int(h.cores ?? 0)},
               (SELECT count(*)::int FROM tenants), (pg_database_size(current_database()) / 1048576))
       ON CONFLICT (node, hour) DO UPDATE SET
         busy_pct = GREATEST(capacity_history.busy_pct, EXCLUDED.busy_pct), busy_avg_pct = GREATEST(capacity_history.busy_avg_pct, EXCLUDED.busy_avg_pct),
         heap_pct = GREATEST(capacity_history.heap_pct, EXCLUDED.heap_pct), rss_mb = GREATEST(capacity_history.rss_mb, EXCLUDED.rss_mb),
         mem_limit_mb = EXCLUDED.mem_limit_mb, lagging_pct = GREATEST(capacity_history.lagging_pct, EXCLUDED.lagging_pct),
-        tenants = EXCLUDED.tenants, db_mb = EXCLUDED.db_mb`);
+        workers = EXCLUDED.workers, cores = EXCLUDED.cores, tenants = EXCLUDED.tenants, db_mb = EXCLUDED.db_mb`);
     await db.execute(sql`DELETE FROM capacity_history WHERE hour < now() - make_interval(days => ${KEEP_DAYS})`);
     return true;
   } catch (e: any) { log.warn(`[Growth] this hour's capacity figures were not recorded: ${e?.message ?? String(e)}`); return false; }

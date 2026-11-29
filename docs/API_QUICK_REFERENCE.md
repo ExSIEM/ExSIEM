@@ -1804,6 +1804,7 @@ Error responses:
 | `POST` | `/api/maintenance-alerts/:id/ack` | Acknowledge an alert (superadmin — one alert table for the whole deployment) |
 | `POST` | `/api/maintenance-alerts/run` | Run the health probes on demand (test notifications) (superadmin) |
 | `GET` | `/api/maintenance-alerts/config` | List checks with their enabled state |
+| `GET` | `/api/maintenance-alerts/capacity-fleet` | Every node's newest hour of capacity figures, what each needs, and what the fleet should do — more nodes, bigger nodes, or the database (admin) |
 | `PUT` | `/api/maintenance-alerts/config/:key` | Enable/disable (mute) a check (superadmin — muting it mutes it for every tenant) |
 | `GET` | `/api/system/tls-certificate` | Current installed certificate info (superadmin — platform-wide nginx cert, not a tenant resource) |
 | `POST` | `/api/system/tls-certificate/validate` | Validate a pasted cert + key (key-match, expiry, SANs) (superadmin) |

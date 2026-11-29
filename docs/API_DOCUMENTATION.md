@@ -1,6 +1,6 @@
 # ExSIEM API Reference
 
-> Version 2.1405.0 · 1260 endpoints · generated from the live route table.
+> Version 2.1405.0 · 1261 endpoints · generated from the live route table.
 
 > Two kinds of endpoint are deliberately absent, because a walk of the router stack cannot see them. The `/api/detection-coverage/*` routes are reached through a closure that forwards to their router (server/routes.ts mounts them that way on purpose, so the router's blanket `isAuthenticated` does not gate all of `/api`), and nothing can enumerate a router held inside a closure. `/api/login`, `/api/callback` and `/api/logout` exist only when OIDC SSO is configured, so they are absent from a default install's table. Said here rather than left for a reader to discover.
 
@@ -127,7 +127,7 @@ Auth: session cookie (`POST /api/auth/login`) or `X-API-Key` header. All endpoin
 - [log-search](#log-search) (1)
 - [log-sources](#log-sources) (4)
 - [logs](#logs) (25)
-- [maintenance-alerts](#maintenance-alerts) (5)
+- [maintenance-alerts](#maintenance-alerts) (6)
 - [mcp](#mcp) (3)
 - [me](#me) (3)
 - [meta](#meta) (2)
@@ -1359,6 +1359,7 @@ Auth: session cookie (`POST /api/auth/login`) or `X-API-Key` header. All endpoin
 |--------|------|-------------|
 | `GET` | `/api/maintenance-alerts` | List maintenance alerts |
 | `POST` | `/api/maintenance-alerts/:id/ack` | Acknowledge a maintenance alert (superadmin) |
+| `GET` | `/api/maintenance-alerts/capacity-fleet` | List capacity fleets |
 | `GET` | `/api/maintenance-alerts/config` | List configs |
 | `PUT` | `/api/maintenance-alerts/config/:key` | Enable or disable one maintenance check ({ enabled }) and answer every check's state (superadmin) |
 | `POST` | `/api/maintenance-alerts/run` | Run the maintenance health checks now — useful for testing their notifications (superadmin) |

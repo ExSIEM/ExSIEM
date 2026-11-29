@@ -3800,6 +3800,9 @@ jobs:
       - name: 'The server says when it needs to grow (an hour of each worker''s measurements becomes advice per resource: nothing concluded before fifteen minutes, the fix named is the one that applies, the busiest worker and the added memory reach whichever process is asked, and "grow now" is a maintenance warning while an unmeasured server is not_verified)'
         run: npx tsx tests/the-server-says-when-it-needs-to-grow.test.ts
         timeout-minutes: 10
+      - name: 'The fleet says what it needs (every node''s capacity figures read together: most nodes short of CPU is more nodes, a few is uneven load, memory short is bigger nodes and never more of them, ingest behind with CPU to spare is the database; a node silent for two hours has left the fleet; one node speaks as this server)'
+        run: npx tsx tests/the-fleet-says-what-it-needs.test.ts
+        timeout-minutes: 10
       - name: 'The syslog socket outlives a restart, live (this test holds the socket as systemd does: a stream across stop, a second of nothing and start has no line missing, with one process and with two workers; without the kept socket lines are lost; a fresh start hands its socket over through the real systemd-notify; a kept socket nobody will read is removed)'
         run: SOCKET_GATE_REQUIRE_NOTIFY=1 npx tsx tests/the-syslog-socket-outlives-a-restart.test.ts
         timeout-minutes: 25
