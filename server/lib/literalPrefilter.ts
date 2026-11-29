@@ -39,7 +39,8 @@ export const MIN_LITERAL_LEN = 3;
 interface ACNode {
   next: Map<number, number>; // charCode → node index
   fail: number;              // failure link (node index)
-  outputs: number[];         // indices into `patterns` ending at this node
+  outputs: number[];         // indices into `patterns` ending at this node or at a suffix of it (set by build)
+  own: number[];             // the patterns that end exactly here — what build() derives `outputs` from
 }
 
 export class LiteralPrefilter<T> {
@@ -52,7 +53,7 @@ export class LiteralPrefilter<T> {
   // but one tenant's share of them then rejected by the tenant check.
   private items: Map<string, T[]>[] = [];
   private patIndex = new Map<string, number>();
-  private nodes: ACNode[] = [{ next: new Map(), fail: 0, outputs: [] }];
+  private nodes: ACNode[] = [{ next: new Map(), fail: 0, outputs: [], own: [] }];
   private built = false;
 
   /** Register `item` under a required `literal` (case-insensitive), in `partition`. */
@@ -71,12 +72,13 @@ export class LiteralPrefilter<T> {
         let nxt = this.nodes[node].next.get(cc);
         if (nxt === undefined) {
           nxt = this.nodes.length;
-          this.nodes.push({ next: new Map(), fail: 0, outputs: [] });
+          this.nodes.push({ next: new Map(), fail: 0, outputs: [], own: [] });
           this.nodes[node].next.set(cc, nxt);
         }
         node = nxt;
       }
-      this.nodes[node].outputs.push(pi);
+      this.nodes[node].own.push(pi);
+      this.built = false;   // a new literal: the links have to be derived again
     }
     const parts = this.items[pi];
     const arr = parts.get(partition);
@@ -89,6 +91,7 @@ export class LiteralPrefilter<T> {
     // Depth-1 nodes fail to root.
     for (const child of this.nodes[0].next.values()) {
       this.nodes[child].fail = 0;
+      this.nodes[child].outputs = this.nodes[child].own;
       queue.push(child);
     }
     let head = 0;
@@ -102,8 +105,11 @@ export class LiteralPrefilter<T> {
         const fchild = this.nodes[f].next.get(cc);
         this.nodes[child].fail = (fchild !== undefined && fchild !== child) ? fchild : 0;
         // Merge output links so a node reports patterns ending at any suffix too.
+        // From `own`, not from the last build's outputs: build() can run again
+        // after literals are added (replacePartitions), and must not pile the
+        // same pattern onto a node twice.
         const failOut = this.nodes[this.nodes[child].fail].outputs;
-        if (failOut.length) this.nodes[child].outputs = this.nodes[child].outputs.concat(failOut);
+        this.nodes[child].outputs = failOut.length ? this.nodes[child].own.concat(failOut) : this.nodes[child].own;
         queue.push(child);
       }
     }
@@ -133,6 +139,28 @@ export class LiteralPrefilter<T> {
         }
       }
     }
+  }
+
+  /**
+   * Replace everything filed under some partitions, in one step.
+   *
+   * The correlator files each rule under its tenant. When one tenant's rules
+   * change, only that tenant's entries are wrong; rebuilding the index for
+   * every tenant cost 5 s of CPU at 550,000 rules. This drops the named
+   * partitions and files `entries` in their place. It is synchronous from the
+   * first removal to the last link, so a collect() — also synchronous — sees
+   * the index either as it was or as it will be, never part-way.
+   */
+  replacePartitions(partitions: Iterable<string>, entries: Iterable<{ literal: string; item: T; partition: string }>): void {
+    const drop = new Set(partitions);
+    for (const parts of this.items) for (const p of drop) parts.delete(p);
+    for (const e of entries) this.add(e.literal, e.item, e.partition);
+    if (!this.built) this.build();
+  }
+
+  /** Every (literal, partition, item) filed — for the gate that compares an updated index with one built from scratch. */
+  *entries(): Generator<{ literal: string; partition: string; item: T }> {
+    for (let pi = 0; pi < this.patterns.length; pi++) for (const [partition, bucket] of this.items[pi]) for (const item of bucket) yield { literal: this.patterns[pi], partition, item };
   }
 
   get literalCount(): number { return this.patterns.length; }

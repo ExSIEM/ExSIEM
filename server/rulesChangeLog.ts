@@ -14,12 +14,15 @@
  * event loop — every page and every API call on that worker waits — and about
  * 640 MB of garbage. Every two minutes, on every worker.
  *
- * So the database is asked to keep the answer. A statement-level trigger on
- * correlation_rules appends one row to `correlation_rules_changes` for every
- * INSERT, DELETE or TRUNCATE, and for every UPDATE that writes anything but
- * bookkeeping (a rule firing bumps its trigger_count; that is not a change to
- * the rule), whoever makes it — the seeder, the API, an import, psql. A worker compares (count, newest id) of that table with
- * what it loaded from; equal means no statement has touched a rule since.
+ * So the database is asked to keep the answer. Statement-level triggers on
+ * correlation_rules append to `correlation_rules_changes` one row per TENANT
+ * whose rules a statement really changed — an INSERT, a DELETE that removed
+ * something, an UPDATE that left a rule different (a rule firing bumps its
+ * trigger_count; a seeder rewriting a rule to what it already was changes
+ * nothing; neither is recorded) — whoever makes it: the seeder, the API, an
+ * import, psql. A worker compares (count, newest id) of that table with what
+ * it loaded from; equal means no rule has changed since, and when it differs
+ * the new rows say whose rules to reload.
  *
  *   - An append, not a counter: a single counter row would make every rule
  *     writer queue behind every other, and two transactions that each change
@@ -64,21 +67,16 @@ async function install(): Promise<boolean> {
           id BIGSERIAL PRIMARY KEY,
           at TIMESTAMPTZ NOT NULL DEFAULT clock_timestamp()
         )`);
-      await tx.execute(sql.raw(`
-        CREATE OR REPLACE FUNCTION exsiem_rules_changed() RETURNS trigger AS $fn$
-        BEGIN
-          INSERT INTO correlation_rules_changes DEFAULT VALUES;
-          RETURN NULL;
-        END
-        $fn$ LANGUAGE plpgsql`));
-      // Which UPDATEs count. A rule that fires has its trigger_count and
-      // last_triggered written, and feedback moves false_positive_count: on a
-      // busy install that is a statement every few seconds, and none of it
-      // changes what the cache holds. An UPDATE trigger with a column list
-      // fires only when the statement SETs one of those columns — so the list
-      // is every column EXCEPT the bookkeeping ones, read from the table as it
-      // is now and rebuilt at every start: a column added later counts by
-      // default, and has to be argued INTO the exceptions below, not into the list.
+      // Named `changed_for`, not `tenant_id`: this is the engine's bookkeeping, trimmed
+      // within the hour, and a column called tenant_id would make every tool that
+      // sweeps a tenant's data by that name treat these rows as the tenant's.
+      // WHOSE rules changed. NULL means "cannot say — all of them" (TRUNCATE, or
+      // a row written before this column existed).
+      await tx.execute(sql`ALTER TABLE correlation_rules_changes ADD COLUMN IF NOT EXISTS changed_for text`);
+      // What counts as a change. Every column EXCEPT the bookkeeping ones, read
+      // from the table as it is now and rebuilt at every start: a column added
+      // later counts by default, and has to be argued INTO the exceptions, not
+      // into the list. Compared as text, so json and array columns compare too.
       const cols: any = await tx.execute(sql`
         SELECT column_name FROM information_schema.columns
          WHERE table_schema = current_schema() AND table_name = 'correlation_rules'
@@ -86,14 +84,66 @@ async function install(): Promise<boolean> {
          ORDER BY ordinal_position`);
       const names = ((cols.rows ?? cols) as any[]).map((c) => String(c.column_name)).filter((n) => /^[a-z_][a-z0-9_]*$/.test(n));
       if (names.length === 0) throw new Error("correlation_rules has no columns to watch");
-      await tx.execute(sql.raw(`DROP TRIGGER IF EXISTS exsiem_rules_changed ON correlation_rules`));
-      await tx.execute(sql.raw(`DROP TRIGGER IF EXISTS exsiem_rules_changed_rows ON correlation_rules`));
-      await tx.execute(sql.raw(`DROP TRIGGER IF EXISTS exsiem_rules_changed_update ON correlation_rules`));
+      const differs = names.map((n) => `o."${n}"::text IS DISTINCT FROM n."${n}"::text`).join(" OR ");
+      // One entry per TENANT whose rules a statement really changed — read from
+      // the statement's own before and after rows.
+      //
+      //   - An UPDATE that sets a rule to what it already was is not a change.
+      //     The shipped-content seeders rewrite their rules at every start, and
+      //     each of those statements used to count: every start rebuilt the
+      //     whole cache a second time (seen at 502 tenants, 2026-11-28). Nor is
+      //     an UPDATE that only moves a counter, or a DELETE that removes nothing.
+      //   - The tenant is recorded so a worker reloads that tenant's rules and
+      //     no one else's (realtimePipeline.refreshCorrelationRules).
       await tx.execute(sql.raw(`
-        CREATE TRIGGER exsiem_rules_changed_rows AFTER INSERT OR DELETE OR TRUNCATE ON correlation_rules
-          FOR EACH STATEMENT EXECUTE FUNCTION exsiem_rules_changed()`));
+        CREATE OR REPLACE FUNCTION exsiem_rules_changed_ins() RETURNS trigger AS $fn$
+        BEGIN
+          INSERT INTO correlation_rules_changes (changed_for) SELECT DISTINCT coalesce(n.tenant_id, '') FROM n;
+          RETURN NULL;
+        END
+        $fn$ LANGUAGE plpgsql`));
       await tx.execute(sql.raw(`
-        CREATE TRIGGER exsiem_rules_changed_update AFTER UPDATE OF ${names.map((n) => `"${n}"`).join(", ")} ON correlation_rules
+        CREATE OR REPLACE FUNCTION exsiem_rules_changed_del() RETURNS trigger AS $fn$
+        BEGIN
+          INSERT INTO correlation_rules_changes (changed_for) SELECT DISTINCT coalesce(o.tenant_id, '') FROM o;
+          RETURN NULL;
+        END
+        $fn$ LANGUAGE plpgsql`));
+      await tx.execute(sql.raw(`
+        CREATE OR REPLACE FUNCTION exsiem_rules_changed_upd() RETURNS trigger AS $fn$
+        BEGIN
+          INSERT INTO correlation_rules_changes (changed_for)
+          SELECT DISTINCT t FROM (
+            SELECT coalesce(n.tenant_id, '') AS t FROM n JOIN o ON o.id = n.id WHERE ${differs}
+            UNION ALL
+            SELECT coalesce(o.tenant_id, '') FROM n JOIN o ON o.id = n.id WHERE o.tenant_id IS DISTINCT FROM n.tenant_id
+            UNION ALL
+            SELECT coalesce(n.tenant_id, '') FROM n WHERE NOT EXISTS (SELECT 1 FROM o WHERE o.id = n.id)
+          ) x;
+          RETURN NULL;
+        END
+        $fn$ LANGUAGE plpgsql`));
+      await tx.execute(sql.raw(`
+        CREATE OR REPLACE FUNCTION exsiem_rules_changed() RETURNS trigger AS $fn$
+        BEGIN
+          INSERT INTO correlation_rules_changes (changed_for) VALUES (NULL);
+          RETURN NULL;
+        END
+        $fn$ LANGUAGE plpgsql`));
+      for (const t of ["exsiem_rules_changed", "exsiem_rules_changed_rows", "exsiem_rules_changed_update", "exsiem_rules_changed_ins", "exsiem_rules_changed_del", "exsiem_rules_changed_upd", "exsiem_rules_changed_trunc"]) {
+        await tx.execute(sql.raw(`DROP TRIGGER IF EXISTS ${t} ON correlation_rules`));
+      }
+      await tx.execute(sql.raw(`
+        CREATE TRIGGER exsiem_rules_changed_ins AFTER INSERT ON correlation_rules
+          REFERENCING NEW TABLE AS n FOR EACH STATEMENT EXECUTE FUNCTION exsiem_rules_changed_ins()`));
+      await tx.execute(sql.raw(`
+        CREATE TRIGGER exsiem_rules_changed_del AFTER DELETE ON correlation_rules
+          REFERENCING OLD TABLE AS o FOR EACH STATEMENT EXECUTE FUNCTION exsiem_rules_changed_del()`));
+      await tx.execute(sql.raw(`
+        CREATE TRIGGER exsiem_rules_changed_upd AFTER UPDATE ON correlation_rules
+          REFERENCING OLD TABLE AS o NEW TABLE AS n FOR EACH STATEMENT EXECUTE FUNCTION exsiem_rules_changed_upd()`));
+      await tx.execute(sql.raw(`
+        CREATE TRIGGER exsiem_rules_changed_trunc AFTER TRUNCATE ON correlation_rules
           FOR EACH STATEMENT EXECUTE FUNCTION exsiem_rules_changed()`));
     });
     installed = true;
@@ -122,6 +172,31 @@ export async function readRulesChangeMark(): Promise<string | null> {
     const r: any = await db.execute(sql`SELECT count(*)::text AS n, coalesce(max(id), 0)::text AS m FROM correlation_rules_changes`);
     const row = (r.rows ?? r)[0];
     return `log:${row.n}:${row.m}`;
+  } catch { return null; }
+}
+
+/**
+ * Whose rules changed after entry `afterId`: the tenants, or null for "all of
+ * them" — a TRUNCATE, an entry with no tenant, or a count that does not add up
+ * (an entry committed late below `afterId`, or the log was trimmed), in which
+ * case only a full reload is known to be right.
+ */
+export async function readChangedTenantsSince(afterId: string, countAtThen: string): Promise<{ tenants: string[] | null; mark: string } | null> {
+  if (!(await ensureRulesChangeLog())) return null;
+  try {
+    const db = await database();
+    const r: any = await db.execute(sql`
+      SELECT (SELECT count(*) FROM correlation_rules_changes)::text AS n,
+             (SELECT coalesce(max(id), 0) FROM correlation_rules_changes)::text AS m,
+             (SELECT count(*) FROM correlation_rules_changes WHERE id > ${afterId}::bigint)::text AS fresh,
+             (SELECT count(*) FROM correlation_rules_changes WHERE id > ${afterId}::bigint AND changed_for IS NULL)::text AS unknown,
+             (SELECT coalesce(json_agg(DISTINCT changed_for), '[]'::json) FROM correlation_rules_changes WHERE id > ${afterId}::bigint AND changed_for IS NOT NULL) AS tenants`);
+    const row = (r.rows ?? r)[0];
+    const mark = `log:${row.n}:${row.m}`;
+    const addsUp = BigInt(countAtThen) + BigInt(row.fresh) === BigInt(row.n);
+    const tenants = typeof row.tenants === "string" ? JSON.parse(row.tenants) : row.tenants;
+    if (!addsUp || row.unknown !== "0" || !Array.isArray(tenants)) return { tenants: null, mark };
+    return { tenants: tenants.map(String), mark };
   } catch { return null; }
 }
 

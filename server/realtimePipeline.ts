@@ -22,7 +22,7 @@
  * #StumpIndustriesLLC;)
  */
 
-import { readRulesChangeMark, pruneRulesChangeLog } from "./rulesChangeLog";
+import { readRulesChangeMark, pruneRulesChangeLog, readChangedTenantsSince } from "./rulesChangeLog";
 import { AsyncLocalStorage } from "node:async_hooks";
 import { batchLogWriter, type BatchLogEntry, type LogPriority } from "./batchLogWriter";
 import { setRuleInterestProbe, type GateRuleEvent, type RuleInterest } from "./logGate";
@@ -155,8 +155,27 @@ export function bindSharedMatcher(shared: { cell: RuleTenantCell; fn: RuleMatche
   return (log, lc) => { cell.tenant = tenant; return fn(log, lc); };
 }
 
-let rulesBySource: Map<string, CompiledRule[]> = new Map();
-let rulesWithoutSource: CompiledRule[] = [];
+/**
+ * The streaming path's rule index: for ONE tenant, its rules by the source
+ * they name, and those that name none.
+ *
+ * It was one pair of buckets for the whole server, so every log walked every
+ * tenant's copies of the rules for its source — and of every rule that names
+ * no source — and threw away all but its own with ruleAppliesTo. The work per
+ * log grew with the number of tenants: at 502 tenants (553,701 rules) a node
+ * taking 300 lines a second stored 1,740 of 57,570 in four minutes; the rest
+ * sat in the journal behind the correlator (measured 2026-11-28). A rule is
+ * filed under its owner and under each child tenant it propagates to, the way
+ * the batch path's prefilter already files it.
+ */
+interface TenantRuleIndex { bySource: Map<string, CompiledRule[]>; withoutSource: CompiledRule[] }
+let rulesIndexByTenant: Map<string, TenantRuleIndex> = new Map();
+/** Rules the streaming path walks for one log of `tenantId`, per source named. Diagnostic and gate hook. */
+export function _streamingCandidateCountForTests(tenantId: string, source?: string): number {
+  const idx = rulesIndexByTenant.get(tenantId);
+  if (!idx) return 0;
+  return idx.withoutSource.length + (source ? idx.bySource.get(source)?.length ?? 0 : 0);
+}
 
 // ── Literal prefilter for the batch correlator ───────────────────────────────
 // The fields that buildLowerCache pre-lowers ARE exactly the fields the
@@ -874,15 +893,23 @@ const RULES_LOAD_PAGE = 2_000;
 // RULES_SAFETY_REBUILD_MS regardless — a belt for a trigger someone dropped.
 const RULES_SAFETY_REBUILD_MS = 30 * 60_000;
 let rulesLastFullBuild = 0;
-let rulesPlanInUse = false;
-const ruleRebuildStats = { built: 0, skippedUnchanged: 0, lastBuildMs: 0 };
+const ruleRebuildStats = { built: 0, partial: 0, lastPartialTenants: 0, skippedUnchanged: 0, lastBuildMs: 0 };
 export function getRuleRebuildStats() { return { ...ruleRebuildStats, exact: rulesFingerprint.startsWith("log:"), rules: compiledRules.length }; }
 
 /** The timer's rebuild: skipped when the change log says nothing changed. */
 async function timedRuleRefresh(): Promise<void> {
-  if (rulesFingerprint.startsWith("log:") && !rulesPlanInUse && Date.now() - rulesLastFullBuild < RULES_SAFETY_REBUILD_MS) {
+  // The fingerprint covers the rules AND how they propagate between tenants
+  // (readRulesFingerprint), so an unchanged one is safe to skip on with a
+  // hierarchy in use too. It did not cover propagation at first, and the skip
+  // was switched off whenever any rule applied to child tenants — which is to
+  // say, for every MSSP using the feature, on every worker, every two minutes.
+  const exact = /^log:\d+:\d+\|plan:[0-9a-f]{32}$/.test(rulesFingerprint);
+  if (exact && Date.now() - rulesLastFullBuild < RULES_SAFETY_REBUILD_MS) {
     const now = await readRulesFingerprint().catch(() => "");
     if (now !== "" && now === rulesFingerprint) { rulesLastRefreshed = Date.now(); ruleRebuildStats.skippedUnchanged++; return; }
+    // Changed, and inside the safety window: re-read the tenants it changed for.
+    await refreshCorrelationRules("changed");
+    return;
   }
   // The safety rebuild is also when the change log is trimmed: entries older
   // than an hour go (the newest always stays). Trimming changes the mark, which
@@ -894,11 +921,30 @@ export async function _refreshRulesOnTimerForTests(): Promise<void> { await time
 let rulesFingerprint = "";
 let rulesChangePollInProgress = false;
 
+/**
+ * A digest of what decides which child tenants a propagated rule reaches: the
+ * parent links (and whether each passes policy down) and the opt-outs. Two
+ * small tables — one row per tenant that has a parent, one per opt-out. "?"
+ * when they cannot be read (the hierarchy was never migrated in): a mark that
+ * never equals a digest, so the caller falls back to rebuilding on the timer.
+ */
+async function readPropagationMark(): Promise<string> {
+  try {
+    const r = await pool.query(
+      `SELECT md5(
+         coalesce((SELECT string_agg(tenant_id || '>' || parent_tenant_id || ':' || policy_propagation_enabled::text, ',' ORDER BY tenant_id) FROM tenant_parent_links), '')
+         || '|' ||
+         coalesce((SELECT string_agg(tenant_id || '/' || content_type || '/' || content_id, ',' ORDER BY tenant_id, content_type, content_id) FROM tenant_content_opt_outs), '')
+       ) AS m`);
+    return String(r.rows[0]?.m ?? "?");
+  } catch { return "?"; }
+}
+
 /** Count + newest insert/update over the rules the cache loads. Cheap enough to run every 10 s. */
 async function readRulesFingerprint(): Promise<string> {
   // Exact, and one tiny read, when the change log is installed (server/rulesChangeLog.ts).
   const mark = await readRulesChangeMark();
-  if (mark !== null) return mark;
+  if (mark !== null) return `${mark}|plan:${await readPropagationMark()}`;
   const r = await pool.query(
     `SELECT count(*)::int AS n, coalesce(max(created_at), 'epoch')::text AS c, coalesce(max(updated_at), 'epoch')::text AS u
        FROM correlation_rules WHERE is_enabled = true AND tenant_id IS NOT NULL AND tenant_id <> ''`,
@@ -919,13 +965,33 @@ export async function refreshRulesIfChanged(): Promise<boolean> {
   try {
     const now = await readRulesFingerprint();
     if (now === rulesFingerprint) return false;
-    await refreshCorrelationRules();
+    await refreshCorrelationRules("changed");
     return true;
   } finally {
     rulesChangePollInProgress = false;
   }
 }
 export function _compiledRuleIdsForTests(): string[] { return compiledRules.map((r) => r.id); }
+/**
+ * Everything the two evaluation paths read, reduced to one digest: the rules,
+ * each tenant's streaming index, every prefilter entry and each tenant's
+ * always-evaluate bucket. The gate takes it after a partial reload and again
+ * after a full one over the same table; they must be equal.
+ */
+export function _ruleCacheSignatureForTests(): { digest: string; rules: number; prefilterEntries: number; tenants: number } {
+  const lines: string[] = [];
+  for (const r of compiledRules) lines.push(`r|${r.id}|${r.tenantId}|${r.name}|${r.severity}|${r.threshold}|${r.timeWindowMs}|${r.conditions.length}|${typeof r.match}`);
+  for (const [t, idx] of rulesIndexByTenant) {
+    for (const r of idx.withoutSource) lines.push(`w|${t}|${r.id}`);
+    for (const [src, list] of idx.bySource) for (const r of list) lines.push(`s|${t}|${src}|${r.id}`);
+  }
+  let prefilterEntries = 0;
+  if (rulePrefilter) for (const e of rulePrefilter.entries()) { prefilterEntries++; lines.push(`p|${e.literal}|${e.partition}|${e.item.id}`); }
+  for (const [t, list] of rulesAlwaysEvaluateByTenant) for (const r of list) lines.push(`a|${t}|${r.id}`);
+  for (const r of rulesAlwaysEvaluate) lines.push(`A|${r.id}`);
+  lines.sort();
+  return { digest: createHash("sha256").update(lines.join("\n")).digest("hex"), rules: compiledRules.length, prefilterEntries, tenants: rulesIndexByTenant.size };
+}
 export function _compiledRuleForTests(id: string): CompiledRule | undefined { return compiledRules.find((r) => r.id === id); }
 
 // F-001: the correlation cache starts EMPTY and both evaluation paths early-return
@@ -999,7 +1065,8 @@ export async function ensureRulesLoaded(timeoutMs = 60_000): Promise<boolean> {
 }
 
 /** Reload the rule cache now (e.g. right after the seeder inserted the library) instead of waiting up to RULES_REFRESH_INTERVAL. */
-export async function refreshCorrelationRulesNow(): Promise<void> { await refreshCorrelationRules(); }
+/** Level the cache with the table now. Re-reads the tenants whose rules changed when that is known exactly, everyone otherwise (see refreshCorrelationRules). */
+export async function refreshCorrelationRulesNow(): Promise<void> { await refreshCorrelationRules("changed"); }
 
 // Cache of IOC IP/Domain values per tenant — refreshed every 5 minutes.
 // Stored as Map<tenantId, Map<lowercase-value, CachedIOC>> so the hot-path
@@ -1557,18 +1624,74 @@ const SECURITY_LOG_COLUMN_MAP: Record<string, string> = {
 // result (the seeders, the readiness latch).
 let rulesBuild: Promise<void> | null = null;
 let rulesBuildWantedAgain = false;
-function refreshCorrelationRules(): Promise<void> {
-  if (rulesBuild) { rulesBuildWantedAgain = true; return rulesBuild; }
+let rulesBuildWantedFull = false;
+/**
+ * "full" reads every tenant's rules. "changed" reads only the tenants the
+ * change log names since the cache was last level with it — and falls back to
+ * a full read whenever that cannot be known exactly (see the top of the body).
+ * The change poll and the two-minute timer ask for "changed"; start-up, a
+ * hierarchy change, the half-hourly safety rebuild and the tests ask for "full".
+ */
+function refreshCorrelationRules(mode: "full" | "changed" = "full"): Promise<void> {
+  if (rulesBuild) { rulesBuildWantedAgain = true; if (mode === "full") rulesBuildWantedFull = true; return rulesBuild; }
+  let next = mode;
   rulesBuild = (async () => {
-    do { rulesBuildWantedAgain = false; await refreshCorrelationRulesBody(); } while (rulesBuildWantedAgain);
+    do {
+      const run = rulesBuildWantedFull ? "full" : next;
+      rulesBuildWantedAgain = false; rulesBuildWantedFull = false;
+      await refreshCorrelationRulesBody(run);
+      next = "changed";   // a caller that arrived meanwhile asks about what changed since
+    } while (rulesBuildWantedAgain);
   })().finally(() => { rulesBuild = null; });
   return rulesBuild;
 }
 
-async function refreshCorrelationRulesBody(): Promise<void> {
+/** What tenants' copies of one rule share, kept from build to build so a tenant reloaded on its own still shares with the rest. */
+interface RuleShares {
+  conditions: Map<string, CompiledRule["conditions"]>;
+  matchers: Map<string, { cell: RuleTenantCell; fn: RuleMatcher }>;
+  texts: Map<string, string>;
+  lists: Map<string, string[]>;
+}
+const newRuleShares = (): RuleShares => ({ conditions: new Map(), matchers: new Map(), texts: new Map(), lists: new Map() });
+let ruleShares: RuleShares = newRuleShares();
+
+async function refreshCorrelationRulesBody(mode: "full" | "changed" = "full"): Promise<void> {
   try {
     const buildStartedAt = Date.now();
-    const fingerprintBefore = await readRulesFingerprint().catch(() => "");
+    let fingerprintBefore = await readRulesFingerprint().catch(() => "");
+    // ── Whose rules to read ────────────────────────────────────────────────
+    // Every tenant holds a copy of the library, so reading "the rules" is
+    // reading tenants × 1,100 rows: at 502 tenants 13 to 24 s of work and, with
+    // the old cache still in use beside the new one, 2 GB of heap — for one
+    // analyst saving one rule (measured 2026-11-28). The change log says whose
+    // rules changed, so only those tenants are read and everyone else's
+    // compiled rules are kept as they are.
+    //
+    // Only when that is known EXACTLY. `only` stays null — a full read — unless
+    // the cache was built from the log, the log's count adds up (no entry
+    // committed late beneath the last one seen, nothing trimmed), every entry
+    // names its tenant, and how rules propagate between tenants has not changed.
+    let only: Set<string> | null = null;
+    const FP = /^log:(\d+):(\d+)\|plan:([0-9a-f]{32})$/;
+    const was = FP.exec(rulesFingerprint), is = FP.exec(fingerprintBefore);
+    // Why a "changed" request became a full read, when it did — said once per
+    // build, so an operator can tell a node that re-reads one tenant from one
+    // that is quietly re-reading everyone.
+    let whyFull = "";
+    if (mode === "changed") {
+      if (!was || !is) whyFull = "the rule change log is not in use";
+      else if (was[3] !== is[3]) whyFull = "how rules propagate between tenants changed";
+      else if (compiledRules.length === 0) whyFull = "nothing is loaded yet";
+      else if (Date.now() - rulesLastFullBuild >= RULES_SAFETY_REBUILD_MS) whyFull = "the periodic full rebuild is due";
+      else {
+        const changed = await readChangedTenantsSince(was[2], was[1]).catch(() => null);
+        if (changed?.tenants) { only = new Set(changed.tenants); fingerprintBefore = `${changed.mark}|plan:${is[3]}`; }
+        else whyFull = "the change log could not say exactly whose rules changed";
+      }
+      if (whyFull) plog.info(`[Rules] reading every tenant's rules: ${whyFull}`);
+    }
+    if (only && only.size === 0) { rulesFingerprint = fingerprintBefore; rulesLastRefreshed = Date.now(); return; }
     // Exclude BOTH NULL and empty-string tenants: a rule with tenant_id = ''
     // would otherwise be loaded and (because the `rule.tenantId && …` guards
     // short-circuit on a falsy value) evaluated against EVERY tenant's log
@@ -1579,24 +1702,32 @@ async function refreshCorrelationRulesBody(): Promise<void> {
     // A page is a few milliseconds, and the loop gets a turn between pages. A
     // rule changed while the pages are read is picked up by the next poll: the
     // fingerprint this build is filed under was read before the first page.
-    const rules: any[] = [];
-    for (let after = ""; ;) {
-      const page = await db.select().from(correlationRules)
-      .where(and(
-        eq(correlationRules.isEnabled, true),
-        isNotNull(correlationRules.tenantId),
-        ne(correlationRules.tenantId, ""),
-        gt(correlationRules.id, after),
-      )).orderBy(correlationRules.id).limit(RULES_LOAD_PAGE);
-      for (const row of page) rules.push(row);
-      if (page.length < RULES_LOAD_PAGE) break;
-      after = page[page.length - 1].id;
-    }
+    const rulesWhere = (after: string) => and(
+      eq(correlationRules.isEnabled, true),
+      isNotNull(correlationRules.tenantId),
+      ne(correlationRules.tenantId, ""),
+      gt(correlationRules.id, after),
+      ...(only ? [inArray(correlationRules.tenantId, [...only])] : []),
+    );
+    // Does any rule being read reach child tenants? Asked of the database, so
+    // the rows themselves need not be held to find out (see the read loop).
+    const [propagating] = await db.select({ id: correlationRules.id }).from(correlationRules)
+      .where(and(rulesWhere(""), eq(correlationRules.appliesToChildren, true))).limit(1);
+    const anyPropagates = propagating !== undefined;
     // Policy propagation (phase 2): which child tenants each propagated rule
     // also applies to — from the hierarchy snapshot and the opt-out table, once
     // per refresh. Read only when some rule needs it, so an install that never
     // set a parent pays nothing here.
-    const plan = rules.some((r: any) => r.appliesToChildren === true) ? await loadPropagationPlan() : null;
+    // The rules kept from the last build, when only some tenants are re-read.
+    const keptRules: CompiledRule[] = only ? compiledRules.filter((r) => !only!.has(r.tenantId)) : [];
+    // A tenant whose rules reach its children — before this read or after it —
+    // changes what those CHILDREN are offered, not only its own index entries.
+    // That is rare and worth no special path: read everything.
+    if (only && (!rulePrefilter || anyPropagates || compiledRules.some((r) => r.childTenants && only!.has(r.tenantId)))) {
+      plog.info(`[Rules] reading every tenant's rules: a tenant whose rules changed (${[...only].slice(0, 5).join(", ")}) has rules that apply to its child tenants`);
+      return await refreshCorrelationRulesBody("full");
+    }
+    const plan = anyPropagates ? await loadPropagationPlan() : null;
 
     // Build the new array locally, THEN swap the reference in one assignment.
     // The previous code wrote `compiledRules = rules.map(...)` which is also
@@ -1622,9 +1753,10 @@ async function refreshCorrelationRulesBody(): Promise<void> {
     // reference sets, the non-scalar catalog and source identities are all
     // resolved for that tenant — and one tenant's matcher answering for
     // another's rule would read the wrong tenant's lists.
-    const sharedByText = new Map<string, CompiledRule["conditions"]>();
-    const sharedMatchers = new Map<string, { cell: RuleTenantCell; fn: RuleMatcher }>();
-    const texts = new Map<string, string>(), lists = new Map<string, string[]>();
+    // A full read starts the shares afresh (so a rule text no tenant holds any
+    // more is let go); a partial one adds to those the kept rules already use.
+    const shares = only ? ruleShares : newRuleShares();
+    const sharedByText = shares.conditions, sharedMatchers = shares.matchers, texts = shares.texts, lists = shares.lists;
     const internText = (v: string): string => { const k = String(v); const have = texts.get(k); if (have !== undefined) return have; texts.set(k, k); return k; };
     const internList = (v: string[]): string[] => { const k = v.join("\u0000"); const have = lists.get(k); if (have) return have; const kept = v.map(internText); lists.set(k, kept); return kept; };
     const compileOne = (rule: any): CompiledRule[] => {
@@ -1695,12 +1827,24 @@ async function refreshCorrelationRulesBody(): Promise<void> {
     // made, and a rebuild no longer holds every request on this worker.
     const nextRules: CompiledRule[] = [];
     let sliceAt = Date.now();
-    for (let i = 0; i < rules.length; i++) {
-      // By the clock, not by count: the first copy of each rule compiles its
-      // regexes and measures them, and costs a thousand times what a later copy does.
-      if (Date.now() - sliceAt > RULES_BUILD_SLICE_MS) { await new Promise<void>((r) => setImmediate(r)); sliceAt = Date.now(); }
-      const one = compileOne(rules[i]);
-      if (one.length > 0) nextRules.push(one[0]);
+    // Read and compiled a page at a time, and the page let go. The rows used
+    // to be gathered first — every tenant's, as objects — and only then
+    // compiled: at 572,000 rules that was over a gigabyte held beside the old
+    // cache and the new one, and the collector's pauses were the longest
+    // blocks left in a rebuild (892 ms). A rule changed while the pages are
+    // read is picked up by the next poll: the fingerprint this build is filed
+    // under was read before the first page.
+    for (let after = ""; ;) {
+      const page = await db.select().from(correlationRules).where(rulesWhere(after)).orderBy(correlationRules.id).limit(RULES_LOAD_PAGE);
+      for (let i = 0; i < page.length; i++) {
+        // By the clock, not by count: the first copy of each rule compiles its
+        // regexes and measures them, and costs a thousand times what a later copy does.
+        if (Date.now() - sliceAt > RULES_BUILD_SLICE_MS) { await new Promise<void>((r) => setImmediate(r)); sliceAt = Date.now(); }
+        const one = compileOne(page[i]);
+        if (one.length > 0) nextRules.push(one[0]);
+      }
+      if (page.length < RULES_LOAD_PAGE) break;
+      after = page[page.length - 1].id;
     }
     if (skipped.length > 0) {
       // Loud, not silent: a rule the operator believes is armed is not.
@@ -1741,7 +1885,7 @@ async function refreshCorrelationRulesBody(): Promise<void> {
           // engine), so an analyst can see the rule as it was and restore it
           // once the regex is fixed — the audit row below only says that it
           // happened. Best effort; never blocks the refresh.
-          const raw = rules.find((r: any) => r.id === rule.id);
+          const [raw] = await db.select().from(correlationRules).where(eq(correlationRules.id, rule.id)).limit(1);
           if (raw && raw.tenantId) {
             void recordRuleVersion({
               tenantId: raw.tenantId,
@@ -1782,22 +1926,35 @@ async function refreshCorrelationRulesBody(): Promise<void> {
     // the two collections in lockstep — readers that capture compiledRules
     // and then read the index see consistent state because we swap both
     // references in adjacent statements (JS doesn't yield mid-statement).
-    const nextBySource = new Map<string, CompiledRule[]>();
-    const nextWithoutSource: CompiledRule[] = [];
-    for (const r of usableRules) {
+    // From here `usableRules` is what was READ: every rule, or — when only some
+    // tenants were re-read — theirs alone, laid over a copy of what is in use
+    // with those tenants' entries taken out.
+    const nextIndexByTenant = new Map<string, TenantRuleIndex>(only ? rulesIndexByTenant : []);
+    if (only) for (const t of only) nextIndexByTenant.delete(t);
+    const fileUnder = (tenant: string, r: CompiledRule) => {
+      let idx = nextIndexByTenant.get(tenant);
+      if (!idx) { idx = { bySource: new Map(), withoutSource: [] }; nextIndexByTenant.set(tenant, idx); }
       if (r.sourceDiscriminator) {
-        if (!nextBySource.has(r.sourceDiscriminator)) nextBySource.set(r.sourceDiscriminator, []);
-        nextBySource.get(r.sourceDiscriminator)!.push(r);
+        const list = idx.bySource.get(r.sourceDiscriminator);
+        if (list) list.push(r); else idx.bySource.set(r.sourceDiscriminator, [r]);
       } else {
-        nextWithoutSource.push(r);
+        idx.withoutSource.push(r);
       }
+    };
+    for (const r of usableRules) {
+      fileUnder(r.tenantId || "", r);
+      if (r.childTenants) for (const child of r.childTenants) fileUnder(child, r);
     }
     // Build the literal prefilter index in lockstep with the rule set. Each
     // rule contributes its most-selective required literal (if any); rules with
     // none are collected for unconditional evaluation. Extraction is sound only
     // for the fields the haystack covers — see PREFILTER_COVERED_FIELDS.
-    const nextPrefilter = new LiteralPrefilter<CompiledRule>();
-    const nextAlways: CompiledRule[] = [];
+    // A partial read does not build a second prefilter: its tenants' entries are
+    // gathered here and exchanged for the old ones in place at the swap.
+    const nextPrefilter = only ? null : new LiteralPrefilter<CompiledRule>();
+    const prefilterEntries: Array<{ literal: string; item: CompiledRule; partition: string }> = [];
+    const fileLiteral = (literal: string, item: CompiledRule, partition: string) => { if (nextPrefilter) nextPrefilter.add(literal, item, partition); else prefilterEntries.push({ literal, item, partition }); };
+    const readAlways: CompiledRule[] = [];
     const requiredSetMemo = new Map<CompiledRule["conditions"], ReturnType<typeof extractRequiredSet>>();
     let prefilterTurn = 0;
     for (const r of usableRules) {
@@ -1817,43 +1974,53 @@ async function refreshCorrelationRulesBody(): Promise<void> {
       // propagated rule reaches) — the same set ruleAppliesTo accepts — so an
       // event is offered its own tenant's rules and no other's.
       if (set) for (const lit of set) {
-        nextPrefilter.add(lit, r, r.tenantId || "");
-        if (r.childTenants) for (const child of r.childTenants) nextPrefilter.add(lit, r, child);
+        fileLiteral(lit, r, r.tenantId || "");
+        if (r.childTenants) for (const child of r.childTenants) fileLiteral(lit, r, child);
       }
-      else nextAlways.push(r);
+      else readAlways.push(r);
     }
-    nextPrefilter.build();
+    nextPrefilter?.build();
+    const nextAlways: CompiledRule[] = only ? rulesAlwaysEvaluate.filter((r) => !only!.has(r.tenantId)).concat(readAlways) : readAlways;
     // Per-tenant view of the always-evaluate bucket (O-01) — built in the same
     // pass so the two can never disagree.
     // A propagated rule sits in each child's bucket too: the bucket is what
     // getBatchRuleCandidates offers a child's event, and a literal-less
     // inherited rule it did not contain would never be evaluated for the child.
-    const nextAlwaysByTenant = new Map<string, CompiledRule[]>();
+    const nextAlwaysByTenant = new Map<string, CompiledRule[]>(only ? rulesAlwaysEvaluateByTenant : []);
+    if (only) for (const t of only) nextAlwaysByTenant.delete(t);
     const addAlways = (key: string, r: CompiledRule) => {
       const arr = nextAlwaysByTenant.get(key);
       if (arr) arr.push(r); else nextAlwaysByTenant.set(key, [r]);
     };
     let propagatedRules = 0;
-    for (const r of nextAlways) {
+    for (const r of readAlways) {
       addAlways(r.tenantId || "", r);
       if (r.childTenants) for (const child of r.childTenants) addAlways(child, r);
     }
     for (const r of usableRules) if (r.childTenants) propagatedRules++;
     if (propagatedRules > 0) plog.info(`${propagatedRules} correlation rule(s) propagate to child tenants (evaluated from the parent's row, never copied)`);
 
-    rulesPlanInUse = plan !== null;
-    rulesLastFullBuild = Date.now();
-    ruleRebuildStats.built++; ruleRebuildStats.lastBuildMs = rulesLastFullBuild - buildStartedAt;
-    compiledRules = usableRules;
-    rulesBySource = nextBySource;
-    rulesWithoutSource = nextWithoutSource;
-    rulePrefilter = nextPrefilter;
+    // The swap. Nothing below awaits: a log evaluated on either side of it sees
+    // one whole set of structures.
+    if (only) {
+      ruleRebuildStats.partial++; ruleRebuildStats.lastPartialTenants = only.size; ruleRebuildStats.lastBuildMs = Date.now() - buildStartedAt;
+      compiledRules = keptRules.concat(usableRules);
+      rulePrefilter!.replacePartitions(only, prefilterEntries);
+    } else {
+      rulesLastFullBuild = Date.now();
+      ruleRebuildStats.built++; ruleRebuildStats.lastBuildMs = rulesLastFullBuild - buildStartedAt;
+      compiledRules = usableRules;
+      rulePrefilter = nextPrefilter;
+      ruleShares = shares;
+    }
+    rulesIndexByTenant = nextIndexByTenant;
     rulesAlwaysEvaluate = nextAlways;
     rulesAlwaysEvaluateByTenant = nextAlwaysByTenant;
     rulesLastRefreshed = Date.now();
     rulesFingerprint = fingerprintBefore;
     // F-001: mark the node ready for detection once at least one rule is loaded.
     // Latches true — a later transient empty load won't un-ready a live node.
+    // (After a partial re-read `usableRules` is what was read; a node latches on a full read, which start-up always does.)
     if (usableRules.length > 0 && readyLatchAllowed()) rulesReady = true;
   } catch (err) {
     const _e = err as any;
@@ -3585,24 +3752,41 @@ function evaluateLogImmediate(entry: BatchLogEntry): void {
   // times per log. ~3x speedup on multi-condition rules.
   const lc = buildLowerCache(entry);
 
-  // Walk only rules in this log's source bucket + rules without a source
-  // discriminator. Cuts ~85-95% of rule evaluations on real workloads
-  // where most rules target a specific log source.
-  const sourceVal = (entry as any).source as string | undefined;
-  const bucket = sourceVal ? rulesBySource.get(sourceVal) : undefined;
-
-  // Iterate the bucket then the no-source rules. Manual for-loop instead
-  // of for-of to avoid iterator allocation in the hot path.
   const buckets: CompiledRule[][] = [];
-  if (bucket) buckets.push(bucket);
-  // A rule keyed `source equals X` is also a candidate when X is one of the
-  // event's product identities, not only its stored sender.
-  for (const id of sourceIdentities(entry)) {
-    if (id === sourceVal) continue;
-    const b = rulesBySource.get(id);
-    if (b && !buckets.includes(b)) buckets.push(b);
+  if (prefilterEnabled && rulePrefilter) {
+    // The rules whose required literal is IN this log, for this tenant, plus
+    // the tenant's rules that have none — the same candidates the batch path
+    // evaluates (getBatchRuleCandidates), a superset of what can match.
+    //
+    // This path used to walk every rule of the tenant that names the log's
+    // source or names none: about a thousand matchers per log with the shipped
+    // library, 1.6 ms a log (profiled 2026-11-28). The budget above allows a
+    // hundred logs per 100 ms, so a burst spent 160 ms of every 100 here: after
+    // a restart, the lines held during start-up went through in blocks of two
+    // to seven SECONDS with nothing else served.
+    buckets.push(Array.from(getBatchRuleCandidates(entry, lc)));
+  } else {
+    // Walk only rules in this log's source bucket + rules without a source
+    // discriminator. Cuts ~85-95% of rule evaluations on real workloads
+    // where most rules target a specific log source.
+    const sourceVal = (entry as any).source as string | undefined;
+    // This tenant's rules only (and its parents' propagated ones) — see TenantRuleIndex.
+    const index = rulesIndexByTenant.get(tenantId);
+    if (!index) return;
+    const bucket = sourceVal ? index.bySource.get(sourceVal) : undefined;
+
+    // Iterate the bucket then the no-source rules. Manual for-loop instead
+    // of for-of to avoid iterator allocation in the hot path.
+    if (bucket) buckets.push(bucket);
+    // A rule keyed `source equals X` is also a candidate when X is one of the
+    // event's product identities, not only its stored sender.
+    for (const id of sourceIdentities(entry)) {
+      if (id === sourceVal) continue;
+      const b = index.bySource.get(id);
+      if (b && !buckets.includes(b)) buckets.push(b);
+    }
+    buckets.push(index.withoutSource);
   }
-  buckets.push(rulesWithoutSource);
 
   for (let bi = 0; bi < buckets.length; bi++) {
     const list = buckets[bi];
