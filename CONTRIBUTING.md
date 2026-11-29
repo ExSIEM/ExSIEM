@@ -32,7 +32,7 @@ By participating in this project, you agree to abide by our Code of Conduct. Ple
 - Node.js 18+ 
 - PostgreSQL 12+
 - Git
-- Ubuntu 22.04 LTS, 24.04 LTS or 26.04 LTS (the releases `install.sh` accepts for production)
+- Ubuntu 22.04 LTS, 24.04 LTS or 26.04 LTS RHEL 9/10 (the releases `install.sh` accepts for production)
 
 ### Development Setup
 
