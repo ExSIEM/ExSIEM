@@ -1251,6 +1251,17 @@ export function getClusterStats(): {
 }
 
 /**
+ * Every process's health facts on this node, merged — the largest of each
+ * (server/nodeHealth.ts). The growth advisor's measurements travel this way:
+ * the busiest worker's figure reaches whichever worker is asked.
+ */
+export function getNodeHealthFacts(): Record<string, number> {
+  const source = cluster.worker ? workerCachedSnapshot : Array.from(workerStats.values());
+  const live = source.filter((w) => Date.now() - w.lastSeen < 15_000);
+  return mergeHealthFacts([...live.map((w) => w.health), localHealthFacts()]);
+}
+
+/**
  * Self-healing recycle counters (crash / heap-recycle / hang-kill), fleet-wide.
  * In a worker returns the primary's last broadcast; in the primary/single-process
  * the live counters. Surfaced on /metrics so the harness is observable and an

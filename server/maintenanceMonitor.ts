@@ -381,6 +381,30 @@ const PROBES: Probe[] = [
       }
     },
   },
+  // ── Does this server need to grow? (server/growthAdvisor.ts) ──────────────
+  // Three checks over the node's last hour. "Grow now" is a warning — an alert,
+  // sent the way every other one is. "Getting tight" and "has room" are both
+  // ok, with the measurement in the message. Fewer than fifteen minutes of
+  // measurements is not_verified: a server that has just started has not shown
+  // that it has room.
+  ...(["cpu", "memory", "ingest"] as const).map((resource): Probe => ({
+    key: `capacity_${resource}`,
+    label: resource === "cpu" ? "Capacity: CPU" : resource === "memory" ? "Capacity: memory" : "Capacity: ingest keeping up",
+    run: async () => {
+      try {
+        const { getClusterStats, getNodeHealthFacts } = await import("./cluster");
+        const { growthAdviceFrom } = await import("./growthAdvisor");
+        const stats = getClusterStats();
+        const advice = growthAdviceFrom(getNodeHealthFacts(), { workers: stats.workerCount || 1 }).find((a) => a.resource === resource)!;
+        const details = { resource, level: advice.level, action: advice.action, workers: stats.workerCount || 1 };
+        if (advice.level === "measuring") return { status: "not_verified", title: advice.headline, message: advice.evidence, details };
+        if (advice.level === "act") return { status: "warning", title: advice.headline, message: `${advice.evidence} What to do: ${advice.action}`, details };
+        return { status: "ok", title: advice.headline, message: advice.level === "watch" ? `${advice.evidence} ${advice.action}` : advice.evidence, details };
+      } catch (e: any) {
+        return { status: "unknown", title: "Capacity check failed", message: `Cannot tell whether this server needs to grow — probe error: ${e?.message ?? String(e)}`, details: { resource } };
+      }
+    },
+  })),
 ];
 
 /** The set of checks this engine runs (for the System Health UI). */

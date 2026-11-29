@@ -3797,6 +3797,9 @@ jobs:
       - name: 'Content packs and the tenant picker (rules and parsers exported as a signed file through the real routes: no ids, tenant or counters; a changed pack and a bad signature refused; an untrusted signer needs confirming; import stores what the editor stores, disabled, never over an existing row; many tenants in one request, and one tenant the caller may not manage refuses all of it; tenants chosen from a searchable list with a tick)'
         run: npx tsx tests/content-packs-carry-rules-and-parsers.test.ts
         timeout-minutes: 15
+      - name: 'The server says when it needs to grow (an hour of each worker''s measurements becomes advice per resource: nothing concluded before fifteen minutes, the fix named is the one that applies, the busiest worker and the added memory reach whichever process is asked, and "grow now" is a maintenance warning while an unmeasured server is not_verified)'
+        run: npx tsx tests/the-server-says-when-it-needs-to-grow.test.ts
+        timeout-minutes: 10
       - name: 'The syslog socket outlives a restart, live (this test holds the socket as systemd does: a stream across stop, a second of nothing and start has no line missing, with one process and with two workers; without the kept socket lines are lost; a fresh start hands its socket over through the real systemd-notify; a kept socket nobody will read is removed)'
         run: SOCKET_GATE_REQUIRE_NOTIFY=1 npx tsx tests/the-syslog-socket-outlives-a-restart.test.ts
         timeout-minutes: 25

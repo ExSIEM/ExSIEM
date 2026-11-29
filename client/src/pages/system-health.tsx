@@ -321,6 +321,33 @@ export default function SystemHealthPage({ embedded = false }: { embedded?: bool
           </Card>
 
           {/* Checks control panel */}
+          {/* Does this server need to grow? The three capacity checks, said in
+              one place and in words: what was measured over the last hour and
+              what to change (server/growthAdvisor.ts). */}
+          {checks.some((c) => c.key.startsWith("capacity_") && c.enabled) && (
+            <Card data-testid="card-capacity">
+              <CardHeader>
+                <CardTitle className="text-lg">Does this server need to grow?</CardTitle>
+                <CardDescription>From this server's own measurements over the last hour. When it does, the same message goes out as an alert.</CardDescription>
+              </CardHeader>
+              <CardContent className="space-y-2">
+                {checks.filter((c) => c.key.startsWith("capacity_") && c.enabled).map((c) => {
+                  const s = statusForCheck(c);
+                  const grow = s === "warning" || s === "critical";
+                  return (
+                    <div key={c.key} className={`rounded-lg border p-3 ${grow ? "border-amber-500/60 bg-amber-500/10" : "border-gray-200 dark:border-gray-700"}`} data-testid={`capacity-${c.key}`} data-grow={grow ? "yes" : "no"}>
+                      <div className="flex items-center gap-3 flex-wrap">
+                        {statusBadge(s)}
+                        <span className="font-medium">{c.label.replace(/^Capacity: /, "").replace(/^./, (ch) => ch.toUpperCase())}</span>
+                      </div>
+                      {c.message && <p className="text-sm text-muted-foreground mt-1">{c.message}</p>}
+                    </div>
+                  );
+                })}
+              </CardContent>
+            </Card>
+          )}
+
           <Card>
             <CardHeader>
               <CardTitle className="text-lg">Monitored checks</CardTitle>

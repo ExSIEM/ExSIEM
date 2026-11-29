@@ -68,7 +68,8 @@ import { startDarkWebMonitor } from "./darkWebMonitor";
 import { optimizeDatabase, optimizeBrinIndexes, startPartitionScheduler } from "./dbOptimize";
 import { startStagingFlusher } from "./stagingFlusher";
 import { startIngestQueueDrain } from "./ingestQueueDrain";
-import { startCapacityMonitor } from "./capacityMonitor";
+import { startCapacityMonitor, getCapacityState } from "./capacityMonitor";
+import { startGrowthAdvisor } from "./growthAdvisor";
 import { startLeaderElection, stopLeaderElection, onBecomeLeader, onLoseLeader, isClusterLeader } from "./leaderElection";
 import { ensureRevocationTable, startRevocationRefresh } from "./aiAgentRevocation";
 import { ensureAgentServiceTables, sweepExpiredInstances } from "./aiAgentService";
@@ -1294,6 +1295,12 @@ async function startServer(): Promise<void> {
     if (workerId() <= 1) {
       startCapacityMonitor();
     }
+
+    // Does this server need to grow? Every worker keeps an hour of its own
+    // measurements (how busy, how full); the one running the capacity monitor
+    // also notes when ingest is behind. The maintenance monitor turns the
+    // node's hour into advice (server/growthAdvisor.ts).
+    startGrowthAdvisor(workerId() <= 1 ? () => getCapacityState() !== "healthy" : undefined);
 
     // Cluster leader election (Tier 2 HA). One election participant per node
     // (worker ≤1). When CLUSTER_LEADER_ELECTION=true it acquires a Postgres
