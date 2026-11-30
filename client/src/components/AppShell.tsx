@@ -19,7 +19,7 @@ import { useTheme } from "@/contexts/ThemeContext";
 import { useClockPreference } from "@/hooks/useClockPreference";
 import { zoneLabel } from "@/lib/clock";
 import { Button } from "@/components/ui/button";
-import { defaultSidebarCollapsed, isPhoneWidth, sidebarPresentation, PHONE_MAX_WIDTH_QUERY } from "@/lib/phoneShell";
+import { defaultSidebarCollapsed, isPhoneBrowser, isPhoneWidth, sidebarPresentation, usesPhoneLayout, PHONE_MAX_WIDTH_QUERY } from "@/lib/phoneShell";
 import PoweredByExsiem from "@/components/PoweredByExsiem";
 import { useTenantBranding } from "@/hooks/useTenantBranding";
 // Lazy: LiveEpsWidget pulls recharts + framer-motion (~560K of JS) that the
@@ -720,21 +720,25 @@ export default function AppShell({ children }: { children: React.ReactNode }) {
   const [collapsed, setCollapsed] = useState<boolean>(() => {
     let stored: string | null;
     try { stored = localStorage.getItem("sidebar-collapsed"); } catch { stored = null; }
-    return defaultSidebarCollapsed(stored, isPhoneWidth());
+    return defaultSidebarCollapsed(stored, usesPhoneLayout({ phone: isPhoneBrowser(), narrow: isPhoneWidth() }));
   });
   const [isRefreshing, setIsRefreshing] = useState(false);
   const queryClient = useQueryClient();
   // R05: follow the viewport, not just the first render. Entering phone width
   // collapses the sidebar (not persisted); leaving it restores the stored choice.
-  const [narrow, setNarrow] = useState<boolean>(() => isPhoneWidth());
+  // A phone's browser gets the phone layout at any width (on its side an
+  // iPhone is 844 px wide and still a phone); a desktop gets it only while
+  // its window is too narrow for the sidebar to fit.
+  const [narrow, setNarrow] = useState<boolean>(() => usesPhoneLayout({ phone: isPhoneBrowser(), narrow: isPhoneWidth() }));
   useEffect(() => {
     if (typeof window === "undefined" || !window.matchMedia) return;
     const mq = window.matchMedia(PHONE_MAX_WIDTH_QUERY);
     const onChange = () => {
-      setNarrow(mq.matches);
+      const phoneLayout = usesPhoneLayout({ phone: isPhoneBrowser(), narrow: mq.matches });
+      setNarrow(phoneLayout);
       let stored: string | null;
       try { stored = localStorage.getItem("sidebar-collapsed"); } catch { stored = null; }
-      setCollapsed(mq.matches ? true : defaultSidebarCollapsed(stored, false));
+      setCollapsed(phoneLayout ? true : defaultSidebarCollapsed(stored, false));
     };
     mq.addEventListener?.("change", onChange);
     return () => mq.removeEventListener?.("change", onChange);

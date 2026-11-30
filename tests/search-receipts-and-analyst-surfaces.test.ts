@@ -136,7 +136,7 @@ console.log("\n── Q-R04 / R05 / R06: the page ──");
      && sidebarPresentation(false, false) === "full" && sidebarPresentation(false, true) === "rail",
     "R05: at phone width the sidebar never takes layout width (hidden or overlay); desktop unchanged");
   const shell = read("client/src/components/AppShell.tsx");
-  ok(/mq\.addEventListener\?\.\("change", onChange\)/.test(shell) && /setCollapsed\(mq\.matches \? true :/.test(shell),
+  ok(/mq\.addEventListener\?\.\("change", onChange\)/.test(shell) && /const phoneLayout = usesPhoneLayout\(\{ phone: isPhoneBrowser\(\), narrow: mq\.matches \}\);/.test(shell) && /setCollapsed\(phoneLayout \? true :/.test(shell),
     "R05: the shell follows a resize into phone width (collapses) instead of keeping the first render's state");
   ok(/\{\(presentation === "full" \|\| presentation === "rail"\) && <Sidebar/.test(shell) && /presentation === "overlay" &&/.test(shell),
     "R05: the in-flow sidebar renders only on desktop; at phone width it is an overlay");

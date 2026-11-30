@@ -76,19 +76,46 @@ async function main(): Promise<void> {
   const ps = await import("../client/src/lib/phoneShell");
   for (const p of ["/mobile", "/mobile-app", "/mobile-install", "/mobile?tab=alerts", "/mobile/"]) ok(ps.isPhoneRoute(p), `${p} is a phone screen`);
   for (const p of ["/", "/mobiles", "/mobile-devices", "/offenses", "/siem-alerts", "/settings/mobile"]) ok(!ps.isPhoneRoute(p), `${p} is not`);
-  ok(ps.shouldOpenPhoneDashboard({ path: "/", standalone: true, narrow: true }), "the installed app on a phone, at '/', opens the phone dashboard");
-  ok(!ps.shouldOpenPhoneDashboard({ path: "/", standalone: true, narrow: false }), "…not the installed app on a desktop");
-  ok(!ps.shouldOpenPhoneDashboard({ path: "/", standalone: false, narrow: true }), "…not a phone browser tab");
-  ok(!ps.shouldOpenPhoneDashboard({ path: "/dashboard", standalone: true, narrow: true }), "…and only at '/', so the phone app's More tab still reaches /dashboard");
+  ok(ps.shouldOpenPhoneDashboard({ path: "/", standalone: true, phone: true }), "the installed app on a phone, at '/', opens the phone dashboard");
+  ok(!ps.shouldOpenPhoneDashboard({ path: "/", standalone: true, phone: false }), "…not the installed app on a desktop");
+  ok(!ps.shouldOpenPhoneDashboard({ path: "/", standalone: false, phone: true }), "…not a phone browser tab");
+  ok(!ps.shouldOpenPhoneDashboard({ path: "/dashboard", standalone: true, phone: true }), "…and only at '/', so the phone app's More tab still reaches /dashboard");
+
+  // It is the phone's browser that makes it a phone, not the width of the window.
+  const UA = {
+    iphone: "Mozilla/5.0 (iPhone; CPU iPhone OS 18_1 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.1 Mobile/15E148 Safari/604.1",
+    iphoneChrome: "Mozilla/5.0 (iPhone; CPU iPhone OS 18_1 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) CriOS/131.0.6778.73 Mobile/15E148 Safari/604.1",
+    pixel: "Mozilla/5.0 (Linux; Android 15; Pixel 9) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Mobile Safari/537.36",
+    androidFirefox: "Mozilla/5.0 (Android 15; Mobile; rv:133.0) Gecko/133.0 Firefox/133.0",
+    androidTablet: "Mozilla/5.0 (Linux; Android 14; SM-X710) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36",
+    ipadOld: "Mozilla/5.0 (iPad; CPU OS 16_7 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/16.6 Mobile/15E148 Safari/604.1",
+    ipadAsMac: "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.1 Safari/605.1.15",
+    windows: "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36",
+    linuxFirefox: "Mozilla/5.0 (X11; Linux x86_64; rv:133.0) Gecko/20100101 Firefox/133.0",
+  };
+  for (const k of ["iphone", "iphoneChrome", "pixel", "androidFirefox"] as const) ok(ps.isPhoneUserAgent({ ua: UA[k] }), `${k} is a phone's browser`);
+  for (const k of ["androidTablet", "ipadOld", "ipadAsMac", "windows", "linuxFirefox"] as const) ok(!ps.isPhoneUserAgent({ ua: UA[k] }), `${k} is not`);
+  ok(ps.isPhoneUserAgent({ ua: UA.windows, uaMobile: true }) && !ps.isPhoneUserAgent({ ua: UA.pixel, uaMobile: false }), "where the browser says outright whether it is a phone, that answer is taken");
+  ok(!ps.isPhoneUserAgent({ ua: "" }) && !ps.isPhoneUserAgent({ ua: UA.windows, uaMobile: null }), "an unknown browser is a desktop");
+  ok(ps.usesPhoneLayout({ phone: true, narrow: false }), "a phone on its side (844 px wide) still gets the phone layout");
+  ok(ps.usesPhoneLayout({ phone: false, narrow: true }), "a desktop window too narrow for the sidebar still has it moved out of the page's way");
+  ok(!ps.usesPhoneLayout({ phone: false, narrow: false }), "a desktop at desktop width gets the desktop");
   ok(ps.defaultSidebarCollapsed(null, true) === true && ps.defaultSidebarCollapsed(null, false) === false, "the desktop sidebar starts collapsed at phone width, expanded otherwise");
   ok(ps.defaultSidebarCollapsed("false", true) === false && ps.defaultSidebarCollapsed("true", false) === true, "…and a choice the user made on this device wins");
 
   const app = read("client/src/App.tsx");
   ok(/const Frame = isPhoneRoute\(routerLocation\) \? PhoneFrame : AppShell;/.test(app) && /<Frame>\s*\n\s*<ErrorBoundary/.test(app) && !/<AppShell>/.test(app),
     "App renders the phone screens in PhoneFrame, not inside the desktop AppShell");
-  ok(/shouldOpenPhoneDashboard\(\{ path: routerLocation, standalone: isStandaloneDisplay\(\), narrow: isPhoneWidth\(\) \}\)[\s\S]{0,120}navigate\("\/mobile", \{ replace: true \}\)/.test(app),
+  ok(/shouldOpenPhoneDashboard\(\{ path: routerLocation, standalone: isStandaloneDisplay\(\), phone: isPhoneBrowser\(\) \}\)[\s\S]{0,120}navigate\("\/mobile", \{ replace: true \}\)/.test(app),
     "…and sends the installed app on a phone from '/' to /mobile, replacing the history entry");
-  ok(/defaultSidebarCollapsed\(stored, isPhoneWidth\(\)\)/.test(read("client/src/components/AppShell.tsx")), "AppShell's sidebar takes its phone-width default");
+  ok(!/isPhoneWidth/.test(app), "…deciding by the phone's browser: a narrow desktop window is never sent to the phone dashboard");
+  {
+    const shell = read("client/src/components/AppShell.tsx");
+    const layout = "usesPhoneLayout({ phone: isPhoneBrowser(), narrow: ";
+    ok(shell.includes(`defaultSidebarCollapsed(stored, ${layout}isPhoneWidth() }))`), "AppShell's sidebar takes its phone-layout default");
+    ok(shell.includes(`useState<boolean>(() => ${layout}isPhoneWidth() }))`) && shell.includes(`${layout}mq.matches })`) && !/setNarrow\(mq\.matches\)/.test(shell),
+      "…and keeps it on a phone at any width, on first render and when the viewport changes");
+  }
 
   const dash = read("client/src/pages/mobile-dashboard.tsx");
   ok(/function serviceWorkerReady\(ms = 10_000\)/.test(dash) && !/await navigator\.serviceWorker\.ready/.test(dash) && (dash.match(/serviceWorkerReady\(\)/g) ?? []).length >= 3,

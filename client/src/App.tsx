@@ -16,7 +16,7 @@ import NotFound from "@/pages/not-found";
 import LoginPage from "@/pages/login";
 import Home from "@/pages/home";
 import AppShell from "@/components/AppShell";
-import { isPhoneRoute, isPhoneWidth, isStandaloneDisplay, shouldOpenPhoneDashboard } from "@/lib/phoneShell";
+import { isPhoneRoute, isPhoneBrowser, isStandaloneDisplay, shouldOpenPhoneDashboard } from "@/lib/phoneShell";
 
 // All other pages are lazy-loaded — downloaded only when navigated to
 const ExQLExplorer        = lazyWithReload(() => import("@/pages/exql-explorer"));
@@ -114,10 +114,11 @@ function Router() {
   // home. On a phone the app's home is the phone dashboard, where "Enable
   // Offense Alerts" lives — so the home-screen icon opens it there, and so
   // does signing in inside the installed app (login lands on "/"). Desktop
-  // installs and every browser tab keep "/".
+  // installs and every browser tab keep "/" — however narrow the desktop
+  // window is: it is the phone's browser that decides, not the width.
   useEffect(() => {
     if (!isAuthenticated) return;
-    if (shouldOpenPhoneDashboard({ path: routerLocation, standalone: isStandaloneDisplay(), narrow: isPhoneWidth() })) {
+    if (shouldOpenPhoneDashboard({ path: routerLocation, standalone: isStandaloneDisplay(), phone: isPhoneBrowser() })) {
       navigate("/mobile", { replace: true });
     }
   }, [isAuthenticated, routerLocation, navigate]);

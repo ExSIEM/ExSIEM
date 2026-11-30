@@ -24,9 +24,33 @@ export function isPhoneRoute(path: string): boolean {
 /** A phone-width viewport: the width at which the desktop shell stops fitting. */
 export const PHONE_MAX_WIDTH_QUERY = "(max-width: 767px)";
 
+/**
+ * Is this a phone's browser? Asked of the browser, not of the window: a desktop
+ * window dragged narrow is still a desktop, and a phone turned on its side
+ * (844 px on an iPhone) is still a phone. Width alone got both wrong.
+ *
+ * Chromium says so outright (userAgentData.mobile — false on Android tablets).
+ * Safari and Firefox do not, so the user agent decides: iPhone and iPod, and
+ * Android only with the "Mobile" token phones carry and tablets omit. An iPad
+ * is not a phone; it reports itself as a Mac and is given the desktop.
+ */
+export function isPhoneUserAgent(a: { ua: string; uaMobile?: boolean | null }): boolean {
+  if (typeof a.uaMobile === "boolean") return a.uaMobile;
+  const ua = a.ua || "";
+  if (/iPad|Tablet/i.test(ua)) return false;
+  if (/iPhone|iPod/.test(ua)) return true;
+  if (/Android/i.test(ua)) return /Mobile/i.test(ua);
+  return /Windows Phone|IEMobile|BlackBerry|BB10|Opera Mini|Mobile.*Firefox/i.test(ua);
+}
+
+/** The phone layout applies on a phone's browser, and wherever the desktop shell cannot fit. */
+export function usesPhoneLayout(a: { phone: boolean; narrow: boolean }): boolean {
+  return a.phone || a.narrow;
+}
+
 /** The installed app was opened on a phone at "/": show the phone dashboard instead. */
-export function shouldOpenPhoneDashboard(a: { path: string; standalone: boolean; narrow: boolean }): boolean {
-  return a.path === "/" && a.standalone && a.narrow;
+export function shouldOpenPhoneDashboard(a: { path: string; standalone: boolean; phone: boolean }): boolean {
+  return a.path === "/" && a.standalone && a.phone;
 }
 
 /**
@@ -45,6 +69,16 @@ export function isStandaloneDisplay(): boolean {
   if (typeof window === "undefined") return false;
   try {
     return window.matchMedia("(display-mode: standalone)").matches || (navigator as any).standalone === true;
+  } catch {
+    return false;
+  }
+}
+
+export function isPhoneBrowser(): boolean {
+  if (typeof navigator === "undefined") return false;
+  try {
+    const hinted = (navigator as any).userAgentData?.mobile;
+    return isPhoneUserAgent({ ua: navigator.userAgent || "", uaMobile: typeof hinted === "boolean" ? hinted : null });
   } catch {
     return false;
   }
