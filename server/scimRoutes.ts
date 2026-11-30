@@ -360,6 +360,13 @@ export function registerScimRoutes(app: Express, isAuthenticated: any, enforceTe
     }
   });
 
+  // Whether provisioning is on, and the base URL an identity provider is given.
+  // The sign-in page shows it beside the token list so an admin can set up
+  // Entra or Okta provisioning without reading docs for the URL.
+  app.get("/api/scim/status", apiLimiter, isAuthenticated, enforceTenantIsolation, requireAdmin, denyApiKeyAuth, (req: any, res: Response) => {
+    res.json({ enabled: scimEnabled(), baseUrl: scimBaseUrl(req) });
+  });
+
   app.get("/api/scim/tokens", apiLimiter, isAuthenticated, enforceTenantIsolation, requireAdmin, denyApiKeyAuth, async (req: any, res: Response) => {
     try {
       const tenantId: string | null = req.tenantId ?? null;

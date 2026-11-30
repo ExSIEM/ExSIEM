@@ -64,6 +64,7 @@ import {
   bindableSubject, findLinkedUserId, recordSsoLink, linkedLoginRefusal, emailAutoLinkRefusal,
 } from "./ssoIdentityLinks";
 import { assuranceForOidcClaims, isMfaPolicyUnavailable, requireTenantMfaPolicy, type MfaAssurance } from "./sessionAssurance";
+import { effectiveEmailVerified, providerSignInRefusal } from "@shared/ssoProviders";
 
 const log = createChildLogger("sso-login");
 
@@ -183,14 +184,24 @@ function makeOidcVerify(cfg: SsoConfig) {
         }
       }
       const email = typeof claims.email === "string" ? claims.email.trim() : "";
+      // Microsoft Entra never sends email_verified; its optional xms_edov claim
+      // says the same thing and counts in its place (shared/ssoProviders.ts).
+      const emailVerified = effectiveEmailVerified(cfg.issuerUrl, claims);
       // Same rule as the env OIDC path: an IdP that EXPLICITLY marks the e-mail
       // unverified must not have it used for matching or provisioning.
-      if (email && claims.email_verified === false) {
+      if (email && emailVerified === false) {
         throw Object.assign(new Error("OIDC login refused: the IdP reports this email as unverified"), { code: "EMAIL_UNVERIFIED" });
       }
       if (email && !isEmailDomainAllowed(cfg, email)) {
         log.warn("OIDC login refused: email domain not in the tenant's allowlist", { configId: cfg.id });
         throw new Error("Email domain is not permitted for this organization's SSO");
+      }
+      // Provider-specific: a Google sign-in must be a Workspace account (hd) of
+      // an allowed domain — a personal Google account on a work address is not.
+      const providerRefusal = providerSignInRefusal(cfg.issuerUrl, cfg.allowedEmailDomains ?? [], claims);
+      if (providerRefusal) {
+        log.warn("OIDC login refused by the provider rule", { reason: providerRefusal, configId: cfg.id });
+        throw new Error(providerRefusal);
       }
 
       const subject = bindableSubject(sub);
@@ -209,7 +220,7 @@ function makeOidcVerify(cfg: SsoConfig) {
           // Binding onto an EXISTING account by e-mail needs the IdP to have
           // asserted that e-mail as verified — the same bar storage.upsertUser
           // holds the env OIDC path to. Absent is not verified.
-          if (claims.email_verified !== true) {
+          if (emailVerified !== true) {
             throw Object.assign(new Error("An account with this email already exists; linking it requires an IdP-verified email"), { code: "SSO_LINK_REFUSED" });
           }
           row = existing;

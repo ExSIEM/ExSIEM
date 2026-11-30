@@ -61,6 +61,11 @@ const ALLOWED: Array<{ file: string; url: string; why: string; probe: RegExp }> 
     probe: /"\/api\/auth\/passkeys\/login\/options"/,
   },
   {
+    file: "client/src/components/SsoSignInButtons.tsx", url: "/api/auth/sso/providers",
+    why: "pre-session: the login page's \"Sign in with …\" buttons; the server picks the organisation from the address (or ?tenant=), never from a selected tenant, and the answer carries no credential",
+    probe: /"\/api\/auth\/sso\/providers"/,
+  },
+  {
     file: "client/src/components/PasskeyButton.tsx", url: "/api/auth/passkeys/login/verify",
     why: "pre-session: the assertion that completes the login; the tenant comes from the credential's user",
     probe: /"\/api\/auth\/passkeys\/login\/verify"/,

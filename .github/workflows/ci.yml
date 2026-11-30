@@ -2867,6 +2867,12 @@ jobs:
       # configuration rather than to the assertion.
       - name: Per-tenant SSO login (SAML + OIDC against a throwaway IdP)
         run: npx tsx tests/per-tenant-sso-login.test.ts
+      # Sign-in connectors (shared/ssoProviders.ts): Microsoft / Google / Okta
+      # presets, the save-time and sign-in provider rules (Entra's shared
+      # endpoints refused, xms_edov for Entra, Google's hd), creation with the id
+      # whose redirect URI the wizard showed, and the page + login buttons.
+      - name: Sign-in connectors — provider presets, their save and sign-in rules, the wizard's redirect URI
+        run: npx tsx tests/sso-connectors.test.ts
       # Passkeys: boots the real server and drives complete WebAuthn ceremonies
       # with a software authenticator (P-256 key, COSE public key, real ECDSA
       # signatures over authData ‖ SHA-256(clientDataJSON)). Every property worth
@@ -3743,6 +3749,28 @@ jobs:
           set -e
           kill "$SRV" 2>/dev/null || true
           if [ "$RC" -ne 0 ]; then echo "===== server log ====="; tail -60 respond-server.log; fi
+          exit "$RC"
+        timeout-minutes: 10
+      # Sign-in connectors in a real browser: the admin connects an OpenID
+      # Connect provider through the SSO page's wizard (a local provider the
+      # test starts), and a signed-out browser signs in with the login page's
+      # "Sign in with SSO" button. The provider is plain http on loopback, hence
+      # the two lab overrides; PUBLIC_BASE_URL stays unset on purpose — the
+      # wizard's use-the-address-I-am-on path is part of what this checks.
+      - name: 'Connect an identity provider in the SSO wizard and sign in with the login page button (real browser, local OIDC provider)'
+        run: |
+          set -e
+          DATABASE_URL="postgresql://exsiem_it:exsiem_it_pw@localhost:5432/exsiem_it_firstrun" NODE_ENV=production COOKIE_SECURE=false EXSIEM_OFFLINE=true CLUSTER_WORKERS=1 WEB_CONCURRENCY=1 PORT=5215 \
+            EXSIEM_ALLOW_INSECURE_SSO_URLS=true EXSIEM_ALLOW_PRIVATE_INTEGRATION_URLS=true SSO_CONFIG_CACHE_TTL_MS=0 \
+            node dist/index.js > sso-connector-server.log 2>&1 &
+          SRV=$!
+          for i in $(seq 1 60); do curl -sf -o /dev/null http://127.0.0.1:5215/api/health && break; sleep 2; done
+          set +e
+          npx tsx tests/sso-connector-signin.e2e.ts http://127.0.0.1:5215 firstuser@local.test 'FirstUser1234!'
+          RC=$?
+          set -e
+          kill "$SRV" 2>/dev/null || true
+          if [ "$RC" -ne 0 ]; then echo "===== server log ====="; tail -60 sso-connector-server.log; fi
           exit "$RC"
         timeout-minutes: 10
       - name: HTTP integration (boots dist/index.js, drives it over HTTP)

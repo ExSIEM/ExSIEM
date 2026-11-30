@@ -101,6 +101,8 @@ import { requireAdmin as defaultRequireAdmin } from "./rbac";
 import { isPublicFetchUrlSafe, safeFetchJson } from "./lib/ssrfGuard";
 import { DEFAULT_TENANT_ID } from "@shared/schema";
 
+import { providerConfigProblems } from "@shared/ssoProviders";
+
 const log = createChildLogger("sso-config");
 
 // ── Types ─────────────────────────────────────────────────────────────────────
@@ -1394,6 +1396,14 @@ export async function validateSsoConfig(
       }
     }
 
+    // Provider rules (shared/ssoProviders.ts): an Entra issuer pinned to one
+    // directory by its GUID, a Google issuer only with an allowed domain. The
+    // wizard applies the same rules; this is where an API caller meets them.
+    errors.push(...providerConfigProblems({
+      issuerUrl,
+      allowedEmailDomains: ((cfg as any).allowedEmailDomains as string[] | undefined) ?? [],
+    }));
+
     if (!String((cfg as any).clientId ?? "").trim()) errors.push("clientId is required for OIDC");
 
     const secret = (cfg as any).clientSecret as string | null | undefined;
@@ -1928,8 +1938,12 @@ async function assertHostHintAvailable(hostHint: string, tenantId: string): Prom
   }
 }
 
-export async function createSsoConfig(input: SsoConfigInput, actor?: string): Promise<SsoConfig> {
+export async function createSsoConfig(input: SsoConfigInput, actor?: string, opts: { id?: string } = {}): Promise<SsoConfig> {
   await ensureSsoConfigSchema();
+  // A caller-chosen id lets the connector wizard show the exact redirect URI
+  // (/api/auth/sso/<id>/callback) BEFORE the admin has the client id and
+  // secret, which they only get by registering that URI with the provider.
+  if (opts.id !== undefined && !isUuid(opts.id)) throw new Error("id must be a UUID");
   const cfg = normalizeInput(input);
   if (!cfg.tenantId) throw new Error("tenantId is required");
   if (cfg.protocol !== "saml" && cfg.protocol !== "oidc") throw new Error("protocol must be 'saml' or 'oidc'");
@@ -1947,13 +1961,14 @@ export async function createSsoConfig(input: SsoConfigInput, actor?: string): Pr
   try {
     const rows = rowsOf(await db.execute(sql`
       INSERT INTO sso_configs (
-        tenant_id, protocol, enabled, display_name, host_hint, callback_url,
+        id, tenant_id, protocol, enabled, display_name, host_hint, callback_url,
         entry_point, issuer, idp_cert, want_assertions_signed, signature_algorithm,
         sp_private_key, name_id_format, attribute_mapping,
         issuer_url, client_id, client_secret, scopes, discovery_url,
         allowed_email_domains, jit_provisioning, allow_email_auto_link, default_role, group_to_role_map,
         created_by, updated_by
       ) VALUES (
+        COALESCE(${opts.id ? opts.id.trim().toLowerCase() : null}::uuid, gen_random_uuid()),
         ${cfg.tenantId}, ${cfg.protocol}, ${cfg.enabled === true}, ${cfg.displayName ?? null},
         ${cfg.hostHint ?? null}, ${cfg.callbackUrl ?? null},
         ${cfg.entryPoint ?? null}, ${cfg.issuer ?? null}, ${cfg.idpCert ?? null},
@@ -2244,7 +2259,10 @@ export function createSsoConfigRouter(deps: SsoRouterDeps = {}): Router {
         const env = envSsoConfig(tenantId, protocol);
         if (env) fallback.push(maskSsoConfig(env));
       }
-      res.json({ configs: masked, envFallback: fallback });
+      // The origin a new connector's redirect URI will use (PUBLIC_BASE_URL), so
+      // the wizard can show it before anything is saved. Empty when unset: the
+      // wizard then uses the address the admin is browsing on.
+      res.json({ configs: masked, envFallback: fallback, publicOrigin: ssoPublicOrigin({ callbackUrl: null }) });
     } catch (err: any) {
       if (isMissingTableError(err)) {
         // The table could not be created (restricted grants / read-only replica).
@@ -2319,6 +2337,11 @@ export function createSsoConfigRouter(deps: SsoRouterDeps = {}): Router {
       const protocol = req.body?.protocol;
       if (protocol !== "saml" && protocol !== "oidc") return fail(res, 400, "protocol must be 'saml' or 'oidc'");
 
+      const requestedId = req.body?.id;
+      if (requestedId !== undefined && requestedId !== null && !isUuid(String(requestedId))) {
+        return fail(res, 400, "id must be a UUID");
+      }
+
       const patch = bodyToPatch(req.body);
       dropMaskedSecrets(patch); // nothing to restore on create — a literal mask is never a secret
       const input: SsoConfigInput = { ...patch, tenantId, protocol };
@@ -2328,7 +2351,7 @@ export function createSsoConfigRouter(deps: SsoRouterDeps = {}): Router {
         return fail(res, 400, "SSO configuration is invalid", { errors: validation.errors, warnings: validation.warnings });
       }
 
-      const created = await createSsoConfig(input, actorOf(req));
+      const created = await createSsoConfig(input, actorOf(req), requestedId ? { id: String(requestedId) } : {});
 
       // A stored row SHADOWS the env fallback even when it is disabled (see THE
       // FALLBACK CONTRACT). So saving a half-finished, disabled draft silently

@@ -68,6 +68,10 @@ const TENANT_FREE_ENDPOINTS = [
   "/api/auth/passkeys/register/options",
   "/api/auth/passkeys/register/verify",
   "/api/auth/passkeys/${id}",
+  // The login page's "Sign in with …" buttons. Read BEFORE any session exists;
+  // the server picks the organisation from the address (or ?tenant=), never from
+  // req.tenantId, and the answer carries no credential (toPublicSsoProvider).
+  "/api/auth/sso/providers",
   "/api/login",
 ];
 

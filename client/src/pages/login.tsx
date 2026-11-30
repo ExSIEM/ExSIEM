@@ -7,6 +7,7 @@ import { useMutation, useQuery } from "@tanstack/react-query";
 import { Shield, Eye, EyeOff, Loader2, KeyRound, UserPlus, Lock } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { PasskeyButton } from "@/components/PasskeyButton";
+import { SsoSignInButtons, ssoErrorMessage } from "@/components/SsoSignInButtons";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
@@ -51,7 +52,10 @@ export default function LoginPage() {
   const [step, setStep] = useState<Step>("login");
   const [showPassword, setShowPassword] = useState(false);
   const [showConfirm, setShowConfirm] = useState(false);
-  const [errorMsg, setErrorMsg] = useState("");
+  // A single sign-on round trip that did not end in a session comes back as
+  // /login?error=sso_failed|sso_session — say so instead of showing a blank form.
+  const [errorMsg, setErrorMsg] = useState(() =>
+    ssoErrorMessage(typeof window !== "undefined" ? new URLSearchParams(window.location.search).get("error") : null));
 
   // isError matters as much as the data. When this check fails the page used to
   // fall through to the sign-in form on a brand-new install — an operator with
@@ -232,6 +236,7 @@ export default function LoginPage() {
                     <AlertDescription>{errorMsg}</AlertDescription>
                   </Alert>
                 )}
+                <SsoSignInButtons />
                 <form onSubmit={loginForm.handleSubmit((d) => loginMutation.mutate(d))} className="space-y-4">
                   <div className="space-y-1">
                     <Label htmlFor="email" className="text-sidebar-foreground/80">Email address</Label>

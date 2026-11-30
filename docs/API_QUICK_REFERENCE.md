@@ -148,6 +148,32 @@ curl -X POST /api/auth/login \
 # Returns: {"user":{...},"message":"Login successful"}
 ```
 
+#### Single sign-on connectors and provisioning
+
+The **Sign-in & Access → SSO** screen drives these. A connector (Microsoft Entra ID,
+Google Workspace, Okta, other OIDC, SAML) is one stored OIDC or SAML configuration
+per tenant and protocol; the provider rules in `shared/ssoProviders.ts` apply at save
+and at sign-in.
+
+| Method | Path | Auth | Description |
+|--------|------|------|-------------|
+| `GET` | `/api/auth/sso/providers` | Public | The sign-in buttons for this host's tenant: display name and start URL only, never a credential |
+| `POST` | `/api/auth/sso/discover` | Public | E-mail-first discovery `{"email"}` → the providers for that domain |
+| `GET` | `/api/auth/sso/start?config=<id>` | Public | Start a sign-in through one connector |
+| `GET`/`POST` | `/api/auth/sso/<id>/callback` | Public | The redirect URI / ACS URL registered with the provider |
+| `GET` | `/api/auth/sso/<id>/metadata` | Public | SAML service-provider metadata for one connector |
+| `GET` | `/api/sso-configs` | Admin | This tenant's connectors (secrets masked), any environment fallback, and `publicOrigin` |
+| `POST` | `/api/sso-configs/validate` | Admin | Check a configuration without saving it |
+| `POST` | `/api/sso-configs/test` | Admin | Fetch the provider's discovery document / sign-in URL and check the settings |
+| `POST` | `/api/sso-configs` | Admin | Create a connector; an optional `id` (UUID) fixes its redirect URI before it is saved |
+| `PUT`/`PATCH` | `/api/sso-configs/<id>` | Admin | Change a connector (a masked secret left as `***` is kept) |
+| `DELETE` | `/api/sso-configs/<id>` | Admin | Remove a connector |
+| `POST` | `/api/sso-configs/<id>/test` | Admin | Test a stored connector |
+| `GET` | `/api/scim/status` | Admin | Whether SCIM provisioning is on (`SCIM_ENABLED`) and its base URL |
+| `GET` | `/api/scim/tokens` | Admin | This tenant's SCIM tokens (prefix only) |
+| `POST` | `/api/scim/tokens` | Admin | Mint a SCIM token `{"name","maxRole"}` — the token is returned once |
+| `DELETE` | `/api/scim/tokens/<id>` | Admin | Revoke a SCIM token |
+
 #### Role-Based Access Control (RBAC)
 
 ExSIEM enforces a four-tier role hierarchy on both the backend (Express middleware) and frontend (React `RoleGuard` component):

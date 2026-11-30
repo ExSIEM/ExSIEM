@@ -7,6 +7,7 @@ ExSIEM implements a comprehensive user management system with strict tenant isol
 ## Table of Contents
 
 - [User Management APIs](#user-management-apis)
+- [Single sign-on: Microsoft, Google, Okta](#single-sign-on-microsoft-google-okta)
 - [SCIM Provisioning (Okta / Entra ID)](#scim-provisioning-okta--entra-id)
 - [Role-Based Access Control](#role-based-access-control)
 - [Tenant Isolation Architecture](#tenant-isolation-architecture)
@@ -318,6 +319,35 @@ const deleteUser = async (
 };
 ```
 
+## Single sign-on: Microsoft, Google, Okta
+
+**Sign-in & Access → SSO** connects an identity provider by name. Pick it, follow the
+numbered steps (they show the redirect URI to register before anything is saved), paste
+what the provider's console gives you, **Test connection**, then **Save and turn on**. The
+login page then shows "Sign in with Microsoft" (or Google, Okta, SSO) above the password form.
+
+| Provider | You paste | What ExSIEM derives and enforces |
+|---|---|---|
+| Microsoft Entra ID | Directory (tenant) ID, Application (client) ID, client secret value | Issuer `https://login.microsoftonline.com/<directory>/v2.0`. The shared `common` / `organizations` / `consumers` endpoints are refused — they accept any Microsoft account. Add the optional **`xms_edov`** claim (Token configuration): Entra never sends `email_verified`, and without `xms_edov` a person who already has an ExSIEM account cannot be matched to it by e-mail. Group roles use the group's Object ID. |
+| Google Workspace | Client ID, client secret, your Workspace domain(s) | Issuer `https://accounts.google.com`. A domain is required, and a sign-in must carry Google's `hd` (hosted domain) claim for an allowed domain — a personal Google account created on a work address is refused. Google sends no groups. |
+| Okta | Okta domain, client ID, client secret | Issuer `https://<domain>` (the org authorization server). Group roles use group names once the app's Groups claim filter is set. |
+| Other OpenID Connect | Issuer URL, client ID, client secret | Auth0, Keycloak, OneLogin, JumpCloud, Ping, Duo, … |
+| SAML 2.0 | Sign-in URL, signing certificate | ExSIEM's entity ID and ACS URL are shown in the steps. |
+
+**Who can sign in.** *Allowed email domains* limit sign-in to your organisation. *Create an
+account the first time someone signs in* provisions new people at the role you choose — never
+admin; groups can map to roles up to admin. With it off, only existing ExSIEM accounts can use
+SSO.
+
+One organisation has one OIDC connector and one SAML connector; choosing another OIDC
+provider replaces the current one and keeps its redirect URI. Settings live in the database
+per tenant (`/api/sso-configs`); the `SAML_*` / `OIDC_*` environment configuration is still
+honoured as a fallback for a tenant that has none.
+
+The redirect URI uses `PUBLIC_BASE_URL` when it is set, otherwise the address you are using
+when you connect the provider. Providers only redirect to https (or to the machine itself), so
+connect it from ExSIEM's https address.
+
 ## SCIM Provisioning (Okta / Entra ID)
 
 ExSIEM serves a SCIM 2.0 (RFC 7643 / RFC 7644) endpoint so an identity provider can create, update and deactivate user accounts instead of an admin doing it by hand. It is **off by default** — set `SCIM_ENABLED=true` and restart (reference: [CONFIGURATION.md](CONFIGURATION.md#scim-provisioning)).
@@ -353,7 +383,9 @@ An account the IdP creates, or takes over by writing to it, is marked SCIM-manag
 
 ### Mint a token
 
-As a tenant admin, from a browser session (an API key is refused with `403`):
+On **Sign-in & Access → SSO**, *Create and deactivate accounts automatically (SCIM)* shows the
+base URL and mints a token (shown once). Or, as a tenant admin, from a browser session (an API
+key is refused with `403`):
 
 ```bash
 curl -sS -X POST https://<host>/api/scim/tokens \
