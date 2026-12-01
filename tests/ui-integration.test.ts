@@ -108,7 +108,10 @@ function collectBackendRoutes(): BackendRoute[] {
   // Match single-path form: app.get("/api/...")  router.post('/api/...')
   // Permit whitespace + newline between `.get(` and the string so multi-line
   // route declarations (the convention in some files) are still captured.
-  const single = scan("server", /(\w+)\.(get|post|put|patch|delete)\(\s*['"`](\/[^'"`]+)['"`]/s);
+  // `*`, not `+`: a router's root route is the bare string "/", and with `+`
+  // it was never collected — so a client calling the mount point itself
+  // (GET /api/sso-configs → router.get("/")) read as a dead link.
+  const single = scan("server", /(\w+)\.(get|post|put|patch|delete)\(\s*['"`](\/[^'"`]*)['"`]/s);
   const out: BackendRoute[] = [];
   for (const h of single) {
     const m = h.match;
@@ -241,6 +244,15 @@ function collectFileToMount(): { fileToMounts: Map<string, string[]>; bareMounts
   // URLs as a dead link while they answered fine. Resolve the factory to the
   // file that declares it: same file first, else a single-line named import.
   const factoryHits = scan("server", /\.use\(\s*['"`](\/api[^'"`]*)['"`][^,]*,(?:[^,]+,)*\s*(\w+)\(\)\s*\)/);
+  // …and the same factory called WITH options, which usually spans lines:
+  // app.use("/api/sso-configs", createSsoConfigRouter({ … })). The empty-()
+  // form above never matched it, so every /api/sso-configs call the Single
+  // sign-on page makes read as a dead link. Only a name ending in "Router"
+  // counts, so a middleware factory (requireRole("admin")) is not mistaken
+  // for the router and its file is not given the prefix.
+  for (const h of scan("server", /\.use\(\s*['"`](\/api[^'"`]*)['"`]\s*,\s*(\w+Router)\(/)) {
+    if (!factoryHits.some(f => f.file === h.file && f.match[1] === h.match[1] && f.match[2] === h.match[2])) factoryHits.push(h);
+  }
   const fnDeclHits = scan("server", /(?:export\s+)?(?:async\s+)?function\s+(\w+)\s*\(/);
   const namedImportHits = scan("server", /import\s+\{([^}]+)\}\s+from\s+["']([^"']+)["']/);
   for (const h of factoryHits) {
@@ -375,7 +387,9 @@ assert(reactRoutes.length > 20,    `React route count plausible (${reactRoutes.l
 function resolveBackendPaths(r: BackendRoute): string[] {
   const prefixes = fileToMounts.get(r.file);
   if (!prefixes || prefixes.length === 0) return [r.path];
-  return prefixes.map(prefix => r.path.startsWith(prefix) ? r.path : prefix + r.path);
+  // A router's "/" mounted at /api/x answers on /api/x itself (Express routing
+  // is not strict about the trailing slash), which is the URL a client calls.
+  return prefixes.map(prefix => r.path.startsWith(prefix) ? r.path : r.path === "/" ? prefix : prefix + r.path);
 }
 
 const backendRegexes = backendRoutes.flatMap(r =>

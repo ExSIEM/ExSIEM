@@ -19,6 +19,7 @@ import { useToast } from "@/hooks/use-toast";
 import { useRole } from "@/hooks/useRole";
 import { apiJson, tenantHeaders } from "@/lib/queryClient";
 import { formatDateTime } from "@/lib/clock";
+import { copyText } from "@/lib/copyText";
 import {
   Key, CheckCircle, XCircle, Loader2, ExternalLink, Server, Users, Copy, Plus, Trash2, Pencil,
   ChevronDown, PlugZap, UserPlus, AlertTriangle,
@@ -156,10 +157,11 @@ function CopyValue({ value, testId }: { value: string; testId?: string }) {
         type="button" variant="ghost" size="icon" className="h-6 w-6 shrink-0"
         title="Copy"
         onClick={() => {
-          void navigator.clipboard?.writeText(value).then(
-            () => toast({ title: "Copied" }),
-            () => toast({ title: "Could not copy — select the text and copy it", variant: "destructive" }),
-          );
+          // copyText falls back to execCommand where the async clipboard API is
+          // missing (a plain-http origin), and says whether the copy happened.
+          void copyText(value).then((copied) => toast(copied
+            ? { title: "Copied" }
+            : { title: "Could not copy — select the text and copy it", variant: "destructive" }));
         }}
       >
         <Copy className="h-3.5 w-3.5" />
