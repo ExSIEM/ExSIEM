@@ -367,7 +367,7 @@
   },
   {
     "route": "GET /api/ldap/config",
-    "file": "server/routes.ts",
+    "file": "server/routes/ldap.ts",
     "scope": "no-tenant-isolation",
     "reason": "pre-existing at ratchet creation (rounds 1–3 audited this file); remove this entry when the route gains enforceTenantIsolation"
   },
@@ -739,9 +739,9 @@
   },
   {
     "route": "PUT /api/ldap/config",
-    "file": "server/routes.ts",
+    "file": "server/routes/ldap.ts",
     "scope": "no-tenant-isolation",
-    "reason": "pre-existing at ratchet creation (rounds 1–3 audited this file); remove this entry when the route gains enforceTenantIsolation"
+    "reason": "deployment-wide: saves the install's one LDAP connection and its encrypted service-account password (server/directorySettings.ts); superadmin only, pinned in tests/process-wide-routes-superadmin-only.test.ts"
   },
   {
     "route": "PUT /api/maintenance-alerts/config/:key",
@@ -1096,5 +1096,17 @@
     "file": "server/passkeys.ts",
     "scope": "no-tenant-isolation",
     "reason": "user- or session-scoped: acts on the caller's OWN passkeys. Every query is narrowed by req.user.id, so the path parameter cannot name another account's credential — a cross-account delete is a 404, the same answer as one that does not exist. There is no tenant query to isolate."
+  },
+  {
+    "route": "DELETE /api/ldap/config",
+    "file": "server/routes/ldap.ts",
+    "scope": "no-tenant-isolation",
+    "reason": "deployment-wide: forgets the install's one saved LDAP connection (server/directorySettings.ts); superadmin only, pinned in tests/process-wide-routes-superadmin-only.test.ts"
+  },
+  {
+    "route": "PUT /api/scim/status",
+    "file": "server/scimRoutes.ts",
+    "scope": "no-tenant-isolation",
+    "reason": "deployment-wide: switches the install's one /scim/v2 surface on or off (server/directorySettings.ts); superadmin only, pinned in tests/process-wide-routes-superadmin-only.test.ts"
   }
 ]

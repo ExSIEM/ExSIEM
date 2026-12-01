@@ -5,7 +5,7 @@
  * sidebar to find "Suppression Rules" is slower than typing "supp". This palette
  * searches the whole navigation catalog by title, synonym, description and URL
  * (see lib/navigation.ts + lib/searchIndex.ts), so "cve" reaches Vulnerabilities
- * and "saml" reaches SSO / LDAP without knowing which section they live in.
+ * and "saml" reaches Single sign-on without knowing which section they live in.
  *
  * Two rules it holds to:
  *   • Never offer a page the user's role can't open — results are filtered by

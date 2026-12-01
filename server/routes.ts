@@ -263,7 +263,7 @@ import { offenseSlaDeadline } from './offenseSla';
 import { recordInvestigationInsight } from './routes/investigationInsight';
 import { registerAiAgentRoutes } from './routes/aiAgent';
 import { registerScheduledReportRoutes } from './routes/scheduledReports';
-import { testLdapConnection, syncLdapUsers } from './ldapSync';
+import { registerLdapRoutes } from './routes/ldap';
 import { detectionRules } from '@shared/schema';
 import { updateAgentConfigSchema, updateAgentHealthPolicySchema, THREAT_RULE_KINDS, AGENT_DETECTION_TARGETS, agentEnrollRequestSchema, createAgentEnrollmentTokenSchema } from '@shared/schema';
 import { computeActionSignature, verifyActionSignature, validateAction, quarantineRecordFromResult, canonicalRestoreParams, computeActionSigEd25519 } from './activeResponse';
@@ -15347,121 +15347,7 @@ Be specific, actionable, and concise. Use security terminology.`;
     });
   });
 
-  // ── LDAP / Active Directory Routes ─────────────────────────────────────────
-
-  // POST /api/ldap/test — test LDAP connection
-  app.post("/api/ldap/test", apiLimiter, isAuthenticated, requireAdmin, enforceTenantIsolation, async (req: any, res) => {
-    try {
-      const config = {
-        ...req.body,
-        tenantId: (req as any).tenantId,
-        port: req.body.port || 389,
-        userFilter: req.body.userFilter || "(objectClass=user)",
-        emailAttr: req.body.emailAttr || "mail",
-        firstNameAttr: req.body.firstNameAttr || "givenName",
-        lastNameAttr: req.body.lastNameAttr || "sn",
-        groupAttr: req.body.groupAttr || "memberOf",
-        adminGroupDn: req.body.adminGroupDn || "",
-        analystGroupDn: req.body.analystGroupDn || "",
-        useSsl: req.body.useSsl === true,
-      };
-      if (!config.host || !config.baseDn || !config.bindDn) {
-        return res.status(400).json({ message: "host, baseDn, and bindDn are required" });
-      }
-      const result = await testLdapConnection(config);
-      res.json(result);
-    } catch (error: any) {
-      routeLog.error(`LDAP test error: ${error?.message ?? String(error)}`, { stack: error?.stack });
-      res.status(500).json({ success: false, message: "LDAP test failed" });
-    }
-  });
-
-  // POST /api/ldap/sync — trigger user sync
-  app.post("/api/ldap/sync", apiLimiter, isAuthenticated, requireSuperAdmin, enforceTenantIsolation, async (req: any, res) => {
-    try {
-      // LDAP is configured via env vars (see GET /api/ldap/config), and the UI
-      // sends empty host/baseDn/bindDn expecting the server to source them — so
-      // fall back to the LDAP_* env before the required-field guard, otherwise
-      // "Sync Users" 400'd on every click.
-      // The env bind password is used ONLY when the bind TARGET also comes from
-      // the env. Merging a caller-supplied host/port/bindDn over the env while
-      // still falling back to LDAP_BIND_PASSWORD made this route bind — a simple
-      // bind, password on the wire — to any host a tenant admin named, handing
-      // them the directory service account (and, with LDAP_USE_SSL unset, in
-      // plaintext). A caller who chooses the server supplies the credential.
-      const targetFromEnv = !req.body.host && !req.body.port && !req.body.bindDn && req.body.useSsl === undefined;
-      const config = {
-        ...req.body,
-        tenantId: (req as any).tenantId,
-        host: req.body.host || process.env.LDAP_HOST || "",
-        baseDn: req.body.baseDn || process.env.LDAP_BASE_DN || "",
-        bindDn: req.body.bindDn || process.env.LDAP_BIND_DN || "",
-        bindPassword: req.body.bindPassword || (targetFromEnv ? process.env.LDAP_BIND_PASSWORD : "") || "",
-        port: req.body.port || parseInt(process.env.LDAP_PORT || "389", 10),
-        userFilter: req.body.userFilter || process.env.LDAP_USER_FILTER || "(objectClass=user)",
-        emailAttr: req.body.emailAttr || process.env.LDAP_EMAIL_ATTR || "mail",
-        firstNameAttr: req.body.firstNameAttr || process.env.LDAP_FIRST_NAME_ATTR || "givenName",
-        lastNameAttr: req.body.lastNameAttr || process.env.LDAP_LAST_NAME_ATTR || "sn",
-        groupAttr: req.body.groupAttr || process.env.LDAP_GROUP_ATTR || "memberOf",
-        adminGroupDn: req.body.adminGroupDn || process.env.LDAP_ADMIN_GROUP_DN || "",
-        analystGroupDn: req.body.analystGroupDn || process.env.LDAP_ANALYST_GROUP_DN || "",
-        useSsl: req.body.useSsl === true || process.env.LDAP_USE_SSL === "true",
-      };
-      if (!config.host || !config.baseDn || !config.bindDn) {
-        return res.status(400).json({ message: "host, baseDn, and bindDn are required (set them in the request or the LDAP_* env vars)" });
-      }
-      if (!targetFromEnv && !req.body.bindPassword) {
-        return res.status(400).json({ message: "bindPassword is required when host, port, bindDn or useSsl are supplied in the request (the configured LDAP_BIND_PASSWORD is only used against the configured LDAP_HOST)" });
-      }
-      const result = await syncLdapUsers(config);
-      auditLog(SecurityEvents.SYSTEM_CONFIG_UPDATED, { operation: "ldap_sync", ...result }, req);
-      res.json(result);
-    } catch (error: any) {
-      routeLog.error(`LDAP sync error: ${error?.message ?? String(error)}`, { stack: error?.stack });
-      res.status(500).json({ synced: 0, created: 0, updated: 0, errors: ["LDAP sync failed"] });
-    }
-  });
-
-  // GET /api/ldap/config — return current LDAP config (from env, redacted)
-  app.get("/api/ldap/config", apiLimiter, isAuthenticated, requireAdmin, (req, res) => {
-    res.json({
-      host: process.env.LDAP_HOST || "",
-      port: parseInt(process.env.LDAP_PORT || "389", 10),
-      baseDn: process.env.LDAP_BASE_DN || "",
-      bindDn: process.env.LDAP_BIND_DN || "",
-      bindPasswordSet: !!process.env.LDAP_BIND_PASSWORD,
-      userFilter: process.env.LDAP_USER_FILTER || "(objectClass=user)",
-      emailAttr: process.env.LDAP_EMAIL_ATTR || "mail",
-      firstNameAttr: process.env.LDAP_FIRST_NAME_ATTR || "givenName",
-      lastNameAttr: process.env.LDAP_LAST_NAME_ATTR || "sn",
-      groupAttr: process.env.LDAP_GROUP_ATTR || "memberOf",
-      adminGroupDn: process.env.LDAP_ADMIN_GROUP_DN || "",
-      analystGroupDn: process.env.LDAP_ANALYST_GROUP_DN || "",
-      useSsl: process.env.LDAP_USE_SSL === "true",
-    });
-  });
-
-  // PUT /api/ldap/config — save LDAP config (informational; config is via env vars)
-  app.put("/api/ldap/config", apiLimiter, isAuthenticated, requireAdmin, (req, res) => {
-    res.json({
-      message: "LDAP configuration is managed via environment variables. Restart the server after updating.",
-      requiredEnvVars: {
-        LDAP_HOST: "ldap.example.com",
-        LDAP_PORT: "389",
-        LDAP_BASE_DN: "dc=example,dc=com",
-        LDAP_BIND_DN: "cn=service-account,dc=example,dc=com",
-        LDAP_BIND_PASSWORD: "<password>",
-        LDAP_USER_FILTER: "(objectClass=user)",
-        LDAP_EMAIL_ATTR: "mail",
-        LDAP_FIRST_NAME_ATTR: "givenName",
-        LDAP_LAST_NAME_ATTR: "sn",
-        LDAP_GROUP_ATTR: "memberOf",
-        LDAP_ADMIN_GROUP_DN: "cn=ExSIEM-Admins,dc=example,dc=com",
-        LDAP_ANALYST_GROUP_DN: "cn=ExSIEM-Analysts,dc=example,dc=com",
-        LDAP_USE_SSL: "false",
-      },
-    });
-  });
+  registerLdapRoutes(app);
 
   // Onboarding API routes
   //

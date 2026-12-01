@@ -1,6 +1,6 @@
 # ExSIEM API Reference
 
-> Version 2.1405.0 · 1261 endpoints · generated from the live route table.
+> Version 2.1405.0 · 1264 endpoints · generated from the live route table.
 
 > Two kinds of endpoint are deliberately absent, because a walk of the router stack cannot see them. The `/api/detection-coverage/*` routes are reached through a closure that forwards to their router (server/routes.ts mounts them that way on purpose, so the router's blanket `isAuthenticated` does not gate all of `/api`), and nothing can enumerate a router held inside a closure. `/api/login`, `/api/callback` and `/api/logout` exist only when OIDC SSO is configured, so they are absent from a default install's table. Said here rather than left for a reader to discover.
 
@@ -120,7 +120,7 @@ Auth: session cookie (`POST /api/auth/login`) or `X-API-Key` header. All endpoin
 - [ioc-entries](#ioc-entries) (1)
 - [iocs](#iocs) (10)
 - [ip-access-rules](#ip-access-rules) (5)
-- [ldap](#ldap) (4)
+- [ldap](#ldap) (5)
 - [license](#license) (3)
 - [liveness](#liveness) (1)
 - [log-pipeline-rules](#log-pipeline-rules) (4)
@@ -165,7 +165,7 @@ Auth: session cookie (`POST /api/auth/login`) or `X-API-Key` header. All endpoin
 - [roles](#roles) (5)
 - [saved-searches](#saved-searches) (11)
 - [scheduled-reports](#scheduled-reports) (6)
-- [scim](#scim) (3)
+- [scim](#scim) (5)
 - [security](#security) (17)
 - [security-brief](#security-brief) (1)
 - [security-logs](#security-logs) (1)
@@ -1280,6 +1280,7 @@ Auth: session cookie (`POST /api/auth/login`) or `X-API-Key` header. All endpoin
 
 | Method | Path | Description |
 |--------|------|-------------|
+| `DELETE` | `/api/ldap/config` | Delete config |
 | `GET` | `/api/ldap/config` | List configs |
 | `PUT` | `/api/ldap/config` | Update config |
 | `POST` | `/api/ldap/sync` | Sync users from the LDAP directory; the env bind password is used only when the bind target also comes from the env (superadmin) |
@@ -1765,6 +1766,8 @@ Auth: session cookie (`POST /api/auth/login`) or `X-API-Key` header. All endpoin
 
 | Method | Path | Description |
 |--------|------|-------------|
+| `GET` | `/api/scim/status` | List status |
+| `PUT` | `/api/scim/status` | Update statu |
 | `GET` | `/api/scim/tokens` | List tokens |
 | `POST` | `/api/scim/tokens` | Create token |
 | `DELETE` | `/api/scim/tokens/:id` | Delete token by id |

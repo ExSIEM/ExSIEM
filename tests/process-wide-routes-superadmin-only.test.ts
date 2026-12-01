@@ -35,6 +35,10 @@
  *                                       every tenant's AI features share
  *   POST /api/ldap/sync                 copies users from the deployment-wide LDAP
  *                                       directory into the caller's tenant
+ *   PUT, DELETE /api/ldap/config        the deployment's one directory connection
+ *                                       and its service-account password
+ *   PUT  /api/scim/status               turns the /scim/v2 surface on or off for
+ *                                       the whole install
  *
  * Reads that stay at admin, pinned here as a decision rather than an
  * oversight: GET /api/maintenance-alerts and /config (the System Health page)
@@ -142,6 +146,11 @@ async function main() {
       // a platform-operator action. A non-catalogue tag / no LDAP config keeps a regression inert.
       ["POST", "/api/ai/models/install", { tag: "__gate_not_in_catalog__" }],
       ["POST", "/api/ldap/sync", {}],
+      // The directory connection and the SCIM switch moved from .env into the
+      // database (server/directorySettings.ts): still one per install.
+      ["PUT", "/api/ldap/config", { host: "__gate_refused__" }],
+      ["DELETE", "/api/ldap/config"],
+      ["PUT", "/api/scim/status", { enabled: true }],
     ];
     for (const [method, path, body] of refusals) {
       const r = await api(admin, method, path, body);
@@ -167,6 +176,12 @@ async function main() {
     ok(unmute.status === 200 && unmute.body?.checks?.find((c: any) => c.key === checkKey)?.enabled === true, `a superadmin sets a check's enabled state  [${unmute.status}]`);
     const geo = await api(superUser, "PUT", "/api/geoip/maxmind", {});
     ok(geo.status === 200 && typeof geo.body?.enabled === "boolean", `a superadmin saves the GeoIP configuration (an empty change)  [${geo.status}]`);
+    // Invalid bodies: the handler refuses them after the guard admitted the
+    // caller, so nothing is saved and SCIM is not switched.
+    const ldapSave = await api(superUser, "PUT", "/api/ldap/config", { host: "" });
+    ok(ldapSave.status === 400 && Array.isArray(ldapSave.body?.errors), `a superadmin reaches the LDAP save handler (an empty host is refused by it)  [${ldapSave.status}]`);
+    const scim = await api(superUser, "PUT", "/api/scim/status", { enabled: "yes" });
+    ok(scim.status === 400 && /enabled/.test(scim.body?.message ?? ""), `a superadmin reaches the SCIM switch handler (a non-boolean is refused by it)  [${scim.status}]`);
     const sync = await api(superUser, "POST", "/api/geoip/maxmind/sync", { fromFile: "../outside-the-import-dir.zip" });
     ok(sync.status !== 403 && /import directory/.test(JSON.stringify(sync.body ?? {})), `sync reaches its handler for a superadmin (and still confines fromFile)  [${sync.status} ${JSON.stringify(sync.body ?? {}).slice(0, 120)}]`);
   } finally {

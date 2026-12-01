@@ -348,9 +348,21 @@ The redirect URI uses `PUBLIC_BASE_URL` when it is set, otherwise the address yo
 when you connect the provider. Providers only redirect to https (or to the machine itself), so
 connect it from ExSIEM's https address.
 
+## On-premises Active Directory / LDAP
+
+For a directory that is not in the cloud. (Entra ID, Google and Okta use the connectors above.) Open **Sign-in & Access → Single sign-on → On-premises Active Directory / LDAP**. As a superadmin:
+
+1. Enter the **directory server** and turn on **Use LDAPS** (port 636). Without LDAPS the service account's password crosses the network in clear text.
+2. Enter **where to look for people** (base DN, e.g. `DC=corp,DC=example,DC=com`) and a read-only **service account** (bind DN) with its password. ExSIEM never writes to the directory.
+3. Optionally open **Groups and attribute names** and name the groups whose members become admins or analysts. The Active Directory attribute names are filled in.
+4. **Test connection**, then **Save**. It takes effect at once; the password is stored encrypted and never shown again. Leave the password blank when editing to keep it — unless you change the server, port or service account, which asks for it again.
+5. **Sync people now** imports the directory's people into the selected tenant. A sync never lowers a superadmin.
+
+The connection applies to the whole server, so only a superadmin can change it or sync. A server set up with the `LDAP_*` variables keeps working: the card says so, and saving on the page takes over ([CONFIGURATION.md](CONFIGURATION.md#ldap-on-premises-directory)).
+
 ## SCIM Provisioning (Okta / Entra ID)
 
-ExSIEM serves a SCIM 2.0 (RFC 7643 / RFC 7644) endpoint so an identity provider can create, update and deactivate user accounts instead of an admin doing it by hand. It is **off by default** — set `SCIM_ENABLED=true` and restart (reference: [CONFIGURATION.md](CONFIGURATION.md#scim-provisioning)).
+ExSIEM serves a SCIM 2.0 (RFC 7643 / RFC 7644) endpoint so an identity provider can create, update and deactivate user accounts instead of an admin doing it by hand. It is **off by default**. A superadmin turns it on with the switch on the SCIM card under **Sign-in & Access → Single sign-on**; it takes effect at once, with no restart. (`SCIM_ENABLED=true` in the server's `.env` also turns it on, and the page then shows it as pinned on: [CONFIGURATION.md](CONFIGURATION.md#scim-provisioning).)
 
 ### What the IdP gets, and what it does not
 

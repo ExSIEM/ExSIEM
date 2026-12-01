@@ -1174,11 +1174,35 @@ at the top of each window) rather than rolling per key.
 
 ---
 
+## LDAP (on-premises directory)
+
+**Set the directory on the page instead.** A superadmin enters the connection under **Sign-in & Access → Single sign-on → On-premises Active Directory / LDAP**: server, port, LDAPS, base DN, service account and its password, tests it, saves it, and syncs. It takes effect at once with no restart, and the password is stored encrypted (`FIELD_ENCRYPTION_KEY`) and never shown again. The page says when the connection in force comes from these variables instead.
+
+These variables are the **fallback**, used only while nothing is saved on the page. A saved connection takes over from them; **Remove saved settings** on the page hands back to them. Either way, a password is only ever sent to the server, port and bind DN it was configured with.
+
+| Variable | Default | Description |
+|---|---|---|
+| `LDAP_HOST` | *(unset)* | Directory server host name. Nothing is read from the other `LDAP_*` variables while this is unset. |
+| `LDAP_PORT` | `389` | Port. Use `636` with `LDAP_USE_SSL=true`. |
+| `LDAP_USE_SSL` | `false` | `true` connects with LDAPS. Without it the service account's simple bind sends its password in clear text. |
+| `LDAP_BASE_DN` | *(unset)* | Where to search for people, for example `DC=corp,DC=example,DC=com`. Required. |
+| `LDAP_BIND_DN` | *(unset)* | The read-only service account ExSIEM binds as. Required. |
+| `LDAP_BIND_PASSWORD` | *(unset)* | That account's password. Used only against `LDAP_HOST`:`LDAP_PORT` as `LDAP_BIND_DN`; a request naming any other target must bring its own password. (Earlier versions of the page listed this as `LDAP_BIND_PW`, which nothing reads.) |
+| `LDAP_USER_FILTER` | `(objectClass=user)` | Which entries are people. One parenthesised LDAP filter. |
+| `LDAP_EMAIL_ATTR` | `mail` | Attribute holding the email address (`userPrincipalName` on some AD estates). |
+| `LDAP_FIRST_NAME_ATTR` | `givenName` | First-name attribute. |
+| `LDAP_LAST_NAME_ATTR` | `sn` | Last-name attribute. |
+| `LDAP_GROUP_ATTR` | `memberOf` | Attribute listing a person's groups. |
+| `LDAP_ADMIN_GROUP_DN` | *(unset)* | Members of this group are synced as admins. A sync never lowers a superadmin. |
+| `LDAP_ANALYST_GROUP_DN` | *(unset)* | Members of this group are synced as analysts. |
+
+---
+
 ## SCIM Provisioning
 
 | Variable | Default | Description |
 |---|---|---|
-| `SCIM_ENABLED` | `false` | Mount the SCIM 2.0 provisioning surface at `/scim/v2` so an identity provider (Okta, Entra ID) can create, update and deactivate users. **Off by default, deliberately**: the surface is reachable from the network with nothing but a bearer token, so it exists only on installs that opted in. While off, every `/scim/v2` path is a plain 404 and `POST /api/scim/tokens` answers `503 scim_disabled`; listing and revoking existing tokens still works. |
+| `SCIM_ENABLED` | `false` | Forces the SCIM 2.0 provisioning surface at `/scim/v2` on, so an identity provider (Okta, Entra ID) can create, update and deactivate users. **You normally do not need it**: a superadmin turns SCIM on and off from **Sign-in & Access → Single sign-on**, which takes effect on every node within seconds with no restart (stored in `system_settings`). Set this to `true` only to pin SCIM on from the server's own configuration; the page then shows it as on and cannot turn it off. **Off by default, deliberately**: the surface is reachable from the network with nothing but a bearer token, so it exists only on installs that opted in. While off, every `/scim/v2` path is a plain 404 and `POST /api/scim/tokens` answers `503 scim_disabled`; listing and revoking existing tokens still works. |
 | `EXQL_MAX_INFLIGHT_PER_USER` | `4` | How many ExQL searches ONE caller may have running at once. The rate limiter (300/min) bounds how often they may search; this bounds how many are in flight, which is a different failure — 300/min is satisfied by 300 searches fired in the same second. A search can fan out across PostgreSQL, ClickHouse and cold Parquet and hold a database connection for its whole life. The (N+1)th is refused with `429` and a `Retry-After`, not queued: a queue turns "too many searches" into "every search is slow". `0` disables this bound. |
 | `EXQL_MAX_INFLIGHT_PER_WORKER` | `16` | The same cap for the whole worker, so that even with many distinct users the connection pool (50/worker) keeps capacity for everything that is not a search. The 429 body carries `scope` (`user` or `worker`) so an operator can tell "wait" from "add capacity". `0` disables this bound. |
 | `EXQL_CH_COUNT_MAX_ROWS` | `10000000` | On the ClickHouse (warm) tier, how many rows a search's **count** may scan before it stops and reports the total as a lower bound. An exact count over months of warm data is a full scan; this caps the work at ~10M rows read, after which the UI shows "at least N". `0` disables the cap and every count is exact (and unbounded). Set alongside `EXQL_CH_TOTAL_CAP`. |

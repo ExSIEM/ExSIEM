@@ -316,7 +316,7 @@ empty answer.
 
 ### 5. SCIM Bearer Tokens (identity-provider provisioning)
 
-`/scim/v2` — the SCIM 2.0 provisioning surface Okta or Entra ID call to create, update and deactivate users — accepts exactly one credential: a SCIM token (`Authorization: Bearer exsiem_scim_…`) minted by a tenant admin at `POST /api/scim/tokens`. Sessions, cookies and API keys are never accepted there, and the surface is mounted only when `SCIM_ENABLED=true`.
+`/scim/v2` — the SCIM 2.0 provisioning surface Okta or Entra ID call to create, update and deactivate users — accepts exactly one credential: a SCIM token (`Authorization: Bearer exsiem_scim_…`) minted by a tenant admin at `POST /api/scim/tokens`. Sessions, cookies and API keys are never accepted there, and the surface answers only while SCIM is turned on — by a superadmin on the Single sign-on page, or with `SCIM_ENABLED=true`.
 
 A SCIM token is deliberately not an API key: it authenticates as nobody, is bound to one tenant, reaches only the SCIM user endpoints, and carries a **provisionable ceiling** (`maxRole`, never above `admin`) above which it can neither create nor promote a user — the same idea as the SSO JIT-provisioning ceiling, applied to a machine credential. Only the SHA-256 of the token is stored; lookup is by hash with a constant-time comparison, and a revoked or unknown token is a `401` with a SCIM error body. Deactivating a user through SCIM revokes that user's sessions exactly as the admin `PATCH /api/users/:id` does. Setup and the attribute contract: [USER_MANAGEMENT_GUIDE.md → SCIM Provisioning](USER_MANAGEMENT_GUIDE.md#scim-provisioning-okta--entra-id).
 

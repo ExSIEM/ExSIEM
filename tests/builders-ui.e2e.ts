@@ -474,7 +474,7 @@ async function main() {
         ["/siem-alerts", "Offenses & Alerts", "Alerts"], ["/hunt-workbench", "Threat Hunting", "Workbench"], ["/ioc-enrichment", "Threat Intel", "Enrichment"],
         ["/fleet-health", "Agent Hub", "Health"], ["/ip-access-rules", "Sign-in & Access", "IP access rules"], ["/tenants/overview", "Tenants", "Overview"],
         ["/ai-task-assignments", "AI", "Tasks"], ["/storage-settings", "Storage & Retention", "Storage"], ["/scheduled-reports", "Notifications & Integrations", "Scheduled reports"],
-        ["/update-center", "System", "Updates"], ["/access", "Sign-in & Access", "SSO / LDAP"], ["/ai-settings", "AI", "Models"],
+        ["/update-center", "System", "Updates"], ["/access", "Sign-in & Access", "Single sign-on"], ["/ai-settings", "AI", "Models"],
       ];
       for (const [addr, screen, tab] of opens) {
         await page.goto(`${BASE}${addr}`, { waitUntil: "domcontentloaded", timeout: 40_000 });

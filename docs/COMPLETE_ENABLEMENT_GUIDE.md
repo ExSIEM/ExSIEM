@@ -57,7 +57,7 @@ dashboard renders; `/api/version` matches the VERSION file.
   [docs/USER_MANAGEMENT_GUIDE.md](USER_MANAGEMENT_GUIDE.md).
 - **MFA/TOTP:** per-user at **Two-Factor Auth** (`/mfa-setup`); admins see
   enrollment status on the Users page.
-- **SSO (OIDC) and LDAP:** **SSO / LDAP** page (`/sso-config`), plus
+- **SSO (OIDC) and LDAP:** **Single sign-on** page (`/sso-config`), plus
   `OIDC_DOMAINS` env to enable OIDC for your domains. Details:
   [docs/AUTHENTICATION_GUIDE.md](AUTHENTICATION_GUIDE.md).
 - **API keys:** **API Keys** page — scoped keys (e.g. `manage:rules`,

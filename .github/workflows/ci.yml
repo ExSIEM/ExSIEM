@@ -2873,6 +2873,13 @@ jobs:
       # whose redirect URI the wizard showed, and the page + login buttons.
       - name: Sign-in connectors — provider presets, their save and sign-in rules, the wizard's redirect URI
         run: npx tsx tests/sso-connectors.test.ts
+      # LDAP and SCIM set on the Single sign-on page instead of .env + restart
+      # (server/directorySettings.ts): the page's Sync runs against the saved
+      # directory (it 400'd on every click), the saved bind password is stored
+      # encrypted and never follows a changed host, and the SCIM switch takes
+      # effect at once while SCIM_ENABLED=true still pins it on.
+      - name: Directory settings on the page — LDAP saved and synced, SCIM switched, no restart
+        run: npx tsx tests/directory-settings-on-the-page.test.ts
       # Passkeys: boots the real server and drives complete WebAuthn ceremonies
       # with a software authenticator (P-256 key, COSE public key, real ECDSA
       # signatures over authData ‖ SHA-256(clientDataJSON)). Every property worth

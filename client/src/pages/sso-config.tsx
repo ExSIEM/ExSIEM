@@ -40,16 +40,12 @@ import {
  * the configuration itself is the per-tenant one server/ssoConfig.ts stores
  * (/api/sso-configs). Below it: SCIM, so the same provider can create and
  * remove accounts, and LDAP for an on-premises directory.
+ *
+ * Nothing on this page needs the server's .env or a restart. SCIM's switch and
+ * the LDAP connection are saved in the database (server/directorySettings.ts);
+ * SCIM_ENABLED and LDAP_* still work, and the page says when they are the ones
+ * in force.
  */
-
-const LDAP_ENV_VARS = [
-  { name: "LDAP_ENABLED",  description: "Set to 'true' to enable LDAP sync" },
-  { name: "LDAP_HOST",     description: "LDAP server hostname" },
-  { name: "LDAP_PORT",     description: "LDAP server port (default: 389 / 636 for LDAPS)" },
-  { name: "LDAP_BIND_DN",  description: "Bind DN for authentication" },
-  { name: "LDAP_BIND_PW",  description: "Bind password" },
-  { name: "LDAP_BASE_DN",  description: "Base DN for user search" },
-];
 
 // The Roles page's "Configure Okta / Duo / Azure AD" buttons land here with
 // ?provider=…; each opens the matching connector's setup.
@@ -472,7 +468,7 @@ interface ScimToken { id: string; name: string; maxRole: string; tokenPrefix: st
 function ScimCard() {
   const { toast } = useToast();
   const qc = useQueryClient();
-  const { data: status } = useQuery<{ enabled: boolean; baseUrl: string }>({
+  const { data: status } = useQuery<{ enabled: boolean; baseUrl: string; source?: "database" | "env" | "none"; canToggle?: boolean }>({
     queryKey: ["/api/scim/status"],
     queryFn: () => apiJson("/api/scim/status"),
     retry: false,
@@ -498,6 +494,12 @@ function ScimCard() {
     onError: (e: any) => toast({ title: "Could not revoke the token", description: e?.message, variant: "destructive" }),
   });
 
+  const toggle = useMutation({
+    mutationFn: (enabled: boolean) => apiJson("/api/scim/status", "PUT", { enabled }),
+    onSuccess: () => { void qc.invalidateQueries({ queryKey: ["/api/scim/status"] }); },
+    onError: (e: any) => toast({ title: "Could not change SCIM", description: e?.message, variant: "destructive" }),
+  });
+
   const live = (tokens ?? []).filter((t) => !t.revokedAt);
   return (
     <Card data-testid="card-scim">
@@ -508,15 +510,30 @@ function ScimCard() {
         </CardDescription>
       </CardHeader>
       <CardContent className="space-y-3 text-sm">
+        {status && (
+          <div className="flex items-center justify-between gap-4 rounded-md border p-3">
+            <div>
+              <p className="font-medium">Automatic provisioning {status.enabled ? "is on" : "is off"}</p>
+              <p className="text-xs text-muted-foreground">
+                {status.source === "env"
+                  ? "On because the server's .env sets SCIM_ENABLED=true."
+                  : status.canToggle
+                    ? "Applies to the whole server, straight away."
+                    : "A superadmin can turn this on."}
+              </p>
+            </div>
+            <Switch
+              checked={status.enabled} disabled={!status.canToggle || toggle.isPending}
+              onCheckedChange={(v) => toggle.mutate(v)} data-testid="switch-scim"
+            />
+          </div>
+        )}
         {!status ? (
           <Loader2 className="h-4 w-4 animate-spin text-muted-foreground" />
         ) : !status.enabled ? (
-          <Alert data-testid="alert-scim-off">
-            <AlertDescription>
-              Provisioning is off on this server. Add <code>SCIM_ENABLED=true</code> to the server's <code>.env</code> and restart
-              the exsiem service; this card then gives you the URL and token to paste into Entra or Okta.
-            </AlertDescription>
-          </Alert>
+          <p className="text-muted-foreground" data-testid="text-scim-off">
+            Turn it on, then this card gives you the URL and token to paste into Entra or Okta.
+          </p>
         ) : (
           <>
             <ol className="list-decimal space-y-1 pl-5">
@@ -570,15 +587,224 @@ function ScimCard() {
   );
 }
 
+// ── On-premises directory (LDAP) ──────────────────────────────────────────────
+
+interface LdapView {
+  source: "database" | "env" | "none";
+  host?: string; port?: number; useSsl?: boolean; baseDn?: string; bindDn?: string;
+  userFilter?: string; emailAttr?: string; firstNameAttr?: string; lastNameAttr?: string; groupAttr?: string;
+  adminGroupDn?: string; analystGroupDn?: string;
+  bindPasswordSet: boolean;
+  problem?: string | null;
+}
+
+type LdapForm = {
+  host: string; port: string; useSsl: boolean; baseDn: string; bindDn: string; bindPassword: string;
+  userFilter: string; emailAttr: string; firstNameAttr: string; lastNameAttr: string; groupAttr: string;
+  adminGroupDn: string; analystGroupDn: string;
+};
+
+// Active Directory's own attribute names. Other directories differ only in the
+// advanced fields, which most admins never open.
+const AD_DEFAULTS = { userFilter: "(objectClass=user)", emailAttr: "mail", firstNameAttr: "givenName", lastNameAttr: "sn", groupAttr: "memberOf" };
+
+function formFrom(v: LdapView | undefined): LdapForm {
+  return {
+    host: v?.host ?? "", port: v?.port ? String(v.port) : "", useSsl: v?.useSsl ?? false,
+    baseDn: v?.baseDn ?? "", bindDn: v?.bindDn ?? "", bindPassword: "",
+    userFilter: v?.userFilter ?? AD_DEFAULTS.userFilter, emailAttr: v?.emailAttr ?? AD_DEFAULTS.emailAttr,
+    firstNameAttr: v?.firstNameAttr ?? AD_DEFAULTS.firstNameAttr, lastNameAttr: v?.lastNameAttr ?? AD_DEFAULTS.lastNameAttr,
+    groupAttr: v?.groupAttr ?? AD_DEFAULTS.groupAttr, adminGroupDn: v?.adminGroupDn ?? "", analystGroupDn: v?.analystGroupDn ?? "",
+  };
+}
+
+function LdapCard({ canEdit }: { canEdit: boolean }) {
+  const { toast } = useToast();
+  const qc = useQueryClient();
+  const { data: view } = useQuery<LdapView>({
+    queryKey: ["/api/ldap/config"],
+    queryFn: () => apiJson("/api/ldap/config"),
+    retry: false,
+  });
+  const [form, setForm] = useState<LdapForm>(() => formFrom(undefined));
+  const [loadedFrom, setLoadedFrom] = useState<string>("");
+  useEffect(() => {
+    // Refill the form when the saved settings change, not on every refetch.
+    const sig = JSON.stringify(view ?? null);
+    if (view && sig !== loadedFrom) { setForm(formFrom(view)); setLoadedFrom(sig); }
+  }, [view, loadedFrom]);
+  const [problems, setProblems] = useState<string[]>([]);
+  const [busy, setBusy] = useState<"" | "test" | "save" | "sync" | "clear">("");
+  const [syncResult, setSyncResult] = useState<any>(null);
+  const set = (k: keyof LdapForm) => (e: { target: { value: string } }) => setForm((f) => ({ ...f, [k]: e.target.value }));
+
+  const body = () => ({ ...form, port: form.port ? Number(form.port) : undefined });
+  const passwordKept = !form.bindPassword && !!view?.bindPasswordSet;
+  const refresh = () => void qc.invalidateQueries({ queryKey: ["/api/ldap/config"] });
+
+  async function test() {
+    setBusy("test"); setProblems([]);
+    try {
+      const r = await send("/api/ldap/test", "POST", { ...body(), port: form.port ? Number(form.port) : (form.useSsl ? 636 : 389) });
+      const msg = String(r.json?.message ?? (r.ok ? "Connected" : `The server answered ${r.status}.`));
+      toast(r.ok && r.json?.success
+        ? { title: "Connected to the directory", description: r.json?.userCount !== undefined ? `${msg} (${r.json.userCount} people found).` : msg }
+        : { title: "Could not connect", description: msg, variant: "destructive" });
+    } finally { setBusy(""); }
+  }
+
+  async function save() {
+    setBusy("save"); setProblems([]);
+    try {
+      const r = await send("/api/ldap/config", "PUT", body());
+      if (!r.ok) { setProblems(problemsOf(r)); return; }
+      toast({ title: "Directory saved", description: "It is used from now on — no restart needed." });
+      refresh();
+    } finally { setBusy(""); }
+  }
+
+  async function sync() {
+    setBusy("sync");
+    try {
+      // An empty body means "the connection in force"; naming a port or host
+      // here would ask the server for a password the page does not send.
+      const r = await send("/api/ldap/sync", "POST", {});
+      if (!r.ok) { toast({ title: "Sync did not run", description: problemsOf(r).join(" "), variant: "destructive" }); return; }
+      setSyncResult(r.json);
+      const errors: string[] = Array.isArray(r.json?.errors) ? r.json.errors : [];
+      toast(errors.length > 0
+        ? { title: `LDAP sync finished with ${errors.length} error${errors.length === 1 ? "" : "s"}`, description: errors[0], variant: "destructive" }
+        : { title: "LDAP sync complete", description: `${r.json?.synced ?? 0} people synced (${r.json?.created ?? 0} created, ${r.json?.updated ?? 0} updated).` });
+    } finally { setBusy(""); }
+  }
+
+  async function clear() {
+    setBusy("clear");
+    try {
+      const r = await send("/api/ldap/config", "DELETE");
+      if (!r.ok) { toast({ title: "Could not remove it", description: problemsOf(r).join(" "), variant: "destructive" }); return; }
+      setLoadedFrom("");
+      refresh();
+    } finally { setBusy(""); }
+  }
+
+  const field = (k: keyof LdapForm, label: string, placeholder: string, help?: string, type = "text") => (
+    <div className="space-y-1">
+      <Label htmlFor={`ldap-${k}`}>{label}</Label>
+      <Input
+        id={`ldap-${k}`} type={type} autoComplete="off" disabled={!canEdit}
+        value={form[k] as string} placeholder={placeholder} onChange={set(k)} data-testid={`input-ldap-${k}`}
+      />
+      {help && <p className="text-xs text-muted-foreground">{help}</p>}
+    </div>
+  );
+
+  return (
+    <CardContent className="space-y-4 text-sm">
+      {view?.source === "env" && (
+        <Alert data-testid="alert-ldap-env">
+          <AlertDescription>
+            This server is using the <code>LDAP_*</code> settings from its <code>.env</code>. Save here to manage the directory from
+            this page instead; the saved settings take over at once.
+          </AlertDescription>
+        </Alert>
+      )}
+      {view?.problem && (
+        <Alert variant="destructive"><AlertDescription>{view.problem}</AlertDescription></Alert>
+      )}
+      {!canEdit && (
+        <p className="text-muted-foreground" data-testid="text-ldap-superadmin">
+          The directory connection applies to the whole server, so only a superadmin can change it or run a sync.
+        </p>
+      )}
+
+      <div className="grid gap-3 sm:grid-cols-[1fr_8rem]">
+        {field("host", "Directory server", "dc01.corp.example.com")}
+        {field("port", "Port", form.useSsl ? "636" : "389")}
+      </div>
+      <div className="flex items-center justify-between gap-4 rounded-md border p-3">
+        <div>
+          <p className="font-medium">Use LDAPS (encrypted)</p>
+          <p className="text-xs text-muted-foreground">Recommended. Without it the service account's password crosses the network in clear text.</p>
+        </div>
+        <Switch checked={form.useSsl} disabled={!canEdit} onCheckedChange={(v) => setForm((f) => ({ ...f, useSsl: v }))} data-testid="switch-ldap-ssl" />
+      </div>
+      {field("baseDn", "Where to look for people (base DN)", "DC=corp,DC=example,DC=com")}
+      {field("bindDn", "Service account (bind DN)", "CN=exsiem-svc,OU=Service Accounts,DC=corp,DC=example,DC=com",
+        "A read-only account. ExSIEM never writes to the directory.")}
+      {field("bindPassword", "Service account password", passwordKept ? "Leave blank to keep the saved password" : "", undefined, "password")}
+
+      <Collapsible>
+        <CollapsibleTrigger className="flex items-center gap-1 text-xs text-primary" data-testid="toggle-ldap-advanced">
+          <ChevronDown className="h-3.5 w-3.5" /> Groups and attribute names (Active Directory defaults are filled in)
+        </CollapsibleTrigger>
+        <CollapsibleContent className="mt-3 space-y-3">
+          {field("adminGroupDn", "Group whose members become admins (optional)", "CN=ExSIEM-Admins,OU=Groups,DC=corp,DC=example,DC=com")}
+          {field("analystGroupDn", "Group whose members become analysts (optional)", "CN=ExSIEM-Analysts,OU=Groups,DC=corp,DC=example,DC=com")}
+          {field("userFilter", "Which entries are people", AD_DEFAULTS.userFilter)}
+          <div className="grid gap-3 sm:grid-cols-2">
+            {field("emailAttr", "Email attribute", AD_DEFAULTS.emailAttr)}
+            {field("groupAttr", "Group attribute", AD_DEFAULTS.groupAttr)}
+            {field("firstNameAttr", "First name attribute", AD_DEFAULTS.firstNameAttr)}
+            {field("lastNameAttr", "Last name attribute", AD_DEFAULTS.lastNameAttr)}
+          </div>
+        </CollapsibleContent>
+      </Collapsible>
+
+      {problems.length > 0 && (
+        <Alert variant="destructive" data-testid="ldap-problems">
+          <AlertDescription><ul className="list-disc space-y-1 pl-4">{problems.map((p, i) => <li key={i}>{p}</li>)}</ul></AlertDescription>
+        </Alert>
+      )}
+
+      {canEdit && (
+        <div className="flex flex-wrap items-center gap-2 border-t pt-4">
+          <Button type="button" variant="outline" onClick={() => void test()} disabled={!!busy} data-testid="button-ldap-test">
+            {busy === "test" && <Loader2 className="mr-2 h-4 w-4 animate-spin" />} Test connection
+          </Button>
+          <Button type="button" onClick={() => void save()} disabled={!!busy} data-testid="button-ldap-save">
+            {busy === "save" && <Loader2 className="mr-2 h-4 w-4 animate-spin" />} Save
+          </Button>
+          <Button type="button" variant="outline" onClick={() => void sync()} disabled={!!busy || view?.source === "none"} data-testid="button-ldap-sync">
+            {busy === "sync" ? <Loader2 className="mr-2 h-4 w-4 animate-spin" /> : <Users className="mr-2 h-4 w-4" />} Sync people now
+          </Button>
+          {view?.source === "database" && (
+            <Button type="button" variant="ghost" onClick={() => void clear()} disabled={!!busy} data-testid="button-ldap-clear">
+              Remove saved settings
+            </Button>
+          )}
+        </div>
+      )}
+
+      <Dialog open={!!syncResult} onOpenChange={(o) => { if (!o) setSyncResult(null); }}>
+        <DialogContent className="max-w-lg">
+          <DialogHeader>
+            <DialogTitle className="flex items-center gap-2"><Users className="h-5 w-5" /> Directory sync</DialogTitle>
+          </DialogHeader>
+          {syncResult && (
+            <div className="space-y-2 text-sm" data-testid="ldap-sync-result">
+              <p className="flex items-center gap-2">
+                <CheckCircle className="h-4 w-4 text-green-500" />
+                {syncResult.synced ?? 0} synced · {syncResult.created ?? 0} created · {syncResult.updated ?? 0} updated
+              </p>
+              {Array.isArray(syncResult.errors) && syncResult.errors.length > 0 && (
+                <ul className="list-disc space-y-1 pl-4 text-destructive">{syncResult.errors.map((e: string, i: number) => <li key={i}>{e}</li>)}</ul>
+              )}
+            </div>
+          )}
+        </DialogContent>
+      </Dialog>
+    </CardContent>
+  );
+}
+
 // ── The page ──────────────────────────────────────────────────────────────────
 
 /** `embedded` — rendered as a tab of a combined screen (components/layout/TabbedScreen.tsx): no page header of its own. */
 export default function SsoConfig({ embedded = false }: { embedded?: boolean } = {}) {
-  // LDAP sync copies users from the deployment-wide directory: superadmin only (2.1405.0).
+  // The directory connection is deployment-wide: superadmin only (2.1405.0).
   const { role } = useRole();
-  const canSyncLdap = role === "superadmin";
-  const [ldapDialogOpen, setLdapDialogOpen] = useState(false);
-  const [ldapResult, setLdapResult] = useState<any>(null);
+  const canEditLdap = role === "superadmin";
   const { toast } = useToast();
   const qc = useQueryClient();
 
@@ -644,40 +870,10 @@ export default function SsoConfig({ embedded = false }: { embedded?: boolean } =
     refresh();
   }
 
-  const ldapSyncMutation = useMutation({
-    mutationFn: () =>
-      apiJson("/api/ldap/sync", "POST", {
-        baseDn: "",
-        userFilter: "(objectClass=person)",
-        groupMap: {},
-        host: "",
-        port: 389,
-        bindDn: "",
-        bindPassword: "",
-      }),
-    onSuccess: (data: any) => {
-      setLdapResult(data);
-      setLdapDialogOpen(true);
-      // A 200 can carry errors (connect/bind failures are reported, not thrown):
-      // say so instead of "Sync completed".
-      const errors: string[] = Array.isArray(data?.errors) ? data.errors : [];
-      toast(errors.length > 0
-        ? { title: `LDAP sync finished with ${errors.length} error${errors.length === 1 ? "" : "s"}`, description: errors[0], variant: "destructive" }
-        : { title: "LDAP sync complete", description: `${data?.synced ?? 0} users synced (${data?.created ?? 0} created, ${data?.updated ?? 0} updated).` });
-    },
-    onError: (e: any) => {
-      toast({
-        title: "LDAP sync failed",
-        description: e?.message || "Check LDAP environment variables.",
-        variant: "destructive",
-      });
-    },
-  });
-
   return (
     <RoleGuard minimum="admin" fallback="page">
       <div>
-        {!embedded && <SIEMNavigation title="SSO / LDAP Configuration" icon={Key} />}
+        {!embedded && <SIEMNavigation title="Single sign-on" icon={Key} />}
 
         <div className="container mx-auto space-y-6 px-4 py-6">
           <div>
@@ -793,35 +989,10 @@ export default function SsoConfig({ embedded = false }: { embedded?: boolean } =
                   <CardTitle className="flex items-center gap-2"><Server className="h-5 w-5" /> On-premises Active Directory / LDAP</CardTitle>
                   <ChevronDown className="h-4 w-4" />
                 </CollapsibleTrigger>
-                <CardDescription>For a directory that is not in the cloud. Entra ID, Google and Okta use the connectors above instead.</CardDescription>
+                <CardDescription>For a directory that is not in the cloud: imports people and their groups. Entra ID, Google and Okta use the connectors above instead.</CardDescription>
               </CardHeader>
               <CollapsibleContent>
-                <CardContent className="space-y-4">
-                  <p className="text-sm text-muted-foreground">
-                    LDAP is set in the server's environment. Configure these and click "Sync Users" to import users from your directory.
-                  </p>
-                  <div className="space-y-3">
-                    {LDAP_ENV_VARS.map((v) => (
-                      <div key={v.name} className="grid grid-cols-3 items-center gap-4">
-                        <div><code className="rounded bg-muted px-2 py-0.5 font-mono text-sm">{v.name}</code></div>
-                        <div className="col-span-2 text-sm text-muted-foreground">{v.description}</div>
-                      </div>
-                    ))}
-                  </div>
-                  <div className="flex items-center gap-3 border-t pt-4">
-                    <Button
-                      onClick={() => ldapSyncMutation.mutate()}
-                      disabled={ldapSyncMutation.isPending || !canSyncLdap}
-                      title={canSyncLdap ? undefined : "Only a superadmin can sync users from the deployment's LDAP directory"}
-                      variant="outline"
-                      data-testid="button-ldap-sync"
-                    >
-                      {ldapSyncMutation.isPending ? <Loader2 className="mr-2 h-4 w-4 animate-spin" /> : <Users className="mr-2 h-4 w-4" />}
-                      Sync Users from LDAP
-                    </Button>
-                    <p className="text-xs text-muted-foreground">LDAP config is read from environment variables. No credentials are stored in the database.</p>
-                  </div>
-                </CardContent>
+                <LdapCard canEdit={canEditLdap} />
               </CollapsibleContent>
             </Card>
           </Collapsible>
@@ -854,26 +1025,6 @@ export default function SsoConfig({ embedded = false }: { embedded?: boolean } =
           </AlertDialogContent>
         </AlertDialog>
 
-        {/* LDAP result dialog */}
-        <Dialog open={ldapDialogOpen} onOpenChange={setLdapDialogOpen}>
-          <DialogContent className="max-w-lg">
-            <DialogHeader>
-              <DialogTitle className="flex items-center gap-2"><Users className="h-5 w-5" /> LDAP Sync Results</DialogTitle>
-            </DialogHeader>
-            {ldapResult && (
-              <div className="space-y-3 text-sm">
-                {ldapResult.synced !== undefined && (
-                  <div className="flex items-center gap-2">
-                    <CheckCircle className="h-4 w-4 text-green-500" />
-                    <span>Synced users: <strong>{ldapResult.synced}</strong></span>
-                  </div>
-                )}
-                {ldapResult.message && <p className="text-muted-foreground">{ldapResult.message}</p>}
-                <pre className="max-h-48 overflow-auto rounded bg-muted p-3 text-xs">{JSON.stringify(ldapResult, null, 2)}</pre>
-              </div>
-            )}
-          </DialogContent>
-        </Dialog>
       </div>
     </RoleGuard>
   );

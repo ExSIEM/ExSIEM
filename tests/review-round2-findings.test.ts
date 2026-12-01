@@ -21,9 +21,19 @@ async function main() {
   {
     const routes = strip(readRouteSource());
     const sync = routes.slice(routes.indexOf('app.post("/api/ldap/sync"'), routes.indexOf('app.get("/api/ldap/config"'));
-    ok(/const targetFromEnv = !req\.body\.host && !req\.body\.port && !req\.body\.bindDn/.test(sync), "sync computes whether the bind TARGET came from the env");
-    ok(/bindPassword: req\.body\.bindPassword \|\| \(targetFromEnv \? process\.env\.LDAP_BIND_PASSWORD : ""\)/.test(sync), "LDAP_BIND_PASSWORD is used only when host/port/bindDn all come from the env");
-    ok(/if \(!targetFromEnv && !req\.body\.bindPassword\)[\s\S]{0,80}status\(400\)/.test(sync), "a caller-chosen target without its own bindPassword is a 400");
+    // The connection in force (saved on the Single sign-on page, else LDAP_*)
+    // carries its own password; server/directorySettings.ts returns both from
+    // the same source. A request that names any part of the target is on its own.
+    ok(/const targetFromRequest = !!req\.body\.host \|\| !!req\.body\.port \|\| !!req\.body\.bindDn \|\| req\.body\.useSsl !== undefined/.test(sync), "sync computes whether the request names the bind TARGET");
+    const ownBranch = sync.slice(sync.indexOf("if (!targetFromRequest)"), sync.indexOf("} else {", sync.indexOf("if (!targetFromRequest)")));
+    const callerBranch = sync.slice(sync.indexOf("} else {", sync.indexOf("if (!targetFromRequest)")), sync.indexOf("const result = await syncLdapUsers"));
+    ok(/ldapConfigInForce\(/.test(ownBranch) && !/ldapConfigInForce\(|process\.env\.LDAP_/.test(callerBranch), "the saved / LDAP_BIND_PASSWORD password is used only when the request names no target");
+    ok(/bindPassword: req\.body\.bindPassword,/.test(callerBranch), "a caller-chosen target binds with the caller's own password and nothing else");
+    ok(/if \(!req\.body\.bindPassword\)[\s\S]{0,80}status\(400\)/.test(callerBranch), "a caller-chosen target without its own bindPassword is a 400");
+    const test = routes.slice(routes.indexOf('app.post("/api/ldap/test"'), routes.indexOf('app.post("/api/ldap/sync"'));
+    ok(/roleAtLeast\(effectiveRoleFor\(req\), "superadmin"\) \? await ldapConfigInForce/.test(test) && /const sameTarget = !!inForce && inForce\.host === config\.host && inForce\.port === Number\(config\.port\) && inForce\.bindDn === config\.bindDn/.test(test), "a test with a blank password reuses the saved one only for a superadmin, against the same host, port and bind DN");
+    const dir = strip(read("server/directorySettings.ts"));
+    ok(/const sameTarget = stored\.host === settings\.host && stored\.port === settings\.port && stored\.bindDn === settings\.bindDn;\s*if \(sameTarget\) bindPasswordEnc = stored\.bindPasswordEnc;\s*else errors\.push/.test(dir), "saving a changed host, port or bind DN does not carry the old password over");
     const ldap = strip(read("server/ldapSync.ts"));
     ok(/const nextRole = existing\.role === "superadmin" \? existing\.role : p\.role;/.test(ldap) && /role: nextRole,/.test(ldap), "a directory sync never lowers a superadmin");
   }

@@ -169,7 +169,8 @@ and at sign-in.
 | `PUT`/`PATCH` | `/api/sso-configs/<id>` | Admin | Change a connector (a masked secret left as `***` is kept) |
 | `DELETE` | `/api/sso-configs/<id>` | Admin | Remove a connector |
 | `POST` | `/api/sso-configs/<id>/test` | Admin | Test a stored connector |
-| `GET` | `/api/scim/status` | Admin | Whether SCIM provisioning is on (`SCIM_ENABLED`) and its base URL |
+| `GET` | `/api/scim/status` | Admin | Whether SCIM provisioning is on, where that comes from (`database`, or `env` for `SCIM_ENABLED=true`), whether the caller may switch it, and its base URL |
+| `PUT` | `/api/scim/status` | Superadmin | Turn SCIM on or off for the install, no restart: `{ "enabled": true }`. `409` while `SCIM_ENABLED=true` pins it on |
 | `GET` | `/api/scim/tokens` | Admin | This tenant's SCIM tokens (prefix only) |
 | `POST` | `/api/scim/tokens` | Admin | Mint a SCIM token `{"name","maxRole"}` — the token is returned once |
 | `DELETE` | `/api/scim/tokens/<id>` | Admin | Revoke a SCIM token |

@@ -960,7 +960,7 @@ The pre-auth login flow endpoints (`/api/auth/sso/providers`, `/api/auth/saml/*`
 
 ### SCIM Provisioning Tokens
 
-Credentials an identity provider (Okta, Entra ID) presents to the SCIM 2.0 surface at `/scim/v2`, which is mounted only when `SCIM_ENABLED=true`. All **admin**, session only — an API key is refused with `403`.
+Credentials an identity provider (Okta, Entra ID) presents to the SCIM 2.0 surface at `/scim/v2`, which answers only while SCIM is turned on (Single sign-on page, or `SCIM_ENABLED=true`). All **admin**, session only — an API key is refused with `403`.
 
 ```
 GET    /api/scim/tokens       — list (masked: prefix, ceiling, last use, revoked — never the secret)
@@ -973,7 +973,7 @@ DELETE /api/scim/tokens/:id   — revoke (the IdP gets 401 from its next call on
 { "id": "…", "name": "Okta production", "tenantId": "…", "maxRole": "analyst",
   "tokenPrefix": "exsiem_scim_ab12cd34…", "token": "exsiem_scim_…", "baseUrl": "https://<host>/scim/v2" }
 ```
-`maxRole` (default `analyst`) is the provisionable ceiling: a role the IdP asks for above it is clamped down and audited, `superadmin` can never be provisioned, and the token cannot modify an existing user above its ceiling. `503 scim_disabled` while `SCIM_ENABLED` is not `true`.
+`maxRole` (default `analyst`) is the provisionable ceiling: a role the IdP asks for above it is clamped down and audited, `superadmin` can never be provisioned, and the token cannot modify an existing user above its ceiling. `503 scim_disabled` while SCIM is off.
 
 The SCIM surface itself — `GET /scim/v2/ServiceProviderConfig`, `/ResourceTypes`, `/Schemas`, `GET|POST /scim/v2/Users`, `GET|PUT|PATCH|DELETE /scim/v2/Users/:id` — is bearer-only, tenant-bound to the token, rate-limited per token (`SCIM_RATE_LIMIT_PER_MIN`), capped at 64 KB bodies, and documented with the Okta / Entra setup in [USER_MANAGEMENT_GUIDE.md](USER_MANAGEMENT_GUIDE.md#scim-provisioning-okta--entra-id). `DELETE` deactivates and revokes the user's sessions; nothing is ever hard-deleted through SCIM.
 
@@ -2016,13 +2016,16 @@ The names `admin` and `superadmin` are reserved (`400` on create or rename).
 
 ### LDAP / Active Directory
 
-All admin. Configuration is env-driven (`LDAP_*` vars); the PUT endpoint documents the required variables rather than persisting anything.
+One directory connection per install, saved from the Single sign-on page (stored in `system_settings`, the bind password encrypted) or, while nothing is saved, read from the `LDAP_*` variables ([CONFIGURATION.md](CONFIGURATION.md#ldap-on-premises-directory)). Changes take effect at once. A saved or environment password is only ever sent to the host, port and bind DN it was configured with.
 
 ```
-POST /api/ldap/test     — bind-test a supplied config: { "host", "baseDn", "bindDn" (required), "bindPassword"?, "port"?: 389, "userFilter"?, "emailAttr"?, "groupAttr"?, "adminGroupDn"?, "analystGroupDn"?, "useSsl"? }
-POST /api/ldap/sync     — sync users from the deployment-wide directory into the selected tenant → { "synced", "created", "updated", "errors": [] } (superadmin, audited)
-GET  /api/ldap/config   — current env config (password redacted to bindPasswordSet: true/false)
-PUT  /api/ldap/config   — informational: returns the required env var names
+POST   /api/ldap/test     — bind-test a supplied config: { "host", "baseDn", "bindDn" (required), "bindPassword"?, "port"?: 389, "userFilter"?, "emailAttr"?, "groupAttr"?, "adminGroupDn"?, "analystGroupDn"?, "useSsl"? }
+                            (admin). A blank bindPassword reuses the connection in force's password — superadmin only, and only when host, port, bindDn and useSsl match it
+POST   /api/ldap/sync     — sync users into the selected tenant → { "synced", "created", "updated", "errors": [] } (superadmin, audited).
+                            An empty body syncs from the connection in force; a body naming host, port, bindDn or useSsl must carry its own bindPassword
+GET    /api/ldap/config   — the connection in force: { "source": "database"|"env"|"none", host, port, useSsl, baseDn, bindDn, userFilter, …, "bindPasswordSet", "problem" } (admin; never the password)
+PUT    /api/ldap/config   — save it: the same fields plus "bindPassword". Blank keeps the saved password only if host, port and bindDn are unchanged → 400 { "errors": [] } otherwise (superadmin, audited)
+DELETE /api/ldap/config   — forget the saved connection; LDAP_* applies again if set (superadmin, audited)
 ```
 
 ---

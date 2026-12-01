@@ -31,8 +31,10 @@
  *   - Bodies are capped at 64 KB (server/index.ts) and the surface is
  *     rate-limited per token and per source address through the fleet-wide
  *     cluster limiter store.
- *   - Off by default: SCIM_ENABLED=true mounts the surface; otherwise every
- *     /scim/v2 path is a plain 404 and token minting is refused with 503.
+ *   - Off by default. A superadmin turns it on from the Single sign-on page
+ *     (stored in system_settings, see server/directorySettings.ts), or the
+ *     operator sets SCIM_ENABLED=true. While off, every /scim/v2 path is a
+ *     plain 404 and token minting is refused with 503.
  *
  * #StumpIndustriesLLC;)
  */
@@ -46,7 +48,9 @@ import { users, roles, scimTokens } from "@shared/schema";
 import { storage } from "./storage";
 import { invalidateAuthUserCache } from "./auth";
 import { auditLog, SecurityEvents } from "./security";
-import { requireAdmin, effectiveRoleFor, roleAtLeast } from "./rbac";
+import { requireAdmin, requireSuperAdmin, effectiveRoleFor, roleAtLeast } from "./rbac";
+import { scimIsOn, setScimSwitch } from "./directorySettings";
+import { asyncHandler } from "./lib/asyncHandler";
 import { ClusterRateLimitStore } from "./lib/clusterRateLimitStore";
 import { CacheService } from "./cacheService";
 import { createChildLogger } from "./logger";
@@ -61,8 +65,9 @@ import {
 
 const log = createChildLogger("scim");
 
-export function scimEnabled(): boolean {
-  return process.env.SCIM_ENABLED === "true";
+/** SCIM_ENABLED=true in the environment, or switched on from the Single sign-on page. */
+export async function scimEnabled(): Promise<boolean> {
+  return (await scimIsOn()).enabled;
 }
 
 /** Requests per minute per token (and 5× that per source address). Floor 10. */
@@ -174,9 +179,13 @@ const scimTokenLimiter = rateLimit({
 // ── Bearer authentication ────────────────────────────────────────────────────
 
 /** 404 (not 401) while the feature is off: the surface does not exist. */
-const scimGate: RequestHandler = (_req, res, next) => {
-  if (!scimEnabled()) return sendScimError(res, 404, "SCIM provisioning is not enabled on this instance");
-  next();
+// A named function, not asyncHandler(...): the route inventory and every audit
+// of a /scim/v2 chain read this middleware by its name.
+const scimGate: RequestHandler = function scimGate(_req, res, next) {
+  void scimEnabled().then(
+    (on) => { if (on) next(); else sendScimError(res, 404, "SCIM provisioning is not enabled on this instance"); },
+    next,
+  );
 };
 
 const scimBearerAuth = async (req: ScimRequest, res: Response, next: NextFunction) => {
@@ -327,8 +336,8 @@ export function registerScimRoutes(app: Express, isAuthenticated: any, enforceTe
 
   app.post("/api/scim/tokens", apiLimiter, isAuthenticated, enforceTenantIsolation, requireAdmin, denyApiKeyAuth, async (req: any, res: Response) => {
     try {
-      if (!scimEnabled()) {
-        return res.status(503).json({ error: "scim_disabled", message: "SCIM provisioning is disabled. Set SCIM_ENABLED=true and restart to mint tokens." });
+      if (!(await scimEnabled())) {
+        return res.status(503).json({ error: "scim_disabled", message: "SCIM provisioning is off. A superadmin turns it on under Sign-in & Access → Single sign-on." });
       }
       const tenantId: string | null = req.tenantId ?? null;
       if (!tenantId) return res.status(400).json({ error: "tenant_required", message: "Select a tenant to mint a SCIM token for." });
@@ -363,9 +372,34 @@ export function registerScimRoutes(app: Express, isAuthenticated: any, enforceTe
   // Whether provisioning is on, and the base URL an identity provider is given.
   // The sign-in page shows it beside the token list so an admin can set up
   // Entra or Okta provisioning without reading docs for the URL.
-  app.get("/api/scim/status", apiLimiter, isAuthenticated, enforceTenantIsolation, requireAdmin, denyApiKeyAuth, (req: any, res: Response) => {
-    res.json({ enabled: scimEnabled(), baseUrl: scimBaseUrl(req) });
-  });
+  app.get("/api/scim/status", apiLimiter, isAuthenticated, enforceTenantIsolation, requireAdmin, denyApiKeyAuth, asyncHandler(async (req: any, res: Response) => {
+    const { enabled, source } = await scimIsOn();
+    res.json({
+      enabled,
+      // "env": SCIM_ENABLED=true in .env, which this page cannot overrule.
+      source,
+      canToggle: roleAtLeast(effectiveRoleFor(req), "superadmin") && source !== "env",
+      baseUrl: scimBaseUrl(req),
+    });
+  }));
+
+  // Turn SCIM on or off for the whole install, with no restart. Deployment-wide
+  // (one /scim/v2 surface per server), so superadmin only, like LDAP sync.
+  app.put("/api/scim/status", apiLimiter, isAuthenticated, requireSuperAdmin, denyApiKeyAuth, asyncHandler(async (req: any, res: Response) => {
+    try {
+      if (typeof req.body?.enabled !== "boolean") return res.status(400).json({ error: "validation_failed", message: "enabled must be true or false" });
+      if (process.env.SCIM_ENABLED === "true" && req.body.enabled === false) {
+        return res.status(409).json({ error: "scim_env_forced", message: "SCIM is on because the server's .env sets SCIM_ENABLED=true. Remove that line to control it from here." });
+      }
+      await setScimSwitch(req.body.enabled);
+      auditLog(SecurityEvents.SYSTEM_CONFIG_UPDATED, { description: `SCIM provisioning turned ${req.body.enabled ? "on" : "off"}`, operation: "scim_switch", enabled: req.body.enabled }, req);
+      const { enabled, source } = await scimIsOn();
+      res.json({ enabled, source, canToggle: source !== "env", baseUrl: scimBaseUrl(req) });
+    } catch (e: any) {
+      log.error(`SCIM switch failed: ${e?.message ?? String(e)}`, { stack: e?.stack });
+      res.status(500).json({ error: "scim_switch_failed" });
+    }
+  }));
 
   app.get("/api/scim/tokens", apiLimiter, isAuthenticated, enforceTenantIsolation, requireAdmin, denyApiKeyAuth, async (req: any, res: Response) => {
     try {

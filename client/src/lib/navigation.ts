@@ -615,7 +615,7 @@ export const NAV_SECTIONS: NavSection[] = [
         keywords: ["sign in", "access", "who can connect"],
       },
       {
-        icon: Key, label: "SSO / LDAP", href: "/sso-config", minRole: "admin", requires: "admin", hidden: true,
+        icon: Key, label: "Single sign-on (SSO)", href: "/sso-config", minRole: "admin", requires: "admin", hidden: true,
         description: "SAML, OIDC and directory integration",
         keywords: ["sso", "saml", "oidc", "oauth", "ldap", "active directory", "okta", "azure ad", "entra", "login", "identity provider"],
       },

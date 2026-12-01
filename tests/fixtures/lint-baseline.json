@@ -1,8 +1,8 @@
 {
-  "total": 3316,
+  "total": 3314,
   "byRule": {
     "@typescript-eslint/no-floating-promises": 388,
-    "@typescript-eslint/no-misused-promises": 1931,
+    "@typescript-eslint/no-misused-promises": 1929,
     "@typescript-eslint/no-unused-vars": 824,
     "eqeqeq": 3,
     "no-async-promise-executor": 1,
@@ -261,7 +261,7 @@
     "server/reparseEngine.ts": 1,
     "server/reportGenerator.ts": 1,
     "server/retentionEngine.ts": 10,
-    "server/routes.ts": 762,
+    "server/routes.ts": 758,
     "server/routes/agentIdentity.ts": 22,
     "server/routes/agentInstallerCapabilities.ts": 1,
     "server/routes/agentSigning.ts": 1,
@@ -274,6 +274,7 @@
     "server/routes/geoip.ts": 5,
     "server/routes/health.ts": 1,
     "server/routes/iocs.ts": 14,
+    "server/routes/ldap.ts": 2,
     "server/routes/mispConfigs.ts": 22,
     "server/routes/missingRoutes.ts": 63,
     "server/routes/networkAssets.ts": 16,
