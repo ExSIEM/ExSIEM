@@ -3859,6 +3859,11 @@ jobs:
       - if: *j5s6
         name: The app database is UTF8, so search folds non-ASCII case (installer, restore, System Health)
         run: npx tsx tests/database-is-utf8.test.ts
+      # Detection as code: a repository of Sigma rules planned and applied, each
+      # rule's own test lines run through the production evaluator first.
+      - if: *j5s6
+        name: Detection as code — plan / apply a rules repository, tests run first, the CLI's exit codes
+        run: npx tsx tests/detection-as-code.test.ts
 
   # ── Every test file that no step above names, run anyway ───────────────────
   # The workflow wires gates one step per file, which is the right shape: a red

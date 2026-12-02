@@ -1,6 +1,6 @@
 # ExSIEM API Reference
 
-> Version 2.1405.0 · 1264 endpoints · generated from the live route table.
+> Version 2.1405.0 · 1266 endpoints · generated from the live route table.
 
 > Two kinds of endpoint are deliberately absent, because a walk of the router stack cannot see them. The `/api/detection-coverage/*` routes are reached through a closure that forwards to their router (server/routes.ts mounts them that way on purpose, so the router's blanket `isAuthenticated` does not gate all of `/api`), and nothing can enumerate a router held inside a closure. `/api/login`, `/api/callback` and `/api/logout` exist only when OIDC SSO is configured, so they are absent from a default install's table. Said here rather than left for a reader to discover.
 
@@ -170,7 +170,7 @@ Auth: session cookie (`POST /api/auth/login`) or `X-API-Key` header. All endpoin
 - [security-brief](#security-brief) (1)
 - [security-logs](#security-logs) (1)
 - [setup](#setup) (3)
-- [siem](#siem) (129)
+- [siem](#siem) (131)
 - [soar](#soar) (39)
 - [soc](#soc) (23)
 - [soc-command-center](#soc-command-center) (1)
@@ -1889,6 +1889,8 @@ Auth: session cookie (`POST /api/auth/login`) or `X-API-Key` header. All endpoin
 | `POST` | `/api/siem/data-fields/seed` | Seed seed |
 | `GET` | `/api/siem/data-fields/stats` | Get stat stat |
 | `POST` | `/api/siem/detection-rules/test-match` | Test match test match |
+| `POST` | `/api/siem/detections/apply` | Apply apply |
+| `POST` | `/api/siem/detections/plan` | Plan plan |
 | `GET` | `/api/siem/integration-providers` | List integration providers |
 | `GET` | `/api/siem/integrations` | List integrations |
 | `POST` | `/api/siem/integrations` | Create integration |

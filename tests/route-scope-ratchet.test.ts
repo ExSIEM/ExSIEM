@@ -59,6 +59,7 @@ const MOUNTS: Record<string, string> = {
   "server/routes/alertListRoutes.ts": "/api/siem",
   "server/routes/inheritedRuleRoutes.ts": "/api/siem",
   "server/routes/ruleEvaluationRoutes.ts": "/api/siem",
+  "server/routes/detectionSyncRoutes.ts": "/api/siem",
   "server/routes/suppressionRuleRoutes.ts": "/api/siem",
 };
 /** Mounts whose `app.use(prefix, …)` line itself carries auth + isolation

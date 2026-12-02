@@ -1193,6 +1193,15 @@ curl -X POST /api/soar/playbooks/pb_456/execute \
 | `PATCH` | `/api/detection-rules/:id` | Update rule logic or thresholds |
 | `DELETE` | `/api/detection-rules/:id` | Delete rule |
 
+#### Detection as code (`/api/siem/detections/...`)
+
+A git repository of Sigma rules, planned and applied with each rule's own test lines run first ([DETECTION_AS_CODE.md](DETECTION_AS_CODE.md)).
+
+| Method | Path | Description |
+|--------|------|-------------|
+| `POST` | `/api/siem/detections/plan` | `{"source","files":[{"path","yaml"}],"enableNew"?,"retire"?}` → create / update / unchanged / retire per rule, with test results; changes nothing. Content developer or `manage:rules` |
+| `POST` | `/api/siem/detections/apply` | Same body; applies the plan in one transaction, or `422` and nothing changed while any test or file fails |
+
 #### Log Gate Rules (`/api/gate-rules/...`)
 
 Gate rules filter/drop logs before they hit the database — used to reduce noise and control storage costs.

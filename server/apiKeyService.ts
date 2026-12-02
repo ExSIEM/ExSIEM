@@ -225,7 +225,7 @@ const WRITE_PATH_RULES: Array<{ prefixes: string[]; scopes: string[] }> = [
   // slips through the coarse write-floor at those mounts.
   { prefixes: ["/api/logs", "/api/log/", "/api/ingest", "/api/siem/logs", "/api/agents/logs", "/api/otlp", "/api/hec", "/api/collector"], scopes: ["write:logs"] },
   // Detection content (rules / sigma / suppression / gate).
-  { prefixes: ["/api/content-packs", "/api/correlation-rules", "/api/detection-rules", "/api/siem/correlation-rules", "/api/siem/rules", "/api/siem/detection-rules", "/api/sigma", "/api/siem/sigma", "/api/rules", "/api/suppression", "/api/siem/suppression-rules", "/api/siem/data-fields", "/api/log-gate", "/api/gate-rules", "/api/agent-detection-rules"], scopes: ["manage:rules"] },
+  { prefixes: ["/api/content-packs", "/api/correlation-rules", "/api/detection-rules", "/api/siem/correlation-rules", "/api/siem/rules", "/api/siem/detection-rules", "/api/sigma", "/api/siem/sigma", "/api/siem/detections", "/api/rules", "/api/suppression", "/api/siem/suppression-rules", "/api/siem/data-fields", "/api/log-gate", "/api/gate-rules", "/api/agent-detection-rules"], scopes: ["manage:rules"] },
   // SOAR playbooks. Base scope is manage:soar — authoring/editing/deleting/importing a
   // playbook is the manage:soar boundary ("Create/edit playbooks and trigger"), NOT
   // respond:actions ("active response only"). respond:actions is re-added below ONLY for
@@ -712,7 +712,7 @@ const READ_SENSITIVE_PATH_RULES: Array<{ prefixes: string[]; scopes: string[] }>
   // written list of what this deployment ignores.
   { prefixes: ["/api/rules", "/api/detection-rules", "/api/threat-rules",
                "/api/correlation-rules", "/api/siem/correlation-rules", "/api/content-packs",
-               "/api/sigma", "/api/siem/sigma", "/api/suppression-rules",
+               "/api/sigma", "/api/siem/sigma", "/api/siem/detections", "/api/suppression-rules",
                "/api/siem/suppression-rules", "/api/gate-rules", "/api/detection-content",
                "/api/detection-coverage", "/api/detection-validation", "/api/blade"],
     scopes: ["read:rules", "manage:rules"] },

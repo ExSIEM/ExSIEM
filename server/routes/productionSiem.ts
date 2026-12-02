@@ -30,6 +30,7 @@ import { encryptConfigSecrets } from "../integrationRoutes";
 import { isSafeRegex } from "../customParserEngine";
 import { compileRuleBody, compileConditionChecks, matches, entryFromRawLine, loadReferenceSetsIfUsed } from "../ruleEvaluator";
 import { registerRuleEvaluationRoutes } from "./ruleEvaluationRoutes";
+import { registerDetectionSyncRoutes } from "./detectionSyncRoutes";
 import { registerCorrelationRuleListRoutes } from "./correlationRuleListRoutes";
 import { registerInheritedRuleRoutes } from "./inheritedRuleRoutes";
 import { registerAlertListRoutes } from "./alertListRoutes";
@@ -2676,6 +2677,7 @@ router.post("/correlation-rules/:id/versions/:version/restore", isAuthenticated,
 // evaluator — server/routes/ruleEvaluationRoutes.ts. Registered here so the
 // saved-rule backtest keeps its place in the route order.
 registerRuleEvaluationRoutes(router);
+registerDetectionSyncRoutes(router); // detection as code: plan / apply a repository of Sigma rules
 
 // ===== MITRE ATT&CK REFERENCE =====
 

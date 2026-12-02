@@ -563,6 +563,11 @@ managed upgrade, and at boot for a worker that restarts onto new code first.
 
 ## Detection as code: Sigma export and import
 
+To make a git repository the **source** of the rules (pull requests, each rule's own
+test log lines run before it deploys, a plan of what changes), see
+[DETECTION_AS_CODE.md](DETECTION_AS_CODE.md). This section is the format both
+directions share.
+
 Every correlation rule exports as Sigma YAML — the download icon on a rule, or
 **Export Sigma** at the top of the Correlation Rules page for the whole tenant —
 so a rule library can live in a git repository, be reviewed as a diff, and be

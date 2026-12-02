@@ -94,7 +94,7 @@ see [docs/CONFIGURATION.md → Single sign-on](docs/CONFIGURATION.md#single-sign
 provisioning, so Okta or Entra ID can create, update and deactivate accounts under a
 per-tenant role ceiling (a superadmin switches it on from the Single sign-on page; see
 [docs/USER_MANAGEMENT_GUIDE.md](docs/USER_MANAGEMENT_GUIDE.md#scim-provisioning-okta--entra-id)) ·
-Sigma import **and export** (a rule leaves as portable Sigma YAML with a lossless native block, so a library can live in git and come back exactly) · every rule edit, disable, delete and engine auto-disable is an immutable **version** with a field diff and an actor, restorable from the rule list (a deleted rule comes back under its original id) · AES-256-GCM encryption at rest · a 1,609-invariant
+Sigma import **and export** (a rule leaves as portable Sigma YAML with a lossless native block, so a library can live in git and come back exactly), and [detection as code](docs/DETECTION_AS_CODE.md): a repository of rules is planned and applied from CI, each rule's own example log lines checked by the engine's evaluator before it deploys · every rule edit, disable, delete and engine auto-disable is an immutable **version** with a field diff and an actor, restorable from the rule list (a deleted rule comes back under its original id) · AES-256-GCM encryption at rest · a 1,609-invariant
 security-regression gate run on every change.
 
 **Ingest surfaces:** syslog (UDP/TCP/TLS, with log sources auto-discovered on a
