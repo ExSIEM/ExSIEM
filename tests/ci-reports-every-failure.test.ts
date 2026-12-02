@@ -39,7 +39,25 @@ function ok(cond: unknown, msg: string): void {
 }
 
 const ROOT = join(dirname(fileURLToPath(import.meta.url)), "..");
-const doc: any = loadYaml(readFileSync(join(ROOT, ".github", "workflows", "ci.yml"), "utf8"));
+const ciText = readFileSync(join(ROOT, ".github", "workflows", "ci.yml"), "utf8");
+const doc: any = loadYaml(ciText);
+
+// GitHub does not START a workflow whose file is over 500 KB: the run fails
+// with zero jobs and no error a job log can show (docs: Actions limits). The
+// first version of the per-step if: pushed ci.yml from 450 KB to 543 KB and CI
+// silently stopped running on main for two commits. The condition is now
+// written once per setup stage as a YAML anchor (&jNsM) and referenced as an
+// alias (*jNsM) on every later step.
+console.log("\n── ci.yml stays under GitHub's 500 KB workflow-file limit ──");
+{
+  const bytes = Buffer.byteLength(ciText, "utf8");
+  const LIMIT = 500_000;
+  ok(bytes <= LIMIT, `ci.yml is ${bytes.toLocaleString("en-US")} bytes, under ${LIMIT.toLocaleString("en-US")} (${(LIMIT - bytes).toLocaleString("en-US")} to spare)`);
+  if (LIMIT - bytes < 25_000) console.log(`  ⚠ under 25 KB of headroom: move a lane into its own workflow file before adding many more steps`);
+  const longIfs = ciText.split("\n").filter((l) => /^\s+(- )?if: (&j\d+s\d+ )?\$\{\{ !cancelled\(\)/.test(l)).length;
+  const aliases = ciText.split("\n").filter((l) => /^\s+(- )?if: \*j\d+s\d+$/.test(l)).length;
+  ok(aliases > longIfs * 10, `the step condition is written once per setup stage and aliased after  [${longIfs} written, ${aliases} aliased]`);
+}
 const jobs: Record<string, any> = doc?.jobs ?? {};
 
 // A gate RUNS something under tests/; a setup script that only mentions tests/
