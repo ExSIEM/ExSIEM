@@ -258,6 +258,12 @@ const WRITE_PATH_RULES: Array<{ prefixes: string[]; scopes: string[] }> = [
   { prefixes: ["/api/offenses", "/api/siem/offenses", "/api/mobile/offenses"], scopes: ["write:offenses"] },
   // Cases.
   { prefixes: ["/api/cases"], scopes: ["write:cases"] },
+  // Investigation notebooks (server/routes/notebooks.ts). Mapped, not left to the
+  // coarse floor: POST /api/notebooks/:id/cells/:cellId/run executes an ExQL
+  // query and ANSWERS with the rows, so an unmapped path would let a write:logs
+  // ingest key read the log store through it. Creating, saving and running a
+  // notebook is managing saved queries.
+  { prefixes: ["/api/notebooks"], scopes: ["manage:search"] },
   // UEBA.
   { prefixes: ["/api/ueba"], scopes: ["manage:ueba"] },
   // Reports.
@@ -759,7 +765,8 @@ const READ_SENSITIVE_PATH_RULES: Array<{ prefixes: string[]; scopes: string[] }>
     scopes: ["read:ueba", "manage:ueba"] },
 
   // Hunts: saved queries plus their materialised results over the log store.
-  { prefixes: ["/api/hunts", "/api/threat-hunts"],
+  // Investigation notebooks are the same: queries plus the rows each returned.
+  { prefixes: ["/api/hunts", "/api/threat-hunts", "/api/notebooks"],
     scopes: ["read:search", "read:logs", "manage:search"] },
 
   // Mobile aliases of data gated above. Same confused-deputy shape that

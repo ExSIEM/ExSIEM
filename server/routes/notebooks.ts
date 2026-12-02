@@ -62,6 +62,7 @@ export function registerNotebookRoutes(app: Express): void {
     const name = n.title.replace(/[^A-Za-z0-9._-]+/g, "-").replace(/^-+|-+$/g, "").slice(0, 80) || "notebook";
     res.setHeader("Content-Type", "text/markdown; charset=utf-8");
     res.setHeader("Content-Disposition", `attachment; filename="${name}.md"`);
+    res.setHeader("X-Content-Type-Options", "nosniff"); // also global (helmet); stated here so the export never renders as HTML
     res.send(notebookToMarkdown(n));
   }));
 

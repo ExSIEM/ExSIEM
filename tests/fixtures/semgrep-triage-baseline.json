@@ -146,6 +146,14 @@
       "why": "An OUTBOUND ClientRequest (the SSRF-pinned fetch) writing its request body — not an HTTP response."
     },
     {
+      "rule": "exsiem-request-data-in-raw-response",
+      "path": "server/routes/notebooks.ts",
+      "code": "res.send(notebookToMarkdown(n));",
+      "count": 1,
+      "disposition": "safe-by-construction",
+      "why": "Analyst-authored notebook rendered as Markdown and sent as text/markdown with Content-Disposition: attachment, a filename reduced to [A-Za-z0-9._-], and nosniff set on the route as well as globally (helmet, index.ts) — downloaded, never rendered as HTML. The body is the caller's own tenant's notebook (tenant-scoped read, analyst and up)."
+    },
+    {
       "rule": "exsiem-request-keyed-property-write",
       "path": "server/cloudTrailPoller.ts",
       "code": "data.extraConfig[k] = stored[k];",

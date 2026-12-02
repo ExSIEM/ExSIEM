@@ -14,7 +14,8 @@
  *   4. another tenant cannot read, run, list or delete it, nor link a notebook
  *      to its case;
  *   5. Markdown export carries the notes, queries and result tables;
- *   6. the run route carries search's limiter and in-flight cap.
+ *   6. the run route carries search's limiter and in-flight cap, and API keys
+ *      need a search or log scope to read a notebook and manage:search to run one.
  *
  * Run: DATABASE_URL=… npx tsx tests/investigation-notebooks.test.ts
  */
@@ -76,6 +77,8 @@ async function main() {
     for (const [t, host] of [[tA, "host-a1"], [tA, "host-a2"], [tA, "host-a3"], [tB, "host-b-secret"]]) {
       await pool.query(`INSERT INTO security_logs (tenant_id, source, level, message, category, "user", timestamp) VALUES ($1,$2,'warning',$3,'auth',$4, now() - interval '1 hour')`, [t, SRC, `failed login on ${host} | pipe`, host]);
     }
+    // `cases` is created lazily by the app; on a fresh database nothing has yet.
+    await (await import("../server/caseRoutes")).ensureCaseTables();
     const caseA = (await pool.query(`INSERT INTO cases (tenant_id, title) VALUES ($1,'Case A') RETURNING id`, [tA])).rows[0].id;
     const caseB = (await pool.query(`INSERT INTO cases (tenant_id, title) VALUES ($1,'Case B') RETURNING id`, [tB])).rows[0].id;
 
@@ -146,6 +149,12 @@ async function main() {
 
     console.log("\n── 6. limits and deletion ──");
     const src = readFileSync(join(ROOT, "server/routes/notebooks.ts"), "utf8");
+    const keys = await import("../server/apiKeyService");
+    const run = "/api/notebooks/abc/cells/q1/run";
+    ok(!keys.keyAllowsWriteToPath(["write:logs"], run), "an ingest key (write:logs) cannot run a notebook query — the run answers with log rows");
+    ok(keys.keyAllowsWriteToPath(["manage:search"], run) && keys.keyAllowsWriteToPath(["manage:search"], "/api/notebooks"), "…a manage:search key can create and run one");
+    ok(!keys.keyAllowsReadToPath(["read:alerts"], "/api/notebooks/abc/export.md") && !keys.keyAllowsReadToPath(["read:alerts"], "/api/notebooks"), "a key without a search or log read scope cannot read notebooks or their export");
+    ok(keys.keyAllowsReadToPath(["read:search"], "/api/notebooks/abc") && keys.keyAllowsReadToPath(["read:logs"], "/api/notebooks"), "…read:search and read:logs can");
     ok(/"\/api\/notebooks\/:id\/cells\/:cellId\/run", exqlSearchLimiter, isAuthenticated, requireAnalyst, exqlInFlightCap, enforceTenantIsolation/.test(src), "the run route carries search's limiter and in-flight cap");
     ok((await api(analystA, "DELETE", `/api/notebooks/${id}`)).status === 204, "the owner's analyst deletes it");
     ok((await pool.query(`SELECT 1 FROM investigation_notebooks WHERE id = $1`, [id])).rowCount === 0, "…and it is gone");

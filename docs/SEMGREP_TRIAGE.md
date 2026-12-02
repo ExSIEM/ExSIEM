@@ -137,6 +137,9 @@ stopped a dev/from-source instance) — fixed in `server/vite.ts`, gate
 - **safe-by-construction** — Admin-only table export: server-generated JSON/CSV with explicit Content-Type, attachment disposition and the global nosniff header.  
   Sites: `server/backupRoutes.ts`:116
 
+- **safe-by-construction** — Investigation notebook Markdown export: text/markdown, attachment disposition, sanitised filename, nosniff on the route and globally.  
+  Sites: `server/routes/notebooks.ts` (GET /api/notebooks/:id/export.md)
+
 ## `detect-insecure-websocket`
 
 - **false-positive** — The string 'ws://' appears in a detection rule's description/pattern text describing C2 traffic — no connection is opened.  
@@ -439,6 +442,7 @@ on two cores.
 | `exsiem-prototype-walk-loop` | `server/soarEngine.ts` | `cur = cur[part];` | safe-by-construction | Read-only dotted-path walk: the loop assigns the walk variable, never a property, so no prototype can be modified. Where the path is author text the walk is own-property-only or blocks __proto__/constructor/prototype (aiAgentPolicy readField, realtimePipeline payload walk, soarEngine resolvePath, exqlPayloadFields); elsewhere the paths are code constants (ocsfMappings at(), beatsReceiver dig(), logNormalizer alias tables). |
 | `exsiem-request-data-in-raw-response` | `server/backupRoutes.ts` | `res.send(result.data);` | safe-by-construction | Admin-only export/download: body is server-generated JSON or CSV, sent with an explicit Content-Type, Content-Disposition: attachment and the global helmet nosniff header (security.ts) — never rendered as HTML. |
 | `exsiem-request-data-in-raw-response` | `server/forensicExporter.ts` | `res.status(200).send(out.body);` | safe-by-construction | Body is the generated bundle (JSON) or report (HTML built with esc() on every interpolated value, forensicExporter.ts esc()), delivered as an attachment. |
+| `exsiem-request-data-in-raw-response` | `server/routes/notebooks.ts` | `res.send(notebookToMarkdown(n));` | safe-by-construction | Analyst-authored notebook rendered as Markdown and sent as text/markdown with Content-Disposition: attachment, a filename reduced to [A-Za-z0-9._-], and nosniff set on the route as well as globally (helmet, index.ts) — downloaded, never rendered as HTML. The body is the caller's own tenant's notebook (tenant-scoped read, analyst and up). |
 | `exsiem-request-data-in-raw-response` | `server/lib/clusterTls.ts` | `if (body !== undefined) req.write(body);` | false-positive | An OUTBOUND https ClientRequest writing the caller's request body to a peer node — not an HTTP response. |
 | `exsiem-request-data-in-raw-response` | `server/lib/ssrfGuard.ts` | `else if (b instanceof Uint8Array) req.end(Buffer.from(b));` | false-positive | An OUTBOUND ClientRequest (the SSRF-pinned fetch) writing its request body — not an HTTP response. |
 | `exsiem-request-data-in-raw-response` | `server/lib/ssrfGuard.ts` | `else req.end(String(b));` | false-positive | An OUTBOUND ClientRequest (the SSRF-pinned fetch) writing its request body — not an HTTP response. |
