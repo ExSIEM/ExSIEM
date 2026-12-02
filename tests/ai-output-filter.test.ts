@@ -79,7 +79,7 @@ async function main() {
     client: { kind: "anthropic", sdk: { baseURL: "http://127.0.0.1:1", messages: { create: async () => ({ content: [{ type: "text", text: ANSWER }] }) } } },
   };
   for (const [label, cfg] of [["OpenAI-compatible", openaiConfig], ["Anthropic", anthropicConfig]] as const) {
-    let got = "";
+    let got: string;
     try { got = await provider.invokeOnce(cfg, [{ role: "user", content: "summarise" }], {}); } catch (e: any) { got = `THREW ${e?.message}`; }
     ok(got.length > 0 && !got.includes(AWS) && !got.includes("Winter2026!") && got.includes("jsmith"), `${label} answer reaches the caller without the secrets  [${got.slice(0, 90)}]`);
   }

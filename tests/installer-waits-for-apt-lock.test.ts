@@ -94,7 +94,7 @@ console.log("\n── the real install helper hands the option to apt ──");
     helper,
     `_apt_install_or_die nginx`,
   ].join("\n");
-  let out = "";
+  let out: string;
   try { out = execFileSync("bash", ["-c", script], { encoding: "utf8" }); } catch (e: any) { out = String(e?.stdout ?? ""); }
   const args = out.trim().split("\n");
   ok(args[0] === "-o" && args[1] === `DPkg::Lock::Timeout=${secs}`, `apt-get is called with -o DPkg::Lock::Timeout=${secs}  [args: ${args.slice(0, 4).join(" ")}]`);
