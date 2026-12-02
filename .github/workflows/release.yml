@@ -91,7 +91,70 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
+  # Is every release-gating lane finished for this commit? Each of the four
+  # workflows below starts a run of this file when it completes, and they
+  # finish minutes apart — CI alone takes ~36 minutes. The `release` job used
+  # to wait up to 30 minutes for the lanes still running and then FAIL, so
+  # the early runs of almost every push went red although the run started by
+  # the last lane to finish released (or no-op'd) moments later. A red check
+  # that means nothing is one people learn to ignore.
+  #
+  # So on the automatic path a run whose lanes are not all done now stops
+  # here, green, and says which lane it is leaving the release to. Nothing is
+  # lost by stopping: that lane's own completion starts another run, the
+  # concurrency group below queues the newest one, and the last lane to finish
+  # always finds every lane done. A lane that FAILED fails this job, so a red
+  # lane is never hidden. A manual dispatch is always ready here and keeps the
+  # release job's own waiting proofs, unchanged.
+  lanes:
+    # The same admission as the release job: a dispatch from main, or a run
+    # off a PUSH to this repository's main — never a fork's pull_request run.
+    if: >-
+      (github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main') ||
+      (github.event.workflow_run.event == 'push' &&
+       github.event.workflow_run.head_branch == 'main' &&
+       github.event.workflow_run.head_repository.full_name == github.repository)
+    runs-on: ubuntu-latest
+    # It only reads workflow runs; it never inherits the workflow's contents: write.
+    permissions:
+      actions: read
+      contents: none
+    outputs:
+      ready: ${{ steps.lanes.outputs.ready }}
+    steps:
+      - name: Are all release-gating lanes finished for this commit?
+        id: lanes
+        env:
+          GH_TOKEN: ${{ github.token }}
+          EVENT: ${{ github.event_name }}
+          SHA: ${{ github.event.workflow_run.head_sha }}
+        run: |
+          set -eu
+          if [ "$EVENT" != "workflow_run" ]; then
+            echo "ready=true" >> "$GITHUB_OUTPUT"
+            echo "Manual dispatch: the release job waits for the lanes itself."
+            exit 0
+          fi
+          ready=true
+          for wf in ci.yml platform-gates.yml security-scan.yml fresh-db-smoke.yml; do
+            runs="$(gh api "repos/$GITHUB_REPOSITORY/actions/workflows/$wf/runs?head_sha=$SHA&event=push&per_page=20" --jq '[.workflow_runs[] | {status: .status, conclusion: .conclusion}]')"
+            total="$(printf '%s' "$runs" | jq 'length')"
+            good="$(printf '%s' "$runs" | jq '[.[] | select(.status == "completed" and .conclusion == "success")] | length')"
+            bad="$(printf '%s' "$runs" | jq '[.[] | select(.status == "completed" and .conclusion != "success" and .conclusion != "cancelled")] | length')"
+            echo "$wf for $SHA: ${total} run(s) — ${good} successful, ${bad} failed"
+            if [ "$bad" -ge 1 ] && [ "$good" -lt 1 ]; then
+              echo "::error::$wf failed for $SHA — no release from a commit whose gates are red"
+              exit 1
+            fi
+            if [ "$good" -lt 1 ]; then
+              ready=false
+              echo "::notice::$wf is not finished for $SHA; its completion starts the run that releases."
+            fi
+          done
+          echo "ready=$ready" >> "$GITHUB_OUTPUT"
+
   release:
+    needs: lanes
     # For workflow_run: only proceed off a successful CI run — AND only one that
     # was a push to THIS repository's main. `branches: [main]` above filters on
     # the triggering run's HEAD branch, which for a pull_request run is the PR's
@@ -112,7 +175,8 @@ jobs:
       (github.event.workflow_run.conclusion == 'success' &&
        github.event.workflow_run.event == 'push' &&
        github.event.workflow_run.head_branch == 'main' &&
-       github.event.workflow_run.head_repository.full_name == github.repository)
+       github.event.workflow_run.head_repository.full_name == github.repository &&
+       needs.lanes.outputs.ready == 'true')
     runs-on: ubuntu-latest
     # A deployment environment, so the repository owner can put required reviewers
     # and a deployment-branch rule (main only) in front of every release, under

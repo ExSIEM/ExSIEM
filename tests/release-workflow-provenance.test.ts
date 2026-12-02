@@ -164,6 +164,29 @@ console.log("\n── the process document says so ──");
     "…and where the environment's protection rules are set");
 }
 
+console.log("\n── (g) an early run stops green; only the last lane's run releases ──");
+{
+  // Each gating lane starts a release run when it finishes. The early runs used
+  // to wait 30 minutes for CI (~36) and fail, so nearly every push showed a red
+  // Release that meant nothing. The `lanes` job decides instead, without waiting.
+  const lanes: any = doc?.jobs?.lanes;
+  const l = (Array.isArray(lanes?.steps) ? lanes.steps : []).map(run).join("\n");
+  ok(!!lanes, "release.yml has a `lanes` job");
+  ok(job?.needs === "lanes" || (Array.isArray(job?.needs) && job.needs.includes("lanes")), "the release job needs it");
+  const cond = String(job?.if ?? "").replace(/\s+/g, " ");
+  ok(/github\.repository && needs\.lanes\.outputs\.ready == 'true'\)/.test(cond),
+    "…and the automatic path releases only when it says every lane is done");
+  ok(/github\.event_name == 'workflow_dispatch' && github\.ref == 'refs\/heads\/main'\) \|\|/.test(cond),
+    "…while a manual dispatch is not held to it (it keeps the release job's own waiting proofs)");
+  for (const wf of ["ci.yml", "platform-gates.yml", "security-scan.yml", "fresh-db-smoke.yml"]) {
+    ok(l.includes(wf), `lanes asks about ${wf}`);
+  }
+  ok(/head_sha=\$SHA&event=push/.test(l), "…for the exact commit, push-triggered runs only");
+  ok(/::error::\$wf failed/.test(l) && /exit 1/.test(l), "a lane that failed fails the run, so a red lane is never hidden");
+  ok(!/sleep|deadline/.test(l), "lanes never waits: a lane still running is left to its own completion");
+  ok(/"\$EVENT" != "workflow_run"[\s\S]{0,80}ready=true/.test(l), "a manual dispatch is always ready here");
+}
+
 console.log(`\n  Release provenance: ${passed} passed, ${failed} failed`);
 if (failed > 0) { console.log("\nFAILURES:\n - " + fails.join("\n - ")); process.exit(1); }
 console.log("✅ A release — automatic or dispatched — names a commit on main that CI passed, at the version the tree declares.");

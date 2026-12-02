@@ -296,6 +296,17 @@ ticking, and `tests/platform-gates-workflow.test.ts` pins the workflow's shape:
 both runners, ci.yml's Node version, `npm ci`, no `DATABASE_URL`, and every
 gate DB-free and also named by ci.yml so its Linux run is unchanged.
 
+**A failing gate does not hide the others.** In every multi-gate job of
+`ci.yml`, a setup step (checkout, `setup-*`, `npm ci`, package installs,
+starting PostgreSQL, schema push, build, boot, DB reset) carries an id
+`setupN`, and every step after the first runs
+`if: ${{ !cancelled() && steps.setupN.outcome == 'success' }}`, naming the
+latest setup before it. So one run reports every gate that fails, while a
+broken setup still stops the job instead of failing hundreds of gates for one
+reason. **Add a new gate with the same `if:` as the step above it.**
+`tests/ci-reports-every-failure.test.ts` checks the shape and simulates it
+(before this, one red gate in 5304ec4a silenced ~600 for two commits).
+
 ### A gate that greps source must grep CODE
 
 Many gates pin an invariant no runtime test reaches cheaply by searching the
@@ -826,6 +837,14 @@ deployment-branch rule on it under **Settings → Environments → release** —
 those rules cannot be declared from the workflow file, which is why the job
 names the environment. Nothing can get tagged that didn't pass all CI jobs.
 `tests/release-workflow-provenance.test.ts` holds all of this in place.
+
+Each release-gating workflow (CI, Platform gates, security-scan, Fresh DB
+smoke) starts a Release run when it finishes, minutes apart. A run whose lanes
+are not all finished stops green at its `lanes` job, with a notice naming the
+lane it leaves the release to; the run that lane starts on completion is the
+one that releases. A red `lanes` job means a lane failed for that commit.
+(Before, the early runs waited 30 minutes for CI, which takes ~36, and went
+red on nearly every push.)
 
 `.github/CODEOWNERS` names the repository owner for the release-authority
 files — those workflows, the `main` ruleset under `.github/rulesets/`, the
