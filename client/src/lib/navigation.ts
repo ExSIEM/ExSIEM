@@ -160,7 +160,12 @@ export const NAV_SECTIONS: NavSection[] = [
       {
         icon: Crosshair, label: "Hunt Workbench", href: "/hunt-workbench", requires: "analyst", hidden: true,
         description: "Working surface for building and saving hunts",
-        keywords: ["hunt", "workbench", "notebook", "pivot", "investigate", "query builder"],
+        keywords: ["hunt", "workbench", "pivot", "investigate", "query builder"],
+      },
+      {
+        icon: BookOpen, label: "Notebooks", href: "/notebooks", requires: "analyst", hidden: true,
+        description: "Investigation notebooks — notes and queries in order, with what each query returned when it ran",
+        keywords: ["notebook", "investigation", "notes", "write up", "case file", "jupyter", "timeline of queries"],
       },
       {
         icon: FileSearch, label: "Log Search", href: "/log-search", requires: "analyst",
@@ -952,7 +957,7 @@ const TAB_HOME: Record<string, string> = {
   "fleet-dashboard": "/operations", "observability": "/operations",
   "fleet-health": "/agent-hub",
   "fleet-query": "/agent-hub",
-  "hunt-workbench": "/threat-hunting",
+  "hunt-workbench": "/threat-hunting", notebooks: "/threat-hunting",
   "integrations": "/notifications",
   "ioc-enrichment": "/threat-intel",
   "ioc-management": "/threat-intel",

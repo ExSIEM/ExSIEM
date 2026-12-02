@@ -1428,6 +1428,22 @@ Gate rules filter/drop logs before they hit the database — used to reduce nois
 
 ---
 
+### Investigation Notebooks
+
+Notes and ExQL query cells in order; a query cell keeps a snapshot of what it returned when it ran. Analyst and up, tenant-scoped.
+
+| Method | Path | Description |
+|--------|------|-------------|
+| `GET` | `/api/notebooks` | List the tenant's notebooks (`?caseId=` for one case's) |
+| `POST` | `/api/notebooks` | Create `{"title","caseId"?,"cells":[{"id","type":"markdown"\|"query","source","timeRange"?}]}`; a result sent by the client is never kept |
+| `GET` | `/api/notebooks/:id` | Get a notebook with its cells and snapshots |
+| `PUT` | `/api/notebooks/:id` | Save title, case link and cells; a query cell whose text or time range changed loses its snapshot |
+| `DELETE` | `/api/notebooks/:id` | Delete a notebook |
+| `POST` | `/api/notebooks/:id/cells/:cellId/run` | Run one query cell through search's limiter, in-flight cap and preflight; stores columns, the first 50 rows, the total and when, or the refusal |
+| `GET` | `/api/notebooks/:id/export.md` | The notebook as Markdown, for a case file |
+
+---
+
 ### Notification Channels
 
 | Method | Path | Description |

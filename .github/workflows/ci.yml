@@ -3867,6 +3867,11 @@ jobs:
       - if: *j5s6
         name: Detection as code — plan / apply a rules repository, tests run first, the CLI's exit codes
         run: npx tsx tests/detection-as-code.test.ts
+      # Investigation notebooks: a query cell keeps what it returned when it ran,
+      # only under its own query, and only inside its tenant.
+      - if: *j5s6
+        name: Investigation notebooks — run, snapshot, save, tenant isolation, Markdown export
+        run: npx tsx tests/investigation-notebooks.test.ts
 
   # ── Every test file that no step above names, run anyway ───────────────────
   # The workflow wires gates one step per file, which is the right shape: a red

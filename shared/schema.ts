@@ -5756,6 +5756,19 @@ export const insertSavedSearchSchema = createInsertSchema(savedSearches).omit({
 export type InsertSavedSearch = z.infer<typeof insertSavedSearchSchema>;
 export type SavedSearchRecord = typeof savedSearches.$inferSelect;
 
+// Investigation notebooks (server/notebooks.ts): an analyst's working record of
+// an investigation — Markdown notes and ExQL query cells, each query cell
+// keeping a snapshot of what it returned when it was run, so the notebook says
+// what was seen at the time and not only what a query would return today.
+// case_id links it to a case; `cases` is created at runtime (caseRoutes.ts), so
+// the link is checked on every write rather than by a foreign key.
+export const investigationNotebooks = pgTable("investigation_notebooks", { // server/notebooks.ts
+  id: varchar("id").primaryKey().default(sql`gen_random_uuid()`), tenantId: varchar("tenant_id").references(() => tenants.id, { onDelete: "cascade" }).notNull(),
+  title: text("title").notNull(), caseId: varchar("case_id"), cells: jsonb("cells").notNull().default(sql`'[]'::jsonb`),
+  createdBy: varchar("created_by"), updatedBy: varchar("updated_by"), createdAt: timestamp("created_at").defaultNow().notNull(), updatedAt: timestamp("updated_at").defaultNow().notNull(),
+}, (t) => [index("idx_inv_notebooks_tenant_updated").on(t.tenantId, t.updatedAt), index("idx_inv_notebooks_case").on(t.caseId)]);
+export type InvestigationNotebook = typeof investigationNotebooks.$inferSelect;
+
 // ── Hunt Workbench: Saved Hunts ────────────────────────────────────────────────
 export const savedHunts = pgTable("saved_hunts", {
   id: varchar("id").primaryKey().default(sql`gen_random_uuid()`),

@@ -1,0 +1,165 @@
+/** ExSIEM — release regression test. */
+/**
+ * Investigation notebooks keep notes and ExQL queries in order, and each query
+ * keeps what it returned when it ran.
+ *
+ * WHAT THIS CHECKS, through the real routes against a real database:
+ *   1. an analyst creates a notebook; a viewer cannot; a client cannot plant a
+ *      result on a cell (only a run writes one);
+ *   2. running a query cell stores a snapshot of what the engine returned for
+ *      THIS tenant — columns, rows, total, when — and a refused query stores the
+ *      refusal instead of failing the notebook;
+ *   3. the snapshot survives a save that leaves the query alone, and is dropped
+ *      by one that changes it (a result under a different query misstates it);
+ *   4. another tenant cannot read, run, list or delete it, nor link a notebook
+ *      to its case;
+ *   5. Markdown export carries the notes, queries and result tables;
+ *   6. the run route carries search's limiter and in-flight cap.
+ *
+ * Run: DATABASE_URL=… npx tsx tests/investigation-notebooks.test.ts
+ */
+import express from "express";
+import pg from "pg";
+import { readFileSync } from "node:fs";
+import { dirname, join } from "node:path";
+import { fileURLToPath } from "node:url";
+import { randomBytes, randomUUID } from "node:crypto";
+import { purgeTenant } from "./_tenant-cleanup";
+
+const DATABASE_URL = process.env.DATABASE_URL;
+if (!DATABASE_URL) { console.error("DATABASE_URL must be set — this gate drives the real route handlers against a real database."); process.exit(1); }
+process.env.SESSION_SECRET ||= randomUUID() + randomUUID();
+process.env.FIELD_ENCRYPTION_KEY ||= randomBytes(32).toString("hex");
+process.env.EXSIEM_OFFLINE ||= "true";
+
+let passed = 0, failed = 0;
+const failures: string[] = [];
+function ok(cond: unknown, msg: string): void {
+  if (cond) { passed++; console.log(`  ✓ ${msg}`); }
+  else { failed++; failures.push(msg); console.log(`  ✗ FAIL: ${msg}`); }
+}
+
+const ROOT = join(dirname(fileURLToPath(import.meta.url)), "..");
+const pool = new pg.Pool({ connectionString: DATABASE_URL });
+const S = randomUUID().slice(0, 8);
+const tA = `nb-a-${S}`, tB = `nb-b-${S}`;
+const analystA = randomUUID(), viewerA = randomUUID(), analystB = randomUUID();
+const SRC = `nbgate-${S}`;
+let SESSION: Record<string, any> | null = null;
+
+async function main() {
+  const app = express();
+  app.use(express.json({ limit: "10mb" }));
+  app.use((req: any, _res, next) => {
+    req.session = { ...(SESSION ?? {}), destroy: (cb?: any) => cb && cb(), save: (cb?: any) => cb && cb() };
+    next();
+  });
+  const { registerRoutes } = await import("../server/routes");
+  await registerRoutes(app as any);
+  const server = app.listen(0);
+  await new Promise<void>((r) => server.once("listening", () => r()));
+  const port = (server.address() as any).port;
+  const api = async (who: string, method: string, path: string, body?: unknown) => {
+    SESSION = { nativeUserId: who, loginAt: Date.now() };
+    const res = await fetch(`http://127.0.0.1:${port}${path}`, {
+      method, headers: { "Content-Type": "application/json", "X-Requested-With": "XMLHttpRequest" }, body: body === undefined ? undefined : JSON.stringify(body),
+    });
+    const text = await res.text();
+    let json: any = null; try { json = JSON.parse(text); } catch { /* markdown or empty */ }
+    return { status: res.status, body: json, text, type: res.headers.get("content-type") ?? "" };
+  };
+
+  try {
+    for (const [t, n] of [[tA, "A"], [tB, "B"]]) await pool.query(`INSERT INTO tenants (id, name, contact_email) VALUES ($1,$2,$3)`, [t, `Notebook gate ${n} ${S}`, `${t}@example.test`]);
+    const user = (id: string, t: string, role: string) => pool.query(`INSERT INTO users (id, email, first_name, last_name, tenant_id, role) VALUES ($1,$2,'Gate','User',$3,$4)`, [id, `${id}@example.test`, t, role]);
+    await user(analystA, tA, "analyst"); await user(viewerA, tA, "viewer"); await user(analystB, tB, "analyst");
+    for (const [t, host] of [[tA, "host-a1"], [tA, "host-a2"], [tA, "host-a3"], [tB, "host-b-secret"]]) {
+      await pool.query(`INSERT INTO security_logs (tenant_id, source, level, message, category, "user", timestamp) VALUES ($1,$2,'warning',$3,'auth',$4, now() - interval '1 hour')`, [t, SRC, `failed login on ${host} | pipe`, host]);
+    }
+    const caseA = (await pool.query(`INSERT INTO cases (tenant_id, title) VALUES ($1,'Case A') RETURNING id`, [tA])).rows[0].id;
+    const caseB = (await pool.query(`INSERT INTO cases (tenant_id, title) VALUES ($1,'Case B') RETURNING id`, [tB])).rows[0].id;
+
+    console.log("\n── 1. create ──");
+    const cells = [
+      { id: "n1", type: "markdown", source: "Hypothesis: a password spray against the A hosts." },
+      { id: "q1", type: "query", source: `logs source=${SRC} | head 10`, timeRange: "24h" },
+      { id: "q2", type: "query", source: `logs source=${SRC} | nosuchcommand`, timeRange: "24h" },
+    ];
+    ok((await api(viewerA, "POST", "/api/notebooks", { title: "x", cells })).status === 403, "a viewer cannot create a notebook");
+    const planted = await api(analystA, "POST", "/api/notebooks", { title: "x", cells: [{ ...cells[0], result: { ranAt: "2020-01-01", query: "q", total: 9, columns: [], rows: [], truncated: false, error: null } }] });
+    ok(planted.status === 400, `a markdown cell carrying a result is refused  [${planted.status}]`);
+    ok((await api(analystA, "POST", "/api/notebooks", { title: "x", cells: [cells[0], cells[0]] })).status === 400, "a cell id used twice is refused");
+    ok((await api(analystA, "POST", "/api/notebooks", { title: "x", caseId: caseB })).status === 400, "a notebook cannot link to another tenant's case");
+    const c = await api(analystA, "POST", "/api/notebooks", { title: `Spray ${S}`, caseId: caseA, cells: [cells[0], { ...cells[1], result: { ranAt: "2020-01-01T00:00:00Z", query: "forged", total: 999, columns: ["x"], rows: [{ x: 1 }], truncated: false, error: null } }, cells[2]] });
+    ok(c.status === 201 && c.body?.id, `an analyst creates one linked to their case  [${c.status}]`);
+    const id = c.body?.id;
+    ok(c.body?.cells?.[1]?.result === null, "a result sent by the client is not kept: only a run writes one");
+
+    console.log("\n── 2. run ──");
+    const r1 = await api(analystA, "POST", `/api/notebooks/${id}/cells/q1/run`);
+    const snap = r1.body?.result;
+    ok(r1.status === 200 && snap && snap.error === null, `the query cell runs  [${r1.status} ${snap?.error ?? ""}]`);
+    const hosts = JSON.stringify(snap?.rows ?? []);
+    ok(snap?.total === 3 && snap.rows.length === 3, `its snapshot holds this tenant's 3 events  [total=${snap?.total} rows=${snap?.rows?.length}]`);
+    ok(!hosts.includes("host-b-secret"), "…and none of the other tenant's");
+    ok(Array.isArray(snap?.columns) && snap.columns.length > 0 && typeof snap.ranAt === "string" && snap.query.includes(SRC), "…with its columns, when it ran, and the query as run");
+    const r2 = await api(analystA, "POST", `/api/notebooks/${id}/cells/q2/run`);
+    ok(r2.status === 200 && typeof r2.body?.result?.error === "string" && r2.body.result.rows.length === 0, `a query the engine refuses stores the refusal  [${r2.status} ${r2.body?.result?.error ?? ""}]`);
+    ok((await api(analystA, "POST", `/api/notebooks/${id}/cells/n1/run`)).status === 400, "a note does not run");
+    ok((await api(analystA, "POST", `/api/notebooks/${id}/cells/nope/run`)).status === 404, "an unknown cell is a 404");
+    const stored = (await pool.query(`SELECT cells FROM investigation_notebooks WHERE id = $1`, [id])).rows[0].cells;
+    ok(stored[1]?.result?.total === 3, "the snapshot is stored with the notebook");
+
+    console.log("\n── 3. save keeps a snapshot only under its own query ──");
+    const strip = (cs: any[]) => cs.map(({ result, ...x }: any) => x);
+    const s1 = await api(analystA, "PUT", `/api/notebooks/${id}`, { title: `Spray ${S}`, caseId: caseA, cells: strip([...stored, { id: "n2", type: "markdown", source: "Three hosts, one source: spray confirmed." }]) });
+    ok(s1.status === 200 && s1.body.cells[1].result?.total === 3 && s1.body.cells.length === 4, "a save that leaves the query alone keeps its snapshot");
+    const edited = strip(s1.body.cells).map((x: any) => (x.id === "q1" ? { ...x, source: `${x.source} | where host=host-a1` } : x));
+    const s2 = await api(analystA, "PUT", `/api/notebooks/${id}`, { title: `Spray ${S}`, cells: edited });
+    ok(s2.status === 200 && s2.body.cells[1].result === null, "a save that changes the query drops its snapshot");
+    ok(s2.body.caseId === caseA, "…and a save without caseId keeps the case link");
+    const tr = strip(s1.body.cells).map((x: any) => (x.id === "q1" ? { ...x, timeRange: "7d" } : x));
+    await api(analystA, "POST", `/api/notebooks/${id}/cells/q1/run`);
+    const s3 = await api(analystA, "PUT", `/api/notebooks/${id}`, { title: `Spray ${S}`, cells: tr });
+    ok(s3.body?.cells?.[1]?.result === null, "…as does one that changes its time range");
+    await api(analystA, "PUT", `/api/notebooks/${id}`, { title: `Spray ${S}`, cells: strip(s1.body.cells) });
+    await api(analystA, "POST", `/api/notebooks/${id}/cells/q1/run`);
+
+    console.log("\n── 4. tenant isolation ──");
+    ok((await api(analystB, "GET", `/api/notebooks/${id}`)).status === 404, "another tenant cannot read it");
+    ok((await api(analystB, "POST", `/api/notebooks/${id}/cells/q1/run`)).status === 404, "…or run its cells");
+    ok((await api(analystB, "GET", `/api/notebooks/${id}/export.md`)).status === 404, "…or export it");
+    ok(!JSON.stringify((await api(analystB, "GET", "/api/notebooks")).body).includes(id), "…or see it in a list");
+    ok((await api(analystB, "DELETE", `/api/notebooks/${id}`)).status === 404, "…or delete it");
+    ok((await api(analystA, "PUT", `/api/notebooks/${id}`, { title: "t", caseId: caseB })).status === 400, "its owner cannot relink it to another tenant's case");
+    const listed = await api(analystA, "GET", `/api/notebooks?caseId=${caseA}`);
+    ok(listed.status === 200 && listed.body.some((n: any) => n.id === id && n.cellCount === 4), "the case's notebooks list it");
+
+    console.log("\n── 5. Markdown export ──");
+    const md = await api(analystA, "GET", `/api/notebooks/${id}/export.md`);
+    ok(md.status === 200 && md.type.startsWith("text/markdown"), `export is Markdown  [${md.status} ${md.type}]`);
+    ok(md.text.startsWith(`# Spray ${S}`) && md.text.includes("Hypothesis: a password spray") && md.text.includes("spray confirmed"), "…with the title and the notes, in order");
+    ok(md.text.includes("```exql") && md.text.includes(`logs source=${SRC} | head 10`), "…the queries as fenced blocks");
+    ok(/_Run at [^:]+.*: 3 result\(s\)/.test(md.text) && md.text.includes("host-a2"), "…and each result's count and table");
+    ok(md.text.includes("\\|") && !md.text.includes("failed login on host-a1 | pipe"), "…with a | inside a value escaped, so the table holds");
+    ok(/_Refused at .*_/.test(md.text), "…and a refused query says so");
+
+    console.log("\n── 6. limits and deletion ──");
+    const src = readFileSync(join(ROOT, "server/routes/notebooks.ts"), "utf8");
+    ok(/"\/api\/notebooks\/:id\/cells\/:cellId\/run", exqlSearchLimiter, isAuthenticated, requireAnalyst, exqlInFlightCap, enforceTenantIsolation/.test(src), "the run route carries search's limiter and in-flight cap");
+    ok((await api(analystA, "DELETE", `/api/notebooks/${id}`)).status === 204, "the owner's analyst deletes it");
+    ok((await pool.query(`SELECT 1 FROM investigation_notebooks WHERE id = $1`, [id])).rowCount === 0, "…and it is gone");
+  } finally {
+    server.close();
+    for (const t of [tA, tB]) await purgeTenant(pool, t).catch(() => {});
+    await pool.end().catch(() => {});
+  }
+}
+
+main()
+  .catch((e) => { failed++; failures.push(String(e?.stack ?? e)); console.error(e); })
+  .finally(() => {
+    console.log(`\n${failed === 0 ? "✅" : "❌"} investigation-notebooks: ${passed} passed, ${failed} failed`);
+    if (failed) { for (const x of failures) console.log(`  - ${x.split("\n")[0]}`); process.exit(1); }
+    process.exit(0);
+  });

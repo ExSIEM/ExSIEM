@@ -252,6 +252,7 @@ import { registerCredentialMonitoringRoutes } from './routes/credentialMonitorin
 import { registerPerformanceRoutes } from './routes/performance';
 import { registerThreatIntelRoutes } from './routes/threatIntel';
 import { registerSavedSearchRoutes } from './routes/savedSearches';
+import { registerNotebookRoutes } from './routes/notebooks';
 import { registerReferenceSetRoutes } from './routes/referenceSets';
 import { registerAttackPathRoutes } from './routes/attackPaths';
 import { registerUebaRoutes } from './routes/ueba';
@@ -14461,6 +14462,7 @@ Be specific, actionable, and concise. Use security terminology.`;
   // Extracted to server/routes/savedSearches.ts. Registered HERE, at the exact
   // position the inline block occupied — Express matches in registration order.
   registerSavedSearchRoutes(app);
+  registerNotebookRoutes(app);
 
   // Reference set management API endpoints.
   //

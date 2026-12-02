@@ -785,7 +785,7 @@ router.post("/causality/offense/:offenseId", apiLimiter, isAuthenticated, requir
 
 
 // Inject timeRange and limit body params into the ExQL query text if not already present
-function enrichExQLQuery(query: string, timeRange?: string, limit?: number): string {
+export function enrichExQLQuery(query: string, timeRange?: string, limit?: number): string {
   let q = query.trim();
   // Inject time range if not already in query.
   // v10 BUG-F: normalise common UI/curl variants — `last_7d`, `last 7d`,

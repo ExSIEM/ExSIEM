@@ -607,7 +607,7 @@ const SPA_CLIENT_ROOTS = new Set([
   "fleet-query", "help", "hunt-workbench", "integrations", "investigate", "ioc-enrichment", "ioc-management", "ip-access-rules",
   "license", "live-logs", "log-management", "log-pipeline-rules", "log-search", "log-sources",
   "mfa-setup", "mitre-coverage", "mobile", "mobile-app", "mobile-install", "network-baseline",
-  "network-flow", "network-hierarchy", "notifications", "observability", "offenses", "onboarding",
+  "network-flow", "network-hierarchy", "notebooks", "notifications", "observability", "offenses", "onboarding",
   "operations", "purple-team", "queue", "reference-sets", "retention-settings", "roi-dashboard", "roles", "saved-searches",
   "scheduled-reports", "security-audit-logs", "security-dashboard", "siem-alerts", "sigma-rules", "sla-config",
   "response", "soar-playbooks", "soc-command-center", "soc-metrics", "sso-config", "storage-settings", "supply-chain",

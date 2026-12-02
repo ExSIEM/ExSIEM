@@ -173,7 +173,7 @@ export const NOT_CONFIGURATION: Readonly<Record<string, string>> = {
   vulnerability_findings: "scan output", dark_web_mentions: "monitoring output", credential_breaches: "monitoring output",
   deception_events: "event data", login_events: "audit", security_audit_events: "audit", webhook_logs: "delivery log",
   user_notifications: "per-user inbox", uploaded_files: "file data", agent_artifacts: "collected evidence",
-  hunt_results: "hunt output", threat_hunts: "investigation records, not settings", purple_team_runs: "run records",
+  hunt_results: "hunt output", threat_hunts: "investigation records, not settings", investigation_notebooks: "investigation records, not settings", purple_team_runs: "run records",
   supply_chain_risks: "scan output", supply_chain_scans: "scan output", zero_trust_assessments: "assessment output",
   detection_coverage_snapshots: "computed", federated_search_results: "query results", exql_learned_queries: "learned from use",
   reports: "generated documents", compliance_reports: "generated documents", compliance_report_runs: "run records",

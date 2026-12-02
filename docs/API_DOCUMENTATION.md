@@ -1,6 +1,6 @@
 # ExSIEM API Reference
 
-> Version 2.1405.0 · 1266 endpoints · generated from the live route table.
+> Version 2.1405.0 · 1273 endpoints · generated from the live route table.
 
 > Two kinds of endpoint are deliberately absent, because a walk of the router stack cannot see them. The `/api/detection-coverage/*` routes are reached through a closure that forwards to their router (server/routes.ts mounts them that way on purpose, so the router's blanket `isAuthenticated` does not gate all of `/api`), and nothing can enumerate a router held inside a closure. `/api/login`, `/api/callback` and `/api/logout` exist only when OIDC SSO is configured, so they are absent from a default install's table. Said here rather than left for a reader to discover.
 
@@ -141,6 +141,7 @@ Auth: session cookie (`POST /api/auth/login`) or `X-API-Key` header. All endpoin
 - [network-hierarchy](#network-hierarchy) (1)
 - [network-segments](#network-segments) (6)
 - [note-attachments](#note-attachments) (3)
+- [notebooks](#notebooks) (7)
 - [notification-channels](#notification-channels) (6)
 - [notifications](#notifications) (1)
 - [objects](#objects) (1)
@@ -1496,6 +1497,18 @@ Auth: session cookie (`POST /api/auth/login`) or `X-API-Key` header. All endpoin
 | `DELETE` | `/api/note-attachments/:id` | Delete note attachment by id |
 | `GET` | `/api/note-attachments/:id` | Get note attachment by id |
 | `GET` | `/api/note-attachments/:id/download` | Get download download |
+
+## notebooks
+
+| Method | Path | Description |
+|--------|------|-------------|
+| `GET` | `/api/notebooks` | List notebooks |
+| `POST` | `/api/notebooks` | Create notebook |
+| `DELETE` | `/api/notebooks/:id` | Delete notebook by id |
+| `GET` | `/api/notebooks/:id` | Get notebook by id |
+| `PUT` | `/api/notebooks/:id` | Update notebook |
+| `POST` | `/api/notebooks/:id/cells/:cellId/run` | Run run |
+| `GET` | `/api/notebooks/:id/export.md` | Get export.md export.md |
 
 ## notification-channels
 

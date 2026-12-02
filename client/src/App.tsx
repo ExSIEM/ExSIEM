@@ -258,6 +258,7 @@ function Router() {
       <Route path="/purple-team" component={PurpleTeam} />
       <Route path="/threat-hunting" component={HuntingHub} />
       <Route path="/hunt-workbench" component={HuntingHub} />
+      <Route path="/notebooks" component={HuntingHub} />
       <Route path="/breach-calculator" component={RiskHub} />
       <Route path="/soc-metrics" component={MetricsHub} />
       <Route path="/community-intel" component={IntelHub} />
