@@ -144,6 +144,35 @@ const PROBES: Probe[] = [
     },
   },
   {
+    // A database in SQL_ASCII, or in UTF8 with the C character classes, does
+    // not fold the case of non-ASCII letters: lower('Ü') stays 'Ü', so a
+    // case-insensitive search for an accented or non-Latin term misses events
+    // that contain it — silently, with nothing in any log. install.sh now creates
+    // UTF8 / C.UTF-8; an install made before, on a server with no
+    // locale set, is SQL_ASCII and stays so until it is moved (DEPLOYMENT.md).
+    key: "database_encoding",
+    label: "Database character encoding",
+    run: async () => {
+      try {
+        const r: any = await db.execute(sql`SELECT current_setting('server_encoding') AS enc, (SELECT datctype FROM pg_database WHERE datname = current_database()) AS ctype`);
+        const row = (r?.rows ?? r)?.[0] ?? {};
+        const enc = String(row.enc ?? "");
+        const ctype = String(row.ctype ?? "");
+        const details = { encoding: enc, lcCtype: ctype };
+        const howTo = "Move it to a UTF8 database: DEPLOYMENT.md → Troubleshooting → Database encoding.";
+        if (enc !== "UTF8") {
+          return { status: "warning", title: `Database is ${enc || "not UTF8"}`, message: `Searches for accented or non-Latin text can miss events: PostgreSQL does not fold the case of non-ASCII letters in a ${enc} database. ${howTo}`, details };
+        }
+        if (/^(C|POSIX)$/i.test(ctype)) {
+          return { status: "warning", title: "Database folds only ASCII case", message: `The database is UTF8, so every character is stored correctly, but its character classes are ${ctype}: case-insensitive search matches non-ASCII letters only in their exact case. ${howTo}`, details };
+        }
+        return { status: "ok", title: "Database encoding", message: `UTF8 (${ctype})`, details };
+      } catch (e: any) {
+        return { status: "unknown", title: "Database encoding not checked", message: `Could not read the encoding: ${e?.message ?? String(e)}`, details: {} };
+      }
+    },
+  },
+  {
     key: "clickhouse",
     label: "ClickHouse connectivity",
     run: async () => {

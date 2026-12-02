@@ -1993,6 +1993,25 @@ offline_preflight() {
     print_success "Offline preflight passed — all prerequisites present; proceeding with configuration."
 }
 
+# ── The application database is UTF8, whatever the cluster's default ─────────
+# Debian and Ubuntu create the `main` cluster when the postgresql package is
+# installed, in the system locale of that moment. On a server with no locale
+# set (minimal and container images, LANG unset) that is SQL_ASCII, and a plain
+# CREATE DATABASE inherits it from template1. PostgreSQL then has no idea what a
+# multibyte character is: lower('Ü') is 'Ü', so a case-insensitive search for an
+# accented or non-Latin term misses events that contain it
+# (tests/keyword-search-index-is-a-superset.test.ts fails on such a database and
+# passes on UTF8). RHEL clusters are already initdb'd UTF8 / C.UTF-8 below.
+# template0 is required to choose an encoding other than template1's.
+_app_db_create_options() {
+    if locale -a 2>/dev/null | grep -qiE '^c\.utf-?8$'; then
+        APP_DB_CREATE_OPTS="ENCODING 'UTF8' LC_COLLATE 'C.UTF-8' LC_CTYPE 'C.UTF-8' TEMPLATE template0"
+    else
+        APP_DB_CREATE_OPTS="ENCODING 'UTF8' LC_COLLATE 'C' LC_CTYPE 'C' TEMPLATE template0"
+        print_warning "The C.UTF-8 locale is not installed: the database is created UTF8 (every character is stored correctly), but case-insensitive search folds only ASCII letters. Install the locale (the 'locales' package) before installing to get both."
+    fi
+}
+
 # ── PostgreSQL on the RHEL family ──────────────────────────────────────────────
 # From AppStream, never a third-party repository. RHEL 9's default is 13, with
 # 16 offered as a module stream; RHEL 10 ships 16 as the default. A host that
@@ -2353,9 +2372,10 @@ setup_database_node() {
         sudo -u postgres psql -c "DROP ROLE IF EXISTS ${DB_USER};"     2>/dev/null || true
 
         # Create user + database
+        _app_db_create_options
         sudo -u postgres psql -v ON_ERROR_STOP=0 <<SQL
 CREATE USER ${DB_USER} WITH PASSWORD '${DB_PASSWORD}';
-CREATE DATABASE ${DB_NAME} OWNER ${DB_USER};
+CREATE DATABASE ${DB_NAME} OWNER ${DB_USER} ${APP_DB_CREATE_OPTS};
 GRANT ALL PRIVILEGES ON DATABASE ${DB_NAME} TO ${DB_USER};
 ALTER USER ${DB_USER} CREATEDB;
 -- Read-only visibility of other backends' transaction start times. The audit
@@ -3131,9 +3151,10 @@ setup_database() {
         sudo -u postgres psql -c "DROP ROLE IF EXISTS ${DB_USER};"     2>/dev/null || true
 
         # Create user + database; ALTER USER is the no-op fallback if CREATE ROLE fails
+        _app_db_create_options
         sudo -u postgres psql -v ON_ERROR_STOP=0 <<SQL
 CREATE USER ${DB_USER} WITH PASSWORD '${DB_PASSWORD}';
-CREATE DATABASE ${DB_NAME} OWNER ${DB_USER};
+CREATE DATABASE ${DB_NAME} OWNER ${DB_USER} ${APP_DB_CREATE_OPTS};
 GRANT ALL PRIVILEGES ON DATABASE ${DB_NAME} TO ${DB_USER};
 ALTER USER ${DB_USER} CREATEDB;
 -- Read-only visibility of other backends' transaction start times. The audit
@@ -7214,7 +7235,27 @@ _restore_db_into() {
     local db="$1"
     _dr_name_is_safe "$db" \
         || die 5 "refusing to create the staging database \"$db\": the name is too long, is the live database's own name, or already exists. The live install was not touched."
-    _psql_admin "CREATE DATABASE $(_sql_ident "$db")" >/dev/null \
+    # The staging database takes the ENCODING THE BACKUP WAS TAKEN IN, read from
+    # the dump itself. A plain CREATE DATABASE inherits the cluster's
+    # default, which on a Debian/Ubuntu host with no locale set is SQL_ASCII: a
+    # UTF8 install restored there came back SQL_ASCII, and its case-insensitive
+    # search stopped matching non-ASCII text. An old SQL_ASCII backup still
+    # restores as SQL_ASCII (its bytes need not be valid UTF-8).
+    local enc opts=""
+    # (pg_restore -l does not print it; the restore script's own preamble does.)
+    # Under set -euo pipefail a failed pg_restore, or one cut off when head
+    # closes the pipe, must not abort the restore: unknown means the default.
+    enc=$(pg_restore -f - -L /dev/null "${B:-}/database.dump" 2>/dev/null | sed -n "s/^SET client_encoding = '\([A-Za-z0-9_]*\)';\$/\1/p" | head -1) || enc=""
+    if [[ "$enc" == UTF8 ]]; then
+        if _is_local_db && locale -a 2>/dev/null | grep -qiE '^c\.utf-?8$'; then
+            opts="ENCODING 'UTF8' LC_COLLATE 'C.UTF-8' LC_CTYPE 'C.UTF-8' TEMPLATE template0"
+        else
+            opts="ENCODING 'UTF8' LC_COLLATE 'C' LC_CTYPE 'C' TEMPLATE template0"
+        fi
+    elif [[ "$enc" =~ ^[A-Z0-9_]+$ ]]; then
+        opts="ENCODING '$enc' LC_COLLATE 'C' LC_CTYPE 'C' TEMPLATE template0"
+    fi
+    _psql_admin "CREATE DATABASE $(_sql_ident "$db") $opts" >/dev/null \
         || die 5 "could not create the staging database $db (the role needs CREATEDB, or run on the database host). The live install was not touched."
     # Created by this run: only now does the cleanup learn its name, and the OID
     # that proves a database of that name is still the one made here.

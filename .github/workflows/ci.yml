@@ -3853,6 +3853,12 @@ jobs:
       - if: *j5s6
         name: Passkey login (WebAuthn ceremonies against a software authenticator)
         run: npx tsx tests/passkey-login.test.ts
+      # The app database is UTF8 (install.sh, and exsiem-recovery restores a
+      # backup in its own encoding): on a SQL_ASCII database lower('Ü') is 'Ü'
+      # and unicode search misses events. System Health warns on one.
+      - if: *j5s6
+        name: The app database is UTF8, so search folds non-ASCII case (installer, restore, System Health)
+        run: npx tsx tests/database-is-utf8.test.ts
 
   # ── Every test file that no step above names, run anyway ───────────────────
   # The workflow wires gates one step per file, which is the right shape: a red

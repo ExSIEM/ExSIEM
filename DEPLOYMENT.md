@@ -944,6 +944,35 @@ A pause at a package step during `install.sh` on a fresh server is the installer
 waiting for the system's automatic updates to release the package lock — see
 [GETTING_STARTED.md](GETTING_STARTED.md#the-installer-pauses-at-a-package-step-on-a-fresh-server).
 
+### Database encoding
+
+**System Health → "Database is SQL_ASCII"** (or "folds only ASCII case") means
+PostgreSQL cannot fold the case of non-ASCII letters in this database, so a
+case-insensitive search for an accented or non-Latin term can miss events that
+contain it. It happens to an install made, before this check existed, on a
+Debian or Ubuntu server with no system locale set: the PostgreSQL cluster took
+`SQL_ASCII` from the environment and the database inherited it. `install.sh`
+now creates the database as `UTF8` / `C.UTF-8` whatever the cluster's default.
+
+An existing database cannot change encoding in place. Move it to a new one
+(names are the installer's defaults; yours are in `.env`'s `DATABASE_URL`):
+
+```bash
+sudo exsiem-recovery backup --out /var/backups/exsiem   # a full backup first
+sudo systemctl stop exsiem
+sudo -u postgres pg_dump -Fc -d exsiem_db -f /tmp/exsiem.dump
+sudo -u postgres psql -c "CREATE DATABASE exsiem_utf8 OWNER exsiem_user ENCODING 'UTF8' LC_COLLATE 'C.UTF-8' LC_CTYPE 'C.UTF-8' TEMPLATE template0"
+sudo -u postgres pg_restore --no-owner --role=exsiem_user -d exsiem_utf8 /tmp/exsiem.dump
+# point DATABASE_URL in .env at exsiem_utf8, then:
+sudo systemctl start exsiem
+```
+
+If `pg_restore` reports `invalid byte sequence for encoding "UTF8"`, some text
+was stored that is not valid UTF-8; nothing has changed on the live database —
+keep using it and ask for help with the rows named in the error. (`exsiem-recovery
+restore` deliberately recreates a backup in the encoding it was taken in, so it
+does not convert.)
+
 ### Common Issues
 
 1. **Application Won't Start**

@@ -44,7 +44,9 @@ _psql() {  # _psql postgres -c "<sql>"
 }
 _psql_admin() {
   local sql="$1" n; echo "$sql" >> "$SQL"
-  if [[ "$sql" =~ ^CREATE\ DATABASE\ (.*)$ ]]; then
+  # The identifier only: the statement also carries the backup's ENCODING (and
+  # its locale options) after the name since the restore recreates it.
+  if [[ "$sql" =~ ^CREATE\ DATABASE\ (\"[^\"]*\"|[^[:space:]]+) ]]; then
     n=$(t63 "$(_unq "${BASH_REMATCH[1]}")")
     [[ "${CREATE_FAILS:-}" == 1 ]] && return 1
     grep -q "^$n " "$DBS" && return 1
