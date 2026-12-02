@@ -5552,6 +5552,9 @@ SYNC_EXCLUDES_BAKED=(${SYNC_EXCLUDES[*]@Q})
 EOF
     cat >> "$_upd" <<'UPDATEEOF'
 TIMESTAMP=$(date +%Y%m%d_%H%M%S)
+# apt waits for the dpkg lock instead of failing on it — the same as install.sh,
+# whose own definition does not exist inside this generated script.
+APT_LOCK_WAIT=(-o DPkg::Lock::Timeout=300)
 BACKUP_DIR="${BACKUP_ROOT}/pre-update-${TIMESTAMP}"
 RED='\033[0;31m'; GREEN='\033[0;32m'; YELLOW='\033[1;33m'; BOLD='\033[1m'; NC='\033[0m'
 

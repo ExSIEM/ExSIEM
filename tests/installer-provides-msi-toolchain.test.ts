@@ -23,6 +23,8 @@
  *
  * Run: npx tsx tests/installer-provides-msi-toolchain.test.ts
  */
+// The apt-get patterns accept install.sh's optional "${APT_LOCK_WAIT[@]}" (the dpkg-lock wait,
+// tests/installer-waits-for-apt-lock.test.ts) between `apt-get` and `install`.
 import { readFileSync } from "fs";
 import { dirname, join } from "path";
 import { fileURLToPath } from "url";
@@ -69,9 +71,9 @@ console.log("\n── a FRESH install gets both halves ──");
   const preflight = install.slice(install.indexOf("preflight_checks() {"))
     .split("\n").filter((l) => !/^\s*#/.test(l)).map((l) => l.replace(/\s#.*$/, "")).join("\n");
   ok(/mapfile -t missing < <\(_missing_base_tools\)/.test(preflight) &&
-     /^\s*apt-get install -y "\$\{missing\[@\]\}"/m.test(preflight),
+     /^\s*apt-get (?:"\$\{APT_LOCK_WAIT\[@\]\}" )?install -y "\$\{missing\[@\]\}"/m.test(preflight),
     "…and preflight_checks apt-installs every base tool the host is missing");
-  ok(/apt-get install -y "\$\{missing\[@\]\}"/.test(install),
+  ok(/apt-get (?:"\$\{APT_LOCK_WAIT\[@\]\}" )?install -y "\$\{missing\[@\]\}"/.test(install),
     "…and that list is actually installed, not just reported");
   ok(/fetch-agent-msi\.sh/.test(install),
     "install.sh caches the MSI from the release");
@@ -79,14 +81,14 @@ console.log("\n── a FRESH install gets both halves ──");
 
 console.log("\n── an UPGRADE gets both halves too ──");
 {
-  ok(/command -v msibuild/.test(updater) && /apt-get install -y -qq msitools/.test(updater),
+  ok(/command -v msibuild/.test(updater) && /apt-get (?:"\$\{APT_LOCK_WAIT\[@\]\}" )?install -y -qq msitools/.test(updater),
     "exsiem-update installs msitools when the host does not have it");
   ok(/fetch-agent-msi\.sh/.test(updater),
     "exsiem-update refreshes the cached MSI");
 
   // Order matters: installing the tool AFTER the fetch would still work, but the
   // fetch is the step whose success message claims the page can serve the MSI.
-  const toolAt = updater.indexOf("apt-get install -y -qq msitools");
+  const toolAt = updater.search(/apt-get (?:"\$\{APT_LOCK_WAIT\[@\]\}" )?install -y -qq msitools/);
   const fetchAt = updater.indexOf("fetch-agent-msi.sh");
   ok(toolAt >= 0 && fetchAt >= 0 && toolAt < fetchAt,
     "…and installs the tool BEFORE caching the package, so the two land together");

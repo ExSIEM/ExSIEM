@@ -58,6 +58,28 @@ ok(calls.length >= 10, `the dpkg-writing apt-get calls are found  [${calls.lengt
 ok(missing.length === 0, `each one waits for the lock${missing.length ? `\n      ${missing.map(({ n, l }) => `install.sh:${n}: ${l.trim().slice(0, 90)}`).join("\n      ")}` : ""}`);
 ok(calls.every(({ n }) => n - 1 > defLine), "…and every one comes after the definition");
 
+console.log("\n── a call inside a generated script defines the option in THAT script ──");
+{
+  // install.sh writes other programs through quoted heredocs (exsiem-update,
+  // exsiem-recovery, …). Its own top-level APT_LOCK_WAIT does not exist inside
+  // them: there "${APT_LOCK_WAIT[@]}" expands to nothing and apt fails on the
+  // lock again. Each use must have a definition above it in its own scope.
+  const regions: Array<{ start: number; end: number; name: string }> = [];
+  for (let i = 0; i < lines.length; i++) {
+    const m = /<<-?\s*['"]([A-Z_]+)['"]/.exec(lines[i]);
+    if (!m) continue;
+    const end = lines.findIndex((l, j) => j > i && l.trim() === m[1]);
+    if (end > i) { regions.push({ start: i, end, name: m[1] }); i = end; }
+  }
+  const scopeOf = (n: number) => regions.find((r) => n > r.start && n < r.end) ?? null;
+  const unscoped = calls.filter(({ n }) => {
+    const r = scopeOf(n - 1);
+    const from = r ? r.start : -1;
+    return !lines.slice(from + 1, n - 1).some((l, k) => /^\s*APT_LOCK_WAIT=\(-o DPkg::Lock::Timeout=\d+\)$/.test(l) && scopeOf(from + 1 + k) === r);
+  });
+  ok(unscoped.length === 0, `every call has APT_LOCK_WAIT defined above it in the script it runs in${unscoped.length ? `\n      ${unscoped.map(({ n }) => `install.sh:${n} (inside ${scopeOf(n - 1)?.name ?? "install.sh"})`).join("\n      ")}` : ""}`);
+}
+
 console.log("\n── the real install helper hands the option to apt ──");
 {
   // Lift the helper out of install.sh verbatim and run it with a stub apt-get.
