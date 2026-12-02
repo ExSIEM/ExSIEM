@@ -224,6 +224,10 @@ sudo bash install.sh --tls-self-signed
 curl -fsSL https://raw.githubusercontent.com/ExSIEM/ExSIEM-fixed/main/install.sh | sudo bash -s -- --tls-self-signed
 ```
 
+On a freshly booted Ubuntu or Debian server the installer may pause at a package
+step while the system's automatic updates hold the package lock; it waits for
+them rather than failing ([details](GETTING_STARTED.md#the-installer-pauses-at-a-package-step-on-a-fresh-server)).
+
 `--tls-self-signed` generates a certificate so the first admin's password never
 crosses the network in clear; replace it later from **System Health → TLS
 Certificate**, or pass `--tls-cert`/`--tls-key` with your own. The installer will

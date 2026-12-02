@@ -940,6 +940,10 @@ the full durability contract:
 
 ## Troubleshooting
 
+A pause at a package step during `install.sh` on a fresh server is the installer
+waiting for the system's automatic updates to release the package lock — see
+[GETTING_STARTED.md](GETTING_STARTED.md#the-installer-pauses-at-a-package-step-on-a-fresh-server).
+
 ### Common Issues
 
 1. **Application Won't Start**

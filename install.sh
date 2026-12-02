@@ -214,6 +214,13 @@ DB_PASSWORD_REMOTE=""   # remote database password (manager with --db-host, inge
 DB_PASSWORD_FILE=""
 PURGE_BROKEN_DKMS=false # standing consent to remove a third-party DKMS package whose
                         # failing module build has wedged dpkg (see _warn_stale_dkms_modules)
+# apt waits for the dpkg lock instead of failing on it. unattended-upgrades
+# takes the lock on a freshly booted Ubuntu at moments of its own choosing —
+# _wait_for_dpkg_lock only covers the start of the install, and a fresh 24.04
+# VM lost the race at 'apt-get install nginx' an hour later in the same run.
+# Every call that writes through dpkg carries this; apt < 1.9.11 (older than any
+# supported release) ignores the option. tests/installer-waits-for-apt-lock.test.ts.
+APT_LOCK_WAIT=(-o DPkg::Lock::Timeout=300)
 ALLOW_STALE_INDEX=false # proceed when `apt-get update` fails, using whatever package
                         # index is already on disk. Off by default: a failed refresh
                         # makes every later apt install a gamble, and the resulting
@@ -866,7 +873,7 @@ _warn_stale_dkms_modules() {
         fi
         if [[ -n "$_own_pkg" ]]; then
             print_status "Purging ${_own_pkg} (ships the broken '${_m}' DKMS module)..."
-            DEBIAN_FRONTEND=noninteractive apt-get purge -y "$_own_pkg" 2>&1 | tail -5 || true
+            DEBIAN_FRONTEND=noninteractive apt-get "${APT_LOCK_WAIT[@]}" purge -y "$_own_pkg" 2>&1 | tail -5 || true
         fi
     done
     dpkg --configure -a 2>/dev/null || true
@@ -941,7 +948,7 @@ preflight_checks() {
                     apt-get update -qq || true
                 fi
             fi
-            apt-get install -y "${missing[@]}" -qq
+            apt-get "${APT_LOCK_WAIT[@]}" install -y "${missing[@]}" -qq
             fi
         fi
     fi
@@ -1560,7 +1567,7 @@ _wait_for_dpkg_lock() {
 # dpkg errors and then a shell prompt (exactly how a wedged-dpkg host
 # presented in the field). Name the failed step and the likeliest cause.
 _apt_install_or_die() {
-    if ! DEBIAN_FRONTEND=noninteractive apt-get install -y "$@" -qq; then
+    if ! DEBIAN_FRONTEND=noninteractive apt-get "${APT_LOCK_WAIT[@]}" install -y "$@" -qq; then
         print_error "Package install failed: $* (see the apt/dpkg errors above)."
         print_error "If those errors mention kernel packages or dkms, a broken third-party DKMS module has wedged dpkg."
         print_error "Fix with 'sudo dpkg --configure -a' — or just re-run this installer: pre-flight detects that state and offers to clear it (see --purge-broken-dkms)."
@@ -1718,7 +1725,7 @@ update_system() {
     # interrupted/killed upgrade (e.g. SIGTERM → 'Terminated', exit 143) is not
     # followed by a misleading "[OK] System up to date" success message.
     local _rc=0
-    DEBIAN_FRONTEND=noninteractive apt-get upgrade -y -q \
+    DEBIAN_FRONTEND=noninteractive apt-get "${APT_LOCK_WAIT[@]}" upgrade -y -q \
         -o Dpkg::Options::="--force-confdef" \
         -o Dpkg::Options::="--force-confold" || _rc=$?
     # "System up to date" requires BOTH steps to have succeeded. Upgrade alone
@@ -1853,7 +1860,7 @@ install_nodejs() {
     if is_rhel; then
         _install_nodejs_rhel && installed=true
     else
-    apt-get remove -y nodejs npm 2>/dev/null || true
+    apt-get "${APT_LOCK_WAIT[@]}" remove -y nodejs npm 2>/dev/null || true
 
     # Method 1: NodeSource via a SIGNED apt keyring (verifiable — no curl|bash).
     # Fetch NodeSource's GPG key to a file, dearmor it into a keyring, pin the repo
@@ -1861,7 +1868,7 @@ install_nodejs() {
     # signature-verified. Avoids piping a remote script straight into a root shell.
     # Any failure here falls through to snap / the checksummed tarball below.
     mkdir -p /etc/apt/keyrings
-    command -v gpg >/dev/null 2>&1 || DEBIAN_FRONTEND=noninteractive apt-get install -y gnupg -qq >/dev/null 2>&1 || true
+    command -v gpg >/dev/null 2>&1 || DEBIAN_FRONTEND=noninteractive apt-get "${APT_LOCK_WAIT[@]}" install -y gnupg -qq >/dev/null 2>&1 || true
     local _ns_key; _ns_key=$(mktemp "${EXSIEM_TMPDIR:-/tmp}/nodesource.XXXXXX")
     if curl -fsSL --max-time 60 https://deb.nodesource.com/gpgkey/nodesource-repo.gpg.key -o "$_ns_key" 2>/dev/null \
          && gpg --dearmor -o /etc/apt/keyrings/nodesource.gpg < "$_ns_key" 2>/dev/null; then
@@ -1870,7 +1877,7 @@ install_nodejs() {
         echo "deb [signed-by=/etc/apt/keyrings/nodesource.gpg] https://deb.nodesource.com/node_22.x nodistro main" \
             > /etc/apt/sources.list.d/nodesource.list
         apt-get update -qq >/dev/null 2>&1
-        DEBIAN_FRONTEND=noninteractive apt-get install -y nodejs -qq && installed=true
+        DEBIAN_FRONTEND=noninteractive apt-get "${APT_LOCK_WAIT[@]}" install -y nodejs -qq && installed=true
     fi
     rm -f "${_ns_key:-}" 2>/dev/null || true
     fi
@@ -2160,7 +2167,7 @@ install_timescaledb() {
         return 0
     fi
     log "Installing TimescaleDB extension (optional)..."
-    apt-get install -y gnupg postgresql-common apt-transport-https wget 2>/dev/null || true
+    apt-get "${APT_LOCK_WAIT[@]}" install -y gnupg postgresql-common apt-transport-https wget 2>/dev/null || true
 
     local pg_major
     pg_major=$(_pg_major || true)
@@ -2229,7 +2236,7 @@ install_timescaledb() {
         print_warning "Using the TimescaleDB ${used} channel on Ubuntu ${codename} — Timescale has not published a ${codename} channel yet. Re-run the installer once they do to move to the native channel."
     fi
 
-    if ! apt-get install -y "$pkg" 2>/dev/null; then
+    if ! apt-get "${APT_LOCK_WAIT[@]}" install -y "$pkg" 2>/dev/null; then
         print_warning "apt could not install ${pkg} from the ${used} channel — removing the repository and continuing without TimescaleDB."
         rm -f "$list" "$keyring"; apt-get update -qq 2>/dev/null || true
         log "TimescaleDB installation skipped (will use standard PostgreSQL)"
@@ -6203,8 +6210,8 @@ elif ! command -v msibuild >/dev/null 2>&1; then
         else
             warn "msitools is not available from this host's repositories — Windows downloads use the PowerShell installer until EPEL is enabled and: dnf install msitools"
         fi
-    elif DEBIAN_FRONTEND=noninteractive apt-get install -y -qq msitools >/dev/null 2>&1 \
-       || { apt-get update -qq >/dev/null 2>&1; DEBIAN_FRONTEND=noninteractive apt-get install -y -qq msitools >/dev/null 2>&1; }; then
+    elif DEBIAN_FRONTEND=noninteractive apt-get "${APT_LOCK_WAIT[@]}" install -y -qq msitools >/dev/null 2>&1 \
+       || { apt-get "${APT_LOCK_WAIT[@]}" update -qq >/dev/null 2>&1; DEBIAN_FRONTEND=noninteractive apt-get "${APT_LOCK_WAIT[@]}" install -y -qq msitools >/dev/null 2>&1; }; then
         log "msitools installed"
     else
         warn "msitools could not be installed — Windows downloads use the PowerShell installer until: apt-get install msitools"

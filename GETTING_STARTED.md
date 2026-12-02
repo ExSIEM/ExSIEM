@@ -452,6 +452,16 @@ the install directory, and what a rollback can restore, are in
 
 ## Troubleshooting
 
+### The installer pauses at a package step on a fresh server
+
+On a newly booted Ubuntu or Debian server, the system's automatic security
+updates (`unattended-upgrades`) hold the package lock for a few minutes, and
+can take it again partway through the install. `install.sh` waits for the lock
+instead of failing — up to five minutes at each package step — so a pause there
+is expected. If it still stops with `Could not get lock /var/lib/dpkg/lock-frontend`,
+something has held the lock for longer: let the updates finish (or
+`sudo systemctl stop unattended-upgrades`) and re-run the installer.
+
 ### App won't start
 
 ```bash

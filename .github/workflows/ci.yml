@@ -6579,6 +6579,9 @@ jobs:
       - if: ${{ !cancelled() && steps.setup3.outcome == 'success' }}
         name: 'Every system install.sh accepts has a lane that runs a whole install on it (Installer on Ubuntu, Installer on RHEL) and neither can pass idle: the firewall is required, the reboot is proved, a refused update changes nothing, and a step the installer skips fails the job'
         run: npx tsx tests/install-lanes-prove-the-install.test.ts
+      - if: ${{ !cancelled() && steps.setup3.outcome == 'success' }}
+        name: install.sh waits for the dpkg lock instead of failing (unattended-upgrades on a fresh VM)
+        run: npx tsx tests/installer-waits-for-apt-lock.test.ts
 
   # ── ClickHouse: shipped docker configs + schema must actually work ─────────
   # Guards the exact failure class found in the 2.2.0 hardening pass: the
