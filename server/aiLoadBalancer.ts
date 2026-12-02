@@ -12,6 +12,7 @@
  */
 
 import { scrubMessagesFor } from "./lib/aiOutboundScrub";
+import { filterModelOutput } from "./lib/aiOutputFilter";
 import { storage } from './storage';
 import { randomBytes } from "crypto";
 import { isAllowedFetchUrl } from "./security";
@@ -450,7 +451,7 @@ export class AILoadBalancer {
       ]);
 
       return {
-        content: response.content[0]?.type === 'text' ? response.content[0].text : '',
+        content: filterModelOutput(response.content[0]?.type === 'text' ? response.content[0].text : '', "aiLoadBalancer/anthropic"),
         tokensUsed: response.usage.input_tokens + response.usage.output_tokens,
       };
     }
@@ -471,7 +472,7 @@ export class AILoadBalancer {
     ]);
 
     return {
-      content: response.choices[0]?.message?.content || '',
+      content: filterModelOutput(response.choices[0]?.message?.content || '', "aiLoadBalancer/openai"),
       tokensUsed: response.usage?.total_tokens || 0
     };
   }

@@ -1,5 +1,6 @@
 import OpenAI from 'openai';
 import { scrubMessagesFor } from "./lib/aiOutboundScrub";
+import { filterModelOutput } from "./lib/aiOutputFilter";
 import Anthropic from '@anthropic-ai/sdk';
 import { createHash } from 'crypto';
 import { createChildLogger } from "./logger";
@@ -878,7 +879,7 @@ export class AIModelProvider {
         // custom Anthropic-compatible endpoint returned no `usage` object.
         recordUsage(options.tenantId, used || estimateTokens(JSON.stringify(finalMessages)) + estimateTokens(content)).catch(() => {});
       }
-      return content;
+      return filterModelOutput(content, "invokeOnce/anthropic");
     }
 
     // Race the same timeout as the Anthropic branch. Without this the OpenAI /
@@ -908,7 +909,7 @@ export class AIModelProvider {
       recordUsage(options.tenantId, used || estimateTokens(JSON.stringify(finalMessages)) + estimateTokens(rawContent)).catch(() => {});
     }
     // finish_reason "length" with empty content is a failure, not an empty answer.
-    return extractOpenAIChatContent(response as any, config.model);
+    return filterModelOutput(extractOpenAIChatContent(response as any, config.model), "invokeOnce/openai");
   }
 
   /**

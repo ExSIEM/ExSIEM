@@ -1145,6 +1145,9 @@ jobs:
       - if: *j4s3
         name: Clipboard copies go through copyText (no direct navigator.clipboard; the four repaired pages toast on the helper's answer)
         run: npx tsx tests/clipboard-through-helper.test.ts
+      - if: *j4s3
+        name: A model's answer loses credentials and regulated identifiers on every path out of an inference call
+        run: npx tsx tests/ai-output-filter.test.ts
       # One failing gate used to silence every gate after it (GitHub skips the
       # rest of a job by default): 5304ec4a's clipboard failure hid ~600 gates
       # for two commits. Every step after setup now runs past a failed gate

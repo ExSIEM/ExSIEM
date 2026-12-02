@@ -20,6 +20,7 @@
  */
 
 import { scrubPromptFor } from "./lib/aiOutboundScrub";
+import { filterModelOutput } from "./lib/aiOutputFilter";
 import { createChildLogger } from "./logger";
 import { isAllowedFetchUrl } from "./security";
 import { clickhouse, type CHSecurityLog } from "./clickhouseClient";
@@ -303,7 +304,7 @@ Return ONLY a JSON array with one object per log, in the same order as input.`;
   }
 
   const data = await response.json() as { response: string };
-  const jsonMatch = data.response.match(/\[[\s\S]*\]/);
+  const jsonMatch = filterModelOutput(data.response, "stream-classifier").match(/\[[\s\S]*\]/);
   if (!jsonMatch) throw new Error("No JSON array in Ollama response");
   const parsed = JSON.parse(jsonMatch[0]) as any[];
   // Reject a short/long array. Reassembly is positional (parsed[i]); a crafted

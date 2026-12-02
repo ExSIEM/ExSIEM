@@ -13,6 +13,7 @@
  */
 
 import { scrubPromptFor } from "./lib/aiOutboundScrub";
+import { filterModelOutput } from "./lib/aiOutputFilter";
 import { createChildLogger } from "./logger";
 import { guardedFetch } from "./lib/ssrfGuard";
 import { buildOpenAIChatTokenParams } from "./aiModelProvider";
@@ -92,6 +93,9 @@ function buildOpenAICompatibleRequest(modelName: string, prompt: string) {
 }
 
 function extractContent(data: any): string {
+  return filterModelOutput(extractContentRaw(data), "aiService");
+}
+function extractContentRaw(data: any): string {
   if (data?.choices?.[0]?.message?.content) return data.choices[0].message.content;
   if (data?.choices?.[0]?.text) return data.choices[0].text;
   if (data?.content) return Array.isArray(data.content) ? data.content.map((c: any) => c.text).join("") : data.content;
@@ -111,6 +115,9 @@ function extractContent(data: any): string {
  * paths never see (they use the OpenAI-compatible /v1 endpoint).
  */
 export function extractAssistantText(data: any): string {
+  return filterModelOutput(extractAssistantTextRaw(data), "aiService");
+}
+function extractAssistantTextRaw(data: any): string {
   if (typeof data?.choices?.[0]?.message?.content === "string") return data.choices[0].message.content;
   if (typeof data?.choices?.[0]?.text === "string") return data.choices[0].text;
   if (typeof data?.message?.content === "string") return data.message.content;
