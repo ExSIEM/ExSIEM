@@ -15,7 +15,9 @@ ExSIEM (**Extended SIEM**) is a **free, open-source (GPLv2) SIEM** built on the 
 generation of security platforms is converging on: **storage decoupled from
 compute**, with hot search in PostgreSQL, a ClickHouse long-range tier, and a
 columnar Parquet cold tier on S3-compatible object storage — so keeping **years
-of searchable logs costs dollars, not licenses**. No feature gates, no ingest
+of searchable logs costs dollars, not licenses**. Your logs stay yours: the cold tier
+[exports as open, Hive-partitioned Parquet](docs/OPEN_ARCHIVE_FORMAT.md) that DuckDB,
+Trino, Spark or Athena read without ExSIEM. No feature gates, no ingest
 pricing, no license key.
 
 **The receipts** ([full methodology + honesty caveats](BENCHMARKS.md), reproducible with one command):

@@ -723,7 +723,7 @@ export async function sweepStaleQueryTmp(olderThanMs = 60 * 60_000): Promise<num
 // failing) or kept counting a since-created bucket's refs as failures.
 const BUCKET_CACHE_TTL_MS = 5 * 60_000;
 const bucketCache = new Map<string, { v: any | null; at: number }>();
-async function resolveBucketRow(bucketId: string | null): Promise<any | null> {
+export async function resolveBucketRow(bucketId: string | null): Promise<any | null> {
   if (!bucketId) return null;
   const hit = bucketCache.get(bucketId);
   if (hit && Date.now() - hit.at < BUCKET_CACHE_TTL_MS) return hit.v;

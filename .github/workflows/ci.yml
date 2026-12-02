@@ -3872,6 +3872,12 @@ jobs:
       - if: *j5s6
         name: Investigation notebooks — run, snapshot, save, tenant isolation, Markdown export
         run: npx tsx tests/investigation-notebooks.test.ts
+      # Open archive export: the encrypted cold tier out as open Parquet; DuckDB
+      # (pinned) reads the result with hive partitioning, so "other engines read
+      # it" is checked here rather than asserted in the docs.
+      - if: *j5s6
+        name: Open archive export — encrypted cold tier out as Hive-partitioned Parquet, read back by DuckDB
+        run: python3 -m pip install --user --quiet duckdb==2.0.1 && npx tsx tests/open-archive-export.test.ts
 
   # ── Every test file that no step above names, run anyway ───────────────────
   # The workflow wires gates one step per file, which is the right shape: a red
