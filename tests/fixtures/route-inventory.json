@@ -12,7 +12,7 @@
     "0006 POST /api/system/cluster-update [isAuthenticated → <anonymous>]",
     "0007 GET /api/system/update/history [isAuthenticated → <anonymous> → <anonymous>]",
     "0008 GET /api/push/vapid-public-key [<anonymous>]",
-    "0009 POST /api/push/subscribe [isAuthenticated → enforceTenantIsolation → <anonymous>]",
+    "0009 POST /api/push/subscribe [isAuthenticated → requireInteractiveSession → enforceTenantIsolation → <anonymous>]",
     "0010 DELETE /api/push/unsubscribe [isAuthenticated → <anonymous>]",
     "0011 GET /api/push/status [isAuthenticated → <anonymous>]",
     "0012 GET /api/license/status [isAuthenticated → <anonymous>]",

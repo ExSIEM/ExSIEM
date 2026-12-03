@@ -12,7 +12,9 @@
  * Changing the human's own authenticators is an owner action: it needs an
  * interactive session (native/OIDC/SAML), never a bearer key. One guard, used
  * by every route that adds, replaces or removes one, so the next such route
- * cannot pick up a copy that drifted.
+ * cannot pick up a copy that drifted. The same holds for registering a
+ * browser's push subscription (pushRoutes.ts), which turns the tenant's
+ * offense alerts into a feed to whatever endpoint registered it.
  */
 export function requireInteractiveSession(message: string) {
   return function requireInteractiveSession(req: any, res: any, next: any) {
