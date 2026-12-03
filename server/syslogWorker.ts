@@ -370,6 +370,10 @@ export interface WorkerEntry {
   effectiveLevel: string;
   effectiveCategory: string;
   score: number;
+  /** Index of the input line this entry came from (a line with no syslog
+   *  header yields no entry), so the caller can tell WHICH lines a partial
+   *  write refused and keep only those for the retry. */
+  line?: number;
   sourceIp: string;
   // ECS tree built worker-side from the parse result (universal normalization).
   // Absent on fastLane/noise/unparsed entries.
@@ -385,7 +389,8 @@ export interface WorkerEntry {
 export default function({ lines, sourceIp, fastLane, srcTzOffsetMin }: { lines: string[]; sourceIp: string; fastLane?: boolean; srcTzOffsetMin?: number }): WorkerEntry[] {
   const results: WorkerEntry[] = [];
 
-  for (const line of lines) {
+  for (let lineNo = 0; lineNo < lines.length; lineNo++) {
+    const line = lines[lineNo];
     // srcTzOffsetMin: per-source RFC3164 timezone from Log Sources config
     // (parserConfig.timezoneOffsetMinutes) — Splunk-props-style per-device TZ.
     const syslog = parseSyslogLine(line, srcTzOffsetMin);
@@ -411,7 +416,7 @@ export default function({ lines, sourceIp, fastLane, srcTzOffsetMin }: { lines: 
         level, category, isNoise: false, parsedOk: false,
         parsedMessage: syslog.message || syslog.raw, parsedFields: {}, parserUsed: undefined,
         effectiveLevel: level, effectiveCategory: category, score: 0,
-        sourceIp,
+        sourceIp, line: lineNo,
       });
       continue;
     }
@@ -433,7 +438,7 @@ export default function({ lines, sourceIp, fastLane, srcTzOffsetMin }: { lines: 
         level, category, isNoise: true, parsedOk: false,
         parsedMessage: syslog.raw, parsedFields: {}, parserUsed: undefined,
         effectiveLevel: level, effectiveCategory: category, score: -99,
-        sourceIp,
+        sourceIp, line: lineNo,
       });
       continue;
     }
@@ -502,7 +507,7 @@ export default function({ lines, sourceIp, fastLane, srcTzOffsetMin }: { lines: 
       level, category, isNoise: false, parsedOk,
       parsedMessage, parsedFields, parserUsed,
       effectiveLevel, effectiveCategory, score,
-      sourceIp,
+      sourceIp, line: lineNo,
       normalizedPayload,
     });
   }

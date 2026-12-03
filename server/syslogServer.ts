@@ -39,9 +39,9 @@ import { fileURLToPath } from "url";
 import { createChildLogger } from "./logger";
 const sysLog = createChildLogger("syslog");
 import net from "net";
-import { StringDecoder } from "string_decoder";
+import { SyslogTcpFramer } from "./syslogTcpFraming";
 import { batchLogWriter } from "./batchLogWriter";
-import { gateLog, gateLogSync, getTenantRulesCached, getGateStats } from "./logGate";
+import { gateLog, gateLogSync, getTenantRulesCached, getGateStats, releaseDedupReservation, type DedupReservation } from "./logGate";
 import { customParseForTenant } from "./parsers/customParseForTenant";
 import { storage } from "./storage";
 import { lookupSourceConfig, startSourceConfigCache, getSourceConfigCacheStats } from "./sourceConfigCache";
@@ -686,6 +686,8 @@ async function runWorkers(rawLines: string[], sourceIp: string, forceFastLane = 
   const results = await Promise.all(
     chunks.map(c => pool.run({ lines: c, sourceIp, fastLane, srcTzOffsetMin }) as Promise<WorkerEntry[]>),
   );
+  // Each worker numbered the lines of its own chunk; number them in the batch.
+  results.forEach((r, c) => { if (c > 0) for (const e of r) if (e.line !== undefined) e.line += c * chunkSize; });
   return ([] as WorkerEntry[]).concat(...results);
 }
 
@@ -695,7 +697,12 @@ async function runWorkers(rawLines: string[], sourceIp: string, forceFastLane = 
  * async gate otherwise, and tenant-scoped custom parsers either way (ING-17).
  * Exported for the gate test; processBatch is its only production caller.
  */
-export async function gateSyslogEntries(entries: WorkerEntry[], tenantId: string): Promise<any[]> {
+export async function gateSyslogEntries(
+  entries: WorkerEntry[], tenantId: string,
+  /** Filled in step with the returned rows: the entry each row came from, and
+   *  the dedup window its store verdict opened (to close if it is not kept). */
+  out?: { entry: number[]; reservation: Array<DedupReservation | undefined> },
+): Promise<any[]> {
   // Tenant-scoped custom parsers (audit 110 ING-17). The workers parse with no
   // tenant and no custom-parser hook (it is installed on the main thread
   // only), so a line a tenant's custom parser owns over HTTP was stored over
@@ -739,11 +746,11 @@ export async function gateSyslogEntries(entries: WorkerEntry[], tenantId: string
   const cachedRules = getTenantRulesCached(tenantId);
   if (cachedRules !== null) {
     const batch: any[] = [];
-    const claimed: Array<{ e: WorkerEntry; p: NonNullable<ReturnType<typeof customParseForTenant>> }> = [];
+    const claimed: Array<{ e: WorkerEntry; p: NonNullable<ReturnType<typeof customParseForTenant>>; i: number }> = [];
     for (let i = 0; i < entries.length; i++) {
       const e = entries[i];
       const claim = customClaims.get(i);
-      if (claim) { claimed.push({ e, p: claim }); continue; }
+      if (claim) { claimed.push({ e, p: claim, i }); continue; }
       _dbgGateIn++;
       const gate = gateLogSync(
         { raw: e.raw, source: e.hostname, isNoise: e.isNoise, parsedOk: e.parsedOk,
@@ -752,6 +759,7 @@ export async function gateSyslogEntries(entries: WorkerEntry[], tenantId: string
         tenantId, cachedRules,
       );
       if (gate.action === 'drop') { _dbgGateDrop++; continue; }
+      out?.entry.push(i); out?.reservation.push(gate.dedupReservation);
       batch.push({
         tenantId,
         source:          e.hostname,
@@ -778,10 +786,11 @@ export async function gateSyslogEntries(entries: WorkerEntry[], tenantId: string
     }
     if (claimed.length > 0) {
       _dbgGateIn += claimed.length;
-      const gatedClaims = await Promise.all(claimed.map(({ e, p }) =>
-        gateLog(e.raw, e.hostname, e.level as any, e.category, tenantId, { preParsed: p }).then((gate) => ({ e, gate }))));
-      for (const { e, gate } of gatedClaims) {
+      const gatedClaims = await Promise.all(claimed.map(({ e, p, i }) =>
+        gateLog(e.raw, e.hostname, e.level as any, e.category, tenantId, { preParsed: p }).then((gate) => ({ e, gate, i }))));
+      for (const { e, gate, i } of gatedClaims) {
         if (gate.action === 'drop') { _dbgGateDrop++; continue; }
+        out?.entry.push(i); out?.reservation.push(gate.dedupReservation);
         batch.push(claimedRow(e, gate));
       }
     }
@@ -793,11 +802,12 @@ export async function gateSyslogEntries(entries: WorkerEntry[], tenantId: string
   const gatePromises = entries.map((e, i) => {
     const claim = customClaims.get(i);
     return gateLog(e.raw, e.hostname, e.level as any, e.category, tenantId, claim ? { preParsed: claim } : undefined)
-      .then(gate => ({ e, gate, claimed: !!claim }));
+      .then(gate => ({ e, gate, claimed: !!claim, i }));
   });
   const gated = await Promise.all(gatePromises);
-  const batch = gated
-    .filter(({ gate }) => gate.action !== 'drop')
+  const kept = gated.filter(({ gate }) => gate.action !== 'drop');
+  for (const { gate, i } of kept) { out?.entry.push(i); out?.reservation.push(gate.dedupReservation); }
+  const batch = kept
     .map(({ e, gate, claimed }) => claimed ? claimedRow(e, gate) : ({
       tenantId,
       source:          e.hostname,
@@ -899,6 +909,29 @@ async function processBatchInner(rawLinesIn: string[], sourceIp: string, ctl: Ba
     for (const ts of lineTok.slice(lineTok.length - n)) ctl.keep.push(...ts);
     lineTok = lineTok.slice(0, lineTok.length - n);
     return true;
+  };
+  // Hand the rows to the writer one by one and keep open ONLY the journal
+  // entries of the lines it refused (lane full and nothing could be spooled).
+  // This used to set ctl.retry on any refusal, so every token of the batch
+  // stayed open and the WHOLE batch came back: the rows that had landed were
+  // written again under new random ids, and a refused row whose gate had
+  // opened a dedup window was then discarded on the retry as a "duplicate" of
+  // itself. The refused rows' windows are closed here, as the HTTP receivers
+  // close theirs (ING-01). `lineOf[k]` is the index in `rawLines` of row k.
+  const writeRows = (rows: any[], lineOf: Array<number | undefined>, resv?: Array<DedupReservation | undefined>): void => {
+    const refused = new Set<number>();
+    let unplaced = 0;
+    for (let k = 0; k < rows.length; k++) {
+      if (batchLogWriter.enqueue(rows[k])) continue;
+      releaseDedupReservation(resv?.[k]);
+      const li = lineOf[k];
+      if (li === undefined || !lineTok || !lineTok[li]) unplaced++; else refused.add(li);
+    }
+    const dropped = refused.size + unplaced;
+    syslogDropStats.batchWriterDropped += dropped;
+    if (dropped === 0) return;
+    if (unplaced > 0) { ctl.retry = true; return; }      // cannot name the lines: the whole batch comes back
+    for (const li of refused) ctl.keep.push(...lineTok![li]);
   };
   // Two-tier weighted backpressure (see the fairness block above). Track this
   // source's recent rate FIRST so the shed decision sees its own contribution.
@@ -1064,9 +1097,7 @@ async function processBatchInner(rawLinesIn: string[], sourceIp: string, ctl: Ba
     } as any));
 
     _dbgEnqueued += batch.length;
-    const { dropped } = batchLogWriter.enqueueMany(batch);
-    syslogDropStats.batchWriterDropped += dropped;
-    if (dropped > 0) ctl.retry = true;
+    writeRows(batch, entries.map((e) => e.line));
     return;
   }
 
@@ -1102,14 +1133,13 @@ async function processBatchInner(rawLinesIn: string[], sourceIp: string, ctl: Ba
     return;
   }
 
-  const batch = await gateSyslogEntries(entries, tenantId);
+  const gated: { entry: number[]; reservation: Array<DedupReservation | undefined> } = { entry: [], reservation: [] };
+  const batch = await gateSyslogEntries(entries, tenantId, gated);
   if (batch.length > 0) {
     _dbgEnqueued += batch.length;
-    const { dropped } = batchLogWriter.enqueueMany(batch);
-    syslogDropStats.batchWriterDropped += dropped;
-    // The writer could neither queue nor spool some of it (no disk): keep the
-    // lines journaled rather than call the batch finished.
-    if (dropped > 0) ctl.retry = true;
+    // The writer could neither queue nor spool some of it (no disk): those
+    // lines stay journaled; the rest of the batch is finished.
+    writeRows(batch, gated.entry.map((i) => entries[i]?.line), gated.reservation);
   }
   } finally {
     _dbgPending--;
@@ -1430,35 +1460,9 @@ let udpServer: dgram.Socket | null = null;
 let udpAdopted: dgram.Socket | null = null;
 let tcpServer: net.Server | null = null;
 
-/**
- * Split the complete lines out of a TCP stream buffer, scanning ONLY the bytes
- * that arrived in this chunk.
- *
- * `retained` is the partial line left over from the previous call — by
- * construction it contains no newline — so the search for the next terminator
- * starts at its end rather than at offset 0. Cost is proportional to the new
- * bytes, not to everything buffered so far, which is what keeps a client that
- * dribbles one long line in tiny segments from turning the listener into an
- * O(n²) CPU sink on the main event loop. Exported for the gate test.
- */
-export function splitCompleteLines(retained: string, incoming: string): { lines: string[]; rest: string } {
-  const lines: string[] = [];
-  let nl = incoming.indexOf("\n");
-  // No terminator in this chunk: append and return. The concatenation is a V8
-  // rope (no copy, no scan); nothing here ever walks `retained`.
-  if (nl === -1) return { lines, rest: retained + incoming };
-  let start = 0;
-  let prefix = retained;
-  while (nl !== -1) {
-    let line = prefix + incoming.slice(start, nl);
-    if (line.length > 0 && line.charCodeAt(line.length - 1) === 13 /* \r */) line = line.slice(0, -1);
-    lines.push(line);
-    prefix = "";
-    start = nl + 1;
-    nl = incoming.indexOf("\n", start);
-  }
-  return { lines, rest: incoming.slice(start) };
-}
+// Newline framing (splitCompleteLines) and RFC 6587 octet counting live in
+// syslogTcpFraming.ts; re-exported for the gate tests that import it from here.
+export { splitCompleteLines } from "./syslogTcpFraming";
 
 export function startSyslogServer(opts: { held?: boolean } = {}): void {
   // Master switch: no listeners at all when disabled (the parser pool was
@@ -1585,42 +1589,37 @@ export function startSyslogServer(opts: { held?: boolean } = {}): void {
     _tcpSockets.add(socket);
     socket.on("close", () => { releaseTcpIpSlot(clientIp); _tcpSockets.delete(socket); });
     socket.setNoDelay(true);
-    let buf = "";
-    // Decode the TCP byte stream with a StringDecoder, not per-chunk
-    // chunk.toString("utf8"): a multibyte UTF-8 sequence (RFC 5424 permits UTF-8
-    // message bodies) can straddle two `data` events, and per-chunk decoding
-    // emits U+FFFD for the split bytes — silently corrupting non-ASCII log
-    // content. StringDecoder holds the incomplete trailing bytes until the
-    // continuation arrives.
-    const decoder = new StringDecoder("utf8");
     // Cap the partial-line buffer. Without this a client that never sends a
-    // newline (or sends a 1 GB line) would let buf grow unbounded and OOM
-    // the worker. The cap is generous (1.5× a syslog line) so legitimate
-    // long lines still flow through; pathological clients get dropped.
-    // Any line over MAX_MSG_BYTES is discarded anyway, so the retained partial
-    // never needs more than one message plus slack: 10,000 sockets × 256 KB of
-    // newline-free trickle from 100 source IPs was up to 5 GB of JS strings.
+    // newline (or sends a 1 GB line) would let it grow unbounded and OOM the
+    // worker. Any line over MAX_MSG_BYTES is discarded anyway, so the retained
+    // partial never needs more than one message plus slack: 10,000 sockets ×
+    // 256 KB of newline-free trickle from 100 source IPs was up to 5 GB of JS
+    // strings.
     const TCP_BUF_MAX_BYTES = MAX_MSG_BYTES + 4096;
+    // Newline framing or RFC 6587 octet counting, decided per connection from
+    // its first bytes (syslogTcpFraming.ts). The newline path is what it was:
+    // a StringDecoder so a multibyte character split across two chunks is not
+    // corrupted, and a scan of only the bytes each chunk appended (a whole-
+    // buffer re-split cost O(n²) on a client dribbling one long line).
+    const framer = new SyslogTcpFramer(MAX_MSG_BYTES, TCP_BUF_MAX_BYTES);
+    let framingErrorLogged = false;
 
-    socket.on("data", (chunk) => {
-      const decoded = decoder.write(chunk);
-      // Guard against slow-loris attacks: if a client sends data without newlines
-      // the buffer would grow without bound for up to socket.setTimeout duration.
-      if (buf.length + decoded.length > TCP_BUF_MAX_BYTES) {
+    socket.on("data", (chunk: Buffer) => {
+      const { lines, oversized, overflow, framingError } = framer.push(chunk);
+      // An octet-counted frame over the limit was skipped by its count, not buffered.
+      for (let i = 0; i < oversized; i++) { syslogDropStats.oversizedMessages++; ledgerRefuse(clientIp, "oversized"); }
+      if (framingError && !framingErrorLogged) {
+        framingErrorLogged = true;
+        sysLog.warn(`[Syslog] ${clientIp} stopped octet-counting mid-stream — reading the rest of the connection as newline-framed`);
+      }
+      if (overflow) {
+        // Slow-loris guard: a client sending data without newlines.
         sysLog.warn(`[Syslog] TCP buffer overflow from ${clientIp} — closing connection`);
         // The line being sent is lost with the connection, and was counted nowhere.
         syslogDropStats.oversizedMessages++; ledgerRefuse(clientIp, "oversized");
         socket.destroy();
         return;
       }
-      // Scan only the bytes this chunk appended. The previous `buf.split(/\r?\n/)`
-      // re-walked the WHOLE retained partial line on every chunk, so a client
-      // dribbling one newline-free line in 16-byte segments cost O(n²) on the
-      // main event loop — measured 2.2 s of CPU per connection to reach the
-      // 256 KB cap, repeatable on reconnect. The retained tail is known to hold
-      // no newline, so the search starts where the last one stopped.
-      const { lines, rest } = splitCompleteLines(buf, decoded);
-      buf = rest;
       if (lines.length === 0) return;
       const valid = lines.filter(l => {
         const t = l.trim();

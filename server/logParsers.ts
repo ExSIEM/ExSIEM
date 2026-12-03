@@ -1277,8 +1277,10 @@ function parseLogLineInternal(line: string, tenantId?: string, sourceKey?: strin
     if (parsed) return _memoHit(parseCeph, parsed);
   }
 
-  // 25g. macOS ASL (reverse-DNS subsystem header).
-  if (/^\d{4}-\d{2}-\d{2}\s+\d{2}:\d{2}:\d{2}.*\s+[\w.]+\.[\w.]+:\s/.test(trimmed) && /\bcom\.apple\b/i.test(trimmed)) {
+  // 25g. macOS ASL (reverse-DNS subsystem header). The literal first; then a
+  // `token:` test that can only start at whitespace — `.*\s+[\w.]+\.[\w.]+:\s`
+  // backtracked quadratically over a run of tabs (16k tabs: ~170 ms per line).
+  if (/\bcom\.apple\b/i.test(trimmed) && /^\d{4}-\d{2}-\d{2}\s+\d{2}:\d{2}:\d{2}/.test(trimmed) && /\s(?=[\w.]*[\w.]\.[\w.])[\w.]+:\s/.test(trimmed)) {
     const parsed = parseMacosASL(trimmed);
     if (parsed) return _memoHit(parseMacosASL, parsed);
   }
@@ -9482,7 +9484,7 @@ function parseLogLineInternal(line: string, tenantId?: string, sourceKey?: strin
 
   // 269a-2. Snare tab-delimited Windows events + Defender detection text —
   // both arrive syslog-ish and MUST beat the generic BSD catch below.
-  if (trimmed.includes("\tMSWinEventLog\t")) {
+  if (trimmed.includes("MSWinEventLog\t") && /(?:^|[\t ])MSWinEventLog\t/.test(trimmed)) {   // tab, space after a syslog header, or line start
     const parsed = parseSnareWindows(trimmed);
     if (parsed) return _memoHit(parseSnareWindows, parsed);
   }

@@ -52,8 +52,12 @@ async function main() {
   console.log("\n── the TCP handler is wired to it ──");
   const noComments = src.replace(/\/\/[^\n]*/g, "");
   const tcp = noComments.slice(noComments.indexOf("tcpServer = net.createServer("), noComments.indexOf("tcpServer.maxConnections"));
-  ok(/splitCompleteLines\(buf, decoded\)/.test(tcp), "socket 'data' handler calls splitCompleteLines(buf, decoded)");
-  ok(!/buf\.split\(/.test(tcp), "…and no longer re-splits the whole retained buffer");
+  // The handler frames through SyslogTcpFramer (RFC 6587 octet counting was
+  // added beside the newline path); its newline path is what calls the split.
+  const framing = fs.readFileSync(new URL("../server/syslogTcpFraming.ts", import.meta.url), "utf8").replace(/\/\/[^\n]*/g, "");
+  ok(/framer\.push\(chunk\)/.test(tcp), "socket 'data' handler frames through SyslogTcpFramer");
+  ok(/splitCompleteLines\(this\.partial, decoded\)/.test(framing), "…whose newline path calls splitCompleteLines(partial, decoded)");
+  ok(!/\.split\(/.test(tcp) && !/partial\.split\(|\bbuf\.split\(/.test(framing), "…and nothing re-splits the whole retained buffer");
 
   console.log(`\n  Syslog TCP line split: ${passed} passed, ${failed} failed`);
   // End the run explicitly with the verdict as the exit code, like every other
