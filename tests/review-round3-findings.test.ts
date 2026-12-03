@@ -90,7 +90,11 @@ async function main() {
     ok(/\.\.\.\(\(userData as any\)\.tenantId \? \{ tenantId: resolvedTenant \} : \{\}\)/.test(up) && !/set: \{\s*\.\.\.userData,\s*tenantId: resolvedTenant,/.test(up),
       "upsertUser's by-id conflict branch moves a user's tenant only when the caller named one (OIDC re-login re-homed admin-provisioned users)");
     const routes = strip(readRouteSource());
-    ok(/const requireInteractiveSession = \(req: any, res: any, next: any\) => \{\s*if \(req\.authMethod === "api_key"\)/.test(routes), "requireInteractiveSession refuses API-key auth");
+    // One shared guard (server/middleware/interactiveSession.ts), used
+    // by the MFA routes here and the passkey routes in passkeys.ts.
+    const guard = strip(readFileSync("server/middleware/interactiveSession.ts", "utf8"));
+    ok(/const requireInteractiveSession = requireInteractiveSessionFor\(/.test(routes) &&
+       /if \(req\.authMethod === "api_key"\)\s*\{\s*return res\.status\(403\)/.test(guard), "requireInteractiveSession refuses API-key auth");
     for (const r of ["mfa-generate", "mfa-enable", "mfa-disable", "mfa-backup-codes"]) {
       ok(new RegExp(`app\\.post\\('/api/auth/${r}', authLimiter, isAuthenticated, requireInteractiveSession,`).test(routes), `/api/auth/${r} cannot be driven by a bearer key`);
     }

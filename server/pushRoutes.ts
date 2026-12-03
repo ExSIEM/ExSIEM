@@ -5,6 +5,7 @@ import { isAuthenticated } from "./auth";
 import { enforceTenantIsolation, requestTenantId } from "./security";
 import { getVapidPublicKey } from "./webPushService";
 import { isPublicFetchUrlSafe } from "./lib/ssrfGuard";
+import { requireInteractiveSession } from "./middleware/interactiveSession";
 import { createChildLogger } from "./logger";
 
 const pushLog = createChildLogger("push-routes");
@@ -39,7 +40,13 @@ export function registerPushRoutes(app: Express): void {
   });
 
   const MAX_PUSH_SUBSCRIPTIONS_PER_USER = 10;
-  app.post("/api/push/subscribe", isAuthenticated, enforceTenantIsolation, async (req: any, res: Response) => {
+  // A push subscription is a BROWSER's endpoint and keys (PushManager.subscribe
+  // in the Mobile App page), and every high/critical offense in the tenant is
+  // then pushed to it. Registered with an API key, it was a standing feed of the
+  // tenant's offense titles to an endpoint the key holder chose — reachable by
+  // any key holding a write scope (an ingest key's write:logs passed the floor,
+  // /api/push being unmapped) and needing no read:offenses at all.
+  app.post("/api/push/subscribe", isAuthenticated, requireInteractiveSession("Push notifications are subscribed from a signed-in browser, not with an API key."), enforceTenantIsolation, async (req: any, res: Response) => {
     try {
       const { endpoint, keys } = req.body;
       if (!endpoint || !keys?.p256dh || !keys?.auth) {

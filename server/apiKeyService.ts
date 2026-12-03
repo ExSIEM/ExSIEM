@@ -191,6 +191,26 @@ export function keyAllowsWrite(scopes: string[] | null | undefined): boolean {
   return scopes.some((s) => WRITE_SCOPE_RE.test(String(s)));
 }
 
+/**
+ * Whether `p` is `pre` or a path beneath it — a SEGMENT boundary, never a bare
+ * string prefix. Both floors use it.
+ *
+ * The write floor used to accept a bare `p.startsWith(pre)` as well, so a rule
+ * captured every namespace that merely began with the same letters:
+ * "/api/config" took /api/config-backup/* (manage:config could repoint and run
+ * the configuration backup the export:data rule was written for — that rule
+ * never matched), "/api/ai" took /api/ais/*, /api/ai-agent/*, /api/ai-analyst/*
+ * and /api/ai-analyses (use:ai could change the AI agent's policy and
+ * revocations), "/api/misp" took /api/misp-configs and "/api/dark-web" took
+ * /api/dark-web-mentions. The read floor already used the boundary. A trailing
+ * "/" in a prefix is ignored, so "/api/response/" means the /api/response
+ * namespace.
+ */
+function pathUnder(p: string, pre: string): boolean {
+  const base = pre.length > 1 && pre.endsWith("/") ? pre.slice(0, -1) : pre;
+  return p === base || p.startsWith(base + "/");
+}
+
 // Resource-aware write authorization for a mutating (POST/PUT/PATCH/DELETE) request.
 //
 // The coarse floor above (`keyAllowsWrite`) only asks "does this key hold ANY
@@ -208,7 +228,7 @@ export function keyAllowsWrite(scopes: string[] | null | undefined): boolean {
 // accept the AI scopes since those endpoints hang off alert/offense namespaces.
 const WRITE_PATH_RULES: Array<{ prefixes: string[]; scopes: string[] }> = [
   // Active response — the most dangerous mutations (isolate host, block IP).
-  { prefixes: ["/api/response/", "/api/active-response", "/api/block-ip", "/api/unblock-ip", "/api/isolate-host", "/api/unisolate-host"], scopes: ["respond:actions", "manage:soar"] },
+  { prefixes: ["/api/response", "/api/active-response", "/api/block-ip", "/api/unblock-ip", "/api/isolate-host", "/api/unisolate-host"], scopes: ["respond:actions", "manage:soar"] },
   // The MCP endpoint (server/routes/mcp.ts): an external AI client's tool calls.
   // Reads unless the server offers side effects (EXSIEM_MCP_SIDE_EFFECTS) and the
   // key's role may act — the per-call grant and the gateway decide that; this
@@ -219,11 +239,13 @@ const WRITE_PATH_RULES: Array<{ prefixes: string[]; scopes: string[] }> = [
   // the ingestion rule (first match wins), so a narrowly-scoped write:logs ingestion
   // key can't reach these — they require config-management. Otherwise an admin who
   // mints a "push logs" key unknowingly grants it the power to wipe/archive all logs.
-  { prefixes: ["/api/logs/emergency-cleanup", "/api/logs/archive", "/api/logs/cleanup"], scopes: ["manage:config"] },
+  // POST /api/logs/reparse rewrites the stored logs' extracted fields IN PLACE
+  // (apply:true) — log administration, not ingestion — so it sits here too.
+  { prefixes: ["/api/logs/emergency-cleanup", "/api/logs/archive", "/api/logs/cleanup", "/api/logs/reparse"], scopes: ["manage:config"] },
   // Log ingestion. socOperations (POST /logs/ingest/batch) is mounted at /api, /api/soc
   // AND /api/v1, so include the /api/soc and /api/v1 spellings or a key lacking write:logs
   // slips through the coarse write-floor at those mounts.
-  { prefixes: ["/api/logs", "/api/log/", "/api/ingest", "/api/siem/logs", "/api/agents/logs", "/api/otlp", "/api/hec", "/api/collector"], scopes: ["write:logs"] },
+  { prefixes: ["/api/logs", "/api/log", "/api/ingest", "/api/siem/logs", "/api/agents/logs", "/api/otlp", "/api/hec", "/api/collector"], scopes: ["write:logs"] },
   // Detection content (rules / sigma / suppression / gate).
   { prefixes: ["/api/content-packs", "/api/correlation-rules", "/api/detection-rules", "/api/siem/correlation-rules", "/api/siem/rules", "/api/siem/detection-rules", "/api/sigma", "/api/siem/sigma", "/api/siem/detections", "/api/rules", "/api/suppression", "/api/siem/suppression-rules", "/api/siem/data-fields", "/api/log-gate", "/api/gate-rules", "/api/agent-detection-rules"], scopes: ["manage:rules"] },
   // SOAR playbooks. Base scope is manage:soar — authoring/editing/deleting/importing a
@@ -239,7 +261,10 @@ const WRITE_PATH_RULES: Array<{ prefixes: string[]; scopes: string[] }> = [
   // still authorizes the mobile trigger alias.
   { prefixes: ["/api/soar", "/api/playbooks", "/api/mobile/playbooks"], scopes: ["manage:soar"] },
   // Threat intel (feeds, MISP, dark web, community, TAXII/STIX).
-  { prefixes: ["/api/threat-intel", "/api/misp", "/api/dark-web", "/api/darkweb", "/api/community", "/api/taxii", "/api/stix"], scopes: ["manage:threat-intel"] },
+  // "/api/misp-configs" (MISP connections, sync, import) and
+  // "/api/dark-web-mentions" are their own namespaces under the segment
+  // boundary (see pathUnder) and are listed, so they keep this rule.
+  { prefixes: ["/api/threat-intel", "/api/misp", "/api/misp-configs", "/api/dark-web", "/api/dark-web-mentions", "/api/darkweb", "/api/community", "/api/taxii", "/api/stix"], scopes: ["manage:threat-intel"] },
   // IOCs. socOperations is mounted at /api, /api/soc, AND /api/v1, so the IOC
   // bulk-import/write routes are reachable under all three spellings — list them
   // all or a key lacking write:ioc slips through the coarse write-floor at the
@@ -264,6 +289,19 @@ const WRITE_PATH_RULES: Array<{ prefixes: string[]; scopes: string[] }> = [
   // ingest key read the log store through it. Creating, saving and running a
   // notebook is managing saved queries.
   { prefixes: ["/api/notebooks"], scopes: ["manage:search"] },
+  // Hunts are saved queries too, and two of their writes answer with log rows:
+  // POST /api/threat-hunts/:id/queries runs an ExQL query, stores it on the
+  // hunt WITH its rows and returns them. Unmapped, both families fell to the
+  // coarse floor, where an ingest key (write:logs) could create a hunt and read
+  // the log store back through it. Running a SAVED hunt
+  // (POST /api/hunts/:id/run) is a read and is matched before this rule by
+  // isReadViaPostSearchPath; AI sub-actions (/analyze) keep use:ai via
+  // AI_ACTION_RE.
+  // Saved searches and learned ExQL queries are what manage:search advertises
+  // ("Create, edit, and delete saved searches and learned queries") and were
+  // mapped nowhere, so any write-ish scope could delete them. Running a saved
+  // search and executing ExQL are reads, matched before this list.
+  { prefixes: ["/api/hunts", "/api/threat-hunts", "/api/saved-searches", "/api/siem/saved-searches", "/api/exql"], scopes: ["manage:search"] },
   // UEBA.
   { prefixes: ["/api/ueba"], scopes: ["manage:ueba"] },
   // Reports.
@@ -291,7 +329,23 @@ const WRITE_PATH_RULES: Array<{ prefixes: string[]; scopes: string[] }> = [
   // AI harness / analysis invocation namespaces. These mix invoke + config, and legitimate
   // use:ai invocation POSTs here (not all of which match AI_ACTION_RE), so use:ai remains
   // accepted; manage:ai also covers them.
-  { prefixes: ["/api/ai", "/api/harness", "/api/agentic"], scopes: ["use:ai", "manage:ai"] },
+  //
+  // The AI agent's own controls are configuration, not invocation: its tool
+  // policy (PUT /api/ai-agent/policy) and its revocations (POST/DELETE
+  // /api/ai-agent/revocations) are admin-gated routes, and the agent identity
+  // service's management routes (register, revoke, revoke-type,
+  // revoke-principal, restore-principal, override under /api/ais) issue and
+  // withdraw AI-agent credentials — manage:ai, with manage:config accepted for
+  // /api/ais as on the read floor, which treats issuing agent credentials as
+  // configuration. Starting an agent run (POST /api/ai-agent/runs) is
+  // invocation and keeps use:ai; the run's grants are bounded by the key's
+  // scopes inside runAgentTask. These used to ride the "/api/ai" rule by bare
+  // string prefix, so an invoke-only use:ai key could rewrite the agent's
+  // policy or lift a revocation. Specific-first: listed before "/api/ai".
+  { prefixes: ["/api/ai-agent/runs"], scopes: ["use:ai", "manage:ai"] },
+  { prefixes: ["/api/ai-agent"], scopes: ["manage:ai"] },
+  { prefixes: ["/api/ais"], scopes: ["manage:ai", "manage:config"] },
+  { prefixes: ["/api/ai", "/api/ai-analyst", "/api/ai-analyses", "/api/harness", "/api/agentic"], scopes: ["use:ai", "manage:ai"] },
   // Compliance.
   { prefixes: ["/api/compliance", "/api/siem/compliance-reports"], scopes: ["manage:compliance"] },
   // Users / roles / access. /api/scim is the SCIM provisioning-token lifecycle:
@@ -384,17 +438,32 @@ const SOAR_TRIGGER_RE = /\/(execute|check-triggers)(\/|$)/i;
 // deputy. Fix: recognize these read-via-POST paths and authorize them against the
 // SEARCH READ scopes, not the write floor. Saved-search matches ONLY the `/:id/run`
 // execute sub-path — creating/deleting a saved search stays a write.
+//
+// The list was written for the Log Search page's endpoints and nothing else, so
+// every other POST that answers with log rows stayed on the write floor:
+// /api/exql/execute and /api/logs/exql (the ExQL console, its /api/v1 spelling
+// collapsed by canonicalScopePath), /api/siem/ai-log-search (the AI-assisted
+// search), /api/hunts/:id/run (a saved hunt's query, run now) and
+// /api/federated/search (the same query fanned out to partner instances). Each
+// let a write:logs ingest key read the log store and refused the read:search /
+// read:logs keys the scopes advertise. They are listed here now. A POST that
+// runs a query AND writes something an analyst authored stays a write under
+// manage:search (/api/notebooks/:id/cells/:cellId/run, POST
+// /api/threat-hunts/:id/queries) — see the WRITE_PATH_RULES entries for those.
 const READ_VIA_POST_SEARCH_PATHS = new Set([
   "/api/logs/ai-search", "/api/logs/search", "/api/log-search",
   "/api/siem/logs/search", "/api/siem/search",
+  "/api/exql/execute", "/api/logs/exql", "/api/siem/ai-log-search",
+  "/api/federated/search",
 ]);
 const SAVED_SEARCH_RUN_RE = /^\/api\/(?:siem\/)?saved-searches\/[^/]+\/run$/;
+const SAVED_HUNT_RUN_RE = /^\/api\/hunts\/[^/]+\/run$/;
 const SEARCH_READ_SCOPES = new Set(["read:logs", "read:search", "manage:search"]);
 
 /** Whether a path is an ExQL/saved-search READ exposed over POST (query in body). */
 export function isReadViaPostSearchPath(path: string): boolean {
   const p = (path || "").toLowerCase();
-  return READ_VIA_POST_SEARCH_PATHS.has(p) || SAVED_SEARCH_RUN_RE.test(p);
+  return READ_VIA_POST_SEARCH_PATHS.has(p) || SAVED_SEARCH_RUN_RE.test(p) || SAVED_HUNT_RUN_RE.test(p);
 }
 
 /**
@@ -448,7 +517,7 @@ export function keyAllowsWriteToPath(scopes: string[] | null | undefined, path: 
     return held.has("respond:actions") || held.has("manage:config");
   }
   for (const rule of WRITE_PATH_RULES) {
-    if (rule.prefixes.some((pre) => p === pre || p.startsWith(pre + "/") || p.startsWith(pre))) {
+    if (rule.prefixes.some((pre) => pathUnder(p, pre))) {
       const accepted = new Set(rule.scopes);
       if (AI_ACTION_RE.test(p)) { accepted.add("use:ai"); accepted.add("manage:ai"); }
       if (SOAR_TRIGGER_RE.test(p)) accepted.add("respond:actions");
@@ -818,7 +887,7 @@ export function classifyReadPath(path: string): string[] | null {
   const p = canonicalScopePath(path);
   if (AGENT_INSTALLER_RE.test(p)) return ["manage:config"];
   for (const rule of READ_SENSITIVE_PATH_RULES) {
-    if (rule.prefixes.some((pre) => p === pre || p.startsWith(pre + "/"))) return [...rule.scopes];
+    if (rule.prefixes.some((pre) => pathUnder(p, pre))) return [...rule.scopes];
   }
   return null;
 }
@@ -834,7 +903,7 @@ export function keyAllowsReadToPath(scopes: string[] | null | undefined, path: s
     return held.has("manage:config");
   }
   for (const rule of READ_SENSITIVE_PATH_RULES) {
-    if (rule.prefixes.some((pre) => p === pre || p.startsWith(pre + "/"))) {
+    if (rule.prefixes.some((pre) => pathUnder(p, pre))) {
       for (const s of rule.scopes) if (held.has(s)) return true;
       return false; // sensitive read namespace, but the key holds no scope that covers it
     }
