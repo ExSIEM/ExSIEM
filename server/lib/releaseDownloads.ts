@@ -4,8 +4,8 @@
  * Only ever the PUBLIC release repository (shared/brand.ts
  * BRAND_RELEASE_REPO_SLUG), which holds release files and no source: the
  * signed Windows MSI, the signed kernel-telemetry add-ons, and `latest.json`.
- * ExSIEM's own repository is private during the beta and is never downloaded
- * from. Everything an install or an agent needs otherwise comes from this
+ * ExSIEM's source repository's releases and API are never downloaded from
+ * (the server's own code comes from it only through exsiem-update's clone). Everything an install or an agent needs otherwise comes from this
  * server: the Windows .exe is built here from the public nodejs.org runtime,
  * and the Linux/macOS installers and agent updates are served from here.
  */
@@ -65,14 +65,16 @@ export function parseLatestManifest(body: string): LatestManifest | null {
 }
 
 /**
- * How the SERVER itself is updated while its source is private. The version
- * check can say a newer one exists; fetching it still needs the source, which
- * a beta server reaches through the clone it was installed from.
+ * How the SERVER itself takes an update the version check found. The check
+ * reads latest.json from the public release repository; the code comes from
+ * the public source repository — Update Now runs exsiem-update, which clones
+ * `main` — or, on a host that cannot reach GitHub, from a copy handed to
+ * `exsiem-update --source`.
  */
-export const PRIVATE_BETA_UPDATE_NOTE =
-  "ExSIEM is in private beta and its source repository is private: Update Now works only on a server that can " +
-  "clone it. Otherwise download the new release (or pull the clone you installed from) and run it from the " +
-  "install directory:  cd /opt/exsiem && sudo exsiem-update --source /path/to/ExSIEM-fixed-main";
+export const UPDATE_AVAILABLE_NOTE =
+  "Update Now downloads the new release from ExSIEM's GitHub repository and installs it with exsiem-update, " +
+  "taking a rollback point first. On a server that cannot reach GitHub, copy the new release to it (a clone or " +
+  "the release zip) and run it from the install directory:  cd /opt/exsiem && sudo exsiem-update --source /path/to/ExSIEM-fixed";
 
 /** Shown when this server has release downloads switched off. */
 export const RELEASE_DOWNLOADS_OFF_NOTE =

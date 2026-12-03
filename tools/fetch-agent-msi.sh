@@ -6,8 +6,8 @@
 # The MSI is built by CI on a Windows runner (.github/workflows/agent-msi.yml),
 # attached to each GitHub Release, and copied to the PUBLIC release repository
 # (shared/brand.ts BRAND_RELEASE_REPO_*, by publish-public-release.yml) — which
-# is where this downloads it from, with no credential. ExSIEM's own repository
-# is private during the beta and is never downloaded from. Nothing on a Linux
+# is where this downloads it from, with no credential. ExSIEM's source
+# repository's releases are never downloaded from. Nothing on a Linux
 # server can build the MSI.
 # This script fetches the one matching THIS checkout's agent version, verifies
 # it against the published SHA-256, and drops it where the server serves it

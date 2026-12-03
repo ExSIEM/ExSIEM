@@ -3267,7 +3267,7 @@ SQL
 # installer was run as `bash /path/install.sh`, `./install.sh` from inside the
 # download, or piped via `curl … | bash` while sitting in the source directory.
 # This is what lets the installer use the source the operator already downloaded
-# instead of cloning from GitHub (the repo may be private/unreachable).
+# instead of cloning from GitHub (which an offline host cannot reach).
 is_exsiem_source() {
     [[ -f "$1/package.json" ]] && grep -qE '"name":[[:space:]]*"exsiem"' "$1/package.json" 2>/dev/null
 }
@@ -3453,7 +3453,7 @@ setup_application() {
                     fi
                 else
                     rm -rf "$_tmp_pull"
-                    print_warning "Could not reach ${GITHUB_REPO} (private or offline)."
+                    print_warning "Could not reach ${GITHUB_REPO} (offline, or GitHub unreachable)."
                 fi
             fi
 
@@ -3487,7 +3487,7 @@ setup_application() {
         exit 1
     elif [[ -d "$INSTALL_DIR/.git" ]]; then
         # An existing git checkout and no local source → try to update from
-        # origin. Tolerate an unreachable/private repo: keep the code on disk.
+        # origin. Tolerate an unreachable repo: keep the code on disk.
         print_status "Updating existing installation from GitHub..."
         # EXSIEM-106-001, same vector as exsiem-update's: this used to run
         # `git fetch` and `git reset --hard` as ROOT inside $INSTALL_DIR, which on a
@@ -3507,7 +3507,7 @@ setup_application() {
                && [[ -f "$_inst_stage/package.json" && -d "$_inst_stage/server" ]]; then
                 sync_source_tree "$_inst_stage" "$INSTALL_DIR"
             else
-                print_warning "Could not reach $GITHUB_REPO (private/offline) — keeping the code already in $INSTALL_DIR"
+                print_warning "Could not reach $GITHUB_REPO (offline, or GitHub unreachable) — keeping the code already in $INSTALL_DIR"
             fi
             rm -rf "$_inst_stage_root"
         else
@@ -3515,8 +3515,8 @@ setup_application() {
         fi
         cd "$INSTALL_DIR"
     else
-        # No local source found — fall back to cloning. The repo may be private;
-        # if the clone fails, tell the operator to run from the downloaded source.
+        # No local source found (the piped `curl … | sudo bash` install) — clone
+        # main. If GitHub cannot be reached, tell the operator to run from a copy.
         print_status "No local source found — cloning from GitHub..."
         local _clone_target="$INSTALL_DIR" _tmp_clone=""
         if [[ -n "$(ls -A "$INSTALL_DIR" 2>/dev/null)" ]]; then
@@ -3526,8 +3526,8 @@ setup_application() {
         if ! git clone --depth 1 "$GITHUB_REPO" "$_clone_target"; then
             [[ -n "$_tmp_clone" ]] && rm -rf "$_tmp_clone"
             print_error "Could not clone $GITHUB_REPO."
-            print_error "The repository may be private. Re-run this installer from inside the"
-            print_error "downloaded ExSIEM source directory (the folder containing package.json)."
+            print_error "If this host cannot reach GitHub, bring a copy of ExSIEM to it and re-run this"
+            print_error "installer from inside that source directory (the folder containing package.json)."
             exit 1
         fi
         if [[ -n "$_tmp_clone" ]]; then
@@ -5711,8 +5711,8 @@ _interrupted() {
 }
 trap _interrupted INT TERM
 
-# Update from a locally-downloaded source tree instead of GitHub. Required when
-# the repository is private/unreachable: download the new release, extract it,
+# Update from a local source tree instead of GitHub. Required when GitHub is
+# unreachable (air-gapped, or --offline): bring the new release over, extract it,
 # and run:  sudo exsiem-update --source /path/to/ExSIEM-fixed-main
 SRC_DIR=""
 while [[ $# -gt 0 ]]; do
@@ -5920,7 +5920,7 @@ echo "$TIMESTAMP" > "$BACKUP_ROOT/last-update-timestamp"
 # Root now clones into a staging directory it owns, with hooks off, and the
 # service user's .git is never read by a git command again.
 if [[ -z "$SRC_DIR" ]]; then
-    # ---- Git path (public repo), staged under root ---------------------------
+    # ---- Git path (clone main from GitHub), staged under root ----------------
     log "Fetching latest ExSIEM code from GitHub..."
     _stage_root="$BACKUP_ROOT/update-staging"
     rm -rf "$_stage_root" || die "Could not clear the staging directory $_stage_root"
@@ -5935,7 +5935,7 @@ if [[ -z "$SRC_DIR" ]]; then
     # repository configuration rather than in hooks.
     _git_safe=(git -c core.hooksPath=/dev/null -c core.fsmonitor=false -c core.pager=cat -c credential.helper= -c protocol.ext.allow=never)
     "${_git_safe[@]}" clone --depth 1 "$GITHUB_REPO" "$_stage" 2>/dev/null \
-        || die "Could not clone from GitHub (the repo may be private). Download the new release and re-run:  sudo exsiem-update --source /path/to/ExSIEM-fixed-main"
+        || die "Could not clone from GitHub (offline, or GitHub unreachable). Copy the new release to this host and re-run:  sudo exsiem-update --source /path/to/ExSIEM-fixed"
     # The rollback point is the commit we are LEAVING, read from the install tree
     # without git (see _head_commit). What we just cloned is where we are going,
     # and it is recorded for the operator rather than for rollback.
@@ -5943,7 +5943,7 @@ if [[ -z "$SRC_DIR" ]]; then
     SRC_DIR="$_stage"
     _STAGED_FROM_GIT=1
 else
-    # ---- Local source path (private repo / air-gapped) ----------------------
+    # ---- Local source path (offline / air-gapped, or a tree you chose) -------
     log "Updating from local source: $SRC_DIR"
 fi
 

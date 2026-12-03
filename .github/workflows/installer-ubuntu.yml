@@ -265,11 +265,11 @@ jobs:
           check "$SSH 'curl -ks -o /dev/null -w %{http_code} --max-time 10 https://127.0.0.1/api/health' | grep -q 200" "ExSIEM is still serving"
           exit $fail
 
-      # How an installed host is upgraded during the private beta: the new tree is
-      # on the host and exsiem-update is pointed at it. It rebuilds, migrates,
+      # The upgrade from a tree on the host (`--source`): the tree under test, which
+      # `main` on GitHub is not, and the path an offline host takes. It rebuilds, migrates,
       # relabels and restarts — the path where a mislabelled .env would stop the
       # service from coming back.
-      - name: sudo exsiem-update --source <tree> — the day-to-day upgrade
+      - name: sudo exsiem-update --source <tree> — the upgrade, from the tree under test
         timeout-minutes: 25
         run: |
           set -o pipefail

@@ -152,12 +152,12 @@ At 500K EPS syslog ingestion, expect approximately **250 Mbps** of sustained inb
 ## Ubuntu 22.04 / 24.04 / 26.04 — Automated Install
 
 ```bash
-# Private beta: the repository is private — clone it with your beta access and
-# run the installer from the clone (install.sh lives at the repo root)
+# Clone the repository and run the installer from the clone (install.sh lives at the repo root)
 git clone https://github.com/ExSIEM/ExSIEM-fixed.git && cd ExSIEM-fixed
 sudo bash install.sh --tls-self-signed
 
-# After the private beta (public repository) the same thing is one command:
+# Or as one command — it clones main itself, and skips the PostgreSQL tuning and
+# the closing self-check (root runs those only from an administrator's own tree):
 #   curl -fsSL https://raw.githubusercontent.com/ExSIEM/ExSIEM-fixed/main/install.sh | sudo bash -s -- --tls-self-signed
 ```
 
@@ -477,9 +477,15 @@ docker compose exec ollama ollama pull llama3.2
 
 Use the update helper the installer added. It takes a rollback point, copies the
 new code in, reinstalls dependencies, rebuilds, migrates and restarts, keeping
-`.env`, the database and your custom content. During the private beta get the new
-source first (**Code → Download ZIP** on the beta repository, or `git pull` in
-your clone) and start the helper from the install directory:
+`.env`, the database and your custom content. Start it from the install
+directory; it clones `main` from GitHub:
+
+```bash
+cd /opt/exsiem && sudo exsiem-update
+```
+
+On a host that cannot reach GitHub, copy the new release over (a clone, or
+**Code → Download ZIP**) and pass it with `--source`:
 
 ```bash
 cd /opt/exsiem && sudo exsiem-update --source ~/ExSIEM-fixed-main

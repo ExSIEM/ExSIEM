@@ -365,7 +365,7 @@ export function serviceProviderConfig(baseUrl: string) {
     // wiring up provisioning, so a link that does not open is a 404 on their
     // configuration screen. It first named `StumpIndustries/ExSIEM`, a
     // repository that has never existed under any owner; then a /blob/ link
-    // into ExSIEM's own repository — which is private during the beta, so that
+    // into ExSIEM's own repository — which was private during the beta, so that
     // was a 404 too for anyone without access. It is the support site now, and
     // omitted (RFC 7643 §5: documentationUri is OPTIONAL) when there is none.
     ...(BRAND_SUPPORT_URL ? { documentationUri: BRAND_SUPPORT_URL } : {}),

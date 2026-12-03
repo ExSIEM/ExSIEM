@@ -5,10 +5,11 @@ name: Publish to the public release repository
 # and writes `latest.json` there — the version every ExSIEM server's Update
 # Center compares against.
 #
-# WHY. ExSIEM's own repository is private during the beta, so its release
-# assets, its releases API and raw.githubusercontent.com all answer an
-# unauthenticated server 404. A server that fetched the Windows MSI or checked
-# for a newer version from here could never succeed. The public repository
+# WHY. ExSIEM's own repository was private during the beta, when its release
+# assets, its releases API and raw.githubusercontent.com all answered an
+# unauthenticated server 404, so a server that fetched the Windows MSI or
+# checked for a newer version from here could never succeed. Servers still read
+# only the release repository (CLAUDE.md), which
 # holds release FILES only and NEVER source:
 #
 #   ExSIEMAgent-<agent>.msi + .sha256      the signed Windows MSI (only ever a

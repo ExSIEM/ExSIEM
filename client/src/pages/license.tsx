@@ -218,7 +218,7 @@ export default function LicensePage({ embedded = false }: { embedded?: boolean }
         </Card>
 
         {/* Help link — to the support site, never the source repository: that
-            is private during the beta, so its wiki was a 404 for every tester.
+            was private during the beta, so its wiki was a 404 for every tester.
             A build with no support site shows no link rather than a dead one. */}
         {BRAND_SUPPORT_URL ? (
           <div className="text-center text-sm text-muted-foreground">

@@ -41,32 +41,24 @@ is fine).
 All three cover *claims*. The rest of the rule — that a user-visible change reaches the
 front door at all — is still yours to keep.
 
-## The repository is private until the beta ends
+## Downloads come from the release repository
 
-ExSIEM is in private beta, and `ExSIEM/ExSIEM-fixed` is a **private** repository.
-Its release assets, its releases API and `raw.githubusercontent.com` all answer an
-unauthenticated server 404. So nothing a build, an install or an update needs may
-depend on downloading from it:
+The source repository `ExSIEM/ExSIEM-fixed` is public: install from a clone
+(`git clone`, then `sudo bash install.sh`) or the `curl … | sudo bash` one-liner;
+`sudo exsiem-update` clones `main`, and `--source <clone>` serves offline hosts.
 
-- Build what a server needs **on the server**, from this tree and from public
-  sources (the Windows `.exe` is built from the public nodejs.org runtime).
-- Install from a clone (`git clone` with beta access, then `sudo bash install.sh`);
-  update from one (`sudo exsiem-update --source <clone>`).
-- What a server **downloads** — the signed Windows MSI, the signed add-ons, and
-  `latest.json` for the "newer version" check — comes from the **public release
-  repository** `Arkus626/EXSIEM-Agents`, named once in `shared/brand.ts`
-  (`BRAND_RELEASE_REPO_*`). `.github/workflows/publish-public-release.yml` copies
-  an allow-list of each release's files there. It holds release **files** — never
-  source, never release notes. A new downloadable file is added to that
-  allow-list; nothing else goes there.
+What a server **downloads** — the signed Windows MSI, the signed add-ons, and
+`latest.json` for the "newer version" check — still comes only from the **public
+release repository** `Arkus626/EXSIEM-Agents`, named once in `shared/brand.ts`
+(`BRAND_RELEASE_REPO_*`):
+
 - New code that downloads uses `releaseFileUrl()` and honours
   `releaseDownloadsEnabled()` (`server/lib/releaseDownloads.ts`;
-  `EXSIEM_RELEASE_DOWNLOADS=off` turns it off per server) — never `BRAND_REPO_API`
-  or the private slug.
-- The `curl … raw.githubusercontent.com … | sudo bash` one-liner stays marked
-  "after the private beta" in the docs. When the beta ends, unmark it;
-  `tests/nothing-is-downloaded-from-the-private-repository.test.ts` lists what to
-  re-check.
+  `EXSIEM_RELEASE_DOWNLOADS=off` turns it off per server) — never `BRAND_REPO_API`.
+- `.github/workflows/publish-public-release.yml` copies an allow-list of each
+  release's files there. It holds release **files** — never source, never release
+  notes. A new downloadable file is added to that allow-list; nothing else goes there.
+- `tests/downloads-come-from-the-release-repository.test.ts` holds all of this.
 
 ## Which document owns what
 

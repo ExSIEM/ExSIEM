@@ -148,9 +148,9 @@ For MSSP production deployments on Ubuntu:
 
 ```bash
 # Get the installer (install.sh is the canonical installer; it lives at the repo root).
-# The repository is private, so clone it with your beta access.
-# After the private beta:
+# Clone the repository (or fetch the script alone with
 #   curl -fsSL https://raw.githubusercontent.com/ExSIEM/ExSIEM-fixed/main/install.sh -o install.sh
+# — run on its own, it clones main into the install directory itself):
 git clone https://github.com/ExSIEM/ExSIEM-fixed.git && cd ExSIEM-fixed
 
 # Deploy with HTTPS (bring your own PEM cert + key — e.g. obtained via certbot)

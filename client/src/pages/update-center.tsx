@@ -41,7 +41,7 @@ interface UpdateStatus {
   releaseUrl: string | null;
   checkedAt: string;
   channel: "stable" | "unknown";
-  /** Why no release was checked (the private beta), from the server. */
+  /** From the server: how to take an available update, or why no release was checked. */
   note?: string;
 }
 
@@ -707,7 +707,7 @@ export default function UpdateCenter({ embedded = false }: { embedded?: boolean 
                           Update Now
                         </Button>
                       </div>
-                      {/* How to take the update while the source is private. */}
+                      {/* How to take the update (Update Now, or --source on a host without GitHub). */}
                       {updateStatus.note && (
                         <p className="text-xs text-muted-foreground" data-testid="text-update-how">{updateStatus.note}</p>
                       )}

@@ -2714,10 +2714,10 @@ jobs:
         run: npx tsx tests/one-repository-slug.test.ts
       # Beta report: the Support Access page's "Documentation & setup guide" was
       # a 404 — it, the Support page's issue/wiki buttons and SCIM's
-      # documentationUri all led into the source repository, which is private
+      # documentationUri all led into the source repository, which was private
       # during the beta. Renders both pages and scans client/, server/, agent/.
       - if: *j4s4
-        name: 'Help links reach the support site (no user-facing link leads into the private repository — a 404 for every tester)'
+        name: 'Help links reach the support site (no user-facing link leads into the source repository — during the beta that was a 404 for every tester)'
         run: npx tsx tests/help-links-reach-the-support-site.test.ts
       - if: *j4s4
         name: Shipped correlation-rule regexes are ReDoS-safe (every seeded rule under budget on a 4 KB adversarial input)
@@ -6678,8 +6678,8 @@ jobs:
         name: The MSI fetch authenticates for a PRIVATE repository (a private release asset 404s on the public URL)
         run: npx tsx tests/fetch-agent-msi-private-repo.test.ts
       - if: *j23s3
-        name: 'Nothing is downloaded from the private repository (one switch, off during the beta: the MSI fetch makes no request and reports a skip, the version check asks GitHub nothing, docs lead with a clone, and a new unswitched download fails here)'
-        run: npx tsx tests/nothing-is-downloaded-from-the-private-repository.test.ts
+        name: 'Downloads come from the public release repository, never the source repository (the MSI fetch and the version check read only there, EXSIEM_RELEASE_DOWNLOADS=off makes no request, a new download from the source repository fails here, and no install or update document still describes the private beta)'
+        run: npx tsx tests/downloads-come-from-the-release-repository.test.ts
       - if: *j23s3
         name: 'Uninstaller tears down PM2-managed installs BEFORE the process kill, and reports a surviving PM2 boot unit (older installs ran under pm2 startup + pm2 save, so a plain kill was resurrected on the next line and on every reboot)'
         run: npx tsx tests/uninstall-pm2-teardown.test.ts

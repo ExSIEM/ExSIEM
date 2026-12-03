@@ -198,7 +198,7 @@ export default function SupportPage({ embedded = false }: { embedded?: boolean }
       </Card>
 
       {/* Support resources — on the support site. These were the source
-          repository's issues and wiki, which are private during the beta: a
+          repository's issues and wiki, which were private during the beta: a
           404 for every tester who clicked them. A build with no support site
           shows no card rather than dead links. */}
       {BRAND_SUPPORT_URL ? (

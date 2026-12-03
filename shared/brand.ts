@@ -148,10 +148,10 @@ export const BRAND_REPO_API = `https://api.github.com/repos/${BRAND_REPO_SLUG}`;
 /**
  * The PUBLIC release repository: release FILES only, never source.
  *
- * ExSIEM's own repository (BRAND_REPO_SLUG) is private during the beta, so its
- * release assets, its releases API and raw.githubusercontent.com all answer an
- * unauthenticated server 404 — and nothing a server installs, builds or checks
- * may depend on it. What a server DOES download from GitHub — the signed
+ * ExSIEM's source repository (BRAND_REPO_SLUG) was private during the beta, when
+ * its release assets, its releases API and raw.githubusercontent.com all
+ * answered an unauthenticated server 404. It is public now, and a server still
+ * downloads nothing from its releases or API. What a server DOES download from GitHub — the signed
  * Windows MSI, the signed kernel-telemetry add-ons, and `latest.json`, the
  * version the Update Center compares against — is published here instead, by
  * .github/workflows/publish-public-release.yml, copying only the allow-listed
@@ -170,8 +170,8 @@ export const BRAND_RELEASE_REPO_URL = `https://github.com/${BRAND_RELEASE_REPO_S
  *
  * TRUE: it holds only release files, and a release that has not been
  * published there yet reads as "not published yet", not as a fault. The
- * PRIVATE repository is never downloaded from, whatever this says —
- * tests/nothing-is-downloaded-from-the-private-repository.test.ts holds that.
+ * source repository's releases and API are never downloaded from, whatever this
+ * says — tests/downloads-come-from-the-release-repository.test.ts holds that.
  * An operator can switch it off for one server (air-gapped, or a policy) with
  * EXSIEM_RELEASE_DOWNLOADS=off (server/lib/releaseDownloads.ts). Keep it a
  * bare `true`/`false` literal on one line: tools/fetch-agent-msi.sh reads it
@@ -181,12 +181,13 @@ export const BRAND_RELEASE_DOWNLOADS = true;
 
 /**
  * The repository's issue tracker — package metadata (package.json `bugs`) for
- * people who can open the repository. NEVER a link in the product: during the
- * beta the repository is private, so to a tester this, and the wiki beside it
- * that used to be here, are a 404. The Support Access page's "Documentation &
- * setup guide" link was exactly that. Help, documentation and "report an issue"
- * links use BRAND_SUPPORT_URL; tests/help-links-reach-the-support-site.test.ts
- * fails any user-facing link into the private repository.
+ * people who open the repository. NEVER a link in the product: during the
+ * private beta the repository was private, so to a tester this, and the wiki
+ * beside it that used to be here, were a 404 — the Support Access page's
+ * "Documentation & setup guide" link was exactly that. Help, documentation and
+ * "report an issue" links use BRAND_SUPPORT_URL;
+ * tests/help-links-reach-the-support-site.test.ts fails any user-facing link
+ * into the source repository.
  */
 export const BRAND_REPO_ISSUES = `${BRAND_REPO_URL}/issues`;
 

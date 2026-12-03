@@ -556,9 +556,9 @@ jobs:
       release_sha: ${{ needs.release.outputs.sha }}
 
   # ── The public release repository ───────────────────────────────────────────
-  # ExSIEM's own repository is private during the beta, so nothing a server
-  # downloads may live on its releases (they answer an unauthenticated server
-  # 404). This copies the allow-listed files the release now carries — the
+  # Nothing a server downloads lives on the source repository's releases (they
+  # answered an unauthenticated server 404 while it was private, and servers
+  # still read only the release repository — CLAUDE.md). This copies the allow-listed files the release now carries — the
   # signed MSI, the signed add-ons — to the public release repository named in
   # shared/brand.ts, with `latest.json` for the Update Center. It runs after
   # both asset jobs WHATEVER they concluded (an unsigned MSI is refused, by

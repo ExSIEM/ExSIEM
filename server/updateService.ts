@@ -17,7 +17,7 @@ import { storage } from "./storage";
 import { DEFAULT_TENANT_ID } from "@shared/schema";
 import { createChildLogger } from "./logger";
 import {
-  LATEST_MANIFEST, NOT_PUBLISHED_NOTE, PRIVATE_BETA_UPDATE_NOTE, RELEASE_DOWNLOADS_OFF_NOTE,
+  LATEST_MANIFEST, NOT_PUBLISHED_NOTE, UPDATE_AVAILABLE_NOTE, RELEASE_DOWNLOADS_OFF_NOTE,
   parseLatestManifest, releaseDownloadsEnabled, releaseFileUrl,
 } from "./lib/releaseDownloads";
 
@@ -148,9 +148,9 @@ export async function checkForUpdates(): Promise<UpdateStatus> {
   let updateAvailable = false;
   let note: string | undefined;
 
-  // From the PUBLIC release repository's newest release — never ExSIEM's own
-  // repository, which is private during the beta and answered this check a
-  // 404 every six hours (shared/brand.ts). A plain file download, not the
+  // From the PUBLIC release repository's newest release — never ExSIEM's source
+  // repository, which while it was private answered this check a 404 every six
+  // hours (shared/brand.ts). A plain file download, not the
   // releases API, so a fleet behind one address shares no API rate limit.
   try {
     const controller = new AbortController();
@@ -180,9 +180,9 @@ export async function checkForUpdates(): Promise<UpdateStatus> {
         releaseNotes = manifest.notes ?? null;
         releaseUrl = manifest.releaseUrl ?? null;
         updateAvailable = currentVersion !== "unknown" && isNewerVersion(latestVersion, currentVersion);
-        // The check can see a newer version; fetching it still needs the
-        // source, which is private during the beta.
-        if (updateAvailable) note = PRIVATE_BETA_UPDATE_NOTE;
+        // The check can see a newer version; say how to take it (Update Now,
+        // or --source on a host that cannot reach GitHub).
+        if (updateAvailable) note = UPDATE_AVAILABLE_NOTE;
       }
     }
   } catch (err: any) {

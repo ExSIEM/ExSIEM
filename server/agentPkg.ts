@@ -5,7 +5,7 @@
  * macOS .command script does the install well but has to be run from Terminal:
  * a browser saves it without permission to run, and macOS blocks a downloaded
  * script. Apple's `pkgbuild`/`productbuild` only run on a Mac, and ExSIEM's
- * repository is private during the beta, so nothing may depend on a package
+ * repository was private during the beta, so nothing could depend on a package
  * built in CI and downloaded from it (CLAUDE.md). So this server writes the
  * package itself, the way it already writes the .deb (ar + tar by hand) and the
  * Windows .exe — with this agent's address, key and the server's certificate

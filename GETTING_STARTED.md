@@ -437,9 +437,15 @@ The AI analyst runs a multi-step investigation: it plans actions, queries your d
 
 ## Updating ExSIEM
 
-During the private beta the repository is private, so download the new release
-(**Code → Download ZIP** on the beta repository, or `git pull` in your clone) and
-run the update helper against it from the install directory:
+Run the update helper from the install directory. It clones `main` from GitHub
+and installs it:
+
+```bash
+cd /opt/exsiem && sudo exsiem-update
+```
+
+On a host that cannot reach GitHub, copy the new release to it (a clone, or
+**Code → Download ZIP**) and pass it with `--source`:
 
 ```bash
 cd /opt/exsiem && sudo exsiem-update --source ~/ExSIEM-fixed-main

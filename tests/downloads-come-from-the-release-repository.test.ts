@@ -1,27 +1,27 @@
 /** ExSIEM — release regression test. */
 /**
- * Nothing is downloaded from ExSIEM's private repository. What a server does
- * download from GitHub comes from the PUBLIC release repository, which holds
- * release files and never source.
+ * What a server downloads comes from the PUBLIC release repository, which holds
+ * release files and never source — never from the source repository's releases
+ * or API.
  *
- * ExSIEM is in private beta and its source repository is private: its release
- * assets, its releases API and raw.githubusercontent.com answer an
- * unauthenticated server 404. Three things reached for it — the Windows MSI
- * fetch (install.sh, exsiem-update), the six-hourly "newer version" check, and
- * README's `curl … | sudo bash` one-liner. Now:
+ * This began in the private beta, when the source repository's release assets,
+ * releases API and raw.githubusercontent.com answered an unauthenticated server
+ * 404. The beta is over and the source repository is public, so installs and
+ * server updates come from it (a clone, the `curl … | sudo bash` one-liner,
+ * `exsiem-update` cloning main). Downloads did not move:
  *
  *   - release.yml copies an ALLOW-LIST of release files (the signed MSI, the
  *     signed add-ons) and writes latest.json to the public release repository
  *     (publish-public-release.yml), named once in shared/brand.ts;
  *   - the MSI fetch and the version check read from there, with no token, and
  *     treat "nothing published yet" as a state rather than a fault;
- *   - installs and server updates come from a clone, as the docs say.
+ *   - the documents no longer describe a private beta (section 8).
  *
  * Every check below runs the real code where it can: the fetch script with
  * curl/wget/git replaced by recorders, checkForUpdates with fetch stubbed, and
  * the publish workflow's own step scripts with a stub `gh`.
  *
- * Run: npx tsx tests/nothing-is-downloaded-from-the-private-repository.test.ts
+ * Run: npx tsx tests/downloads-come-from-the-release-repository.test.ts
  */
 import { spawnSync } from "node:child_process";
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync } from "node:fs";
@@ -53,7 +53,7 @@ const rd = await import("../server/lib/releaseDownloads");
 const work = mkdtempSync(join(tmpdir(), "exsiem-release-repo-"));
 try {
   // ───────────────────────── 1. two repositories, one downloadable
-  console.log("\n1. the private source repository and the public release repository are two things");
+  console.log("\n1. the source repository and the public release repository are two things");
   ok(BRAND_RELEASE_REPO_SLUG.toLowerCase() !== BRAND_REPO_SLUG.toLowerCase(),
     `downloads come from ${BRAND_RELEASE_REPO_SLUG}, never from the source repository ${BRAND_REPO_SLUG}`);
   ok(BRAND_RELEASE_DOWNLOADS === true, "release downloads are on by default — the public repository holds only release files");
@@ -92,7 +92,7 @@ try {
     const urls = def.net.split("\n").map((l) => /https?:\/\/\S+/.exec(l)?.[0]).filter(Boolean) as string[];
     ok(urls.length > 0 && urls.every((u) => u.includes(`/${BRAND_RELEASE_REPO_SLUG}/`)),
       `every request goes to the public release repository (${urls.length} request(s): ${[...new Set(urls.map((u) => u.split("/").slice(3, 5).join("/")))].join(", ") || "none"})`);
-    ok(!def.net.toLowerCase().includes(BRAND_REPO_SLUG.toLowerCase()), `…and NONE to the private ${BRAND_REPO_SLUG}`);
+    ok(!def.net.toLowerCase().includes(BRAND_REPO_SLUG.toLowerCase()), `…and NONE to the source repository ${BRAND_REPO_SLUG}`);
     ok(def.code === 4 && /Not published yet/.test(def.out) && /ExSIEMAgent\.exe/.test(def.out),
       `a release that does not carry the MSI yet is exit 4, "not published yet" — not a failure (exit ${def.code}: ${def.out.trim().split("\n")[0]})`);
     const withCred = run([], { GITHUB_TOKEN: "ghp_this-hosts-clone-credential" });
@@ -132,7 +132,7 @@ try {
       const nothing = await checkForUpdates();
       ok(asked.length === 1 && asked[0] === `${BRAND_RELEASE_REPO_URL}/releases/latest/download/latest.json`,
         `it asks the public repository's newest release for latest.json (${asked.join(", ")})`);
-      ok(!asked.some((u) => u.toLowerCase().includes(BRAND_REPO_SLUG.toLowerCase())), "…and never the private repository");
+      ok(!asked.some((u) => u.toLowerCase().includes(BRAND_REPO_SLUG.toLowerCase())), "…and never the source repository");
       ok(nothing.note === rd.NOT_PUBLISHED_NOTE && nothing.latestVersion === null && !nothing.updateAvailable,
         "nothing published yet: said as a state, with no version claimed");
 
@@ -143,8 +143,10 @@ try {
       const upd = await checkForUpdates();
       ok(upd.updateAvailable && upd.latestVersion === newer && upd.releaseUrl === `${BRAND_RELEASE_REPO_URL}/releases/tag/v${newer}`,
         `a newer version in latest.json is an update (${current} → ${upd.latestVersion})`);
-      ok(upd.note === rd.PRIVATE_BETA_UPDATE_NOTE && /exsiem-update --source/.test(upd.note ?? ""),
-        "…with how to take it while the source is private");
+      const note = upd.note ?? "";
+      ok(upd.note === rd.UPDATE_AVAILABLE_NOTE && /Update Now/.test(note) && /exsiem-update --source/.test(note) &&
+         !/private|beta/i.test(note),
+        `…with how to take it: Update Now, or --source on a host that cannot reach GitHub — and no talk of a private beta (${note})`);
 
       answer = () => new Response(JSON.stringify({ version: newer, tag: "v0.0.1" }), { status: 200 });
       ok(!(await checkForUpdates()).updateAvailable, "a manifest whose tag disagrees with its version is refused, not half-read");
@@ -286,8 +288,8 @@ exit 0
       "re-publishing an OLDER version replaces its files without stealing 'latest' (every server reads latest.json from it)");
   }
 
-  // ───────────────────────── 7. nothing new reaches for the private repository
-  console.log("\n7. no code downloads from the private repository (a new attempt fails here)");
+  // ───────────────────────── 7. nothing new downloads from the source repository
+  console.log("\n7. no code downloads from the source repository's releases or API (a new attempt fails here)");
   {
     const walk = (dir: string, out: string[] = []): string[] => {
       for (const n of readdirSync(dir)) {
@@ -307,35 +309,49 @@ exit 0
       const downloadsRelease = /releases\/download|api\.github\.com\/repos/.test(src);
       if (downloadsRelease && (privateSlug.test(src) || /BRAND_REPO_(OWNER|NAME) =/.test(src))) offenders.push(relative(ROOT, f));
     }
-    ok(offenders.length === 0, `no server code uses the private repository's API, and no script downloads its releases (${offenders.join(", ") || "none"})`);
+    ok(offenders.length === 0, `no server code uses the source repository's API, and no script downloads its releases (${offenders.join(", ") || "none"})`);
   }
 
   // ───────────────────────── 8. the documents
-  console.log("\n8. the documents say where things come from");
+  console.log("\n8. the documents describe a public source repository, and say where downloads come from");
   {
     const readme = read("README.md");
     const quick = readme.slice(readme.indexOf("## Quick Start"), readme.indexOf("## Quick Start") + 3000);
-    const firstBlock = /```bash\n([\s\S]*?)```/.exec(quick)?.[1] ?? "";
-    ok(/git clone https:\/\/github\.com\/ExSIEM\/ExSIEM-fixed\.git/.test(firstBlock) && /sudo bash install\.sh/.test(firstBlock) && !/raw\.githubusercontent/.test(firstBlock),
-      "README's Quick Start leads with a clone (the source is private), not the one-liner");
-    for (const doc of ["README.md", "DEPLOYMENT.md", "GETTING_STARTED.md", "docs/DEPLOYMENT.md", "docs/UBUNTU_DEPLOYMENT.md"]) {
-      const lines = read(doc).split("\n");
-      const bad = lines.map((l, i) => ({ l, i })).filter(({ l, i }) =>
-        /raw\.githubusercontent\.com\/ExSIEM\/ExSIEM-fixed/.test(l) && !/after the private beta/i.test(lines.slice(Math.max(0, i - 4), i + 1).join("\n")));
-      ok(bad.length === 0, `${doc}: every raw.githubusercontent.com install line is marked "after the private beta" (${bad.map((b) => b.i + 1).join(", ") || "all marked"})`);
+    const blocks = [...quick.matchAll(/```bash\n([\s\S]*?)```/g)].map((m) => m[1]);
+    ok(/git clone https:\/\/github\.com\/ExSIEM\/ExSIEM-fixed\.git/.test(blocks[0] ?? "") && /sudo bash install\.sh/.test(blocks[0] ?? "") && !/raw\.githubusercontent/.test(blocks[0] ?? ""),
+      "README's Quick Start leads with a clone — the path you can read before running it as root");
+    const oneLiner = /^curl -fsSL https:\/\/raw\.githubusercontent\.com\/ExSIEM\/ExSIEM-fixed\/main\/install\.sh \| sudo bash -s -- /m;
+    const between = quick.slice(quick.indexOf(blocks[0] ?? "\0"), quick.indexOf(blocks[1] ?? "\0"));
+    ok(oneLiner.test(blocks[1] ?? "") && !/beta|private|404|until then/i.test(between),
+      "…and the one-liner is the very next block, offered as an equal alternative with no beta caveat");
+
+    // The phrases of the private beta, in every current install/update document
+    // and in what the server tells an operator. CHANGELOG.md and
+    // docs/RELEASE_HISTORY.md are history and are not read.
+    const BETA = /private beta|beta access|beta repository|after the private|during the beta|while the source is private|source (repository )?is private|repository is private|answers 404 for it/i;
+    const current = ["README.md", "GETTING_STARTED.md", "DEPLOYMENT.md", "docs/DEPLOYMENT.md", "docs/UBUNTU_DEPLOYMENT.md",
+      "docs/CONFIGURATION.md", "docs/UBUNTU_24_COMPATIBILITY.md", "CLAUDE.md", "server/lib/releaseDownloads.ts", "server/updateService.ts", "client/src/pages/update-center.tsx"];
+    for (const doc of current) {
+      const hits = read(doc).split("\n").map((l, i) => ({ l, i })).filter(({ l }) => BETA.test(l));
+      ok(hits.length === 0, `${doc}: no private-beta wording left (${hits.map((h) => `${h.i + 1}: ${h.l.trim().slice(0, 80)}`).join(" | ") || "none"})`);
+    }
+    for (const doc of ["README.md", "GETTING_STARTED.md", "DEPLOYMENT.md", "docs/DEPLOYMENT.md"]) {
+      ok(/sudo exsiem-update\s*$/m.test(read(doc)) && /exsiem-update --source/.test(read(doc)),
+        `${doc}: a plain \`sudo exsiem-update\` is the update, with --source for a host that cannot reach GitHub`);
     }
     const conf = read("docs/CONFIGURATION.md");
     ok(/## The public release repository/.test(conf) && conf.includes(BRAND_RELEASE_REPO_SLUG) && /EXSIEM_RELEASES_TOKEN/.test(conf),
       "docs/CONFIGURATION.md says what the public repository holds and how to give CI its token");
     ok(/\| `EXSIEM_RELEASE_DOWNLOADS` \|/.test(conf) && /^# EXSIEM_RELEASE_DOWNLOADS=/m.test(read(".env.example")), "EXSIEM_RELEASE_DOWNLOADS is documented and offered");
     const claude = read("CLAUDE.md");
-    ok(/## The repository is private until the beta ends/.test(claude) && claude.includes(BRAND_RELEASE_REPO_SLUG) && /BRAND_RELEASE_REPO/.test(claude),
-      "CLAUDE.md carries the rule and names the public repository, so the next session publishes there instead of reaching for the private one");
+    ok(/## Downloads come from the release repository/.test(claude) && claude.includes(BRAND_RELEASE_REPO_SLUG) && /BRAND_RELEASE_REPO/.test(claude) &&
+       /releaseFileUrl\(\)/.test(claude) && /releaseDownloadsEnabled\(\)/.test(claude) && /allow-list/.test(claude),
+      "CLAUDE.md names the release repository, releaseFileUrl()/releaseDownloadsEnabled() and the allow-list, so the next session publishes there");
   }
 } finally {
   rmSync(work, { recursive: true, force: true });
 }
 
-console.log(`\n${failed === 0 ? "✅" : "❌"} nothing-is-downloaded-from-the-private-repository: ${passed} passed, ${failed} failed`);
+console.log(`\n${failed === 0 ? "✅" : "❌"} downloads-come-from-the-release-repository: ${passed} passed, ${failed} failed`);
 if (failed) { for (const f of fails) console.log(`   - ${f}`); process.exit(1); }
 process.exit(0);
