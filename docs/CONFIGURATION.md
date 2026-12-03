@@ -1788,6 +1788,28 @@ keys (see [Required Variables](#required-variables)).
 | `EXSIEM_COLD_MASTER_KEY` | *(unset)* | The 64-hex-character master key, given inline. |
 | `EXSIEM_COLD_MASTER_KEY_FILE` | *(unset)* | A file holding the key instead, read once at boot (`/etc/exsiem/cold-master.key`). | Until 2026-11-21 this setting did not work in the built server: the file was read with `require()`, which an ES-module bundle does not have, so a deployment configured with only the file had no key and encrypted cold buckets refused to write. `tests/no-bare-require-in-es-modules.test.ts` now loads the key from a real bundle under plain node.
 | `EXSIEM_COLD_MASTER_KEY_RING` | *(unset)* | Retired keys after a rotation, as JSON `{"<keyId>":"<64 hex>", …}`: objects written under an older key stay readable (the reader tries the primary, then each of these). Losing an entry loses every object written under it — `exsiem-recovery` carries this value with `.env` and its restore decrypts every local cold object to prove the ring is complete. |
+| `EXSIEM_COLD_MASTER_KEY_ID` | *(a fingerprint of the key)* | The name stored with each envelope-encrypted object for the key that wrapped it. Unset, it is `kek-` plus the first 12 hex of the key's SHA-256. The reader does not depend on it: an object is read with the key of that name if the ring has one, and otherwise with whichever ring key unwraps it (AES-GCM authenticates the unwrap, so a wrong key fails cleanly) — a retired key may be filed in the ring under any name. |
+| `EXSIEM_COLD_ENVELOPE_ENCRYPTION` | `false` | `true` makes the cold writer use **envelope** encryption: every object gets its own random data key, and only that small key is encrypted with the master key. A key rotation then re-wraps the data keys (`tools/exsiem-cold-rekey.ts`, below) instead of re-encrypting every archived file. Objects already written keep the scheme they were written with — the reader follows each object's recorded algorithm, so turning this on or off never makes an object unreadable. |
+
+### Cold-tier key rotation
+
+1. Generate the new key (`openssl rand -hex 32`). Move the **old** key into
+   `EXSIEM_COLD_MASTER_KEY_RING` (`{"old-2026":"<old 64 hex>"}`, any name) and set the new one as
+   `EXSIEM_COLD_MASTER_KEY`. Restart. New objects use the new key; old ones still read through the ring.
+2. With `EXSIEM_COLD_ENVELOPE_ENCRYPTION=true` objects, re-wrap their data keys to the new key — on the
+   server, with its environment:
+
+   ```
+   sudo -u exsiem env $(cat /etc/exsiem/exsiem.env | xargs) npx tsx tools/exsiem-cold-rekey.ts [--tenant <id>]
+   ```
+
+   Only the key metadata in `log_object_references` changes; no archived file is read or rewritten. It is
+   idempotent and walks every object not yet on the new key. Exit code 2 means some could not be
+   re-wrapped (each is logged): keep the old key in the ring and find out why before going on.
+3. Objects written **without** envelope encryption (the default) are encrypted with the master key itself
+   and cannot be re-wrapped: the old key must stay in the ring for as long as those objects are retained.
+4. Only when step 2 reports `0 failed` and no non-envelope object written under the old key remains may
+   the old key leave the ring. Losing a ring key loses every object that still needs it.
 
 ## Dashboard Rollups
 

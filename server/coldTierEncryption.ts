@@ -311,20 +311,46 @@ function parseWrappedKey(s: string): ParsedWrap {
   return { version, kekId, iv: Buffer.from(ivHex, "hex"), tag: Buffer.from(tagHex, "hex"), wrapped: Buffer.from(wrappedHex, "hex") };
 }
 
-/** Unwrap a DEK using the KEK named in the wrapped-key string (looked up in the keyring). */
+/**
+ * Unwrap a DEK. The KEK named in the wrapped-key string is tried first; if it is
+ * not in the keyring under that id (or fails), every other key in the ring is
+ * tried — the primary, then each EXSIEM_COLD_MASTER_KEY_RING entry.
+ *
+ * The id stored with an object is whatever the writer's primary id was at the
+ * time: EXSIEM_COLD_MASTER_KEY_ID, or, when that was unset, an auto-generated
+ * fingerprint (`kek-<sha256 prefix>`). An operator rotating keys files the old
+ * key in the ring under a name of their choosing — and looking up ONLY by the
+ * stored id made every object written under the old key unreadable unless that
+ * name happened to equal the fingerprint, which nothing told them. AES-GCM
+ * authenticates the unwrap, so a wrong key fails its tag check cleanly and can
+ * never yield a wrong DEK; trying each ring key is safe.
+ */
 function unwrapDek(wrappedKey: string): Buffer {
   const keyring = getColdKeyring();
   if (!keyring) throw new Error("cold-tier envelope decrypt requested but no master key is configured");
   const w = parseWrappedKey(wrappedKey);
   if (w.version !== WRAP_VERSION) throw new Error(`unsupported cold-tier wrap version: ${w.version}`);
-  const kek = keyring.keys.get(w.kekId);
-  if (!kek) throw new Error(`cold-tier KEK '${w.kekId}' not in the keyring — add it to EXSIEM_COLD_MASTER_KEY_RING to read this object`);
   if (!Buffer.isBuffer(w.tag) || w.tag.length !== 16) throw new Error(`invalid wrapped-DEK tag length: ${w.tag?.length ?? "none"}`);
-  const decipher = crypto.createDecipheriv(ALGO, kek, w.iv, { authTagLength: 16 });
-  decipher.setAuthTag(w.tag);
-  const dek = Buffer.concat([decipher.update(w.wrapped), decipher.final()]);
-  if (dek.length !== 32) throw new Error(`unwrapped cold-tier DEK is not 32 bytes (got ${dek.length})`);
-  return dek;
+  const named = keyring.keys.get(w.kekId);
+  const candidates: Buffer[] = [];
+  if (named) candidates.push(named);
+  const primary = keyring.keys.get(keyring.primaryId);
+  if (primary && primary !== named) candidates.push(primary);
+  for (const k of Array.from(keyring.keys.values())) if (!candidates.includes(k)) candidates.push(k);
+  for (const kek of candidates) {
+    try {
+      const decipher = crypto.createDecipheriv(ALGO, kek, w.iv, { authTagLength: 16 });
+      decipher.setAuthTag(w.tag);
+      const dek = Buffer.concat([decipher.update(w.wrapped), decipher.final()]);
+      if (dek.length !== 32) throw new Error(`unwrapped cold-tier DEK is not 32 bytes (got ${dek.length})`);
+      return dek;
+    } catch { /* wrong key: GCM tag check failed — try the next one */ }
+  }
+  throw new Error(named
+    ? `cold-tier KEK '${w.kekId}' is in the keyring but could not unwrap this object's key (nor could any other key in it) — the wrapped key or the key filed under that id is wrong`
+    : `cold-tier KEK '${w.kekId}' not in the keyring, and none of the ${keyring.keys.size} key(s) in it could unwrap this object's key — ` +
+      `add the key it was written with to EXSIEM_COLD_MASTER_KEY_RING (under any name) to read it`,
+  );
 }
 
 export interface EnvelopeResult extends EncryptedResult {

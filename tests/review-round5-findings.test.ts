@@ -90,7 +90,9 @@ async function main() {
   console.log("\n── Retention and tiering ──");
   {
     const re = strip(read("server/retentionEngine.ts"));
-    ok(/JOIN offenses o ON o\.id = m\.offense_id\s+WHERE m\.log_id = l\.id AND o\.status IN \('open', 'investigating', 'escalated'\)/.test(re), "log retention keeps evidence of open offenses");
+    // The definition moved to one module that tiering reads too (tests/tiering-keeps-open-offense-evidence.test.ts drives it).
+    const oo = strip(read("server/lib/openOffenseEvidence.ts"));
+    ok(/AND NOT \$\{isOpenOffenseEvidence\(sql`l\.id`\)\}/.test(re) && /JOIN offenses o ON o\.id = m\.offense_id\s+WHERE m\.log_id = \$\{logId\} AND o\.status IN/.test(oo) && /\["open", "investigating", "escalated"\]/.test(oo), "log retention keeps evidence of open offenses");
     ok(/o\.id = alerts\.offense_id AND o\.status IN/.test(re) && /o\.id = ueba_anomalies\.linked_offense_id AND o\.status IN/.test(re), "…and so do the alert and anomaly purges");
     const te = strip(read("server/storageTieringEngine.ts"));
     // Since OPS-21 (2.1403.0) writeLocalVerified delegates to the shared durable writer.

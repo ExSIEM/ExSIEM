@@ -30,13 +30,15 @@ const tlog = createChildLogger("tiering");
 import { db, pool } from "./db";
 import { writeFileDurable } from "./lib/durableWrite";
 import { usableLocalBucketDir } from "./lib/localStoragePath";
+import { isOpenOffenseEvidence } from "./lib/openOffenseEvidence";
+import { pickBucketForRole } from "./lib/bucketSelection";
 import {
   securityLogs, retentionPolicies, tenants,
   logStorageBuckets, logObjectReferences, logStorageConfigs,
   DEFAULT_TENANT_ID,
   type SecurityLog,
 } from "@shared/schema";
-import { eq, and, sql, lte, gte, lt, inArray, asc } from "drizzle-orm";
+import { eq, and, sql, lte, gte, lt, inArray, asc, desc } from "drizzle-orm";
 // Shared "which policy governs this tenant" precedence — the tiering engine and
 // the retention engine must agree on the row, or one can archive/purge under a
 // policy the other (and the UI) never saw. See retentionPolicyResolution.ts.
@@ -378,11 +380,20 @@ async function _transitionWarmToColdLocked(tenantId: string, config: TierConfig)
   let hasMore = true;
 
   while (hasMore) {
+    // Rows that are evidence of a still-open offense are neither exported nor
+    // deleted: the DELETE below cascades log_offense_mapping, so tiering them out
+    // emptied the investigation (getLogsByOffense returned nothing) at
+    // warmRetentionDays — 7 days by default — while the retention engine, at
+    // logRetentionDays, kept exactly these rows. Same definition as that engine.
+    // They stay warm in PostgreSQL and tier out on the first cycle after the
+    // offense closes. Selecting them out (rather than skipping them at the
+    // DELETE) keeps export and delete in agreement: nothing is half-moved.
     const warmLogs = await db.select().from(securityLogs)
       .where(and(
         eq(securityLogs.tenantId, tenantId),
         eq(securityLogs.storageTier, "warm"),
         lt(securityLogs.timestamp, cutoff),
+        sql`NOT ${isOpenOffenseEvidence(sql`${securityLogs.id}`)}`,
       ))
       .orderBy(securityLogs.timestamp)
       .limit(BATCH_SIZE);
@@ -640,9 +651,26 @@ async function _transitionWarmToColdLocked(tenantId: string, config: TierConfig)
         // fan-out results and double-counting every materialized view (EPS, source,
         // threat rollups) for all tiered data. The ingest write is authoritative;
         // this transition only needs to move the row out of Postgres.
+        // A row that became evidence of an open offense AFTER the batch was
+        // selected (an offense opened mid-export) must not be deleted — and must
+        // not be left behind while its copy sits in this object either. Abort
+        // the whole cutover: it rolls back, the blob is cleaned up below, and the
+        // next cycle's selection leaves that row out.
+        // FOR UPDATE first: a mapping insert takes KEY SHARE on its log row (the
+        // FK), so from here no new mapping to these rows can commit before we do.
+        const idList = sql.join(ids.map((id: string) => sql`${id}`), sql`, `);
+        await tx.execute(sql`SELECT id FROM security_logs WHERE id IN (${idList}) FOR UPDATE`);
+        const nowEvidence: any = await tx.execute(sql`
+          SELECT l.id FROM security_logs l
+          WHERE l.id IN (${idList}) AND ${isOpenOffenseEvidence(sql`l.id`)}
+          LIMIT 1
+        `);
+        if (((nowEvidence.rows ?? nowEvidence) as any[]).length > 0) {
+          throw new Error(`warm→cold cutover for ${objectKey} aborted: a row in the batch became evidence of an open offense while it was being exported — retried next cycle without it`);
+        }
         await tx.execute(sql`
           DELETE FROM security_logs
-          WHERE id IN (${sql.join(ids.map((id: string) => sql`${id}`), sql`, `)})
+          WHERE id IN (${idList})
         `);
       });
     } catch (err: any) {
@@ -767,9 +795,14 @@ async function transitionColdToFrozenPage(
 
   for (const obj of coldObjects) {
     try {
-      const coldBucket = await getColdBucket(tenantId);
+      // Read from the bucket the object actually lives in, not "the cold bucket".
+      const coldBucket = await sourceBucketOf(obj);
+      if (!coldBucket) {
+        tlog.error(`Cold→Frozen skipped for ${obj.objectKey}: the bucket it was written to ('${obj.bucketName ?? obj.bucketId}') no longer exists — its bytes cannot be located`);
+        continue;
+      }
       const frozenBucket = await getFrozenBucket(tenantId);
-      const hasSeparateFrozenBucket = frozenBucket && coldBucket && frozenBucket.id !== coldBucket.id;
+      const hasSeparateFrozenBucket = !!frozenBucket && frozenBucket.id !== coldBucket.id;
 
       let finalKey = obj.objectKey || "";
 
@@ -1005,13 +1038,36 @@ async function purgeExpiredObjectPage(
         // COLD_EXPORT_DIR for label-only frozen objects (the tier LABEL changed but
         // the file never physically moved out of the cold dir). The old code looked
         // under FROZEN_EXPORT_DIR, which almost never held the bytes.
+        //
+        // ENOENT below is only proof of erasure when we looked where the bytes
+        // actually are. An object whose bucket is no longer known — its bucket row
+        // was deleted (bucket_id is ON DELETE SET NULL, so the reference keeps
+        // only the bucket's NAME) or cannot be found — lives in that bucket's
+        // directory, not in COLD_EXPORT_DIR. Unlinking in the fallback dir would
+        // find nothing, and counting that as "erased" deleted the reference and
+        // reported a purge while the real bytes stayed on disk, referenced by
+        // nothing. Those references are retained and reported instead.
+        // (bucketName "local" with no bucketId is what an export with NO bucket
+        // records — those bytes genuinely live in COLD_EXPORT_DIR.)
         let baseResolved = path.resolve(COLD_EXPORT_DIR);
+        if (unknownBucketOf(obj)) {
+          tlog.error(
+            `Retention purge: ${obj.objectKey} was written to storage bucket '${(obj as any).bucketName}', which no longer exists — ` +
+            `its bytes are not in ${baseResolved} and cannot be located, so they cannot be erased. Reference retained (not reported as purged); ` +
+            `delete the files from that bucket's old location by hand, then delete this reference (log_object_references.id=${obj.id}).`,
+          );
+          continue;
+        }
         if ((obj as any).bucketId) {
           const [bucket] = await db.select().from(logStorageBuckets)
             .where(eq(logStorageBuckets.id, (obj as any).bucketId)).limit(1);
+          if (!bucket) {
+            tlog.error(`Retention purge skipped for ${obj.objectKey}: bucket ${(obj as any).bucketId} not found — reference retained`);
+            continue;
+          }
           // Only a directory inside the bucket's tenant's storage area is purged
           // in; one outside it (saved before that rule, or restored) is refused.
-          try { if (bucket) baseResolved = await usableLocalBucketDir(bucket, COLD_EXPORT_DIR); }
+          try { baseResolved = await usableLocalBucketDir(bucket, COLD_EXPORT_DIR); }
           catch (e: any) { tlog.error(`Frozen purge: ${e?.message ?? String(e)} — reference retained`); continue; }
         }
         const localPath = path.resolve(baseResolved, obj.objectKey || "");
@@ -1041,27 +1097,60 @@ async function purgeExpiredObjectPage(
   return refsDeleted;
 }
 
-// ── Helper: Get configured buckets ───────────────────────────────────────────
-
-async function getColdBucket(tenantId: string): Promise<any | null> {
-  const [bucket] = await db.select().from(logStorageBuckets)
-    .where(and(
-      eq(logStorageBuckets.tenantId, tenantId),
-      eq(logStorageBuckets.role, "cold"),
-    ))
-    .limit(1);
-  return bucket || null;
+/**
+ * True when an object reference names a storage bucket that is no longer known:
+ * no bucketId (its bucket row was deleted — ON DELETE SET NULL) but a bucket
+ * name other than "local", which is what an export written with NO bucket
+ * records. Such an object's bytes are in the deleted bucket's location, never in
+ * COLD_EXPORT_DIR, so nothing that looks only in COLD_EXPORT_DIR may conclude
+ * anything about them. (A local bucket literally named "local" whose row was
+ * deleted before deletion was refused is indistinguishable from the no-bucket
+ * case; that is the one residue this cannot see.) Exported for tests.
+ */
+export function unknownBucketOf(obj: { bucketId?: string | null; bucketName?: string | null }): boolean {
+  if (obj.bucketId) return false;
+  const name = String(obj.bucketName ?? "").trim();
+  return name !== "" && name !== "local";
 }
 
+// ── Helper: Get configured buckets ───────────────────────────────────────────
+
+// The bucket a role writes to: the tenant's PRIMARY bucket of that role, else the
+// newest — the same rule as logStorageService.getBucketForTier
+// (server/lib/bucketSelection.ts). This used to be `role = … LIMIT 1` with no
+// isPrimary and no ORDER BY, so with two cold buckets the export went to
+// whichever row the heap returned first, not the one marked Primary.
+async function bucketForRole(tenantId: string, role: "cold" | "frozen"): Promise<any | null> {
+  const rows = await db.select().from(logStorageBuckets)
+    .where(and(eq(logStorageBuckets.tenantId, tenantId), eq(logStorageBuckets.role, role)))
+    .orderBy(desc(logStorageBuckets.createdAt), asc(logStorageBuckets.id));
+  return pickBucketForRole(rows as any[], role);
+}
+
+async function getColdBucket(tenantId: string): Promise<any | null> {
+  return bucketForRole(tenantId, "cold");
+}
+
+/** The frozen tier's bucket, or null when the tenant has none (objects are then relabelled in place). */
 async function getFrozenBucket(tenantId: string): Promise<any | null> {
-  const [bucket] = await db.select().from(logStorageBuckets)
-    .where(and(
-      eq(logStorageBuckets.tenantId, tenantId),
-      eq(logStorageBuckets.role, "frozen"),
-    ))
-    .limit(1);
-  // Fall back to cold bucket if no frozen bucket configured
-  return bucket || await getColdBucket(tenantId);
+  return bucketForRole(tenantId, "frozen");
+}
+
+/**
+ * Where an object's bytes ARE: its own bucket row (bucket_id), or — for an
+ * export written with no bucket (bucket_id NULL, bucket name "local") — the
+ * cold export directory, as a pseudo-bucket with a blank base path. Not "the
+ * tenant's current cold bucket": an object written before the primary changed,
+ * or before any bucket existed, does not live there. Null when the location is
+ * unknown (its bucket was deleted, or its row is missing).
+ */
+async function sourceBucketOf(obj: any): Promise<any | null> {
+  if (obj.bucketId) {
+    const [b] = await db.select().from(logStorageBuckets).where(eq(logStorageBuckets.id, obj.bucketId)).limit(1);
+    return b ?? null;
+  }
+  if (unknownBucketOf(obj)) return null;
+  return { id: null, tenantId: obj.tenantId, storageBackend: "local", basePath: "", name: "cold export directory" };
 }
 
 // Resolve an objectKey under the cold export dir, rejecting any key that would
@@ -1547,38 +1636,55 @@ export function stopStorageTiering(): void {
 // tiny wrapped-DEK metadata (encryption_key_id) changes. This is the payoff of
 // envelope encryption. Operational flow: add a new EXSIEM_COLD_MASTER_KEY (the new
 // primary) while keeping the previous key in EXSIEM_COLD_MASTER_KEY_RING so in-flight
-// DEKs still unwrap, then run this. Idempotent: a DEK already wrapped by the primary
-// is skipped.
-export async function rewrapColdTierKeys(opts: { tenantId?: string; limit?: number } = {}): Promise<{ scanned: number; rewrapped: number }> {
+// DEKs still unwrap, then run tools/exsiem-cold-rekey.ts. Idempotent.
+//
+// Only references NOT already wrapped by the primary are selected, and they are
+// walked by id (keyset paging) to the end. This used to take the first 10,000
+// envelope references of any key, once: past 10,000 objects it re-scanned the same
+// already-current rows on every run and never reached the rest, so the old key
+// could never safely be removed. `failed` is returned so the caller can say so.
+export async function rewrapColdTierKeys(opts: { tenantId?: string; pageSize?: number } = {}): Promise<{ scanned: number; rewrapped: number; failed: number }> {
   const { rewrapColdKey, coldPrimaryKeyId } = await import("./coldTierEncryption");
   const primary = coldPrimaryKeyId();
   if (!primary) {
     tlog.warn("rewrapColdTierKeys: no cold master key configured — nothing to do");
-    return { scanned: 0, rewrapped: 0 };
+    return { scanned: 0, rewrapped: 0, failed: 0 };
   }
-  const res: any = await db.execute(sql`
-    SELECT id, encryption_key_id AS wrapped
-    FROM log_object_references
-    WHERE encryption_algorithm = 'aes-256-gcm-env' AND encryption_key_id IS NOT NULL
-    ${opts.tenantId ? sql`AND tenant_id = ${opts.tenantId}` : sql``}
-    LIMIT ${opts.limit ?? 10000}
-  `);
-  const rows: Array<{ id: string; wrapped: string }> = res.rows ?? res ?? [];
-  let rewrapped = 0;
-  for (const r of rows) {
-    if (!r.wrapped) continue;
-    try {
-      const next = rewrapColdKey(r.wrapped);
-      if (next !== r.wrapped) {
-        await db.execute(sql`UPDATE log_object_references SET encryption_key_id = ${next} WHERE id = ${r.id}`);
-        rewrapped++;
+  const page = Math.max(1, opts.pageSize ?? 1000);
+  const current = `env:1:${primary.replace(/[\\%_]/g, (c) => "\\" + c)}:%`; // LIKE-escaped: `_` in a key id is not a wildcard
+  let scanned = 0, rewrapped = 0, failed = 0;
+  let after = "";
+  for (;;) {
+    const res: any = await db.execute(sql`
+      SELECT id, encryption_key_id AS wrapped
+      FROM log_object_references
+      WHERE encryption_algorithm = 'aes-256-gcm-env' AND encryption_key_id IS NOT NULL
+        AND encryption_key_id NOT LIKE ${current}
+        AND id > ${after}
+      ${opts.tenantId ? sql`AND tenant_id = ${opts.tenantId}` : sql``}
+      ORDER BY id
+      LIMIT ${page}
+    `);
+    const rows: Array<{ id: string; wrapped: string }> = res.rows ?? res ?? [];
+    if (rows.length === 0) break;
+    for (const r of rows) {
+      scanned++;
+      try {
+        const next = rewrapColdKey(r.wrapped);
+        if (next !== r.wrapped) {
+          await db.execute(sql`UPDATE log_object_references SET encryption_key_id = ${next} WHERE id = ${r.id} AND encryption_key_id = ${r.wrapped}`);
+          rewrapped++;
+        }
+      } catch (err: any) {
+        failed++;
+        tlog.error(`rewrapColdTierKeys: failed to re-wrap ref ${r.id}: ${err?.message ?? String(err)}`);
       }
-    } catch (err: any) {
-      tlog.error(`rewrapColdTierKeys: failed to re-wrap ref ${r.id}: ${err?.message ?? String(err)}`);
     }
+    after = rows[rows.length - 1].id;
+    if (rows.length < page) break;
   }
-  tlog.info(`rewrapColdTierKeys: scanned ${rows.length}, re-wrapped ${rewrapped} DEK(s) to primary KEK '${primary}' (blobs untouched)`);
-  return { scanned: rows.length, rewrapped };
+  tlog.info(`rewrapColdTierKeys: scanned ${scanned}, re-wrapped ${rewrapped}, failed ${failed} DEK(s) to primary KEK '${primary}' (blobs untouched)`);
+  return { scanned, rewrapped, failed };
 }
 
 // Manual trigger

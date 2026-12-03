@@ -5428,7 +5428,7 @@ export class DatabaseStorage implements IStorage {
 
 
   async deleteLogStorageBucket(id: string): Promise<void> {
-    await db.delete(logStorageBuckets).where(eq(logStorageBuckets.id, id));
+    await (await import("./lib/storageBucketDeletion")).deleteBucketUnlessReferenced(id); // refuses while objects live in it
   }
 
 
@@ -8071,7 +8071,7 @@ export class MemStorage implements IStorage {
   }
 
   async deleteLogStorageBucket(id: string): Promise<void> {
-    await db.delete(logStorageBuckets).where(eq(logStorageBuckets.id, id));
+    await (await import("./lib/storageBucketDeletion")).deleteBucketUnlessReferenced(id); // refuses while objects live in it
   }
 
   async setPrimaryBucketForRole(bucketId: string, tenantId: string, role: string): Promise<void> {

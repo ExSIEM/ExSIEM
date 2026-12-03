@@ -62,6 +62,12 @@ exsiem-config/
 The full list of kinds is the `CONFIG_SETS` table in `server/lib/configSnapshot.ts`; the card's preview
 lists the ones your tenant has.
 
+The `<id>` part is the object's id with anything but letters, digits, `_` and `-` turned into `-`. When
+two objects of one kind would get the same file that way (`CORP\jdoe` and `CORP/jdoe`, `john.doe` and
+`john-doe`), each one whose id was changed gets a short hash of its real id appended
+(`…--user_CORP-jdoe-307105da90.json`), so neither overwrites the other. An id that was already safe keeps
+its plain name.
+
 **Left out on purpose**
 
 - **Secrets.** Any value under a secret-named key (password, token, API key, credential, …), any stored

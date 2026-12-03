@@ -9183,7 +9183,13 @@ Be specific, actionable, and concise. Use security terminology.`;
       if (!bucket) return res.status(404).json({ message: "Bucket not found" });
       if (!assertTenantAccess(req, res, (bucket as any).tenantId, "Storage bucket")) return;
 
-      await storage.deleteLogStorageBucket(id);
+      try {
+        await storage.deleteLogStorageBucket(id);
+      } catch (e: any) {
+        // Archived objects still live in it: deleting the row would lose where they are.
+        if (e?.code === "EXSIEM_BUCKET_IN_USE") return res.status(409).json({ message: e.message, objectCount: e.objectCount, byTier: e.byTier });
+        throw e;
+      }
 
       // Security audit log
       auditLog(SecurityEvents.CONFIGURATION_CHANGE, { 

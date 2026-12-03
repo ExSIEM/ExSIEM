@@ -27,6 +27,8 @@
  *      neither, and the gate fails until someone decides.
  */
 
+import { createHash } from "node:crypto";
+
 export const SNAPSHOT_FORMAT = 1;
 
 /** What replaces a secret. Never a real value, so it is safe to recognise on a later restore. */
@@ -305,10 +307,22 @@ export function slug(s: unknown, max = 60): string {
 
 // An id as one path segment. Ids are UUIDs or short strings; anything else is
 // made safe rather than trusted — this becomes a file name on someone's disk.
+function rawId(parts: unknown[]): string {
+  return parts.map((p) => String(p ?? "")).join("_");
+}
 function idSegment(parts: unknown[]): string {
-  const raw = parts.map((p) => String(p ?? "")).join("_");
-  const safe = raw.replace(/[^A-Za-z0-9_-]/g, "-").replace(/^-+/, "").slice(0, 80);
+  const safe = rawId(parts).replace(/[^A-Za-z0-9_-]/g, "-").replace(/^-+/, "").slice(0, 80);
   return safe || "row";
+}
+// Making an id safe is lossy: `CORP\jdoe` and `CORP/jdoe`, or `john.doe` and
+// `john-doe`, become the same segment, and the second object's file used to
+// overwrite the first while the manifest still counted both — a backup that
+// silently held one of them. Where two objects of a set would get the same
+// file, each one whose id was CHANGED by sanitising gets a short hash of its
+// raw id appended. An id that was already safe never changes name, so an
+// existing backup's files stay where they are and its next diff stays quiet.
+function idHash(parts: unknown[]): string {
+  return createHash("sha256").update(rawId(parts)).digest("hex").slice(0, 10);
 }
 
 function cleanRow(row: Record<string, unknown>, omit: ReadonlySet<string>, count: () => void): Record<string, unknown> {
@@ -362,8 +376,22 @@ export function buildSnapshot(input: SnapshotInput): Snapshot {
     if (cut) truncated.push(set.dir);
     const omit = new Set(set.omit ?? []);
     const keyCols = set.key ?? ["id"];
-    const sorted = [...rows].sort((a, b) => cmp(idSegment(keyCols.map((c) => a[c])), idSegment(keyCols.map((c) => b[c]))));
+    const sorted = [...rows].sort((a, b) =>
+      cmp(idSegment(keyCols.map((c) => a[c])), idSegment(keyCols.map((c) => b[c])))
+      || cmp(rawId(keyCols.map((c) => a[c])), rawId(keyCols.map((c) => b[c]))));
     counts[set.dir] = sorted.length;
+    const fileOf = (row: Record<string, unknown>, hashed: boolean): string => {
+      const nameCol = (set.nameFrom ?? NAMES).find((c) => typeof row[c] === "string" && row[c] !== "");
+      const key = keyCols.map((c) => row[c]);
+      const idPart = idSegment(key) + (hashed ? `-${idHash(key)}` : "");
+      // A session policy has one row per tenant and its key IS the tenant: one fixed name.
+      return keyCols.length === 1 && keyCols[0] === "tenant_id"
+        ? "settings.json"
+        : `${nameCol ? slug(row[nameCol]) + "--" : ""}${idPart}.json`;
+    };
+    const plainUses = new Map<string, number>();
+    for (const row of sorted) { const f = fileOf(row, false); plainUses.set(f, (plainUses.get(f) ?? 0) + 1); }
+    const written = new Set<string>();
     for (const row of sorted) {
       const body = cleanRow(row, omit, count);
       for (const child of set.children ?? []) {
@@ -374,12 +402,14 @@ export function buildSnapshot(input: SnapshotInput): Snapshot {
           ? mine.map((c) => redactSecrets(c[child.only!], child.only!, count))
           : mine.map((c) => cleanRow(c, childOmit, count));
       }
-      const nameCol = (set.nameFrom ?? NAMES).find((c) => typeof row[c] === "string" && row[c] !== "");
-      const idPart = idSegment(keyCols.map((c) => row[c]));
-      // A session policy has one row per tenant and its key IS the tenant: one fixed name.
-      const file = keyCols.length === 1 && keyCols[0] === "tenant_id"
-        ? "settings.json"
-        : `${nameCol ? slug(row[nameCol]) + "--" : ""}${idPart}.json`;
+      const key = keyCols.map((c) => row[c]);
+      let file = fileOf(row, false);
+      const changed = idSegment(key) !== rawId(key);
+      if ((plainUses.get(file) ?? 0) > 1 && changed) file = fileOf(row, true);
+      // Last resort (two already-safe ids cannot collide, but a name can make
+      // them): never let a later object overwrite an earlier one.
+      if (written.has(file)) file = fileOf(row, true);
+      written.add(file);
       files.set(`${set.dir}/${file}`, canonicalJson(body));
     }
   }
