@@ -9482,7 +9482,7 @@ function parseLogLineInternal(line: string, tenantId?: string, sourceKey?: strin
 
   // 269a-2. Snare tab-delimited Windows events + Defender detection text —
   // both arrive syslog-ish and MUST beat the generic BSD catch below.
-  if (trimmed.includes("\tMSWinEventLog\t")) {
+  if (trimmed.includes("MSWinEventLog\t") && /(?:^|[\t ])MSWinEventLog\t/.test(trimmed)) {   // tab, space after a syslog header, or line start
     const parsed = parseSnareWindows(trimmed);
     if (parsed) return _memoHit(parseSnareWindows, parsed);
   }

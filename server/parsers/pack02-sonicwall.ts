@@ -2414,14 +2414,22 @@ export function parseAmavis(line: string): NormalizedLog | null {
 // ══════════════════════════════════════════════════════════════════════════════
 export function parseSnareWindows(line: string): NormalizedLog | null {
   if (_isJsonDoc(line)) return null;
-  if (!line.includes("\tMSWinEventLog\t")) return null;
+  // The banner follows the host with a TAB when Snare sends straight to a
+  // collector, but with a SPACE behind a syslog header (`<13>Aug  9 14:22:31
+  // FIN-DC-01 MSWinEventLog\t1\t…` — Snare's own syslog mode, and any relay),
+  // and it OPENS the line once the dispatcher has stripped that header. Only
+  // the tab form was accepted, so a forwarded 4625 kept neither its user nor
+  // its failure: the generic syslog parser took it.
+  const at = line.search(/(?:^|[\t ])MSWinEventLog\t/);
+  if (at < 0) return null;
   // ADFS event-log forwards carry the same framing but have a dedicated parser.
   if (/Microsoft-Windows-ADFS/i.test(line)) return null;
-  const parts = line.split("\t");
-  const mswIdx = parts.indexOf("MSWinEventLog");
-  if (mswIdx < 0 || parts.length < mswIdx + 11) return null;
+  const head = line.slice(0, at).trim();
+  const parts = line.slice(at).replace(/^[\t ]/, "").split("\t");
+  const mswIdx = 0;
+  if (parts.length < mswIdx + 11) return null;
   const p = (i: number) => parts[mswIdx + i]?.trim();
-  const channel = p(2), dateStr = p(4), eventId = p(5), provider = p(6), logType = p(9), computer = p(10) || parts[0]?.replace(/^.*\s/, "");
+  const channel = p(2), dateStr = p(4), eventId = p(5), provider = p(6), logType = p(9), computer = p(10) || head.replace(/^.*\s/, "") || undefined;
   if (!/^\d+$/.test(eventId ?? "")) return null;
   const body = parts.slice(mswIdx + 12).filter(Boolean).join(" ").trim();
   // "Sun Aug 09 14:22:31 2026" — ctime with the year at the end
