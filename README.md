@@ -2655,6 +2655,12 @@ confirm its own removal.
 **Logs are kept.** Security events carry the agent's id as a plain value with no
 foreign key, so removing an endpoint never erases what it reported.
 
+**One file per collect action.** A *Collect File* or *Collect Diagnostics* action
+accepts exactly one upload, and only while it is pending or dispatched. A second
+upload for the same action — a replay, or one arriving after the action completed
+or expired — is refused `409` and never reaches the manager's disk; an upload the
+server discards (too large, a checksum mismatch) leaves the action open for a retry.
+
 ### Removing what an attacker left behind
 
 The persistence monitor has always reported a new autorun the moment it
@@ -2850,6 +2856,13 @@ nobody holding the fleet token can claim to be `dc01` and inherit that host's
 identity and telemetry. The cost is that a re-imaged host appears as a new agent
 and the stale row needs pruning — visible and reversible, which an identity
 takeover would not be.
+
+Nor can it enrol a **second agent under a hostname a live agent holds**:
+containment, kill-process and live queries find their agent by hostname, so an
+enrolment as a name an active agent has used in the last 5 minutes is refused
+(409, audited). A re-imaged host enrols once its old agent is silent — or remove
+or disable the old agent first. If two live agents still claim one host,
+containment is sent to both (and the result says so) and a live query is refused.
 
 > **The MSI is built in CI, not in this repository** — see
 > `.github/workflows/agent-msi.yml`. **A released MSI is Authenticode-signed or
@@ -3711,6 +3724,15 @@ ExSIEM can send alerts to:
 | **Custom Webhook** | Any HTTPS endpoint |
 
 Configure in **Settings → Notification Channels**. All outbound webhooks enforce SSRF protection — private/loopback addresses are blocked.
+
+**A stored credential is only sent where it was entered for.** Editing a
+connector's destination — a Jira or ServiceNow instance URL, a Splunk HEC URL,
+a webhook URL, an AI model's endpoint, an EDR or firewall base URL, an Azure
+storage account, an OIDC issuer, a cloud-API log source's endpoint, an OTLP
+export drain's endpoint — needs its secret (or the drain's headers) typed again
+in the same save; with the secret left masked the save is
+refused (400, naming the field), so nobody can repoint a key they cannot see.
+Every destination field gets the same address check as a webhook URL.
 
 **Send Test** now says what actually happened. It used to report a generic
 "Failed to send test notification" on every failure — a missing recipient, a

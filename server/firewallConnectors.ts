@@ -67,6 +67,7 @@ import { createChildLogger } from "./logger";
 import { encryptField, decryptField, isEncrypted } from "./security";
 import { safeFetchJson, isPrivateHost, isMetadataHost, clusterCidrAllows } from "./lib/ssrfGuard";
 import { maskedFieldError, maskedConfigKey } from "./lib/secretMask";
+import { credentialMustBeReentered, movedDestination, bagCredentials } from "./lib/credentialDestination";
 import { ValidationError } from "./lib/validationError";
 import { encryptExtraConfig, decryptExtraConfig, EXTRA_CONFIG_SECRET_KEY_RE } from "./edrCollectors";
 
@@ -2153,6 +2154,17 @@ export async function updateFirewallConnector(
     vendor: data.vendor ?? existing.vendor,
     allowPrivateIp: data.allowPrivateIp ?? existing.allowPrivateIp,
   });
+  // A new baseUrl/vendor with a masked or omitted secret would send the stored
+  // key/password to the new device (server/lib/credentialDestination.ts).
+  const moved = credentialMustBeReentered(
+    movedDestination([["baseUrl", data.baseUrl, existing.baseUrl], ["vendor", data.vendor, existing.vendor]]),
+    [...FIREWALL_SECRET_FIELDS.map((f) => ({ field: f, stored: (existing as any)[f], incoming: (data as any)[f] })),
+      ...bagCredentials("extraConfig", existing.extraConfig, data.extraConfig, (k) => EXTRA_CONFIG_SECRET_KEY_RE.test(k))]);
+  if (moved) throw new ValidationError(moved);
+  // The PATCH answer masks every secret as "***"; one sent back means "unchanged"
+  // (it used to be encrypted and stored as the credential).
+  data = { ...data };
+  unmaskFirewallSecrets(data as Record<string, any>, existing);
   const sets: string[] = [];
   const vals: unknown[] = [];
   const set = (col: string, v: unknown) => { sets.push(`${col} = $${vals.push(v)}`); };

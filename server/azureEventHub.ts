@@ -55,6 +55,8 @@ import { encryptField, decryptField, isEncrypted } from "./security";
 import { guardedFetch, isPublicFetchUrlSafe } from "./lib/ssrfGuard";
 import { batchLogWriter } from "./batchLogWriter";
 import { processIngestedLogs, type IngestableLog } from "./routes";
+import { credentialMustBeReentered, movedDestination } from "./lib/credentialDestination";
+import { ValidationError } from "./lib/validationError";
 
 const log = createChildLogger("azure-ingest");
 
@@ -569,6 +571,13 @@ export async function updateAzureCollector(
   // the merge below so `data.sasToken !== undefined` reads false for a masked
   // field and the existing value survives untouched.
   data = stripRedactedSecrets(data);
+  // A new storage account / Event Hubs namespace (or mode) with the stored SAS
+  // token, account key or connection string kept would hand that credential to
+  // the new host: it must be entered again (server/lib/credentialDestination.ts).
+  const moved = credentialMustBeReentered(
+    movedDestination([["storageAccount", data.storageAccount, existing.storageAccount], ["namespace", data.namespace, existing.namespace], ["mode", data.mode, existing.mode]]),
+    (["sasToken", "accountKey", "connectionString"] as const).map((f) => ({ field: f, stored: (existing as any)[f], incoming: (data as any)[f] })));
+  if (moved) throw new ValidationError(moved);
 
   // Validate the MERGED config, not the patch: a PUT that flips mode from blob to
   // eventhub without supplying a connection string must be rejected, and validating

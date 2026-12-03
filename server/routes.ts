@@ -83,6 +83,9 @@ import { unsupportedRuleFieldUses } from "./dataFieldCatalog";
 import { rejectedRegexConditions } from "./realtimePipeline";
 import { z } from "zod";
 import { db, readQuery } from "./db";
+import { refuseLiveHostnameClaim } from "./agentEnrollGuard";
+import { claimArtifactUpload, completeArtifactUpload, releaseArtifactUpload } from "./agentArtifactClaim";
+import { credentialMustBeReentered, movedDestination, bagCredentials } from "./lib/credentialDestination";
 import { invalidateReadiness } from "./readiness";
 import { sql, and, eq, inArray, desc } from "drizzle-orm";
 import { sendThreatAlertEmail } from "./emailService";
@@ -4823,6 +4826,7 @@ function maskForwarderIds<T extends Record<string, any> | null | undefined>(tena
    */
   app.post("/api/agents/artifacts", agentLimiter, async (req: any, res) => {
     let tmpPath: string | null = null;
+    let claimId: string | null = null; // released unless the bytes are kept (server/agentArtifactClaim.ts)
     try {
       const agent = await authenticateAgent(req, res);
       if (!agent) return;
@@ -4843,6 +4847,10 @@ function maskForwarderIds<T extends Record<string, any> | null | undefined>(tena
       const filename = String(req.headers["x-artifact-filename"] ?? "artifact.bin")
         .replace(/[\r\n]/g, "").slice(0, 255);
       const sourcePath = String(req.headers["x-artifact-source-path"] ?? "").replace(/[\r\n]/g, "").slice(0, 4096);
+      // One upload per action, only while it is in flight — claimed before a byte is read.
+      const claim = await claimArtifactUpload({ actionId: action.id, tenantId: (agent as any).tenantId, agentId: agent.id, kind: action.actionType === "collect_diagnostics" ? "diagnostics" : "file", filename, sourcePath: sourcePath || null, reason: action.reason ?? null, requestedBy: (action as any).requestedBy ?? null });
+      if (!claim.ok) { req.resume(); return res.status(claim.status).json({ message: claim.message }); }
+      claimId = claim.rowId;
 
       const dir = pathResolve(artifactDir(), String((agent as any).tenantId));
       mkdirSync(dir, { recursive: true });
@@ -4882,25 +4890,16 @@ function maskForwarderIds<T extends Record<string, any> | null | undefined>(tena
       renameSync(tmpPath, finalPath);
       tmpPath = null;
 
-      const row = await storage.createAgentArtifact({
-        tenantId: (agent as any).tenantId,
-        agentId: agent.id,
-        actionId: action.id,
-        kind: action.actionType === "collect_diagnostics" ? "diagnostics" : "file",
-        sourcePath: sourcePath || null,
-        filename,
-        sizeBytes: total,
-        sha256,
-        storagePath: finalPath,
-        status: "stored",
-        reason: action.reason ?? null,
-        requestedBy: (action as any).requestedBy ?? null,
-      } as any);
-      res.status(201).json({ id: row.id, sha256, size: total });
+      await completeArtifactUpload(claimId, { sizeBytes: total, sha256, storagePath: finalPath });
+      const rowId = claimId;
+      claimId = null;
+      res.status(201).json({ id: rowId, sha256, size: total });
     } catch (error: any) {
       if (tmpPath) { try { rmSync(tmpPath, { force: true }); } catch {} }
       routeLog.error(`POST /api/agents/artifacts failed: ${error?.message ?? String(error)}`, { stack: error?.stack });
       res.status(500).json({ message: "Failed to store artifact" });
+    } finally {
+      if (claimId) await releaseArtifactUpload(claimId).catch(() => {});
     }
   });
 
@@ -5361,6 +5360,9 @@ function maskForwarderIds<T extends Record<string, any> | null | undefined>(tena
       // duplicate row after a re-image is visible and prunable; a hijacked
       // identity is neither.
       const safeHost = hostname.replace(/[\x00-\x1f\x7f]/g, "").slice(0, 200) || "endpoint";
+      // …and a hostname a LIVE agent holds is refused (server/agentEnrollGuard.ts):
+      // containment and live queries find their agent by hostname.
+      if (await refuseLiveHostnameClaim(req, res, token, safeHost)) return;
       const suffix = randomBytes(3).toString("hex");
       const agentName = `${safeHost}-${suffix}`.slice(0, 200);
 
@@ -20865,6 +20867,11 @@ ${briefCtx}
         if (body.baseUrl && !isAllowedFetchUrl(String(body.baseUrl), undefined, true)) {
           return res.status(400).json({ message: "baseUrl must be an http(s) URL. Private/loopback addresses are blocked unless EXSIEM_ALLOW_PRIVATE_INTEGRATION_URLS=true; cloud metadata addresses are always blocked." });
         }
+        // A new baseUrl/platform with a masked/omitted secret would send the stored one there (lib/credentialDestination).
+        const movedProblem = credentialMustBeReentered(movedDestination([["baseUrl", body.baseUrl, (existing as any).baseUrl], ["platform", body.platform, (existing as any).platform]]), [
+          { field: "clientSecret", stored: (existing as any).clientSecret, incoming: body.clientSecret }, { field: "apiToken", stored: (existing as any).apiToken, incoming: body.apiToken },
+          ...bagCredentials("extraConfig", (existing as any).extraConfig, body.extraConfig, (k) => EXTRA_CONFIG_SECRET_KEY_RE.test(k))]);
+        if (movedProblem) return res.status(400).json({ message: movedProblem });
         // Restore any masked secret placeholders the client posted back unchanged,
         // so an untouched masked extraConfig secret isn't persisted as "***".
         if (body.extraConfig !== undefined) unmaskExtraConfigInto(body.extraConfig, (existing as any).extraConfig);

@@ -26,7 +26,8 @@ import { requireContentDev, requireAdmin, requireAnalyst, effectiveRoleFor } fro
 import { canViewPlatformTelemetry, telemetryScopeFor } from "../platformTelemetryScope";
 import { createChildLogger } from "../logger";
 import { encryptWebhookEndpoint, decryptWebhookEndpoint, requestTenantId } from "../security";
-import { encryptConfigSecrets } from "../integrationRoutes";
+import { encryptConfigSecrets, clientSuppliedCiphertext } from "../integrationRoutes";
+import { integrationWriteProblem, credentialMustBeReentered, movedDestination, bagCredentials } from "../lib/credentialDestination";
 import { isSafeRegex } from "../customParserEngine";
 import { compileRuleBody, compileConditionChecks, matches, entryFromRawLine, loadReferenceSetsIfUsed } from "../ruleEvaluator";
 import { registerRuleEvaluationRoutes } from "./ruleEvaluationRoutes";
@@ -682,6 +683,16 @@ router.patch("/log-sources/:id", isAuthenticated, requireAdmin, enforceTenantIso
       workspacePredicate(logIngestionSources.tenantId, req),
     );
 
+    // A moved apiEndpoint is URL-checked now, and carries its credentials in plaintext:
+    // keeping a stored token/password while repointing would send it to the new host.
+    const [stored] = await db.select({ pc: logIngestionSources.pollCredentials, ep: logIngestionSources.apiEndpoint }).from(logIngestionSources).where(whereClause).limit(1);
+    const newEp = validation.data.apiEndpoint;
+    if (newEp && newEp !== stored?.ep && !(await isAllowedCloudApiUrl(newEp))) return res.status(400).json({ error: "apiEndpoint is not allowed (private/loopback addresses blocked)" });
+    const storedPc = stored?.pc ? decryptPollCredentials(stored.pc as any) : {}, inPc = (validation.data.pollCredentials ?? {}) as any;
+    const movedProblem = credentialMustBeReentered(movedDestination([["apiEndpoint", newEp, stored?.ep]]), [
+      ...(["token", "apiKeyValue", "password"] as const).map((f) => ({ field: `pollCredentials.${f}`, stored: storedPc?.[f], incoming: inPc[f] })),
+      ...bagCredentials("pollCredentials.customHeaders", storedPc?.customHeaders, validation.data.pollCredentials ? (inPc.customHeaders ?? {}) : undefined, () => true)]);
+    if (movedProblem) return res.status(400).json({ error: movedProblem });
     // Sync isEnabled with status: pausing a source must also disable ingest
     const updateData: Record<string, any> = { ...validation.data, updatedAt: new Date() };
     // Encrypt pollCredentials secrets at rest on update too (idempotent). First
@@ -3847,7 +3858,10 @@ router.post("/integrations", isAuthenticated, requireAdmin, enforceTenantIsolati
     if (!validation.success) {
       return res.status(400).json({ error: "Validation failed", details: validation.error.issues });
     }
-    
+    // Same write checks as /api/integrations: no client ciphertext, every destination URL-checked.
+    const writeProblem = clientSuppliedCiphertext(normalisedBody) ? "A value shaped like stored ciphertext was sent; send the plaintext or the mask" : integrationWriteProblem(validation.data as any);
+    if (writeProblem) return res.status(400).json({ error: writeProblem });
+
     // Encrypt the webhook bearer secrets (apiEndpoint column + config.webhookUrl) at rest
     // for webhook providers; other fields pass through. Mirrors integrationRoutes.
     const cfgIn = (validation.data as any).config;
@@ -4027,6 +4041,9 @@ router.patch("/integrations/:id", isAuthenticated, requireAdmin, enforceTenantIs
     if (!existing) {
       return res.status(404).json({ error: "Integration not found" });
     }
+    // A moved destination needs its credentials typed again (server/lib/credentialDestination.ts).
+    const writeProblem = clientSuppliedCiphertext(req.body) ? "A value shaped like stored ciphertext was sent; send the plaintext or the mask" : integrationWriteProblem(validation.data as any, existing as any);
+    if (writeProblem) return res.status(400).json({ error: writeProblem });
     const patchData: any = { ...validation.data };
     const provForEnc = patchData.provider ?? (existing as any).provider;
     // A resubmitted masked apiEndpoint / config.webhookUrl ("••••••••") means "unchanged":

@@ -10,6 +10,7 @@ import { eq, and, desc } from 'drizzle-orm';
 import { z } from 'zod';
 import { testIntegrationConnection, sendNotificationToAllIntegrations, isAllowedWebhookUrl, webhookSchemeProblem, INTEGRATION_SECRET_KEYS, isSensitiveHeaderName } from './integrationService';
 import { encryptField, isEncrypted, encryptWebhookEndpoint } from './security';
+import { integrationWriteProblem } from './lib/credentialDestination';
 
 // Encrypt credential sub-keys in a connector `config` at rest. Idempotent: a value
 // already in ciphertext form (isEncrypted) is left as-is, so re-saving a masked/
@@ -188,6 +189,9 @@ router.post('/', isAuthenticated, requireAdmin, async (req: Request, res: Respon
     }
 
     const data = validation.data;
+    // instanceUrl / baseUrl / hecUrl / serverUrl are fetch targets too (server/lib/credentialDestination.ts).
+    const destProblem = integrationWriteProblem(data as any);
+    if (destProblem) return res.status(400).json({ error: destProblem });
 
     // Validate any webhook URL stored at write time (not just at send time). Both
     // config.webhookUrl and the top-level apiEndpoint column are used as fetch
@@ -262,6 +266,12 @@ router.patch('/:id', isAuthenticated, requireAdmin, async (req: Request, res: Re
     }
 
     const existingCfg = ((existing as any)?.config ?? {}) as Record<string, any>;
+
+    // Moving a destination (instanceUrl, hecUrl, apiEndpoint, …) while keeping a
+    // masked/omitted credential would send that credential to the new host —
+    // refused, naming the field (server/lib/credentialDestination.ts).
+    const destProblem = integrationWriteProblem(validation.data as any, existing as any);
+    if (destProblem) return res.status(400).json({ error: destProblem });
 
     // A resubmitted masked webhookUrl / apiEndpoint ("••••••••") echoed from a GET
     // means "unchanged" — restore the stored value BEFORE the SSRF check, else the

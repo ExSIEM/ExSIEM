@@ -1262,7 +1262,11 @@ export class AIModelProvider {
         timeout,
       ]);
 
-      const content = response.content[0]?.type === 'text' ? response.content[0].text : '';
+      // Filtered before it leaves: the harness router stores a summary of it
+      // (ai_inference_events.result_summary) and returns it to the caller —
+      // the same exits invokeOnce's answers are filtered for.
+      const rawText = response.content[0]?.type === 'text' ? response.content[0].text : '';
+      const content = filterModelOutput(rawText, "chatWithModel/anthropic");
       if (options?.tenantId) {
         const u = (response as any).usage;
         const used = (Number(u?.input_tokens) || 0) + (Number(u?.output_tokens) || 0);
@@ -1301,7 +1305,7 @@ export class AIModelProvider {
       recordUsage(options.tenantId, used || estimateTokens(JSON.stringify(lockedMessages)) + estimateTokens(rawContent)).catch(() => {});
     }
     // finish_reason "length" with empty content is a failure, not an empty answer.
-    const content = extractOpenAIChatContent(response as any, model.name);
+    const content = filterModelOutput(extractOpenAIChatContent(response as any, model.name), "chatWithModel/openai");
     return { content, modelUsed: model.displayName ?? model.name };
   }
 

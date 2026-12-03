@@ -11,6 +11,7 @@
  */
 import type { Express } from "express";
 import { maskedFieldError, maskedConfigKey } from "../lib/secretMask";
+import { credentialMustBeReentered, bagCredentials } from "../lib/credentialDestination";
 import { invalidateAiModelCache } from "../aiLoadBalancer";
 import { requireScope } from "../apiKeyService";
 import { isAuthenticated } from "../auth";
@@ -683,6 +684,19 @@ app.patch("/api/ai-models/:id", isAuthenticated, apiLimiter, requireAdmin, requi
     for (const [k, v] of Object.entries(safe)) {
       if (v !== undefined) updateData[k] = v;
     }
+    // Moving the endpoint (or the model type, which picks the default base URL)
+    // while the key or a header stays masked/omitted would send the stored
+    // secret to the new host. The request must carry them in plaintext
+    // (server/lib/credentialDestination.ts).
+    const ex = existingModel as any;
+    const moved =
+      endpoint !== undefined && endpoint !== null && endpoint !== "" && String(endpoint) !== String(ex.endpoint ?? "") ? "endpoint"
+      : modelType !== undefined && modelType !== ex.modelType ? "modelType" : null;
+    const keyProblem = credentialMustBeReentered(moved, [
+      { field: "apiKey", stored: ex.apiKey, incoming: apiKey },
+      ...bagCredentials("headers", ex.headers, headers, () => true),
+    ]);
+    if (keyProblem) return res.status(400).json({ message: keyProblem });
     // Never allow updating apiKey to the placeholder mask value (sent back by the list endpoint)
     if (updateData.apiKey === "***hidden***") delete updateData.apiKey;
     // Restore any header values the client posted back unchanged as the mask

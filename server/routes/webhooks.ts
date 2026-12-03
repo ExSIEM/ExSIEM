@@ -10,6 +10,7 @@
  */
 import type { Express } from "express";
 import { maskedFieldError, maskedConfigKey } from "../lib/secretMask";
+import { credentialMustBeReentered, bagCredentials } from "../lib/credentialDestination";
 import { isAuthenticated } from "../auth";
 import { isAllowedWebhookUrl } from "../integrationService";
 import { requireAdmin } from "../rbac";
@@ -177,6 +178,21 @@ app.patch("/api/webhooks/:id", apiLimiter, isAuthenticated, requireAdmin, enforc
     // update with a 500 instead of a clean validation error.
     if (updateData.events !== undefined && updateData.events !== null && !Array.isArray(updateData.events)) {
       return res.status(400).json({ message: "events must be an array of event names" });
+    }
+    // A new url with masked/omitted header or authentication credentials would
+    // send the stored ones to it: they must be entered again in plaintext
+    // (server/lib/credentialDestination.ts). Judged on the raw body, before
+    // any stored value is restored into it. Every header value is masked on
+    // read (names are operator-chosen), so every stored header counts.
+    {
+      const w = webhook as any;
+      const moved = updateData.url !== undefined && String(updateData.url) !== String(w.url ?? "") ? "url" : null;
+      const creds = [
+        ...bagCredentials("headers", w.headers, updateData.headers, () => true),
+        ...bagCredentials("authentication", w.authentication, updateData.authentication, (k) => !AUTH_VISIBLE_KEYS.has(k)),
+      ];
+      const problem = credentialMustBeReentered(moved, creds);
+      if (problem) return res.status(400).json({ message: problem });
     }
     // Reject placeholder-mask round-trip: if the client posts a masked
     // value back, restore the real stored value so we don't overwrite the

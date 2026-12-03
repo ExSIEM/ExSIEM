@@ -768,7 +768,7 @@ async function executeStep(
           host,
           effected: iso.effected,
           via: iso.via,
-          agentActionId: iso.agentActionId,
+          agentActionId: iso.agentActionId, ...(iso.agentIds ? { agentIds: iso.agentIds, agentActionIds: iso.agentActionIds } : {}),
           message: iso.effected ? `Host ${host} isolated via ${iso.via}: ${iso.detail}` : `Host isolation for ${host} recorded for manual action: ${iso.detail}`,
         };
         break;
@@ -800,7 +800,7 @@ async function executeStep(
         }
         output = {
           action: kp.effected ? "process_kill_queued" : "process_kill_requested",
-          host: kpHost, effected: kp.effected, agentId: kp.agentId, agentActionId: kp.agentActionId,
+          host: kpHost, effected: kp.effected, agentId: kp.agentId, agentActionId: kp.agentActionId, ...(kp.agentIds ? { agentIds: kp.agentIds, agentActionIds: kp.agentActionIds } : {}),
           pid: kpParams.pid, processName: kpParams.processName,
           message: kp.effected ? `kill_process queued on ${kpHost}: ${kp.detail}` : `kill_process for ${kpHost} recorded for manual action: ${kp.detail}`,
         };
@@ -815,8 +815,10 @@ async function executeStep(
         // after the alert, over the same signed channel as a manual live query.
         const aqHost = resolvedTarget(config.hostname) || resolvedTarget(config.ip) || context.triggerData?.hostname;
         if (!aqHost || String(aqHost).startsWith("{{")) throw new Error("No host specified for agent_query");
-        const aqAgent = await findLiveAgentForHost(context.tenantId, String(aqHost));
-        if (!aqAgent) throw new Error(`No live agent covers ${aqHost} for agent_query (active, last contact within 5 min)`);
+        // Refused, not guessed, when two live agents claim the host (findLiveAgentForHost).
+        const aqFound = await findLiveAgentForHost(context.tenantId, String(aqHost));
+        const aqAgent = aqFound.agent;
+        if (!aqAgent) throw new Error(`agent_query for ${aqHost} not dispatched: ${aqFound.detail}`);
         const aqParams = config.params && typeof config.params === "object" ? config.params : {};
         // Lazy on purpose: agentQueryPacks is wired by routes.ts, routes.ts imports
         // this engine, and a static import here would close a cycle that makes

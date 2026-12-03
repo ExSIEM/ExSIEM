@@ -775,6 +775,17 @@ export function registerDataExportRoutes(
         return res.status(400).json({ error: "headers must be a JSON object or null" });
       }
       const headersProvided = headers !== undefined;
+      // The stored headers are write-only (GET says only has_headers), so they
+      // usually carry the collector's auth token. They go only to the endpoint
+      // they were entered for: a request that moves the endpoint must send the
+      // headers again (or null to drop them) — see lib/credentialDestination.ts.
+      if (endpoint !== undefined && !headersProvided) {
+        const cur = await db.execute(sql`SELECT endpoint, (headers IS NOT NULL) AS has_headers FROM data_export_otlp WHERE id = ${id} AND tenant_id = ${tenantId}`);
+        const row = cur.rows[0] as { endpoint: string; has_headers: boolean } | undefined;
+        if (row && row.has_headers && String(row.endpoint) !== endpoint) {
+          return res.status(400).json({ error: "headers must be entered again: this change moves endpoint, and the stored headers are only sent to the endpoint they were entered for (send headers, or null to drop them)" });
+        }
+      }
       const headersEnc = headers && Object.keys(headers).length ? encryptField(JSON.stringify(headers)) : null;
       const result = await db.execute(sql`
         UPDATE data_export_otlp SET
