@@ -9,6 +9,7 @@ import { Storage as GCSStorage } from "@google-cloud/storage";
 import { decryptField, isEncrypted } from "./security";
 import { guardedFetch } from "./lib/ssrfGuard";
 import { coldStorageRoot, usableLocalBucketDir } from "./lib/localStoragePath";
+import { pickBucketForRole } from "./lib/bucketSelection";
 
 const gzipAsync = promisify(zlib.gzip);
 const gunzipAsync = promisify(zlib.gunzip);
@@ -129,17 +130,12 @@ export class LogStorageService {
     };
     const role = tierToRole[tier];
 
-    const primaryBucket = buckets.find((b: LogStorageBucket) => b.role === role && b.isPrimary);
-    if (primaryBucket) return primaryBucket;
-
-    const roleBucket = buckets.find((b: LogStorageBucket) => b.role === role);
+    // Same rule the tiering engine uses (server/lib/bucketSelection.ts).
+    const roleBucket = pickBucketForRole<LogStorageBucket>(buckets, role);
     if (roleBucket) return roleBucket;
 
-    const generalBucket = buckets.find((b: LogStorageBucket) => b.role === "general" && b.isPrimary);
+    const generalBucket = pickBucketForRole<LogStorageBucket>(buckets, "general");
     if (generalBucket) return generalBucket;
-
-    const anyGeneral = buckets.find((b: LogStorageBucket) => b.role === "general");
-    if (anyGeneral) return anyGeneral;
 
     return buckets[0];
   }

@@ -31,13 +31,14 @@ import { db, pool } from "./db";
 import { writeFileDurable } from "./lib/durableWrite";
 import { usableLocalBucketDir } from "./lib/localStoragePath";
 import { isOpenOffenseEvidence } from "./lib/openOffenseEvidence";
+import { pickBucketForRole } from "./lib/bucketSelection";
 import {
   securityLogs, retentionPolicies, tenants,
   logStorageBuckets, logObjectReferences, logStorageConfigs,
   DEFAULT_TENANT_ID,
   type SecurityLog,
 } from "@shared/schema";
-import { eq, and, sql, lte, gte, lt, inArray, asc } from "drizzle-orm";
+import { eq, and, sql, lte, gte, lt, inArray, asc, desc } from "drizzle-orm";
 // Shared "which policy governs this tenant" precedence — the tiering engine and
 // the retention engine must agree on the row, or one can archive/purge under a
 // policy the other (and the UI) never saw. See retentionPolicyResolution.ts.
@@ -794,9 +795,14 @@ async function transitionColdToFrozenPage(
 
   for (const obj of coldObjects) {
     try {
-      const coldBucket = await getColdBucket(tenantId);
+      // Read from the bucket the object actually lives in, not "the cold bucket".
+      const coldBucket = await sourceBucketOf(obj);
+      if (!coldBucket) {
+        tlog.error(`Cold→Frozen skipped for ${obj.objectKey}: the bucket it was written to ('${obj.bucketName ?? obj.bucketId}') no longer exists — its bytes cannot be located`);
+        continue;
+      }
       const frozenBucket = await getFrozenBucket(tenantId);
-      const hasSeparateFrozenBucket = frozenBucket && coldBucket && frozenBucket.id !== coldBucket.id;
+      const hasSeparateFrozenBucket = !!frozenBucket && frozenBucket.id !== coldBucket.id;
 
       let finalKey = obj.objectKey || "";
 
@@ -1109,25 +1115,42 @@ export function unknownBucketOf(obj: { bucketId?: string | null; bucketName?: st
 
 // ── Helper: Get configured buckets ───────────────────────────────────────────
 
-async function getColdBucket(tenantId: string): Promise<any | null> {
-  const [bucket] = await db.select().from(logStorageBuckets)
-    .where(and(
-      eq(logStorageBuckets.tenantId, tenantId),
-      eq(logStorageBuckets.role, "cold"),
-    ))
-    .limit(1);
-  return bucket || null;
+// The bucket a role writes to: the tenant's PRIMARY bucket of that role, else the
+// newest — the same rule as logStorageService.getBucketForTier
+// (server/lib/bucketSelection.ts). This used to be `role = … LIMIT 1` with no
+// isPrimary and no ORDER BY, so with two cold buckets the export went to
+// whichever row the heap returned first, not the one marked Primary.
+async function bucketForRole(tenantId: string, role: "cold" | "frozen"): Promise<any | null> {
+  const rows = await db.select().from(logStorageBuckets)
+    .where(and(eq(logStorageBuckets.tenantId, tenantId), eq(logStorageBuckets.role, role)))
+    .orderBy(desc(logStorageBuckets.createdAt), asc(logStorageBuckets.id));
+  return pickBucketForRole(rows as any[], role);
 }
 
+async function getColdBucket(tenantId: string): Promise<any | null> {
+  return bucketForRole(tenantId, "cold");
+}
+
+/** The frozen tier's bucket, or null when the tenant has none (objects are then relabelled in place). */
 async function getFrozenBucket(tenantId: string): Promise<any | null> {
-  const [bucket] = await db.select().from(logStorageBuckets)
-    .where(and(
-      eq(logStorageBuckets.tenantId, tenantId),
-      eq(logStorageBuckets.role, "frozen"),
-    ))
-    .limit(1);
-  // Fall back to cold bucket if no frozen bucket configured
-  return bucket || await getColdBucket(tenantId);
+  return bucketForRole(tenantId, "frozen");
+}
+
+/**
+ * Where an object's bytes ARE: its own bucket row (bucket_id), or — for an
+ * export written with no bucket (bucket_id NULL, bucket name "local") — the
+ * cold export directory, as a pseudo-bucket with a blank base path. Not "the
+ * tenant's current cold bucket": an object written before the primary changed,
+ * or before any bucket existed, does not live there. Null when the location is
+ * unknown (its bucket was deleted, or its row is missing).
+ */
+async function sourceBucketOf(obj: any): Promise<any | null> {
+  if (obj.bucketId) {
+    const [b] = await db.select().from(logStorageBuckets).where(eq(logStorageBuckets.id, obj.bucketId)).limit(1);
+    return b ?? null;
+  }
+  if (unknownBucketOf(obj)) return null;
+  return { id: null, tenantId: obj.tenantId, storageBackend: "local", basePath: "", name: "cold export directory" };
 }
 
 // Resolve an objectKey under the cold export dir, rejecting any key that would
