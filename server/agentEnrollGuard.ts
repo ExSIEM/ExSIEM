@@ -29,6 +29,10 @@
  * it was issued in agent-config.json and checks in through
  * POST /api/agents/register, which authenticates that key.
  *
+ * The check and the insert run in one transaction under an advisory lock on
+ * (tenant, normalised hostname) — createUnderHostnameHold — so simultaneous
+ * enrolments of a name nobody holds yet create one agent, not several.
+ *
  * The refusal is a security audit event, and the token use it consumed is
  * given back (a refused enrolment enrolled nothing). The response does not
  * name the holding agent or say whether it is online — the caller holds only
@@ -49,14 +53,19 @@ const log = createChildLogger("agent-enroll");
  */
 export const HOSTNAME_RELEASING_STATUSES = ["revoked", "decommissioning", "uninstalled"] as const;
 
+/** The hostname as the hold compares it: lower case, no trailing dot. */
+export function normaliseEnrolHostname(hostname: string): string {
+  return String(hostname ?? "").trim().toLowerCase().replace(/\.$/, "");
+}
+
 /**
  * Agents of `tenantId` that hold `hostname` (case-insensitive, trailing dot
  * ignored): every agent not retired by an administrator, live or not.
  */
-export async function agentsHoldingHostname(tenantId: string, hostname: string): Promise<Array<{ id: string; name: string; status: string }>> {
-  const h = String(hostname ?? "").trim().toLowerCase().replace(/\.$/, "");
+export async function agentsHoldingHostname(tenantId: string, hostname: string, executor: typeof db = db): Promise<Array<{ id: string; name: string; status: string }>> {
+  const h = normaliseEnrolHostname(hostname);
   if (!h) return [];
-  const r: any = await db.execute(sql`
+  const r: any = await executor.execute(sql`
     SELECT id, name, status FROM agents
     WHERE tenant_id = ${tenantId}
       AND rtrim(lower(hostname), '.') = ${h}
@@ -65,13 +74,42 @@ export async function agentsHoldingHostname(tenantId: string, hostname: string):
   return r.rows ?? r;
 }
 
+/**
+ * Check the hostname and create the agent as ONE step per (tenant, hostname).
+ *
+ * The check and the insert were separate statements, so N enrolments racing
+ * for a name nobody held yet all saw "no holder" and all inserted — N agents
+ * claiming one host. Now both run in one transaction that first takes a
+ * transaction-scoped advisory lock keyed on the tenant and the normalised
+ * hostname: the second enrolment waits for the first to commit, then sees its
+ * row and is refused. Other hostnames and other tenants do not wait (bar a
+ * hashtext collision, which only serialises two enrolments). No unique index:
+ * tenants may already hold duplicates from before the hold existed, and the
+ * migration adding one would fail on them.
+ *
+ * Returns the holders (nothing created) or what `create` returned. The caller
+ * answers the refusal with refuseHeldHostnameClaim AFTER the transaction, so
+ * the audit write and the token give-back do not hold the lock.
+ */
+export async function createUnderHostnameHold<T>(
+  tenantId: string, hostname: string, create: (tx: typeof db) => Promise<T>,
+): Promise<{ holders: Array<{ id: string; name: string; status: string }>; created?: undefined } | { holders?: undefined; created: T }> {
+  const key = `agent-enrol:${tenantId}:${normaliseEnrolHostname(hostname)}`;
+  return db.transaction(async (tx: typeof db) => {
+    await tx.execute(sql`SELECT pg_advisory_xact_lock(hashtext(${key}))`);
+    const holders = await agentsHoldingHostname(tenantId, hostname, tx);
+    if (holders.length) return { holders };
+    return { created: await create(tx) };
+  });
+}
+
 /** True when it answered the request (409); false when enrolment may go on. */
 export async function refuseHeldHostnameClaim(
   req: Request, res: Response,
   token: { id: string; tenantId: string; name?: string | null; tokenPrefix?: string | null },
   hostname: string,
+  holders: Array<{ id: string; name: string }>,
 ): Promise<boolean> {
-  const holders = await agentsHoldingHostname(token.tenantId, hostname);
   if (!holders.length) return false;
   const names = holders.map((h) => `${h.name} (${h.id})`).join(", ");
   log.warn(`Enrolment as '${hostname}' refused for tenant ${token.tenantId} via token ${token.tokenPrefix ?? "?"}…: agent(s) already hold that hostname: ${names}`);

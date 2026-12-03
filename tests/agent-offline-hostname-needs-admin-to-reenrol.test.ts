@@ -27,11 +27,16 @@
  *   c. the existing agent re-registering with its own key (a restart or an
  *      upgrade) keeps working while the name is held — before and after the
  *      refused claim — and is then the agent containment reaches;
- *   d. another tenant's agent of the same hostname is no obstacle.
+ *   d. another tenant's agent of the same hostname is no obstacle;
+ *   e. eight simultaneous enrolments of one hostname nobody holds yet create
+ *      exactly one agent (201), the rest 409 — the check and the insert run
+ *      under one per-(tenant, hostname) advisory lock.
  *
  * Shown to fail: with the guard's query restricted to live agents again
  * (status = 'active' AND seen within the live window), (a) goes red: 201
  * instead of 409, a second agent created, the impostor gets the isolation.
+ * With the advisory lock removed from createUnderHostnameHold, (e) goes red:
+ * several of the eight simultaneous enrolments are created.
  *
  * Run: DATABASE_URL=… npx tsx tests/agent-offline-hostname-needs-admin-to-reenrol.test.ts
  */
@@ -97,7 +102,7 @@ async function main() {
   try {
     for (const [t, n] of [[tA, "A"], [tB, "B"]]) await pool.query(`INSERT INTO tenants (id, name, contact_email) VALUES ($1,$2,$3)`, [t, `Offline host ${n} ${S}`, `${t}@example.test`]);
     await pool.query(`INSERT INTO users (id, email, first_name, last_name, tenant_id, role) VALUES ($1,$2,'Gate','Admin',$3,'admin')`, [admin, `${admin}@example.test`, tA]);
-    const { token, plaintext } = await storage.createAgentEnrollmentToken({ tenantId: tA, name: `gate ${S}`, expiresInDays: 1, maxUses: 20 });
+    const { token, plaintext } = await storage.createAgentEnrollmentToken({ tenantId: tA, name: `gate ${S}`, expiresInDays: 1, maxUses: 40 });
     const { plaintext: plainB } = await storage.createAgentEnrollmentToken({ tenantId: tB, name: `gate B ${S}`, expiresInDays: 1 });
     const uses = async () => (await pool.query(`SELECT use_count FROM agent_enrollment_tokens WHERE id = $1`, [(token as any).id])).rows[0].use_count as number;
 
@@ -175,6 +180,17 @@ async function main() {
     const del = await call("DELETE", `/api/agents/${d1.body?.agentId}`);
     ok(del.status === 200, `the admin deletes the record of the machine that is gone  [${del.status} ${del.body?.message ?? ""}]`);
     ok((await enroll(plaintext, H_DEL)).status === 201, "…and the replacement enrols");
+
+    console.log("\n── e. concurrent enrolments of one new hostname: exactly one wins ──");
+    const H_RACE = `race-${S}`;
+    const N = 8;
+    const usesBeforeRace = await uses();
+    const race = await Promise.all(Array.from({ length: N }, () => enroll(plaintext, H_RACE)));
+    const codes = race.map((r) => r.status).sort();
+    ok(race.filter((r) => r.status === 201).length === 1, `exactly one of ${N} simultaneous enrolments is created  [${codes.join(",")}]`);
+    ok(race.filter((r) => r.status === 409 && r.body?.code === "hostname_in_use").length === N - 1, `…the other ${N - 1} are refused 409 hostname_in_use`);
+    ok((await rowsNamed(tA, H_RACE)).length === 1, `…and one agent row exists  [${(await rowsNamed(tA, H_RACE)).length}]`);
+    ok(await uses() === usesBeforeRace + 1, `…and the race spent one token use  [${usesBeforeRace} → ${await uses()}]`);
 
     console.log("\n── d. another tenant is unaffected ──");
     const other = await enroll(plainB, HOST);

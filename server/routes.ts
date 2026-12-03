@@ -83,7 +83,7 @@ import { unsupportedRuleFieldUses } from "./dataFieldCatalog";
 import { rejectedRegexConditions } from "./realtimePipeline";
 import { z } from "zod";
 import { db, readQuery } from "./db";
-import { refuseHeldHostnameClaim } from "./agentEnrollGuard";
+import { refuseHeldHostnameClaim, createUnderHostnameHold } from "./agentEnrollGuard";
 import { claimArtifactUpload, completeArtifactUpload, releaseArtifactUpload } from "./agentArtifactClaim";
 import { credentialMustBeReentered, movedDestination, bagCredentials } from "./lib/credentialDestination";
 import { invalidateReadiness } from "./readiness";
@@ -5357,11 +5357,12 @@ function maskForwarderIds<T extends Record<string, any> | null | undefined>(tena
       // …and a hostname an existing, non-retired agent holds — online or not —
       // is refused (server/agentEnrollGuard.ts): containment and live queries
       // find their agent by hostname. An admin revokes/removes the old agent first.
-      if (await refuseHeldHostnameClaim(req, res, token, safeHost)) return;
+      // The check and the insert run under one per-(tenant, hostname) advisory
+      // lock, so concurrent enrolments of one new name cannot all pass the check.
       const suffix = randomBytes(3).toString("hex");
       const agentName = `${safeHost}-${suffix}`.slice(0, 200);
 
-      const created = await storage.createAgent({
+      const held = await createUnderHostnameHold(token.tenantId, safeHost, (tx) => storage.createAgent({
         name: agentName,
         type: "endpoint",
         // Tenant comes from the TOKEN ROW, never from the request body. A
@@ -5383,7 +5384,9 @@ function maskForwarderIds<T extends Record<string, any> | null | undefined>(tena
             nodeVersion: nodeVersion ? String(nodeVersion).slice(0, 50) : undefined,
           },
         },
-      } as any);
+      } as any, tx));
+      if (held.holders) { await refuseHeldHostnameClaim(req, res, token, safeHost, held.holders); return; }
+      const created = held.created;
 
       await storage.updateAgentLastSeen(created.id, req.ip);
       await storage.recordAgentActivity({
