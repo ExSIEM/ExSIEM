@@ -2649,6 +2649,8 @@ full of entries nobody can explain:
   endpoint confirms.
 - **Delete record** removes the entry from this console only, for a machine that
   is already gone: reimaged, scrapped, or a duplicate left by a re-enrolment.
+  Until the old agent is revoked or removed, a reinstalled host cannot enrol
+  under the same hostname (see *Deploying to a fleet* below).
   The server **refuses** while the agent is still checking in unless you
   explicitly override — deleting a live agent's record would leave it installed
   and reporting under an id nothing can resolve.
@@ -2862,16 +2864,25 @@ in comes from the **token row**, never from the enrolling machine's request, so 
 token holder cannot bind itself to another tenant. And enrolling **never adopts an
 existing agent**: each enrollment creates a new row with a collision-safe name, so
 nobody holding the fleet token can claim to be `dc01` and inherit that host's
-identity and telemetry. The cost is that a re-imaged host appears as a new agent
-and the stale row needs pruning — visible and reversible, which an identity
-takeover would not be.
+identity and telemetry.
 
-Nor can it enrol a **second agent under a hostname a live agent holds**:
-containment, kill-process and live queries find their agent by hostname, so an
-enrolment as a name an active agent has used in the last 5 minutes is refused
-(409, audited). A re-imaged host enrols once its old agent is silent — or remove
-or disable the old agent first. If two live agents still claim one host,
-containment is sent to both (and the result says so) and a live query is refused.
+Nor can it enrol a **second agent under a hostname an agent already holds** —
+online or not. Containment, kill-process and live queries find their agent by
+hostname, so while any agent of the tenant that has not been revoked or removed
+holds a name, an enrolment under it is refused (409 `hostname_in_use`, audited
+as `agent_enroll_hostname_in_use`). Waiting until the real host is switched off
+does not get round it; only an administrator does.
+
+**Re-imaged or reinstalled host:** on the Agents page, **Revoke** the old agent
+(or **Uninstall & remove** it, or **Delete record** for a machine that is gone),
+then let the new install enrol. The new agent keeps asking every 5 minutes while
+it is refused, so it enrols on its own once the old one is retired; the refusal
+it logs says what to do. Restarts and upgrades of an installed agent are
+unaffected — it keeps the key it was issued and never enrols again. Two machines
+that share a default name (cloned VMs, `DESKTOP-ABC123`) need distinct
+hostnames. If two live agents still claim one host (enrolled before this check),
+containment is sent to both (and the result says so) and a live query is
+refused.
 
 > **The MSI is built in CI, not in this repository** — see
 > `.github/workflows/agent-msi.yml`. **A released MSI is Authenticode-signed or

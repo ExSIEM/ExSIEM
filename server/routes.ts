@@ -83,7 +83,7 @@ import { unsupportedRuleFieldUses } from "./dataFieldCatalog";
 import { rejectedRegexConditions } from "./realtimePipeline";
 import { z } from "zod";
 import { db, readQuery } from "./db";
-import { refuseLiveHostnameClaim } from "./agentEnrollGuard";
+import { refuseHeldHostnameClaim } from "./agentEnrollGuard";
 import { claimArtifactUpload, completeArtifactUpload, releaseArtifactUpload } from "./agentArtifactClaim";
 import { credentialMustBeReentered, movedDestination, bagCredentials } from "./lib/credentialDestination";
 import { invalidateReadiness } from "./readiness";
@@ -5343,20 +5343,21 @@ function maskForwarderIds<T extends Record<string, any> | null | undefined>(tena
 
       const { hostname, platform, version, nodeVersion } = parsed.data;
 
-      // Agent NAME must be unique per tenant (agents_tenant_name_unique). Two
-      // machines can legitimately share a hostname (a re-imaged host, a cloned
-      // VM, two "DESKTOP-ABC123" defaults), so the name gets a short random
-      // discriminator rather than colliding or silently adopting the existing row.
+      // Agent NAME must be unique per tenant (agents_tenant_name_unique), so the
+      // name gets a short random discriminator rather than colliding with an
+      // earlier, retired agent of the same host.
       //
       // Adoption is refused on purpose: if enrolment could take over an existing
       // agent by claiming its hostname, anyone holding the fleet token could
       // become "dc01" and inherit that host's config and telemetry identity. A
-      // duplicate row after a re-image is visible and prunable; a hijacked
-      // identity is neither.
+      // second agent under the same hostname is refused too (below) until an
+      // admin retires the first: a re-imaged host, a cloned VM or two machines
+      // left on the same default name need a person to say which one is real.
       const safeHost = hostname.replace(/[\x00-\x1f\x7f]/g, "").slice(0, 200) || "endpoint";
-      // …and a hostname a LIVE agent holds is refused (server/agentEnrollGuard.ts):
-      // containment and live queries find their agent by hostname.
-      if (await refuseLiveHostnameClaim(req, res, token, safeHost)) return;
+      // …and a hostname an existing, non-retired agent holds — online or not —
+      // is refused (server/agentEnrollGuard.ts): containment and live queries
+      // find their agent by hostname. An admin revokes/removes the old agent first.
+      if (await refuseHeldHostnameClaim(req, res, token, safeHost)) return;
       const suffix = randomBytes(3).toString("hex");
       const agentName = `${safeHost}-${suffix}`.slice(0, 200);
 

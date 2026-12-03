@@ -382,7 +382,9 @@ download carries a different key and rotates the last one. Mint an **enrollment
 token** instead and deploy one artifact everywhere with
 `EXSIEM_ENROLL_TOKEN` set; every endpoint exchanges the shared token for its own
 unique key on first boot. Give the token a default group or the fleet will enroll
-with every capability off and report nothing. Full walkthrough in
+with every capability off and report nothing. A re-imaged machine enrols only
+after its old agent is revoked or removed on the Agents page (one hostname, one
+agent). Full walkthrough in
 [DEPLOYMENT.md](DEPLOYMENT.md#rolling-agents-out-to-a-fleet), variable reference
 in [docs/CONFIGURATION.md](docs/CONFIGURATION.md#agent-fleet-enrollment).
 

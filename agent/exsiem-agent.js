@@ -5701,6 +5701,20 @@ async function ensureEnrolled() {
         console.error("[enroll] Enrollment token rejected (invalid, expired, revoked, or fully used). Not retrying.");
         return false;
       }
+      // 409 means another agent of this tenant is already enrolled under this
+      // hostname, and only an administrator can resolve that (revoke or remove
+      // the old agent). Wait for it here, asking every 5 minutes: exiting would
+      // let the service manager restart us every few seconds, spending this
+      // address's enrolment failure budget, or (Windows task) give up after
+      // three restarts so the host never enrols once the admin has acted.
+      if (/^HTTP 409\b/.test(e.message || "")) {
+        console.error(`[enroll] Refused: an agent is already enrolled as "${config.hostname}". ` +
+          "If this machine was re-imaged or reinstalled, an administrator must revoke or remove the old agent on the Agents page; " +
+          `this agent asks again every 5 minutes. (${e.message.slice(0, 300)})`);
+        await new Promise((r) => setTimeout(r, 5 * 60 * 1000));
+        attempt = 0;
+        continue;
+      }
       if (attempt === MAX_ATTEMPTS) {
         console.error(`[enroll] Enrollment failed after ${MAX_ATTEMPTS} attempts: ${e.message}`);
         return false;

@@ -15,10 +15,11 @@
  *      within the live window, is refused 409 — case and a trailing dot do not
  *      get round it — with a message that says what to do; the refusal is a
  *      security audit event and does not spend a token use;
- *   2. a re-imaged host whose old agent is silent (or disabled) still enrols;
- *      another tenant's live agent of the same name is no obstacle;
+ *   2. a re-imaged host enrols once an admin has revoked the old agent (a
+ *      merely silent one still holds the name); another tenant's live agent of
+ *      the same name is no obstacle;
  *   3. when two live agents still claim a host (enrolled before this check, or
- *      while the real host was offline), isolate_host and kill_process are
+ *      before an offline host's name was held), isolate_host and kill_process are
  *      queued on BOTH and the result says so; the undo reaches both;
  *   4. a live query to that host is refused, naming both agents;
  *   5. several agents behind one NAT address are not all isolated by that
@@ -26,7 +27,7 @@
  *   6. fifty never-heartbeating agents named like the host do not hide the
  *      live one (the old lookup was a 50-row substring search, worst first).
  *
- * Shown to fail: with the refuseLiveHostnameClaim call removed from the enroll
+ * Shown to fail: with the refuseHeldHostnameClaim call removed from the enroll
  * route, pin 1 goes red (201 instead of 409); with findLiveAgentsForTarget
  * returning only the freshest match, pins 3 and 4 go red.
  *
@@ -101,23 +102,25 @@ async function main() {
     for (const claim of [HOST, HOST.toLowerCase(), `${HOST.toUpperCase()}.`]) {
       const dup = await enroll(plaintext, claim);
       ok(dup.status === 409, `enrolling '${claim}' while the real one is live is refused  [${dup.status}]`);
-      if (claim === HOST) ok(/remove or disable the old agent/i.test(dup.body?.message ?? "") && dup.body?.code === "hostname_in_use", "…with a message that says what to do");
+      if (claim === HOST) ok(/revoke or remove the old agent/i.test(dup.body?.message ?? "") && dup.body?.code === "hostname_in_use", "…with a message that says what to do");
     }
     ok(await uses() === before, `a refused enrolment does not spend a token use  [${before} → ${await uses()}]`);
     const audit = await pool.query(`SELECT severity, details FROM security_audit_events WHERE tenant_id = $1 AND event_type = 'agent_enroll_hostname_in_use'`, [tA]);
     ok(audit.rows.length === 3 && audit.rows.every((r: any) => r.severity === "high" && JSON.stringify(r.details).includes(realId)), `each refusal is a security audit event naming the agent that holds the name  [${audit.rows.length}]`);
     ok((await pool.query(`SELECT 1 FROM agents WHERE tenant_id = $1 AND lower(hostname) LIKE $2`, [tA, `${HOST.toLowerCase()}%`])).rows.length === 1, "…and no second agent row was created");
 
-    console.log("\n── 2. a re-imaged host still enrols; another tenant is no obstacle ──");
+    console.log("\n── 2. a re-imaged host enrols once the old agent is retired; another tenant is no obstacle ──");
     const other = await enroll(plainB, HOST);
     ok(other.status === 201, `another tenant enrols the same hostname  [${other.status}]`);
+    // Silence alone no longer releases the name (an offline host's name was
+    // the remaining hijack — tests/agent-offline-hostname-needs-admin-to-reenrol.test.ts).
     await pool.query(`UPDATE agents SET last_seen = now() - interval '10 minutes', last_heartbeat_at = NULL WHERE id = $1`, [realId]);
-    const reimaged = await enroll(plaintext, HOST);
-    ok(reimaged.status === 201, `once the old agent is silent past the live window the re-imaged host enrols  [${reimaged.status}]`);
-    await pool.query(`UPDATE agents SET status = 'inactive' WHERE id = $1`, [reimaged.body?.agentId]);
+    const silent = await enroll(plaintext, HOST);
+    ok(silent.status === 409, `an old agent silent past the live window still holds its hostname  [${silent.status}]`);
+    await pool.query(`UPDATE agents SET status = 'revoked', revoked_at = now() WHERE id = $1`, [realId]);
     const third = await enroll(plaintext, HOST);
     thirdId = third.body?.agentId;
-    ok(third.status === 201, `a disabled agent does not hold its hostname either  [${third.status}]`);
+    ok(third.status === 201, `once an admin revokes the old agent the re-imaged host enrols  [${third.status}]`);
 
     console.log("\n── 3. two live agents claiming a host: containment reaches both ──");
     const H2 = `web07-${S}`;
