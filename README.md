@@ -216,14 +216,14 @@ as not reproducing, with the evidence.
 **Ubuntu 22.04 LTS, 24.04 LTS or 26.04 LTS — or Red Hat Enterprise Linux, Rocky Linux or AlmaLinux 9 or 10** (installs and configures everything, including PostgreSQL, and serves HTTPS from the first boot; [the full supported list](#supported-installations); [what differs on the RHEL family](#install-on-red-hat-enterprise-linux-rocky-linux-and-almalinux)). Install from a clone — you can read what you are about to run as root, and the installer runs from the clone and needs nothing else from GitHub:
 
 ```bash
-git clone https://github.com/ExSIEM/ExSIEM-fixed.git && cd ExSIEM-fixed
+git clone https://github.com/ExSIEM/ExSIEM.git && cd ExSIEM
 sudo bash install.sh --tls-self-signed
 ```
 
 Or as one command — the piped installer finds no source tree, so it clones `main` from GitHub first and installs from that clone, the same way as from your own:
 
 ```bash
-curl -fsSL https://raw.githubusercontent.com/ExSIEM/ExSIEM-fixed/main/install.sh | sudo bash -s -- --tls-self-signed
+curl -fsSL https://raw.githubusercontent.com/ExSIEM/ExSIEM/main/install.sh | sudo bash -s -- --tls-self-signed
 ```
 
 On a freshly booted Ubuntu or Debian server the installer may pause at a package
@@ -246,7 +246,7 @@ root writes into ([details](docs/CONFIGURATION.md#the-installers-scratch-directo
 **Docker Compose** (any host with Docker — generates secrets for you):
 
 ```bash
-git clone https://github.com/ExSIEM/ExSIEM-fixed.git && cd ExSIEM-fixed
+git clone https://github.com/ExSIEM/ExSIEM.git && cd ExSIEM
 bash scripts/quickstart.sh        # writes .env with fresh secrets, then: docker compose up -d --build
 ```
 
@@ -477,24 +477,24 @@ The installer fetches and configures **PostgreSQL** for you — it is **not** bu
 **Ubuntu 22.04 / 24.04 / 26.04 LTS — fully automated, from a clone:**
 
 ```bash
-git clone https://github.com/ExSIEM/ExSIEM-fixed.git && cd ExSIEM-fixed
+git clone https://github.com/ExSIEM/ExSIEM.git && cd ExSIEM
 sudo bash install.sh --tls-self-signed
 ```
 
 Or as one command, which clones `main` itself:
 
 ```bash
-curl -fsSL https://raw.githubusercontent.com/ExSIEM/ExSIEM-fixed/main/install.sh | sudo bash -s -- --tls-self-signed
+curl -fsSL https://raw.githubusercontent.com/ExSIEM/ExSIEM/main/install.sh | sudo bash -s -- --tls-self-signed
 ```
 
 Or from a downloaded copy (extract the release zip first, then run the script with `sudo` — no `chmod +x` needed when you invoke it via `bash`):
 ```bash
-unzip ExSIEM-fixed-main.zip     # or: tar -xzf ExSIEM-fixed-main.tar.gz
-cd ExSIEM-fixed-main
+unzip ExSIEM-main.zip     # or: tar -xzf ExSIEM-main.tar.gz
+cd ExSIEM-main
 sudo bash install.sh --tls-self-signed      # or --tls-cert/--tls-key; --allow-plaintext is lab-only
 ```
 
-Use GitHub's download **as it comes** — don't extract it and zip it up again before passing it on. GitHub's zip is already compressed, so re-packing saves almost nothing, and a re-pack that stops part-way leaves a zip that opens fine but is missing files: the 2.1399.0 copy an assessor received was GitHub's complete zip re-packed, with 563 of its 2,701 files gone (`tools/`, `tsconfig.json`, `uninstall.sh` among them). Before you send or install from a zip, `node tools/check-release-zip.mjs ExSIEM-fixed-main.zip` (from a clone) says whether it is a whole release — see [CONTRIBUTING.md → Sending a release archive](CONTRIBUTING.md#sending-a-release-archive).
+Use GitHub's download **as it comes** — don't extract it and zip it up again before passing it on. GitHub's zip is already compressed, so re-packing saves almost nothing, and a re-pack that stops part-way leaves a zip that opens fine but is missing files: the 2.1399.0 copy an assessor received was GitHub's complete zip re-packed, with 563 of its 2,701 files gone (`tools/`, `tsconfig.json`, `uninstall.sh` among them). Before you send or install from a zip, `node tools/check-release-zip.mjs ExSIEM-main.zip` (from a clone) says whether it is a whole release — see [CONTRIBUTING.md → Sending a release archive](CONTRIBUTING.md#sending-a-release-archive).
 
 The installer automatically sets up everything: **Node.js 22**, **PostgreSQL** (16 on Ubuntu 24.04, 18 on 26.04, + optional TimescaleDB), **Nginx** reverse proxy serving HTTPS, **PM2** process manager, and a **systemd** service. It takes ~5 minutes on a clean server. When done, open `https://<your-server>` (the summary prints it; a self-signed certificate warns once) and register your admin account. A standalone install binds the app itself to loopback, so nginx is the only way in — see [All Install Flags](#all-install-flags) for the transport choice it insists on.
 
@@ -616,7 +616,7 @@ sudo bash install.sh --mode database \
 The same installer, the same command, on **Red Hat Enterprise Linux 9 or 10, Rocky Linux 9 or 10, or AlmaLinux 9 or 10**:
 
 ```bash
-git clone https://github.com/ExSIEM/ExSIEM-fixed.git && cd ExSIEM-fixed
+git clone https://github.com/ExSIEM/ExSIEM.git && cd ExSIEM
 sudo bash install.sh --tls-self-signed
 ```
 
@@ -686,8 +686,8 @@ cd /opt/exsiem && sudo exsiem-update
 On a host that cannot reach GitHub (air-gapped, or `--offline`, which requires it), bring the new release over — a clone, or **Code → Download ZIP** as GitHub made it — and point the helper at it:
 
 ```bash
-rm -rf ~/ExSIEM-fixed-main && unzip ~/ExSIEM-fixed-main.zip -d ~
-cd /opt/exsiem && sudo exsiem-update --source ~/ExSIEM-fixed-main
+rm -rf ~/ExSIEM-main && unzip ~/ExSIEM-main.zip -d ~
+cd /opt/exsiem && sudo exsiem-update --source ~/ExSIEM-main
 ```
 
 It creates a rollback point, copies the new code over the install (keeping `.env`, the database, uploads and your custom content), reinstalls dependencies, rebuilds, runs migrations, restarts the service, verifies the new process is healthy and regenerates itself from the source it just installed. Start it from the install directory: a helper generated before October 2026 ran its npm steps in whatever directory it was started from and failed with `EACCES` on `~/Downloads/package.json`, and a helper only replaces itself after a *successful* update — so the `cd` is what gets an older server through its first one, and it is harmless after. Details: [DEPLOYMENT.md → Updating ExSIEM itself](DEPLOYMENT.md#updating-exsiem-itself).
@@ -752,10 +752,10 @@ For a cluster, update the manager first, then each ingest node:
 
 ```bash
 # On manager
-cd /opt/exsiem && sudo exsiem-update --source ~/ExSIEM-fixed-main   # or: sudo bash install.sh --mode manager
+cd /opt/exsiem && sudo exsiem-update --source ~/ExSIEM-main   # or: sudo bash install.sh --mode manager
 
 # On each ingest node
-cd /opt/exsiem && sudo exsiem-update --source ~/ExSIEM-fixed-main   # or: sudo bash install.sh --mode ingest --manager-ip 10.0.0.1 --cluster-key YOUR_KEY
+cd /opt/exsiem && sudo exsiem-update --source ~/ExSIEM-main   # or: sudo bash install.sh --mode ingest --manager-ip 10.0.0.1 --cluster-key YOUR_KEY
 ```
 
 ### Licensing
@@ -1108,8 +1108,8 @@ ExSIEM runs the same AI control plane on-premise, in the cloud, or against **sep
 > You also need **Node.js 22+**. (macOS: `brew install postgresql@16 && brew services start postgresql@16`.)
 
 ```bash
-git clone https://github.com/ExSIEM/ExSIEM-fixed.git
-cd ExSIEM-fixed
+git clone https://github.com/ExSIEM/ExSIEM.git
+cd ExSIEM
 cp .env.example .env   # fill in DATABASE_URL (points at the Postgres above) + SESSION_SECRET
 # SESSION_SECRET and FIELD_ENCRYPTION_KEY must each be >= 32 characters with >= 8 distinct
 # characters (openssl rand -base64 48), and must be two DIFFERENT values: one signs the
@@ -4086,7 +4086,7 @@ into that agreement). Contributions are accepted under the GPLv2 — see
 
 ## Contributing
 
-See [CONTRIBUTING.md](CONTRIBUTING.md). Bug reports and PRs welcome at https://github.com/ExSIEM/ExSIEM-fixed/issues.
+See [CONTRIBUTING.md](CONTRIBUTING.md). Bug reports and PRs welcome at https://github.com/ExSIEM/ExSIEM/issues.
 
 ---
 

@@ -6,7 +6,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/ExSIEM/ExSIEM-fixed/go-processor/internal/config"
+	"github.com/ExSIEM/ExSIEM/go-processor/internal/config"
 	"github.com/segmentio/kafka-go"
 )
 

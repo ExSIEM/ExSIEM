@@ -13,7 +13,7 @@ import (
 	"encoding/json"
 	"os"
 
-	"github.com/ExSIEM/ExSIEM-fixed/go-processor/internal/parser"
+	"github.com/ExSIEM/ExSIEM/go-processor/internal/parser"
 )
 
 type out struct {

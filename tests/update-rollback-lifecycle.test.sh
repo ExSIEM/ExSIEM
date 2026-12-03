@@ -118,7 +118,7 @@ fresh_install() {
   echo "CA KEY" > "$INSTALL/cluster-tls/ca.key"; echo "pgpass" > "$INSTALL/.pgpass"; echo "old env" > "$INSTALL/.env.bak.20260101"
   rm -f "$T_STATE"/*; : > "$T_NPM"; : > "$T_SYS"; : > "$T_GIT"; : > "$T_PGD"; : > "$T_CURL"
 }
-SRC="$TMP/src/ExSIEM-fixed-main"
+SRC="$TMP/src/ExSIEM-main"
 run_upd() { ( cd / && PATH="$BIN:$PATH" EXSIEM_INSTALL_DIR="$INSTALL" bash "$UPD" "$@" ) > "$TMP/run.log" 2>&1; }
 run_rb()  { ( cd / && PATH="$BIN:$PATH" EXSIEM_INSTALL_DIR="$INSTALL" bash "$RB"  "$@" ) > "$TMP/rb.log" 2>&1; }
 last_ts() { cat "$STATE/last-update-timestamp" 2>/dev/null; }

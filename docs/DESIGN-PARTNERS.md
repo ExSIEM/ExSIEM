@@ -76,10 +76,10 @@ regression gate on every change. The engineering log is public in the
 
 ```bash
 # Ubuntu 22.04 LTS, 24.04 LTS or 26.04 LTS: everything installed and configured for you
-curl -fsSL https://raw.githubusercontent.com/ExSIEM/ExSIEM-fixed/main/install.sh | sudo bash -s -- --tls-self-signed
+curl -fsSL https://raw.githubusercontent.com/ExSIEM/ExSIEM/main/install.sh | sudo bash -s -- --tls-self-signed
 
 # Or Docker on any host:
-git clone https://github.com/ExSIEM/ExSIEM-fixed.git && cd ExSIEM-fixed
+git clone https://github.com/ExSIEM/ExSIEM.git && cd ExSIEM
 bash scripts/quickstart.sh
 ```
 
@@ -112,5 +112,5 @@ shadow mode and judge it on behavior.
 
 ## Contact
 
-Open an issue or discussion on GitHub: **github.com/ExSIEM/ExSIEM-fixed** — or
+Open an issue or discussion on GitHub: **github.com/ExSIEM/ExSIEM** — or
 reach the maintainer directly (contact in the repo profile).

@@ -3160,7 +3160,7 @@ jobs:
       - if: *j4s4
         name: "The pooled comment-only scan reports exactly what a serial scan does"
         run: npx tsx tests/comment-scan-pool-reports-what-a-serial-scan-reports.test.ts
-      # An operator in ~/Downloads ran `sudo exsiem-update --source ./ExSIEM-fixed-main`
+      # An operator in ~/Downloads ran `sudo exsiem-update --source ./ExSIEM-main`
       # and every npm step ran THERE, as the service account, which cannot read it
       # (EACCES on ~/Downloads/package.json); the die that should have named the
       # rollback command then tripped set -u ("TS: unbound variable"). The helper

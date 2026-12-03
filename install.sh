@@ -74,7 +74,7 @@ is_rhel() { [[ "$OS_FAMILY" == "rhel" ]]; }
 # twenty-one other places behind (see shared/brand.ts, which is now the one
 # place the owner is written, and tests/one-repository-slug.test.ts, which holds
 # this file to it). Three copies in one file is how that starts.
-GITHUB_SLUG="ExSIEM/ExSIEM-fixed"
+GITHUB_SLUG="ExSIEM/ExSIEM"
 GITHUB_REPO="https://github.com/${GITHUB_SLUG}.git"
 GITHUB_ISSUES="https://github.com/${GITHUB_SLUG}/issues"
 MIN_DISK_GB=10
@@ -5782,7 +5782,7 @@ trap _interrupted INT TERM
 
 # Update from a local source tree instead of GitHub. Required when GitHub is
 # unreachable (air-gapped, or --offline): bring the new release over, extract it,
-# and run:  sudo exsiem-update --source /path/to/ExSIEM-fixed-main
+# and run:  sudo exsiem-update --source /path/to/ExSIEM-main
 SRC_DIR=""
 while [[ $# -gt 0 ]]; do
   case "$1" in
@@ -5792,7 +5792,7 @@ while [[ $# -gt 0 ]]; do
   esac
 done
 if [[ "$_STRICT_OFFLINE" == true && -z "$SRC_DIR" ]]; then
-    die "Strict offline (EXSIEM_NETWORK_OFFLINE=true or --offline): no network fetch is allowed. Copy the new release to this host and run:  sudo exsiem-update --source /path/to/ExSIEM-fixed-main"
+    die "Strict offline (EXSIEM_NETWORK_OFFLINE=true or --offline): no network fetch is allowed. Copy the new release to this host and run:  sudo exsiem-update --source /path/to/ExSIEM-main"
 fi
 
 # ── Work from the install tree, whatever directory the operator is standing in ─
@@ -5802,7 +5802,7 @@ fi
 # its fetch+merge and every later step leaned on that without saying so; when
 # EXSIEM-106-001 moved the git work into a root-owned staging clone, the cd went
 # with it. From then on the helper inherited whatever directory it was started
-# in: `cd ~/Downloads && sudo exsiem-update --source ./ExSIEM-fixed-main` ran
+# in: `cd ~/Downloads && sudo exsiem-update --source ./ExSIEM-main` ran
 # npm three times in ~/Downloads, as an account that cannot even read it —
 # "EACCES: permission denied, open '/home/<you>/Downloads/package.json'" — and
 # the Update button's path unit started it from /, where there is no
@@ -6004,7 +6004,7 @@ if [[ -z "$SRC_DIR" ]]; then
     # repository configuration rather than in hooks.
     _git_safe=(git -c core.hooksPath=/dev/null -c core.fsmonitor=false -c core.pager=cat -c credential.helper= -c protocol.ext.allow=never)
     "${_git_safe[@]}" clone --depth 1 "$GITHUB_REPO" "$_stage" 2>/dev/null \
-        || die "Could not clone from GitHub (offline, or GitHub unreachable). Copy the new release to this host and re-run:  sudo exsiem-update --source /path/to/ExSIEM-fixed"
+        || die "Could not clone from GitHub (offline, or GitHub unreachable). Copy the new release to this host and re-run:  sudo exsiem-update --source /path/to/ExSIEM"
     # The rollback point is the commit we are LEAVING, read from the install tree
     # without git (see _head_commit). What we just cloned is where we are going,
     # and it is recorded for the operator rather than for rollback.

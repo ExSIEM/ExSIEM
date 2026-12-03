@@ -43,9 +43,13 @@ front door at all — is still yours to keep.
 
 ## Downloads come from the release repository
 
-The source repository `ExSIEM/ExSIEM-fixed` is public: install from a clone
+The source repository `ExSIEM/ExSIEM` is public: install from a clone
 (`git clone`, then `sudo bash install.sh`) or the `curl … | sudo bash` one-liner;
 `sudo exsiem-update` clones `main`, and `--source <clone>` serves offline hosts.
+
+`ExSIEM/ExSIEM-fixed` is the private archive of the beta: same code, but its history
+carries a personal address that the public history does not. Never push to it, and
+never copy its history (or its pull-request refs) into `ExSIEM/ExSIEM`.
 
 What a server **downloads** — the signed Windows MSI, the signed add-ons, and
 `latest.json` for the "newer version" check — still comes only from the **public

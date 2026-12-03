@@ -662,7 +662,7 @@ was not, and the assessor found out one failed command at a time (`db:migrate`,
 
 1. **Send GitHub's Download ZIP as it is**, or make the same zip from a clone:
    ```bash
-   git archive --format=zip --prefix=ExSIEM-fixed-main/ -o ExSIEM-fixed-main.zip HEAD
+   git archive --format=zip --prefix=ExSIEM-main/ -o ExSIEM-main.zip HEAD
    ```
    Don't extract it and zip it again. It is already compressed — re-packing at
    "maximum" saves almost nothing — and a re-pack that stops part-way leaves a smaller
@@ -670,7 +670,7 @@ was not, and the assessor found out one failed command at a time (`db:migrate`,
    upload's limit to raise; a `.tar.xz` of the same tree is about two-thirds the size (15 MB against 23 MB).
 2. **Check it before it leaves**, from a clone:
    ```bash
-   node tools/check-release-zip.mjs ExSIEM-fixed-main.zip
+   node tools/check-release-zip.mjs ExSIEM-main.zip
    ```
    It reads the zip without extracting it (Node only, any OS) and fails, by name, on:
    a file that is cut off; any file missing, added or changed compared with the commit
@@ -927,18 +927,18 @@ applies each one, treat it as not in force.
 **1. Apply the `main` ruleset, including the pull-request rule.**
 
 ```
-gh api --method POST /repos/ExSIEM/ExSIEM-fixed/rulesets \
+gh api --method POST /repos/ExSIEM/ExSIEM/rulesets \
   --input .github/rulesets/main-ci-gate.json
 # already imported once? update it in place instead:
-#   gh api /repos/ExSIEM/ExSIEM-fixed/rulesets --jq '.[] | "\(.id) \(.name)"'
-#   gh api --method PUT /repos/ExSIEM/ExSIEM-fixed/rulesets/<id> \
+#   gh api /repos/ExSIEM/ExSIEM/rulesets --jq '.[] | "\(.id) \(.name)"'
+#   gh api --method PUT /repos/ExSIEM/ExSIEM/rulesets/<id> \
 #     --input .github/rulesets/main-ci-gate.json
 ```
 
 Verify what is actually live, which is the only thing that counts:
 
 ```
-gh api /repos/ExSIEM/ExSIEM-fixed/rulesets/<id> \
+gh api /repos/ExSIEM/ExSIEM/rulesets/<id> \
   --jq '{enforcement, rules: [.rules[].type], bypass: [.bypass_actors[]?]}'
 ```
 

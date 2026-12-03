@@ -153,11 +153,11 @@ At 500K EPS syslog ingestion, expect approximately **250 Mbps** of sustained inb
 
 ```bash
 # Clone the repository and run the installer from the clone (install.sh lives at the repo root)
-git clone https://github.com/ExSIEM/ExSIEM-fixed.git && cd ExSIEM-fixed
+git clone https://github.com/ExSIEM/ExSIEM.git && cd ExSIEM
 sudo bash install.sh --tls-self-signed
 
 # Or as one command — it clones main itself and installs from that clone:
-#   curl -fsSL https://raw.githubusercontent.com/ExSIEM/ExSIEM-fixed/main/install.sh | sudo bash -s -- --tls-self-signed
+#   curl -fsSL https://raw.githubusercontent.com/ExSIEM/ExSIEM/main/install.sh | sudo bash -s -- --tls-self-signed
 ```
 
 The script performs the following steps automatically:
@@ -248,7 +248,7 @@ sudo chown exsiem:exsiem /opt/exsiem
 ### 3. Clone and Configure
 
 ```bash
-sudo -u exsiem git clone https://github.com/ExSIEM/ExSIEM-fixed.git /opt/exsiem
+sudo -u exsiem git clone https://github.com/ExSIEM/ExSIEM.git /opt/exsiem
 cd /opt/exsiem
 
 # Create .env file
@@ -487,7 +487,7 @@ On a host that cannot reach GitHub, copy the new release over (a clone, or
 **Code → Download ZIP**) and pass it with `--source`:
 
 ```bash
-cd /opt/exsiem && sudo exsiem-update --source ~/ExSIEM-fixed-main
+cd /opt/exsiem && sudo exsiem-update --source ~/ExSIEM-main
 ```
 
 Details, including why it is started from the install directory and what a

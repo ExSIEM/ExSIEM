@@ -1,4 +1,4 @@
-module github.com/ExSIEM/ExSIEM-fixed/go-processor
+module github.com/ExSIEM/ExSIEM/go-processor
 
 go 1.27.0
 

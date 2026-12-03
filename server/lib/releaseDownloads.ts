@@ -74,7 +74,7 @@ export function parseLatestManifest(body: string): LatestManifest | null {
 export const UPDATE_AVAILABLE_NOTE =
   "Update Now downloads the new release from ExSIEM's GitHub repository and installs it with exsiem-update, " +
   "taking a rollback point first. On a server that cannot reach GitHub, copy the new release to it (a clone or " +
-  "the release zip) and run it from the install directory:  cd /opt/exsiem && sudo exsiem-update --source /path/to/ExSIEM-fixed";
+  "the release zip) and run it from the install directory:  cd /opt/exsiem && sudo exsiem-update --source /path/to/ExSIEM";
 
 /** Shown when this server has release downloads switched off. */
 export const RELEASE_DOWNLOADS_OFF_NOTE =

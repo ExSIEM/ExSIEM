@@ -78,7 +78,7 @@ const deflated = (name: string, text: string | Buffer): OutEntry => {
 };
 
 // ── The zip GitHub's Download ZIP would be for HEAD ──────────────────────────
-const PREFIX = "ExSIEM-fixed-main/";
+const PREFIX = "ExSIEM-main/";
 const head = execFileSync("git", ["archive", "--format=zip", `--prefix=${PREFIX}`, "HEAD"], { cwd: ROOT, maxBuffer: 1 << 30 });
 const headSha = execFileSync("git", ["rev-parse", "HEAD"], { cwd: ROOT, encoding: "utf8" }).trim();
 const parsed = readZip(head);

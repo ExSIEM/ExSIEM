@@ -12,8 +12,8 @@
 ## Option 1: Docker (Recommended — ~5 minutes)
 
 ```bash
-git clone https://github.com/ExSIEM/ExSIEM-fixed.git
-cd exsiem-fixed
+git clone https://github.com/ExSIEM/ExSIEM.git
+cd ExSIEM
 bash scripts/quickstart.sh
 ```
 
@@ -72,8 +72,8 @@ CREATE DATABASE exsiem_db OWNER exsiem;
 SQL
 
 # 3. Clone repo and configure
-git clone https://github.com/ExSIEM/ExSIEM-fixed.git
-cd exsiem-fixed
+git clone https://github.com/ExSIEM/ExSIEM.git
+cd ExSIEM
 cp .env.example .env
 
 # Edit .env with your values:
@@ -197,8 +197,8 @@ So the decision is committed to `pnpm-workspace.yaml` instead of left to whoever
 ## Option 3: Development
 
 ```bash
-git clone https://github.com/ExSIEM/ExSIEM-fixed.git
-cd exsiem-fixed
+git clone https://github.com/ExSIEM/ExSIEM.git
+cd ExSIEM
 cp .env.example .env
 # Set DATABASE_URL, SESSION_SECRET and FIELD_ENCRYPTION_KEY (openssl rand -base64 32 — its own
 # key, never the session secret), BACKUP_DIR (step 3b above) and PUBLIC_BASE_URL (the address
@@ -450,7 +450,7 @@ On a host that cannot reach GitHub, copy the new release to it (a clone, or
 **Code → Download ZIP**) and pass it with `--source`:
 
 ```bash
-cd /opt/exsiem && sudo exsiem-update --source ~/ExSIEM-fixed-main
+cd /opt/exsiem && sudo exsiem-update --source ~/ExSIEM-main
 ```
 
 It keeps `.env`, the database and your custom content, takes a rollback point

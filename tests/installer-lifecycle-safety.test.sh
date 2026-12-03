@@ -289,7 +289,7 @@ piped_run() {  # $1 = scratch name, $2 = extra shell before staging, $3 = SCRIPT
     rm -f "$TMP/git.log"
     # shellcheck disable=SC2016  # the script is for the child bash to expand
     "${SAFE_ENV[@]}" INVOKE_DIR="$TMP/piped-cwd" bash -c 'source "$1"; umask 077; INSTALL_DIR="$2/opt/exsiem-piped"; SERVICE_USER=nobody-x; EXSIEM_TMPDIR="$2/$3"; mkdir -p "$EXSIEM_TMPDIR"; chmod 700 "$EXSIEM_TMPDIR"
-        GITHUB_REPO=https://github.com/ExSIEM/ExSIEM-fixed.git; SCRIPT_DIR="$5"; cd "$2/piped-cwd"
+        GITHUB_REPO=https://github.com/ExSIEM/ExSIEM.git; SCRIPT_DIR="$5"; cd "$2/piped-cwd"
         # Only ever trees this test made: a real pg-tune.sh found by accident would
         # retune and restart this host'"'"'s PostgreSQL.
         _r=$(resolve_source_root || true); [[ -z "$_r" || "$_r" == "$2"/* ]] || { echo "UNSAFE: would stage from $_r"; exit 1; }
@@ -298,7 +298,7 @@ piped_run() {  # $1 = scratch name, $2 = extra shell before staging, $3 = SCRIPT
 }
 out=$(piped_run p1 "")
 check "piped: main is cloned once, from the repository, with hooks and repository config off" \
-    bash -c 'grep -c "clone --depth 1 https://github.com/ExSIEM/ExSIEM-fixed.git" "$1" | grep -qx 1 && grep -q "core.hooksPath=/dev/null" "$1"' _ "$TMP/git.log"
+    bash -c 'grep -c "clone --depth 1 https://github.com/ExSIEM/ExSIEM.git" "$1" | grep -qx 1 && grep -q "core.hooksPath=/dev/null" "$1"' _ "$TMP/git.log"
 check "piped: the clone's pg-tune.sh is staged and run (PostgreSQL is tuned)" grep -q TUNED-FROM-github <<< "$out"
 check "…and it was the test's stub that ran — no real script touched find/systemctl/psql/sudo" test ! -s "$SAFE/sys.log"
 check "piped: the clone's validate-install.sh is staged for the closing self-check" grep -qx validate-install.sh <<< "$out"

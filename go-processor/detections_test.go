@@ -17,8 +17,8 @@ import (
 	"sync"
 	"testing"
 
-	"github.com/ExSIEM/ExSIEM-fixed/go-processor/internal/config"
-	"github.com/ExSIEM/ExSIEM-fixed/go-processor/internal/writer"
+	"github.com/ExSIEM/ExSIEM/go-processor/internal/config"
+	"github.com/ExSIEM/ExSIEM/go-processor/internal/writer"
 	"github.com/segmentio/kafka-go"
 )
 

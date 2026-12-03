@@ -12,7 +12,7 @@
 # root-owned staging clone and the cd went with it. From then on the helper
 # inherited whatever directory it was started in:
 #
-#   root@host:/home/jstump/Downloads# sudo exsiem-update --source ./ExSIEM-fixed-main
+#   root@host:/home/jstump/Downloads# sudo exsiem-update --source ./ExSIEM-main
 #   [WARN]  npm ci failed — retrying with npm install
 #   [WARN]  npm install also failed
 #   [UPDATE] Building application...
@@ -138,7 +138,7 @@ printf 'DATABASE_URL=postgresql://exsiem:pw@127.0.0.1:5432/exsiem\nSESSION_SECRE
 mkdir -p "$INSTALL/node_modules/.bin"
 printf '#!/bin/sh\n' > "$INSTALL/node_modules/.bin/vite"; chmod +x "$INSTALL/node_modules/.bin/vite"
 OPERATOR_CWD="$TMP/home/operator/Downloads"
-SRC="$OPERATOR_CWD/ExSIEM-fixed-main"
+SRC="$OPERATOR_CWD/ExSIEM-main"
 make_tree "$SRC" "2.1.0"
 mkdir -p "$STATE"; chmod 700 "$STATE"
 EXPECT_DIR="$(cd "$INSTALL" && pwd -P)"
@@ -152,9 +152,9 @@ npm_dirs()  { cut -f1 "$EXSIEM_TEST_NPM_LOG" | sort -u; }
 npm_steps() { cut -f2 "$EXSIEM_TEST_NPM_LOG"; }
 
 # ── 4. The operator's shape: started in ~/Downloads with a RELATIVE --source ─
-echo "── from the download directory, --source ./ExSIEM-fixed-main"
+echo "── from the download directory, --source ./ExSIEM-main"
 rm -f "$EXSIEM_TEST_STATE/fail-build"
-if run_helper "$OPERATOR_CWD" --source ./ExSIEM-fixed-main; then
+if run_helper "$OPERATOR_CWD" --source ./ExSIEM-main; then
   ok "the update completes when started from the operator's download directory"
 else
   no "the update failed when started from the operator's download directory — last lines:"
@@ -194,7 +194,7 @@ fi
 # ── 6. A failed build says how to roll back, instead of dying on set -u ──────
 echo "── a failing build"
 touch "$EXSIEM_TEST_STATE/fail-build"
-if run_helper "$OPERATOR_CWD" --source ./ExSIEM-fixed-main; then
+if run_helper "$OPERATOR_CWD" --source ./ExSIEM-main; then
   no "the update reported success although the build failed"
 else
   ok "a failed build fails the update"

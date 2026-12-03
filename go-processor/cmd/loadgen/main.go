@@ -33,7 +33,7 @@ import (
 
 	"github.com/segmentio/kafka-go"
 
-	"github.com/ExSIEM/ExSIEM-fixed/go-processor/internal/parser"
+	"github.com/ExSIEM/ExSIEM/go-processor/internal/parser"
 )
 
 type lineGen func(r *rand.Rand, i int) string

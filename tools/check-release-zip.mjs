@@ -3,7 +3,7 @@
  * Is this zip a whole ExSIEM release? Run it on a zip BEFORE you send it to
  * anyone or install from it:
  *
- *   node tools/check-release-zip.mjs ExSIEM-fixed-main.zip
+ *   node tools/check-release-zip.mjs ExSIEM-main.zip
  *   node tools/check-release-zip.mjs some.zip --commit v2.1400.0   # a re-packed zip has no commit on it
  *
  * WHY. The 2.1399.0 release assessment was run on a zip that held 2,138 of the
@@ -135,7 +135,7 @@ export function entryData(buf, e) {
 
 const sha256 = (data) => createHash("sha256").update(data).digest("hex");
 
-/** The single top folder every entry sits in (GitHub's "ExSIEM-fixed-main/"), or "". */
+/** The single top folder every entry sits in (GitHub's "ExSIEM-main/"), or "". */
 function commonPrefix(names) {
   const firsts = new Set(names.map((n) => n.split("/")[0]));
   if (firsts.size !== 1) return "";

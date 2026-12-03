@@ -91,7 +91,9 @@ console.log("\n── 2. no tracked file names a different owner ──");
   // path, and the account is unchanged by the move.
   const tracked = execFileSync("git", ["ls-files", "-z"], { cwd: ROOT, encoding: "utf8", maxBuffer: 1 << 28 })
     .split("\0").filter(Boolean)
-    .filter((f) => f !== "CHANGELOG.md" && f !== ".github/CODEOWNERS" && !f.startsWith("dist/"));
+    .filter((f) => f !== "CHANGELOG.md" && f !== ".github/CODEOWNERS" && !f.startsWith("dist/"))
+    // This file quotes wrong names on purpose, as the counterexamples it hunts.
+    .filter((f) => f !== "tests/one-repository-slug.test.ts");
   ok(tracked.length > 500, `${tracked.length} tracked files scanned`);
 
   const isBanner = (l: string) => /^> \*\*\d+\.\d+\.\d+/.test(l);
@@ -106,7 +108,8 @@ console.log("\n── 2. no tracked file names a different owner ──");
   // A bare owner/repo slug — a config value, a go.mod module path, a gh argument.
   // Skipped in comments, where the old slug is quoted to explain the move, and
   // never matched when the owner segment is itself part of a filesystem path.
-  const BARE = new RegExp(`(?<![\\w./-])([A-Za-z0-9][A-Za-z0-9_.-]*)/(${BRAND_REPO_NAME})(?![-\\w])`, "g");
+  // Not followed by another word either: "Program Files/ExSIEM Agent" is a path.
+  const BARE = new RegExp(`(?<![\\w./-])([A-Za-z0-9][A-Za-z0-9_.-]*)/(${BRAND_REPO_NAME})(?![-\\w]|\\s\\w)`, "g");
 
   const wrong: string[] = [];
   for (const f of tracked) {
@@ -117,17 +120,22 @@ console.log("\n── 2. no tracked file names a different owner ──");
     if (!body.includes(BRAND_REPO_NAME) && !body.toLowerCase().includes(BRAND_REPO_NAME.toLowerCase())) continue;
     body.split("\n").forEach((line, i) => {
       if (isBanner(line)) return;
-      for (const m of line.matchAll(HOSTED))
+      for (const m of line.matchAll(HOSTED)) {
+        // A fork placeholder (github.com/your-username/exsiem) is not a claim about where this project lives.
+        if (/^(your[-_]|<|\{|ORG$|OWNER$)/i.test(m[1])) continue;
         if (m[1] !== BRAND_REPO_OWNER || m[2] !== BRAND_REPO_NAME) wrong.push(`${f}:${i + 1} ${m[0]}`);
+      }
       if (isComment(line) && PROSE.has(f)) return;
       for (const m of line.matchAll(BARE))
-        if (m[1] !== BRAND_REPO_OWNER) wrong.push(`${f}:${i + 1} ${m[0]}`);
+        // A dotted "owner" is a host (github.com/ExSIEM): with owner and name
+        // both "ExSIEM", the host's own path segment is not a second slug.
+        if (m[1] !== BRAND_REPO_OWNER && !m[1].includes(".")) wrong.push(`${f}:${i + 1} ${m[0]}`);
     });
   }
   ok(wrong.length === 0,
     `every repository reference is ${BRAND_REPO_SLUG}${wrong.length ? ` — ${wrong.length} wrong: ` + wrong.slice(0, 6).join(" | ") : ""}`);
   // …and the scan has to actually see them, or it passes by finding nothing.
-  ok(/github\.com\/ExSIEM\/ExSIEM-fixed/.test(read("README.md")), "the scan's own pattern matches the README install URL");
+  ok(/github\.com\/ExSIEM\/ExSIEM(?![-\w])/.test(read("README.md")), "the scan's own pattern matches the README install URL");
   // The prose exemption may not outlive the prose it excuses.
   const stale = [...PROSE].filter((f) => f !== "tests/one-repository-slug.test.ts" &&
     !/Arkus626|StumpIndustries\/ExSIEM/.test(existsSync(join(ROOT, f)) ? read(f) : ""));

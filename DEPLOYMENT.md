@@ -232,8 +232,8 @@ from a copy:
 2. **Unpack it beside the old copy and run the helper against it:**
 
    ```bash
-   rm -rf ~/ExSIEM-fixed-main && unzip ~/ExSIEM-fixed-main.zip -d ~
-   cd /opt/exsiem && sudo exsiem-update --source ~/ExSIEM-fixed-main
+   rm -rf ~/ExSIEM-main && unzip ~/ExSIEM-main.zip -d ~
+   cd /opt/exsiem && sudo exsiem-update --source ~/ExSIEM-main
    ```
 
 `exsiem-update` takes a rollback point first, copies the new code over the install

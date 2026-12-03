@@ -149,9 +149,9 @@ For MSSP production deployments on Ubuntu:
 ```bash
 # Get the installer (install.sh is the canonical installer; it lives at the repo root).
 # Clone the repository (or fetch the script alone with
-#   curl -fsSL https://raw.githubusercontent.com/ExSIEM/ExSIEM-fixed/main/install.sh -o install.sh
+#   curl -fsSL https://raw.githubusercontent.com/ExSIEM/ExSIEM/main/install.sh -o install.sh
 # — run on its own, it clones main into the install directory itself):
-git clone https://github.com/ExSIEM/ExSIEM-fixed.git && cd ExSIEM-fixed
+git clone https://github.com/ExSIEM/ExSIEM.git && cd ExSIEM
 
 # Deploy with HTTPS (bring your own PEM cert + key — e.g. obtained via certbot)
 sudo bash install.sh --tls-cert /etc/ssl/exsiem/fullchain.pem --tls-key /etc/ssl/exsiem/privkey.pem --tls-server-name exsiem.yourdomain.com
@@ -236,8 +236,8 @@ sudo usermod -aG docker exsiem
 sudo su - exsiem
 
 # Clone repository
-git clone https://github.com/ExSIEM/ExSIEM-fixed.git
-cd ExSIEM-fixed
+git clone https://github.com/ExSIEM/ExSIEM.git
+cd ExSIEM
 
 # Copy the environment template to deploy/.env — Compose reads .env from the
 # directory of the compose file it is given (deploy/), not from the repo root
@@ -500,7 +500,7 @@ The system includes automated maintenance scripts:
 exsiem-backup
 
 # Manual update — from the install directory, pointing at the downloaded release
-cd /opt/exsiem && sudo exsiem-update --source ~/ExSIEM-fixed-main
+cd /opt/exsiem && sudo exsiem-update --source ~/ExSIEM-main
 
 # View backup status
 ls -la /opt/exsiem-backups/
@@ -733,6 +733,6 @@ For ongoing operation, see:
 ## Support
 
 For deployment support:
-- Check the [Issues](https://github.com/ExSIEM/ExSIEM-fixed/issues) page
+- Check the [Issues](https://github.com/ExSIEM/ExSIEM/issues) page
 - Review [troubleshooting](#troubleshooting) section above
 - Join the community discussions

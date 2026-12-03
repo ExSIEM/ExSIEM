@@ -130,8 +130,8 @@ The AI plane (`server/aiModelProvider.ts`) picks the model per task from the ten
 
 ```bash
 # 1. Clone the repo
-git clone https://github.com/ExSIEM/ExSIEM-fixed.git
-cd ExSIEM-fixed
+git clone https://github.com/ExSIEM/ExSIEM.git
+cd ExSIEM
 
 # 2. Copy and edit the environment file
 cp .env.example .env
@@ -156,7 +156,7 @@ docker run -d \
 ## Quickstart (Ubuntu 22.04 / 24.04 / 26.04)
 
 ```bash
-curl -fsSL https://raw.githubusercontent.com/ExSIEM/ExSIEM-fixed/main/install.sh | sudo bash -s -- --tls-self-signed
+curl -fsSL https://raw.githubusercontent.com/ExSIEM/ExSIEM/main/install.sh | sudo bash -s -- --tls-self-signed
 ```
 
 The install script:

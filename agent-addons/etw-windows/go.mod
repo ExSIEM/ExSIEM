@@ -1,4 +1,4 @@
-module github.com/ExSIEM/ExSIEM-fixed/agent-addons/etw-windows
+module github.com/ExSIEM/ExSIEM/agent-addons/etw-windows
 
 go 1.25.0
 

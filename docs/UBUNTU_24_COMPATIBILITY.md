@@ -53,13 +53,13 @@ Ubuntu 24.04.3 detected - Fully supported and tested!
 ### 1. Quick Deploy Script
 ```bash
 # Download and run the installer (install.sh is the canonical installer)
-curl -fsSL https://raw.githubusercontent.com/ExSIEM/ExSIEM-fixed/main/install.sh | sudo bash -s -- --tls-self-signed
+curl -fsSL https://raw.githubusercontent.com/ExSIEM/ExSIEM/main/install.sh | sudo bash -s -- --tls-self-signed
 ```
 
 ### 2. Ubuntu Install Script
 ```bash
 # Direct Ubuntu installation script (lives at the repo root, not deploy/)
-curl -fsSL https://raw.githubusercontent.com/ExSIEM/ExSIEM-fixed/main/install.sh | sudo bash -s -- --tls-self-signed
+curl -fsSL https://raw.githubusercontent.com/ExSIEM/ExSIEM/main/install.sh | sudo bash -s -- --tls-self-signed
 ```
 
 ### 3. Docker Deployment
@@ -142,7 +142,7 @@ host upgrade rather than an in-place option:
 
 1. **Backup** your current installation
 2. **Upgrade** the host to Ubuntu 22.04 LTS, 24.04 LTS or 26.04 LTS — ExSIEM will not install until you have
-3. **Run** the update script from the install directory: `cd /opt/exsiem && sudo exsiem-update` (it clones `main` from GitHub; on a host that cannot reach GitHub, point it at a copy of the release with `--source ~/ExSIEM-fixed-main`)
+3. **Run** the update script from the install directory: `cd /opt/exsiem && sudo exsiem-update` (it clones `main` from GitHub; on a host that cannot reach GitHub, point it at a copy of the release with `--source ~/ExSIEM-main`)
 4. **Verify** all services are running correctly
 
 ### Database Migration

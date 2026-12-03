@@ -318,9 +318,9 @@ exit 0
     const readme = read("README.md");
     const quick = readme.slice(readme.indexOf("## Quick Start"), readme.indexOf("## Quick Start") + 3000);
     const blocks = [...quick.matchAll(/```bash\n([\s\S]*?)```/g)].map((m) => m[1]);
-    ok(/git clone https:\/\/github\.com\/ExSIEM\/ExSIEM-fixed\.git/.test(blocks[0] ?? "") && /sudo bash install\.sh/.test(blocks[0] ?? "") && !/raw\.githubusercontent/.test(blocks[0] ?? ""),
+    ok(/git clone https:\/\/github\.com\/ExSIEM\/ExSIEM\.git/.test(blocks[0] ?? "") && /sudo bash install\.sh/.test(blocks[0] ?? "") && !/raw\.githubusercontent/.test(blocks[0] ?? ""),
       "README's Quick Start leads with a clone — the path you can read before running it as root");
-    const oneLiner = /^curl -fsSL https:\/\/raw\.githubusercontent\.com\/ExSIEM\/ExSIEM-fixed\/main\/install\.sh \| sudo bash -s -- /m;
+    const oneLiner = /^curl -fsSL https:\/\/raw\.githubusercontent\.com\/ExSIEM\/ExSIEM\/main\/install\.sh \| sudo bash -s -- /m;
     const between = quick.slice(quick.indexOf(blocks[0] ?? "\0"), quick.indexOf(blocks[1] ?? "\0"));
     ok(oneLiner.test(blocks[1] ?? "") && !/beta|private|404|until then/i.test(between),
       "…and the one-liner is the very next block, offered as an equal alternative with no beta caveat");

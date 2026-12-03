@@ -3080,7 +3080,7 @@ PowerShell installer (which carries the certificate), with the reason in
 What a running server downloads from GitHub — the signed MSI, the signed add-ons,
 `latest.json` — comes from a separate **public release repository**,
 [`Arkus626/EXSIEM-Agents`](https://github.com/Arkus626/EXSIEM-Agents), not from the
-source repository `ExSIEM/ExSIEM-fixed`. It is named once in `shared/brand.ts`
+source repository `ExSIEM/ExSIEM`. It is named once in `shared/brand.ts`
 (`BRAND_RELEASE_REPO_OWNER` / `BRAND_RELEASE_REPO_NAME`).
 It holds release **files**, never source:
 

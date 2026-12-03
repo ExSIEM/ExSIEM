@@ -134,9 +134,9 @@ export const BRAND_LICENSE = "GPL-2.0-only";
  * reads the value from here and refuses the old owner anywhere in the tree.
  */
 export const BRAND_REPO_OWNER = "ExSIEM";
-export const BRAND_REPO_NAME = "ExSIEM-fixed";
+export const BRAND_REPO_NAME = "ExSIEM";
 
-/** "ExSIEM/ExSIEM-fixed" — the `owner/repo` form the GitHub API and gh use. */
+/** "ExSIEM/ExSIEM" — the `owner/repo` form the GitHub API and gh use. */
 export const BRAND_REPO_SLUG = `${BRAND_REPO_OWNER}/${BRAND_REPO_NAME}`;
 
 /** The repository's web home. */
