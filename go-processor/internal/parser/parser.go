@@ -289,6 +289,14 @@ func deviceTime(kv map[string]string) time.Time {
 				break
 			}
 		}
+		// The CEF spec's yearless shapes (`Nov 14 22:13:20[.123]`): the year is
+		// inferred with the RFC-3164 rule, as the Node lane does
+		// (server/parsers/cefLeefTime.ts), instead of falling to receive time.
+		for _, layout := range []string{"Jan 2 15:04:05.000", "Jan 2 15:04:05"} {
+			if t, err := time.Parse(layout, v); err == nil {
+				return yearlessUTC(t.Month(), t.Day(), t.Hour(), t.Minute(), t.Second(), t.Nanosecond(), syslogTZOffsetMin)
+			}
+		}
 	}
 	return now
 }

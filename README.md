@@ -1405,6 +1405,8 @@ echo 'LEEF:2.0|Cisco|ASA|9.14|106023|src=10.1.2.3	dst=203.0.113.45	proto=TCP	spt
   | nc -u localhost 5514
 ```
 
+CEF `rt=`/`end=` and LEEF `devTime=` are read in every shape the specs allow — without a year (inferred as for RFC 3164 syslog, never 2001), with a zone, and through LEEF `devTimeFormat` — so a forwarder's event time is the device's, not the collector's. How zones and zoneless clocks are read: `SYSLOG_TZ_OFFSET_MINUTES` in [docs/CONFIGURATION.md](docs/CONFIGURATION.md).
+
 **File upload:** Web UI → Log Sources → Upload File (CSV, JSON, NDJSON, CEF, LEEF, plain text).
 
 **No real log sources yet?** Use the bundled generator to stream realistic synthetic

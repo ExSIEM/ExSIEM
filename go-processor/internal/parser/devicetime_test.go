@@ -38,3 +38,17 @@ func TestDeviceTimePrefersRecordTime(t *testing.T) {
 		t.Fatalf("parseCEF timestamp = %v", p)
 	}
 }
+
+// CEF allows `rt=MMM dd HH:mm:ss` with no year. The lane fell to receive time;
+// the year is inferred with the RFC-3164 rule, as on the Node lane.
+func TestDeviceTimeYearlessCEF(t *testing.T) {
+	ref := time.Now().UTC().Add(-10 * 24 * time.Hour)
+	v := ref.Format("Jan 2") + " 22:13:20"
+	want := yearlessUTC(ref.Month(), ref.Day(), 22, 13, 20, 0, syslogTZOffsetMin)
+	if got := deviceTime(map[string]string{"rt": v}); !got.Equal(want) {
+		t.Fatalf("rt=%s: got %v want %v", v, got, want)
+	}
+	if got := deviceTime(map[string]string{"rt": v + ".250"}); !got.Equal(want.Add(250 * time.Millisecond)) {
+		t.Fatalf("rt=%s.250: got %v", v, got)
+	}
+}

@@ -4,6 +4,7 @@
 // until the barrel's dispatch chain calls it.
 import { _kvqLoose, NormalizedLog, _extractIOCsFromMessage, _isJsonDoc, _kvq, extractIPs, extractTimestamp, mapSeverity, safeIp, safePort, safeProto, safeUser, _isIdsAlertLine, vendorTime } from "./common";
 import { WIN_EVENT_MAP } from "./pack01-cef";
+import { cefDeviceTime } from "./cefLeefTime";
 
 
 // ── Batch 52 — Juniper, FortiNAC, Varonis, Proofpoint TAP, Mimecast, Exabeam ───────────────────
@@ -3553,7 +3554,7 @@ export function parseArcSightCEF(line: string): NormalizedLog | null {
   const sev = Number(severity);
   const level: "error" | "warn" | "info" = sev >= 7 ? "error" : sev >= 4 ? "warn" : "info";
   return {
-    timestamp: ext.rt ? vendorTime(Number(ext.rt)) : new Date(),
+    timestamp: ext.rt ? cefDeviceTime(ext.rt) : new Date(),
     source: `${vendor}/${product}`.toLowerCase().replace(/\s+/g, "-"),
     level,
     category: "security",

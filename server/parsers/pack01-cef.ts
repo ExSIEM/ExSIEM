@@ -9,6 +9,7 @@ import {
   USER_PROSE_STOPWORDS,
   worstLevel, vendorTime } from "./common";
 import { parseAzureADSignIn } from "./pack02-sonicwall";
+import { cefDeviceTime, leefDevTime } from "./cefLeefTime";
 import { parseAzureBlobJson, parseAzureNSGFlowJson } from "./pack12-batch-80-json-parsers";
 import { parseWindowsCredentialAccess, parseWindowsPowerShellEvent } from "./pack13-juniper-fortinac-varonis-proofpoint-tap-mime";
 import { parseAzureFirewallJson, parseGoogleCloudIDSJson } from "./pack14-more-endpoint-email-security";
@@ -249,8 +250,8 @@ export function parseCEF(line: string): NormalizedLog | null {
   { const u = _iocUrl(extensions.request); if (u) cefIocs.push(`url:${u}`); }
 
   return refineCefVendor(m[2], m[3], m[5], m[6], extensions, {
-    timestamp: extensions.rt ? vendorTime(parseInt(extensions.rt) || extensions.rt) :
-               extensions.end ? vendorTime(extensions.end) : new Date(),
+    timestamp: extensions.rt ? cefDeviceTime(extensions.rt) :   // yearless/zoned: see cefLeefTime.ts
+               extensions.end ? cefDeviceTime(extensions.end) : new Date(),
     source: `${m[2]}/${m[3]}`,
     // CEF field 7 is the vendor's severity, and some vendors do not vary it.
     // Forcepoint stamps 0 on EVERY web transaction, permitted and blocked
@@ -436,17 +437,10 @@ export function parseLEEF(line: string): NormalizedLog | null {
   { const u = _iocUrl(extensions.url); if (u) leefIocs.push(`url:${u}`); }
   if (extensions.cve && /^CVE-/i.test(extensions.cve)) leefIocs.push(`cve:${extensions.cve.toUpperCase()}`);
 
-  // LEEF devTime is commonly epoch-millis (a numeric string): new Date("1622642400000")
-  // is Invalid Date. Coerce numeric strings first (mirrors the CEF `rt` handling),
-  // and guard so an unparseable value falls back to ingest time instead of NaN.
-  // The numeric path stays exactly as it was — epoch millis is not a wall clock
-  // and has no zone to get wrong. Only the STRING path changes: `devTime=Jun 30
-  // 2026 14:30:00` states no zone, so `new Date` read it in the collector's.
-  const leefTs = extensions.devTime
-    ? (/^\d+$/.test(String(extensions.devTime))
-        ? new Date(parseInt(extensions.devTime, 10))
-        : vendorTime(extensions.devTime))
-    : new Date();
+  // LEEF devTime: epoch millis, or a string read through `devTimeFormat` when the
+  // record names one (a Java SimpleDateFormat pattern), else the CEF shapes —
+  // yearless and zoned included. See cefLeefTime.ts. Unparseable -> ingest time.
+  const leefTs = extensions.devTime ? leefDevTime(extensions.devTime, extensions.devTimeFormat) : new Date();
   return {
     timestamp: isNaN(leefTs.getTime()) ? new Date() : leefTs,
     source: `${vendor}/${product}`,
