@@ -74,6 +74,7 @@ const signing = await import("../server/agentSigning");
 const { agentSigningPublicKeyBase64, agentSigningKeyDescriptor, agentSigningContinuity, signAgentPayload, verifyAgentPayload, continuityCanonical } = signing;
 const { RUNTIME_JS } = await import("../server/agentInstaller");
 const { canonicalActionPayload } = await import("../server/activeResponse");
+const { canonicalAgentCommandV2, agentCommandExpiresAtMs } = await import("../server/agentCommandSigning");
 const keypin = requireCjs("../agent/exsiem-keypin.js");
 
 /** Run `fn` with the two settings set (or unset with undefined), restoring after. */
@@ -308,7 +309,13 @@ const readAgentConfig = (dir: string) => { try { return JSON.parse(readFileSync(
 const wireAction = (id: string, signer: (c: string) => string) => {
   const createdAt = new Date().toISOString();
   const input = { agentId: "mock-agent-1", actionType: "block_ip", params: { ip: "203.0.113.9" }, createdAt, ttlSecs: 900 };
-  return { id, actionType: "block_ip", params: { ip: "203.0.113.9" }, reason: "gate", ttlSecs: 900, createdAt, signature: "x".repeat(64), sigEd25519: signer(canonicalActionPayload(input)) };
+  // v1 and v2, both made by `signer`, as the real route sends them.
+  const v2 = { kind: "action" as const, id, agentId: "mock-agent-1", type: "block_ip", params: { ip: "203.0.113.9" }, createdAt, ttlSecs: 900 };
+  return {
+    id, actionType: "block_ip", params: { ip: "203.0.113.9" }, reason: "gate", ttlSecs: 900, createdAt, signature: "x".repeat(64),
+    sigEd25519: signer(canonicalActionPayload(input)),
+    expiresAt: new Date(agentCommandExpiresAtMs(createdAt, 900)).toISOString(), sigEd25519V2: signer(canonicalAgentCommandV2(v2)),
+  };
 };
 const signWith = (seed: string) => (c: string) => withSeeds(seed, undefined, () => signAgentPayload(c));
 const eventsIn = (bodies: string[], event: string) => bodies.filter((b) => b.includes(`"${event}"`) || b.includes(event));

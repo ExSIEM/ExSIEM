@@ -8,17 +8,25 @@
  *
  * ── TRUST MODEL ────────────────────────────────────────────────────────────────
  * The agent authenticates every request to the SIEM with its Bearer API key
- * over TLS. Each action then carries two signatures over ONE canonical string
- * (agentId | actionType | params with sorted keys | createdAt | ttlSecs):
- *   - `sigEd25519` — Ed25519 under the server's agent signing key. THE AGENT
- *     VERIFIES THIS LOCALLY (verifyActionEd25519) against the public key it
- *     pins as serverSigningKey, bound to its OWN agent id so an action signed
- *     for another endpoint cannot be replayed here. With a key pinned, an
- *     action without a valid signature is refused and the refusal is reported
- *     to the server as a failed result. No server secret is on the endpoint.
+ * over TLS. Each action then carries three signatures:
+ *   - `sigEd25519V2` — Ed25519 under the server's agent signing key over the
+ *     version-2 string (canonicalCommandPayloadV2): the action's ID, this
+ *     agent's id, the type, the params and the signed expiry. THE AGENT
+ *     VERIFIES THIS LOCALLY (verifyActionEd25519 -> verifyCommandV2) against
+ *     the public key it pins as serverSigningKey. With a key pinned, an action
+ *     without a valid v2 signature — including one carrying only v1 — is
+ *     refused and the refusal is reported to the server as a failed result.
+ *     No server secret is on the endpoint.
+ *   - `sigEd25519` — version 1, over agentId | actionType | sorted params |
+ *     createdAt | ttlSecs. It does not bind the action's id, so a captured
+ *     action could be replayed under another id. The server still sends it
+ *     for agents older than this one; THIS agent never accepts it.
  *   - `signature` — HMAC-SHA256 under a secret the agent does NOT hold, which
  *     the SERVER re-verifies when the agent reports the result (tamper/replay
  *     of the action row between enqueue and completion).
+ * A verified action is then claimed in the executed-command ledger
+ * (createCommandLedger) before it runs: the same id never runs twice, across
+ * restarts, and a redelivery re-reports the first outcome instead.
  * While no key is pinned, the agent says so once and validates only the action
  * STRUCTURE: an allowlisted actionType, well-formed params, and that the action
  * has not expired by its TTL — plus a hard set of execution GUARDRAILS below,
@@ -157,34 +165,208 @@ function canonicalActionPayload(action, agentId) {
   ].join("|");
 }
 
+// ── Version 2: the signature binds the command's id and expiry ───────────────
+// MUST match server/agentCommandSigning.ts canonicalAgentCommandV2 exactly.
+//
+// The v1 string above does not contain the action's id, so a signed action
+// captured once could be presented again under another id and still verify —
+// run twice, or have its result reported against another action. v2 signs
+//   "exsiem-agent-command-v2\n" + canonical JSON of
+//     { kind, id, agentId, type, params, createdAt, ttlSecs, expiresAt }
+// (createdAt/expiresAt as integer ms, keys sorted at every depth — the
+// canonicalConfigJson form below). This agent REQUIRES v2 once a key is
+// pinned and never falls back to v1; the server sends both so agents older
+// than this one keep working (agent/README.md, "Command signatures v2").
+const COMMAND_SIG_V2 = "exsiem-agent-command-v2";
+
+function wireMs(value) {
+  if (value === undefined || value === null || value === "") return NaN;
+  return typeof value === "number" ? value : new Date(value).getTime();
+}
+
 /**
- * The pinned-key verdict for one action: does `action.sigEd25519` verify under
- * `publicKeyBase64` over the canonical payload bound to THIS agent's id? Never
- * throws. The reason is what the failed result reports to the server, so it
- * names the actual problem: a missing signature (an older server), an unknown
- * agent id (registration has not answered yet), an unusable pinned key, or a
- * signature that does not verify (another key, or tampering).
- * @returns {{ok:boolean, reason?:string, keyId:string|null}}
+ * The v2 canonical string for a command as the wire delivered it, bound to
+ * THIS agent's id. `kind` is "action" or "query"; `type` is read from
+ * actionType or queryType accordingly.
  */
-function verifyActionEd25519(action, agentId, publicKeyBase64) {
+function canonicalCommandPayloadV2(kind, cmd, agentId) {
+  const createdAt = wireMs(cmd && cmd.createdAt);
+  const expiresAt = wireMs(cmd && cmd.expiresAt);
+  return `${COMMAND_SIG_V2}\n${canonicalConfigJson({
+    kind: String(kind),
+    id: String(cmd && cmd.id),
+    agentId: String(agentId),
+    type: String(cmd && (kind === "query" ? cmd.queryType : cmd.actionType)),
+    params: (cmd && cmd.params) || {},
+    createdAt,
+    ttlSecs: Number(cmd && cmd.ttlSecs),
+    expiresAt,
+  })}`;
+}
+
+/**
+ * The pinned-key verdict for one action or query under v2. Never throws.
+ * Refuses: an unusable pinned key, an unknown agent id, a command without an
+ * id, a command with only the v1 signature (an older server — never a
+ * fallback), missing/unparseable createdAt/expiresAt, a signature that does not
+ * verify over (id, this agent, type, params, createdAt, ttl, expiresAt), a
+ * command dated in the future, and one past its signed expiry — or past
+ * createdAt + maxTtlSecs, the local cap a server cannot widen.
+ * @returns {{ok:boolean, reason?:string, keyId:string|null, expiresAtMs?:number, createdAtMs?:number}}
+ */
+function verifyCommandV2(kind, cmd, agentId, publicKeyBase64, opts = {}) {
+  const noun = kind === "query" ? "query" : "action";
   const keyId = signingKeyIdOf(publicKeyBase64);
+  const nowMs = typeof opts.now === "number" ? opts.now : Date.now();
+  const maxTtlSecs = typeof opts.maxTtlSecs === "number" ? opts.maxTtlSecs : MAX_ACTION_TTL_SECS;
+  const maxSkewMs = typeof opts.maxSkewMs === "number" ? opts.maxSkewMs : MAX_CLOCK_SKEW_MS;
   if (!isEd25519PublicKey(publicKeyBase64)) {
     return { ok: false, keyId, reason: "the pinned serverSigningKey in agent-config.json is not a valid Ed25519 public key — fix it or remove it and reinstall" };
   }
-  if (!action || typeof action !== "object") return { ok: false, keyId, reason: "action is not an object" };
+  if (!cmd || typeof cmd !== "object") return { ok: false, keyId, reason: `${noun} is not an object` };
   if (typeof agentId !== "string" || !agentId) {
-    return { ok: false, keyId, reason: "this agent does not know its agent id yet (registration has not answered), so the action's signature cannot be bound to it" };
+    return { ok: false, keyId, reason: `this agent does not know its agent id yet (registration has not answered), so the ${noun}'s signature cannot be bound to it` };
   }
-  if (typeof action.sigEd25519 !== "string" || !action.sigEd25519) {
-    return { ok: false, keyId, reason: `the action carries no Ed25519 signature — this agent pins the server's signing key (${keyId}) and refuses an unsigned action` };
+  if (typeof cmd.id !== "string" || !cmd.id || cmd.id.length > 256) {
+    return { ok: false, keyId, reason: `the ${noun} has no id to bind the signature to` };
   }
-  if (action.createdAt === undefined || action.createdAt === null || action.ttlSecs === undefined || action.ttlSecs === null) {
-    return { ok: false, keyId, reason: "the action has no createdAt/ttlSecs to bind the signature to" };
+  if (typeof cmd.sigEd25519V2 !== "string" || !cmd.sigEd25519V2) {
+    const why = typeof cmd.sigEd25519 === "string" && cmd.sigEd25519
+      ? "carries only a version-1 signature, which does not bind its id (the server is older than this agent — upgrade the server)"
+      : "carries no Ed25519 signature";
+    return { ok: false, keyId, reason: `the ${noun} ${why} — this agent pins the server's signing key (${keyId}) and requires a version-2 signature` };
   }
-  if (!verifyEd25519Signature(canonicalActionPayload(action, agentId), action.sigEd25519, publicKeyBase64)) {
-    return { ok: false, keyId, reason: `the action's Ed25519 signature does not verify under the pinned server key (${keyId}) for this agent — refused` };
+  const createdAtMs = wireMs(cmd.createdAt);
+  const expiresAtMs = wireMs(cmd.expiresAt);
+  if (!Number.isFinite(createdAtMs) || !Number.isFinite(expiresAtMs) || !(Number(cmd.ttlSecs) > 0)) {
+    return { ok: false, keyId, reason: `the ${noun} has no valid createdAt/ttlSecs/expiresAt to bind the signature to` };
   }
-  return { ok: true, keyId };
+  if (!verifyEd25519Signature(canonicalCommandPayloadV2(kind, cmd, agentId), cmd.sigEd25519V2, publicKeyBase64)) {
+    return { ok: false, keyId, reason: `the ${noun}'s Ed25519 signature does not verify under the pinned server key (${keyId}) for this agent and ${noun} id — refused` };
+  }
+  if (createdAtMs - nowMs > maxSkewMs) {
+    return { ok: false, keyId, reason: `the ${noun}'s createdAt is in the future (bogus timestamp)` };
+  }
+  const effectiveExpiry = Math.min(expiresAtMs, createdAtMs + maxTtlSecs * 1000);
+  if (nowMs >= effectiveExpiry) {
+    return { ok: false, keyId, reason: `the ${noun} expired at ${new Date(effectiveExpiry).toISOString()} — refused` };
+  }
+  return { ok: true, keyId, createdAtMs, expiresAtMs: effectiveExpiry };
+}
+
+/**
+ * The pinned-key verdict for one action: the v2 check above, kind "action".
+ * Kept under its old name because the agent core and the gates call it.
+ * @returns {{ok:boolean, reason?:string, keyId:string|null}}
+ */
+function verifyActionEd25519(action, agentId, publicKeyBase64, opts) {
+  return verifyCommandV2("action", action, agentId, publicKeyBase64, opts);
+}
+
+// ── Executed-command ledger: the same id never runs twice ─────────────────────
+// A valid signature proves the server issued the command; it does not stop
+// the same command being DELIVERED twice — a redelivery after a lost result
+// report, or a replay. The ledger records each id BEFORE the command runs
+// (at-most-once: a crash mid-run never re-runs it on restart) and its outcome
+// after, persisted to a JSON file in the agent's working directory. An id is
+// kept until the command could no longer pass the expiry check anyway (its
+// expiry + clock skew), which keeps the file bounded by what one TTL window
+// can hold. A full ledger refuses new commands rather than forgetting live ids.
+const LEDGER_MAX_ENTRIES = 10000;
+const LEDGER_MAX_OUTCOME_BYTES = 64 * 1024;
+
+function createCommandLedger(options = {}) {
+  const fs = options.fs || nodeFs;
+  const statePath = options.statePath || null;
+  const now = typeof options.now === "function" ? options.now : () => Date.now();
+  const log = typeof options.log === "function" ? options.log : () => {};
+  const skewMs = typeof options.maxSkewMs === "number" ? options.maxSkewMs : MAX_CLOCK_SKEW_MS;
+  const maxEntries = typeof options.maxEntries === "number" ? options.maxEntries : LEDGER_MAX_ENTRIES;
+  let entries = null;
+  let writeWarned = false;
+
+  function load() {
+    if (entries) return;
+    entries = new Map();
+    if (!statePath) return;
+    try {
+      if (!fs.existsSync(statePath)) return;
+      const doc = JSON.parse(fs.readFileSync(statePath, "utf8"));
+      const src = doc && typeof doc.entries === "object" && doc.entries ? doc.entries : {};
+      for (const id of Object.keys(src)) {
+        const e = src[id];
+        if (e && typeof e === "object" && Number.isFinite(e.keepUntil)) entries.set(id, e);
+      }
+    } catch (e) {
+      log(`executed-command ledger ${statePath} could not be read (${e.message}); starting empty`);
+    }
+  }
+  function prune() {
+    const t = now();
+    for (const [id, e] of entries) if (e.keepUntil < t) entries.delete(id);
+  }
+  function save() {
+    if (!statePath) return;
+    try {
+      const doc = { version: 1, entries: Object.fromEntries(entries) };
+      const tmp = `${statePath}.tmp`;
+      fs.writeFileSync(tmp, JSON.stringify(doc), { mode: 0o600 });
+      if (typeof fs.renameSync === "function") fs.renameSync(tmp, statePath);
+      else fs.writeFileSync(statePath, JSON.stringify(doc), { mode: 0o600 });
+    } catch (e) {
+      if (!writeWarned) {
+        writeWarned = true;
+        log(`executed-command ledger ${statePath} could not be written (${e.message}); a command id is still never run twice while this process lives, but that will not survive a restart`);
+      }
+    }
+  }
+  function keepUntilFor(cmd, expiresAtMs) {
+    const created = wireMs(cmd && cmd.createdAt);
+    const capped = Number.isFinite(created) ? created + MAX_ACTION_TTL_SECS * 1000 : now() + MAX_ACTION_TTL_SECS * 1000;
+    const exp = Number.isFinite(expiresAtMs) ? Math.max(expiresAtMs, capped) : capped;
+    return exp + skewMs;
+  }
+
+  return {
+    /** What the ledger knows about this id, or null. */
+    lookup(id) {
+      load();
+      return entries.get(String(id)) || null;
+    },
+    /**
+     * Claim the id before running the command. {ok:true} means run it;
+     * {ok:false, entry} means it was seen before (entry.outcome, when present,
+     * is what it reported then; entry.outcomeDropped, that it finished but the
+     * outcome was too large to keep); {ok:false, reason} means it cannot be
+     * claimed.
+     */
+    claim(cmd, expiresAtMs) {
+      load();
+      if (!cmd || typeof cmd.id !== "string" || !cmd.id) return { ok: false, reason: "the command has no id, so it cannot be recorded against running twice" };
+      const prior = entries.get(cmd.id);
+      if (prior) return { ok: false, entry: prior };
+      prune();
+      if (entries.size >= maxEntries) {
+        return { ok: false, reason: `the executed-command ledger is full (${maxEntries} unexpired ids) — refusing rather than forgetting an id that could be replayed` };
+      }
+      entries.set(cmd.id, { at: now(), keepUntil: keepUntilFor(cmd, expiresAtMs) });
+      save();
+      return { ok: true };
+    },
+    /** Record what the command reported, so a redelivery re-reports it instead of running again. */
+    settle(id, outcome) {
+      load();
+      const e = entries.get(String(id));
+      if (!e) return;
+      let size = Infinity;
+      try { size = JSON.stringify(outcome).length; } catch { /* unserialisable: not kept */ }
+      if (size <= LEDGER_MAX_OUTCOME_BYTES) e.outcome = outcome;
+      else e.outcomeDropped = true;
+      e.settledAt = now();
+      save();
+    },
+    size() { load(); return entries.size; },
+  };
 }
 
 // ── Ed25519 config-document verification ──────────────────────────────────────
@@ -789,6 +971,12 @@ module.exports = {
   canonicalizeParams,
   canonicalActionPayload,
   verifyActionEd25519,
+  // Version 2 (binds the command's id and expiry) — actions AND live queries —
+  // and the ledger that keeps one id from running twice.
+  COMMAND_SIG_V2,
+  canonicalCommandPayloadV2,
+  verifyCommandV2,
+  createCommandLedger,
   // Ed25519 config-document verification (the agent core calls this before
   // applying what GET /api/agents/config returned).
   canonicalConfigJson,
