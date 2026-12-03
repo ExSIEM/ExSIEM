@@ -95,6 +95,7 @@ import { isSafeRegex } from "./customParserEngine";
 import { AiCacheService } from "./aiCacheService";
 import { CacheService } from "./cacheService";
 import { PerformanceMonitor } from "./middleware/performance-monitoring";
+import { requireInteractiveSession as requireInteractiveSessionFor } from "./middleware/interactiveSession";
 import { aiModelProvider } from './aiModelProvider';
 import { isTaskAllowedForUser } from './aiTaskAcl';
 import { searchBudgetLimiter } from './lib/searchRateBudget';
@@ -14604,12 +14605,7 @@ Be specific, actionable, and concise. Use security terminology.`;
   // write scope (e.g. an ingest key with write:logs) could enrol TOTP bound to the
   // attacker's authenticator, collect the backup codes, and lock the owner out.
   // Require an interactive session (native/OIDC/SAML), never a bearer key.
-  const requireInteractiveSession = (req: any, res: any, next: any) => {
-    if (req.authMethod === "api_key") {
-      return res.status(403).json({ message: "MFA settings cannot be changed with an API key; sign in interactively." });
-    }
-    next();
-  };
+  const requireInteractiveSession = requireInteractiveSessionFor("MFA settings cannot be changed with an API key; sign in interactively.");
   app.post('/api/auth/mfa-generate', authLimiter, isAuthenticated, requireInteractiveSession, async (req: any, res) => {
     try {
       const userId = req.user?.claims?.sub;

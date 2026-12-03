@@ -55,6 +55,7 @@ import { users, webauthnCredentials, tenants } from "@shared/schema";
 import { isAuthenticated, recordLoginEvent, recordSessionCreation } from "./auth";
 import { storage } from "./storage";
 import { apiLimiter, auditLog, SecurityEvents } from "./security";
+import { requireInteractiveSession } from "./middleware/interactiveSession";
 import { createChildLogger } from "./logger";
 
 const log = createChildLogger("passkeys");
@@ -184,6 +185,13 @@ function recordCounterRegression(req: Request, row: { id: string; userId: string
   } as any).catch((e: any) => log.warn(`counter-regression audit event failed: ${e?.message ?? String(e)}`));
 }
 
+/**
+ * Adding or removing a passkey is an owner action on the human's own login, so
+ * an API key may not do it — a key that could register one would mint itself
+ * an interactive console login (see middleware/interactiveSession.ts).
+ */
+const passkeysNeedASession = requireInteractiveSession("Passkeys cannot be added or removed with an API key; sign in interactively.");
+
 export function registerPasskeyRoutes(app: Express, deps: { authLimiter: any }): void {
   const { authLimiter } = deps;
 
@@ -203,7 +211,7 @@ export function registerPasskeyRoutes(app: Express, deps: { authLimiter: any }):
   });
 
   // ── Registration (authenticated: you add a key to your OWN account) ────────
-  app.post("/api/auth/passkeys/register/options", apiLimiter, isAuthenticated, async (req: any, res: Response) => {
+  app.post("/api/auth/passkeys/register/options", apiLimiter, isAuthenticated, passkeysNeedASession, async (req: any, res: Response) => {
     try {
       const user = req.user;
       if (!user?.id) return res.status(401).json({ error: "Not authenticated" });
@@ -234,7 +242,7 @@ export function registerPasskeyRoutes(app: Express, deps: { authLimiter: any }):
     }
   });
 
-  app.post("/api/auth/passkeys/register/verify", apiLimiter, isAuthenticated, async (req: any, res: Response) => {
+  app.post("/api/auth/passkeys/register/verify", apiLimiter, isAuthenticated, passkeysNeedASession, async (req: any, res: Response) => {
     try {
       const user = req.user;
       if (!user?.id) return res.status(401).json({ error: "Not authenticated" });
@@ -306,7 +314,7 @@ export function registerPasskeyRoutes(app: Express, deps: { authLimiter: any }):
     }
   });
 
-  app.delete("/api/auth/passkeys/:id", apiLimiter, isAuthenticated, async (req: any, res: Response) => {
+  app.delete("/api/auth/passkeys/:id", apiLimiter, isAuthenticated, passkeysNeedASession, async (req: any, res: Response) => {
     try {
       // Scoped to the caller's own id, so the path parameter cannot name
       // someone else's key — a 404 either way, never a cross-account delete.

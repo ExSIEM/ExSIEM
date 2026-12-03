@@ -1391,7 +1391,9 @@ curl -X POST http://localhost:5000/api/logs/ingest/batch \
   }'
 ```
 
-Create an API key in **Settings → API Keys**.
+Create an API key in **Settings → API Keys**. A key authenticates as its owner but
+never manages the owner's sign-in: adding or removing a passkey or MFA factor needs an
+interactive session, so a leaked ingest key cannot turn itself into a console login.
 
 **CEF (ArcSight format):**
 ```bash

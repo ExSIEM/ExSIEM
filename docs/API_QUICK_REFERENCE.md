@@ -63,6 +63,7 @@ the owner's role — scopes only restrict it further (least privilege).
 | **Usage telemetry** | Per-key request count, last-used time, source IP, and user-agent. |
 | **Audit** | Create / update / rotate / revoke and IP-rejection are written to the security audit log with full actor context. |
 | **Ownership** | Any user manages their own keys; admins see and manage every key in the tenant. |
+| **Login factors** | A key never adds or removes its owner's passkeys or MFA factors (`/api/auth/passkeys/register/*`, `DELETE /api/auth/passkeys/:id`, `/api/auth/mfa-*`): `403 interactive_session_required`. Otherwise any key holding a write scope could enrol an attacker's authenticator and log in to the console as its owner. |
 
 The permission catalog is served at `GET /api/api-keys/scopes` (id, label,
 description, group), so tooling and the UI always show the current, complete set.
