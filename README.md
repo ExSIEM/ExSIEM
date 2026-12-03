@@ -2655,6 +2655,12 @@ confirm its own removal.
 **Logs are kept.** Security events carry the agent's id as a plain value with no
 foreign key, so removing an endpoint never erases what it reported.
 
+**One file per collect action.** A *Collect File* or *Collect Diagnostics* action
+accepts exactly one upload, and only while it is pending or dispatched. A second
+upload for the same action — a replay, or one arriving after the action completed
+or expired — is refused `409` and never reaches the manager's disk; an upload the
+server discards (too large, a checksum mismatch) leaves the action open for a retry.
+
 ### Removing what an attacker left behind
 
 The persistence monitor has always reported a new autorun the moment it

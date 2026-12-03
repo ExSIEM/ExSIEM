@@ -84,6 +84,7 @@ import { rejectedRegexConditions } from "./realtimePipeline";
 import { z } from "zod";
 import { db, readQuery } from "./db";
 import { refuseLiveHostnameClaim } from "./agentEnrollGuard";
+import { claimArtifactUpload, completeArtifactUpload, releaseArtifactUpload } from "./agentArtifactClaim";
 import { credentialMustBeReentered, movedDestination, bagCredentials } from "./lib/credentialDestination";
 import { invalidateReadiness } from "./readiness";
 import { sql, and, eq, inArray, desc } from "drizzle-orm";
@@ -4825,6 +4826,7 @@ function maskForwarderIds<T extends Record<string, any> | null | undefined>(tena
    */
   app.post("/api/agents/artifacts", agentLimiter, async (req: any, res) => {
     let tmpPath: string | null = null;
+    let claimId: string | null = null; // released unless the bytes are kept (server/agentArtifactClaim.ts)
     try {
       const agent = await authenticateAgent(req, res);
       if (!agent) return;
@@ -4845,6 +4847,10 @@ function maskForwarderIds<T extends Record<string, any> | null | undefined>(tena
       const filename = String(req.headers["x-artifact-filename"] ?? "artifact.bin")
         .replace(/[\r\n]/g, "").slice(0, 255);
       const sourcePath = String(req.headers["x-artifact-source-path"] ?? "").replace(/[\r\n]/g, "").slice(0, 4096);
+      // One upload per action, only while it is in flight — claimed before a byte is read.
+      const claim = await claimArtifactUpload({ actionId: action.id, tenantId: (agent as any).tenantId, agentId: agent.id, kind: action.actionType === "collect_diagnostics" ? "diagnostics" : "file", filename, sourcePath: sourcePath || null, reason: action.reason ?? null, requestedBy: (action as any).requestedBy ?? null });
+      if (!claim.ok) { req.resume(); return res.status(claim.status).json({ message: claim.message }); }
+      claimId = claim.rowId;
 
       const dir = pathResolve(artifactDir(), String((agent as any).tenantId));
       mkdirSync(dir, { recursive: true });
@@ -4884,25 +4890,16 @@ function maskForwarderIds<T extends Record<string, any> | null | undefined>(tena
       renameSync(tmpPath, finalPath);
       tmpPath = null;
 
-      const row = await storage.createAgentArtifact({
-        tenantId: (agent as any).tenantId,
-        agentId: agent.id,
-        actionId: action.id,
-        kind: action.actionType === "collect_diagnostics" ? "diagnostics" : "file",
-        sourcePath: sourcePath || null,
-        filename,
-        sizeBytes: total,
-        sha256,
-        storagePath: finalPath,
-        status: "stored",
-        reason: action.reason ?? null,
-        requestedBy: (action as any).requestedBy ?? null,
-      } as any);
-      res.status(201).json({ id: row.id, sha256, size: total });
+      await completeArtifactUpload(claimId, { sizeBytes: total, sha256, storagePath: finalPath });
+      const rowId = claimId;
+      claimId = null;
+      res.status(201).json({ id: rowId, sha256, size: total });
     } catch (error: any) {
       if (tmpPath) { try { rmSync(tmpPath, { force: true }); } catch {} }
       routeLog.error(`POST /api/agents/artifacts failed: ${error?.message ?? String(error)}`, { stack: error?.stack });
       res.status(500).json({ message: "Failed to store artifact" });
+    } finally {
+      if (claimId) await releaseArtifactUpload(claimId).catch(() => {});
     }
   });
 
