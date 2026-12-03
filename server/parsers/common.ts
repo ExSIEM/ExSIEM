@@ -1882,7 +1882,10 @@ export function extractTimestamp(line: string): string {
   // Verified: `<134>Aug 18 02:14:33 host app: …` returned ingest time before
   // this change and 2026-08-18T02:14:33.000Z after.
   // Stump Industries, LLC
-  const rfc3164 = line.match(/^(?:<\d{1,3}>)?\s*([A-Z][a-z]{2}\s+\d{1,2}\s+\d{2}:\d{2}:\d{2})/);
+  // …and over one colon: Cisco ASA with `logging timestamp` and no device-id
+  // writes `<166>:Aug 09 14:22:31 UTC: %ASA-…`, which matched nothing here, so
+  // every such record was dated to whenever the collector read it.
+  const rfc3164 = line.match(/^(?:<\d{1,3}>)?\s*:?\s*([A-Z][a-z]{2}\s+\d{1,2}\s+\d{2}:\d{2}:\d{2})/);
   if (rfc3164) {
     // Deterministic UTC (env-adjustable) — never the server's local timezone.
     const d = _parseRfc3164Utc(rfc3164[1]);
