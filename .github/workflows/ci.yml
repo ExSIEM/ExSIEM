@@ -3878,6 +3878,101 @@ jobs:
       - if: *j5s6
         name: Open archive export — encrypted cold tier out as Hive-partitioned Parquet, read back by DuckDB
         run: python3 -m pip install --user --quiet duckdb==2.0.1 && npx tsx tests/open-archive-export.test.ts
+      # Platform bug scan (auth, ingest, detection, storage, outbound): one gate per
+      # fix, each shown red with its defect put back before it was committed.
+      - if: *j5s6
+        name: A closed offense stays closed
+        run: npx tsx tests/a-closed-offense-stays-closed.test.ts
+      - if: *j5s6
+        name: A late approval does not run
+        run: npx tsx tests/a-late-approval-does-not-run.test.ts
+      - if: *j5s6
+        name: A stored credential does not follow a new destination
+        run: npx tsx tests/a-stored-credential-does-not-follow-a-new-destination.test.ts
+      - if: *j5s6
+        name: Agent hostname cannot be claimed twice
+        run: npx tsx tests/agent-hostname-cannot-be-claimed-twice.test.ts
+      - if: *j5s6
+        name: An alert is assigned only within its tenant
+        run: npx tsx tests/an-alert-is-assigned-only-within-its-tenant.test.ts
+      - if: *j5s6
+        name: An auto queued approval signs its steps
+        run: npx tsx tests/an-auto-queued-approval-signs-its-steps.test.ts
+      - if: *j5s6
+        name: Api key cannot manage login factors
+        run: npx tsx tests/api-key-cannot-manage-login-factors.test.ts
+      - if: *j5s6
+        name: Api key cannot subscribe to push
+        run: npx tsx tests/api-key-cannot-subscribe-to-push.test.ts
+      - if: *j5s6
+        name: Api key write floor segment boundary
+        run: npx tsx tests/api-key-write-floor-segment-boundary.test.ts
+      - if: *j5s6
+        name: Bucket delete keeps archived objects reachable
+        run: npx tsx tests/bucket-delete-keeps-archived-objects-reachable.test.ts
+      - if: *j5s6
+        name: Bulk offense close answers what it did
+        run: npx tsx tests/bulk-offense-close-answers-what-it-did.test.ts
+      - if: *j5s6
+        name: Bulk offense update leaves closed offenses alone
+        run: npx tsx tests/bulk-offense-update-leaves-closed-offenses-alone.test.ts
+      - if: *j5s6
+        name: Cef leef device time has a year
+        run: npx tsx tests/cef-leef-device-time-has-a-year.test.ts
+      - if: *j5s6
+        name: Cisco asa colon header keeps device time
+        run: npx tsx tests/cisco-asa-colon-header-keeps-device-time.test.ts
+      - if: *j5s6
+        name: Cold key rotation reads and rewraps
+        run: npx tsx tests/cold-key-rotation-reads-and-rewraps.test.ts
+      - if: *j5s6
+        name: Config backup ids never collide
+        run: npx tsx tests/config-backup-ids-never-collide.test.ts
+      - if: *j5s6
+        name: Dead branch audit reads structured verdicts
+        run: npx tsx tests/dead-branch-audit-reads-structured-verdicts.test.ts
+      - if: *j5s6
+        name: Defender inbound connection keeps its direction
+        run: npx tsx tests/defender-inbound-connection-keeps-its-direction.test.ts
+      - if: *j5s6
+        name: Every matching playbook runs once per event
+        run: npx tsx tests/every-matching-playbook-runs-once-per-event.test.ts
+      - if: *j5s6
+        name: Ipfix flows keep their own time and ipv6
+        run: npx tsx tests/ipfix-flows-keep-their-own-time-and-ipv6.test.ts
+      - if: *j5s6
+        name: Macos asl gate is linear
+        run: npx tsx tests/macos-asl-gate-is-linear.test.ts
+      - if: *j5s6
+        name: One artifact per collect action
+        run: npx tsx tests/one-artifact-per-collect-action.test.ts
+      - if: *j5s6
+        name: Post query reads take search scopes
+        run: npx tsx tests/post-query-reads-take-search-scopes.test.ts
+      - if: *j5s6
+        name: Rule audits run under plain node
+        run: npx tsx tests/rule-audits-run-under-plain-node.test.ts
+      - if: *j5s6
+        name: Snare behind a syslog header keeps user and action
+        run: npx tsx tests/snare-behind-a-syslog-header-keeps-user-and-action.test.ts
+      - if: *j5s6
+        name: Superadmin key stays in its tenant
+        run: npx tsx tests/superadmin-key-stays-in-its-tenant.test.ts
+      - if: *j5s6
+        name: Syslog partial write retries only what was refused
+        run: npx tsx tests/syslog-partial-write-retries-only-what-was-refused.test.ts
+      - if: *j5s6
+        name: Syslog tcp reads octet counted frames
+        run: npx tsx tests/syslog-tcp-reads-octet-counted-frames.test.ts
+      - if: *j5s6
+        name: Threshold window ends at its anchor event
+        run: npx tsx tests/threshold-window-ends-at-its-anchor-event.test.ts
+      - if: *j5s6
+        name: Tiering keeps open offense evidence
+        run: npx tsx tests/tiering-keeps-open-offense-evidence.test.ts
+      - if: *j5s6
+        name: Tiering uses the primary bucket
+        run: npx tsx tests/tiering-uses-the-primary-bucket.test.ts
 
   # ── Every test file that no step above names, run anyway ───────────────────
   # The workflow wires gates one step per file, which is the right shape: a red
