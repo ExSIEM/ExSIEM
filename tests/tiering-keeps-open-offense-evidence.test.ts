@@ -38,8 +38,9 @@ const DAY = 86_400_000;
 
 async function main() {
   if (!process.env.DATABASE_URL) {
-    console.log("WARN  DATABASE_URL not set — skipping (needs a live schema'd DB). NOT VERIFIED.");
-    return;
+    // Fails closed: a green exit here would claim a check that never ran (tests/db-gates-fail-closed.test.ts).
+    console.error("DATABASE_URL must be set — this gate drives the real engine against a migrated database.");
+    process.exit(1);
   }
   const COLD = mkdtempSync(join(tmpdir(), "tier-offense-cold-"));
   process.env.COLD_STORAGE_PATH = COLD;

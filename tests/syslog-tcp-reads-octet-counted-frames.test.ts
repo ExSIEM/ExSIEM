@@ -13,8 +13,8 @@
  * sender that breaks framing, LF framing unchanged, linear cost). Part 2 starts
  * the real listener and checks that octet-counted frames sent over a socket
  * land in security_logs — and that a newline-framed connection beside it still
- * does. Part 2 needs DATABASE_URL (a migrated database); without one it is
- * skipped and says so.
+ * does. Part 2 needs DATABASE_URL (a migrated database); without one the gate
+ * fails rather than reporting a check it never ran.
  *
  * Run: npx tsx tests/syslog-tcp-reads-octet-counted-frames.test.ts
  */
@@ -80,7 +80,7 @@ console.log("1. the framer");
 
 async function realListener(): Promise<void> {
   console.log("\n2. the real listener");
-  if (!process.env.DATABASE_URL) { console.log("  - skipped: DATABASE_URL is not set"); return; }
+  if (!process.env.DATABASE_URL) { console.error("  DATABASE_URL must be set for part 2 (the real listener); failing rather than skipping."); process.exit(1); }
   const port = await freePort();
   const base = mkdtempSync(join(tmpdir(), "exsiem-octet-"));
   Object.assign(process.env, {

@@ -294,8 +294,13 @@ async function main() {
       const s1 = await one(`INSERT INTO soar_playbook_steps (playbook_id, step_order, name, action_type, action_config) VALUES ($1,1,'Remember the verdict','set_variable','{"name":"verdict","value":"reviewed"}') RETURNING id`, [pb]);
       const s2 = await one(`INSERT INTO soar_playbook_steps (playbook_id, step_order, name, action_type, action_config) VALUES ($1,2,'Remember who','set_variable','{"name":"by","value":"soc"}') RETURNING id`, [pb]);
       const alertId = await one(`INSERT INTO alerts (tenant_id, title, description, severity, category, metadata) VALUES ($1,'Brute force on the VPN','ui walk','high','test','{"sourceIp":"203.0.113.9","user":"svc_backup"}') RETURNING id`, [me.tenantId]);
+      // Queued as the engine queues one: signed with the step set the approver sees.
+      // An approval row without a steps hash fails closed (server/soarEngine.ts).
+      const { playbookStepsHash } = await import("../server/soarEngine");
+      const steps = (await pool.query(`SELECT action_type, action_config, on_success, on_failure FROM soar_playbook_steps WHERE playbook_id = $1 ORDER BY step_order`, [pb])).rows;
+      const stepsHash = playbookStepsHash(steps.map((x: any) => ({ actionType: x.action_type, actionConfig: x.action_config, onSuccess: x.on_success, onFailure: x.on_failure })));
       const waiting = await one(`INSERT INTO soar_playbook_executions (playbook_id, triggered_by, trigger_source, trigger_entity_id, trigger_entity_type, status, total_steps, input_data, tenant_id)
-        VALUES ($1,$2,'alert',$3,'alert','waiting_approval',2,'{}',$4) RETURNING id`, [pb, requester, alertId, me.tenantId]);
+        VALUES ($1,$2,'alert',$3,'alert','waiting_approval',2,$4::jsonb,$5) RETURNING id`, [pb, requester, alertId, JSON.stringify({ _approval: { stepsHash } }), me.tenantId]);
       const failedRun = await one(`INSERT INTO soar_playbook_executions (playbook_id, trigger_source, status, started_at, completed_at, total_steps, steps_completed, steps_failed, execution_log, error_message, tenant_id)
         VALUES ($1,'schedule','failed',NOW(),NOW(),2,1,1,$2::jsonb,'Step "Remember who" failed: connector timed out',$3) RETURNING id`,
         [pb, JSON.stringify([{ stepId: s1, stepName: "Remember the verdict", status: "success", output: { variable: "verdict", value: "reviewed" }, durationMs: 4 }, { stepId: s2, stepName: "Remember who", status: "failed", output: null, error: "connector timed out", durationMs: 30000 }]), me.tenantId]);
