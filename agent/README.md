@@ -2138,20 +2138,26 @@ isolation restores the exact ruleset snapshotted at isolate time. Actions are
 **not** auto-reverted on agent shutdown — they are deliberate containment.
 
 **Trust model.** The agent authenticates every request with its Bearer API key
-over TLS. Each action also carries **two signatures over one canonical string**
-(`agentId | actionType | params with sorted keys | createdAt | ttlSecs`):
-`sigEd25519`, an Ed25519 signature under the server's agent signing key that
-**the agent verifies locally** against the `serverSigningKey` it pins (see
-*Signed self-upgrade* for how the key arrives and why it never changes
-remotely), bound to the agent's **own** id so an action signed for another
-endpoint cannot be replayed here; and `signature`, an HMAC the agent does not
+over TLS. Each action also carries an Ed25519 signature under the server's
+agent signing key that **the agent verifies locally** against the
+`serverSigningKey` it pins (see *Signed self-upgrade* for how the key arrives
+and why it never changes remotely), and `signature`, an HMAC the agent does not
 hold the key for, which the *server* re-verifies when the result is reported
-(tamper/replay of the row between enqueue and completion). With a key pinned,
-an action without a valid Ed25519 signature — unsigned, tampered, signed by
-another key, or for another agent — is refused **before** the permission check
-and reported as a failed result (`refused: …`) that the server records. With no
-key pinned yet the agent says so once and accepts actions on the authenticated
-channel alone, as before. In every case it validates the action **structure** —
+(tamper of the row between enqueue and completion). The Ed25519 signature the
+agent requires is **version 2** (`sigEd25519V2`, see *Command signatures v2*
+below): it binds the action's **own id**, the agent's id, the type, the params
+and a signed `expiresAt`, so a captured action cannot be replayed under another
+id, at another endpoint, with other params or after it expires. With a key
+pinned, an action without a valid v2 signature — unsigned, v1-only, tampered,
+signed by another key, for another agent, or expired — is refused **before**
+the permission check and reported as a failed result (`refused: …`) that the
+server records. Every action that passes is recorded by id in
+`agent-executed-actions.json` (in the agent's working directory) **before** it
+runs, and the same id is never run twice — a restart included; a redelivery
+(say, after a lost result report) gets the first run's outcome re-reported
+instead. With no key pinned yet the agent says so once and accepts actions on
+the authenticated channel alone, as before (the run-once ledger still applies).
+In every case it validates the action **structure** —
 an allowlisted `actionType`, well-formed params, not past its TTL — plus a hard
 set of **guardrails**:
 
@@ -2209,6 +2215,49 @@ and tab-separated lines match), and the whole-file backup under
 `<install dir>/quarantine/persistence/` is written only when exactly one line
 matches.
 
+#### Command signatures v2 — upgrade notes
+
+Up to agent 1.29.7, the Ed25519 signature on an action or a live query
+(`sigEd25519`, now called **v1**) covered `agentId | type | sorted params |
+createdAt | ttlSecs` and **not the command's id**. A signed command captured once
+could be presented again under another id inside its TTL — run a second time,
+or have its result reported against a different action — and still verify.
+
+**v2** (`sigEd25519V2`, beside a new `expiresAt` field) signs
+`"exsiem-agent-command-v2\n"` followed by the canonical JSON (keys sorted at
+every depth, no whitespace) of
+`{kind, id, agentId, type, params, createdAt, ttlSecs, expiresAt}`, with
+`kind` = `action` or `query` and both times as integer milliseconds.
+`server/agentCommandSigning.ts` signs it; `verifyCommandV2` in
+`agent/exsiem-actions.js` checks it. The agent also caps the expiry at
+createdAt + 1 h whatever the server signed, refuses a command dated more than
+5 minutes ahead, and keeps every id it has run (actions in
+`agent-executed-actions.json`, live queries in `agent-executed-queries.json`)
+until that id could no longer pass the expiry check. If that file cannot be
+written the agent says so once and still refuses a repeat while it runs, but
+the protection does not then survive a restart.
+
+**Rollout.**
+
+1. **Upgrade the server first.** It sends v1 *and* v2 on every pending action
+   and live query. Agents already installed read only `sigEd25519` and ignore
+   the new fields, so they keep running actions exactly as before — and keep
+   the old weakness until they are upgraded.
+2. **Then upgrade the agents** (*Updating an agent from the console*, or
+   reinstall). An upgraded agent with a pinned key **requires v2** and never
+   falls back to v1: a v1-only command is refused with
+   `refused: … carries only a version-1 signature … upgrade the server`. So an
+   upgraded agent pointed at a server older than this change cannot run
+   actions or live queries until the server is upgraded — that refusal is the
+   point, not a fault.
+3. There is no switch to stop sending v1. It is harmless to an upgraded agent
+   (which ignores it) and is what keeps an older one working; it goes away
+   when no agent older than this change remains supported.
+
+Agents downloaded as built files from the public release repository are the
+same code; an agent in the field runs whatever version it was installed or
+last upgraded to, so check the **Agent version** column before relying on v2.
+
 ### Live Query (osquery-style on-demand interrogation)
 
 `exsiem-livequery.js` lets an analyst ask a live endpoint a **one-shot READ-ONLY
@@ -2240,12 +2289,12 @@ collection logic is duplicated.
 
 **Trust model + read-only boundary.** Same anchor as Active Response: the
 agent authenticates every request to the SIEM with its Bearer API key over TLS.
-Each query then carries two signatures over one canonical string
-(`agentId | queryType | params with sorted keys | createdAt | ttlSecs`):
-`sigEd25519`, which **the agent verifies locally** against the
-`serverSigningKey` it pins, bound to its **own** agent id — so with a key
-pinned, a query that is unsigned, signed by another key, signed for another
-endpoint, or altered in flight is refused **before any collector runs** and
+Each query then carries the version-2 Ed25519 signature (`sigEd25519V2`, see
+*Command signatures v2* above), which **the agent verifies locally** against
+the `serverSigningKey` it pins, bound to the query's **own id**, its **own**
+agent id and a signed expiry — so with a key pinned, a query that is unsigned,
+v1-only, signed by another key, signed for another endpoint or another query
+id, expired, or altered in flight is refused **before any collector runs** and
 reported as a failed result (`refused: …`) the server records; and an
 HMAC-SHA256 `signature` the server computed with a secret the agent does not
 hold, which the *server* re-verifies on the result callback (tamper/replay

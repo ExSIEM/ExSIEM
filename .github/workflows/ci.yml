@@ -3973,6 +3973,9 @@ jobs:
       - if: *j5s6
         name: Tiering uses the primary bucket
         run: npx tsx tests/tiering-uses-the-primary-bucket.test.ts
+      - if: *j5s6
+        name: A signed agent command binds its id and expiry, and runs once
+        run: npx tsx tests/agent-command-signature-binds-id.test.ts
 
   # ── Every test file that no step above names, run anyway ───────────────────
   # The workflow wires gates one step per file, which is the right shape: a red

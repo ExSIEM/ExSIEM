@@ -1598,9 +1598,9 @@ GET  /api/agents/detection-rules              — pull on-endpoint detection rul
 POST /api/agents/logs                         — bulk log ingest (JSON array, max 10,000 entries; 413 above; 503 + Retry-After when any event was not retained)
 POST /api/agents/inventory                    — asset-inventory snapshot (packages, ports, users, patches, dependencies)
 POST /api/agents/enroll-cert                  — trust-on-first-use mTLS pin: { "certificateFingerprint" } or { "certificatePem" }
-GET  /api/agents/actions/pending              — poll pending response actions (pending → sent)
+GET  /api/agents/actions/pending              — poll pending response actions (pending → sent); each carries sigEd25519 (v1) and sigEd25519V2 + expiresAt (v2, binds the action id)
 POST /api/agents/actions/:actionId/result     — report outcome: { "status": "completed|failed", "result"? } (HMAC re-verified; 409 on tampering)
-GET  /api/agents/queries/pending              — poll pending live queries
+GET  /api/agents/queries/pending              — poll pending live queries; v1 and v2 signatures as for actions
 POST /api/agents/queries/:queryId/result      — report query rows (row/byte-capped)
 ```
 

@@ -35,7 +35,7 @@ const { createSpool } = require("./exsiem-spool");
 const { createRootcheck } = require("./exsiem-rootcheck");
 const { createWhodata } = require("./exsiem-whodata");
 const { createRegistryFim, DEFAULT_REGISTRY_PATHS } = require("./exsiem-regfim");
-const { createActions, verifyActionEd25519, verifyConfigEd25519 } = require("./exsiem-actions");
+const { createActions, verifyActionEd25519, verifyConfigEd25519, createCommandLedger } = require("./exsiem-actions");
 const { createThreatScan } = require("./exsiem-threatscan");
 const { createPreDetect } = require("./exsiem-predetect");
 const { createNetMon } = require("./exsiem-netmon");
@@ -873,6 +873,38 @@ let serverAgentId = config.agentId;
 const signingKeyMismatchReported = new Set();
 let actionsNoPinLogged = false;
 let queriesNoPinLogged = false;
+// The executed-command ledgers (agent/exsiem-actions.js createCommandLedger):
+// an action or query id is claimed before it runs and is never run twice, a
+// restart included; a redelivery re-reports the first outcome instead.
+const actionLedger = createCommandLedger({
+  statePath: path.join(process.cwd(), "agent-executed-actions.json"),
+  log: (m) => console.warn(`[active-response] ${m}`),
+});
+const queryLedger = createCommandLedger({
+  statePath: path.join(process.cwd(), "agent-executed-queries.json"),
+  log: (m) => console.warn(`[live-query] ${m}`),
+});
+
+/**
+ * Claim a command's id in its ledger before it runs. Returns null when it may
+ * run; otherwise the outcome to report INSTEAD of running it: the first run's
+ * outcome for a redelivery, or a refusal. `failedOutcome(message)` builds the
+ * channel's failed-result shape.
+ */
+function claimCommandOnce(ledger, cmd, verdict, noun, failedOutcome) {
+  const claim = ledger.claim(cmd, verdict && verdict.expiresAtMs);
+  if (claim.ok) return null;
+  if (claim.entry && claim.entry.outcome) {
+    console.log(`[${noun}] ${cmd.id} was already run by this agent; re-reporting its outcome instead of running it again`);
+    return claim.entry.outcome;
+  }
+  if (claim.entry && claim.entry.outcomeDropped) {
+    return failedOutcome(`refused: ${noun} ${cmd.id} already ran on this agent and its outcome was too large to keep for a re-report — issue it again as a new command; the same id is never run twice`);
+  }
+  return failedOutcome(claim.entry
+    ? `refused: ${noun} ${cmd.id} was already started by this agent — the same id is never run twice`
+    : `refused: ${claim.reason}`);
+}
 let configNoPinLogged = false;
 // configUpdatedAt values whose document was refused (signature), so the refusal
 // is logged and reported ONCE per document, not on every 60 s heartbeat that
@@ -3561,14 +3593,19 @@ async function liveQueryTick() {
       // (the same shape as an execute failure; the server's ownership and HMAC
       // checks on the result callback are about the stored row, not this).
       const sigVerdict = checkQuerySignature(query);
+      const queryFailed = (error) => ({ status: "failed", rows: [], rowCount: 0, error });
+      const already = sigVerdict.ok ? claimCommandOnce(queryLedger, query, sigVerdict, "live-query", queryFailed) : null;
       if (!sigVerdict.ok) {
-        outcome = { status: "failed", rows: [], rowCount: 0, error: `refused: ${sigVerdict.reason}` };
+        outcome = queryFailed(`refused: ${sigVerdict.reason}`);
+      } else if (already) {
+        outcome = already;
       } else {
         try {
           outcome = liveQuery.execute(query);
         } catch (e) {
-          outcome = { status: "failed", rows: [], rowCount: 0, error: `execute threw: ${e.message}` };
+          outcome = queryFailed(`execute threw: ${e.message}`);
         }
+        queryLedger.settle(query.id, outcome);
       }
 
       enqueue({
@@ -4795,10 +4832,18 @@ async function actionsTick() {
       // here — before the permission check, before any dispatch — and the
       // refusal is reported as a failed result so the server records it.
       const sigVerdict = checkActionSignature(action);
+      const actionFailed = (message) => ({ status: "failed", result: { message, stdout: "", stderr: "", exitCode: null, commands: [] } });
+      // Once verified and permitted, the id is claimed BEFORE anything runs:
+      // the same action id never runs twice on this endpoint (a redelivery
+      // re-reports what it did the first time).
+      const already = sigVerdict.ok && permitted
+        ? claimCommandOnce(actionLedger, action, sigVerdict, "active-response", actionFailed)
+        : null;
+      const claimed = sigVerdict.ok && permitted && !already;
       if (!sigVerdict.ok) {
-        outcome = { status: "failed", result: {
-          message: `refused: ${sigVerdict.reason}`,
-          stdout: "", stderr: "", exitCode: null, commands: [] } };
+        outcome = actionFailed(`refused: ${sigVerdict.reason}`);
+      } else if (already) {
+        outcome = already;
       } else if (!permitted) {
         outcome = { status: "failed", result: {
           message: (isUpgrade || isRestartSelf)
@@ -4849,6 +4894,7 @@ async function actionsTick() {
       // success, and an analyst reading the offence timeline saw a containment
       // dispatched with nothing to say it had not landed. The level now follows
       // the outcome: a failure is an error, a success is routine.
+      if (claimed) actionLedger.settle(action.id, outcome);
       const failed = outcome.status !== "completed";
       enqueue({
         message: `Active response ${action.actionType} -> ${outcome.status}` +

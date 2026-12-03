@@ -82,6 +82,7 @@ const { buildAgentAddonsManifest, KNOWN_ADDONS } = await import("../server/agent
 const { generateInstaller, installerSigningKey, RUNTIME_JS } = await import("../server/agentInstaller");
 const { registerAgentSigningRoutes } = await import("../server/routes/agentSigning");
 const { signAgentConfig } = await import("../server/agentConfig");
+const { canonicalAgentCommandV2, signAgentCommandV2 } = await import("../server/agentCommandSigning");
 
 const selfupdate = requireCjs("../agent/exsiem-selfupdate.js");
 const ktelfetch = requireCjs("../agent/exsiem-ktelfetch.js");
@@ -318,32 +319,38 @@ section("3. add-on manifest: signed by the server module, verified by the sideca
 // ───────────────────────────── 4. actions
 section("4. actions: signed by the server, verified by the agent bound to its own id");
 {
-  const createdAt = new Date("2026-09-21T12:00:00.000Z");
+  // Now, not a fixed date: the agent checks the signed expiry against its clock.
+  const createdAt = new Date();
   const input = { agentId: "agent-1", actionType: "block_ip", params: { ip: "203.0.113.9" }, createdAt, ttlSecs: 900 };
   const sigEd25519 = computeActionSigEd25519(input);
-  // What GET /api/agents/actions/pending emits (res.json turns the Date into its ISO string).
-  const wire = { id: "act-1", actionType: "block_ip", params: { ip: "203.0.113.9" }, reason: "gate", ttlSecs: 900, createdAt: createdAt.toISOString(), signature: computeActionSignature(input), sigEd25519 };
+  const v2Input = { kind: "action" as const, id: "act-1", agentId: "agent-1", type: "block_ip", params: { ip: "203.0.113.9" }, createdAt, ttlSecs: 900 };
+  // What GET /api/agents/actions/pending emits (res.json turns the Date into its ISO string):
+  // v1 for agents installed before v2, and the v2 fields this agent requires
+  // (tests/agent-command-signature-binds-id.test.ts covers v2 itself).
+  const wire = { id: "act-1", actionType: "block_ip", params: { ip: "203.0.113.9" }, reason: "gate", ttlSecs: 900, createdAt: createdAt.toISOString(), signature: computeActionSignature(input), sigEd25519, ...signAgentCommandV2(v2Input) };
   ok(Buffer.from(sigEd25519, "base64").length === 64, "sigEd25519 is a 64-byte Ed25519 signature");
   ok(actions.canonicalActionPayload(wire, "agent-1") === canonicalActionPayload(input),
     "the agent builds the SAME canonical string the server signs (and the HMAC covers)");
   ok(actions.canonicalizeParams({ b: 2, a: { z: 1 } }) === canonicalizeParams({ b: 2, a: { z: 1 } }), "…with the same params canonicalization");
   ok(actions.verifyActionEd25519(wire, "agent-1", SERVER_KEY).ok === true, "the AGENT verifies the server's action signature with the public key");
+  const v1only = actions.verifyActionEd25519({ ...wire, sigEd25519V2: undefined }, "agent-1", SERVER_KEY);
+  ok(!v1only.ok && /version-1/.test(v1only.reason), "…and requires the version-2 signature: the v1 one alone is refused");
   const tampered = actions.verifyActionEd25519({ ...wire, params: { ip: "203.0.113.99" } }, "agent-1", SERVER_KEY);
   ok(!tampered.ok && /does not verify/.test(tampered.reason), "an action whose params were altered is refused");
   ok(!actions.verifyActionEd25519({ ...wire, ttlSecs: 3600 }, "agent-1", SERVER_KEY).ok, "…so is one whose TTL was widened");
   ok(!actions.verifyActionEd25519({ ...wire, actionType: "kill_process", params: { pid: 1 } }, "agent-1", SERVER_KEY).ok, "…or whose type was changed");
   ok(!actions.verifyActionEd25519(wire, "agent-2", SERVER_KEY).ok, "an action signed for ANOTHER agent is refused here (no cross-endpoint replay)");
   const other = otherKey();
-  const foreign = { ...wire, sigEd25519: other.sign(canonicalActionPayload(input)) };
+  const foreign = { ...wire, sigEd25519: other.sign(canonicalActionPayload(input)), sigEd25519V2: other.sign(canonicalAgentCommandV2(v2Input)) };
   ok(!actions.verifyActionEd25519(foreign, "agent-1", SERVER_KEY).ok, "an action signed by a different key is refused");
-  const unsigned = actions.verifyActionEd25519({ ...wire, sigEd25519: undefined }, "agent-1", SERVER_KEY);
+  const unsigned = actions.verifyActionEd25519({ ...wire, sigEd25519: undefined, sigEd25519V2: undefined }, "agent-1", SERVER_KEY);
   ok(!unsigned.ok && /carries no Ed25519 signature/.test(unsigned.reason) && new RegExp(SERVER_KEY_ID).test(unsigned.reason),
     "an action with no Ed25519 signature is refused, naming the pinned key");
   const noId = actions.verifyActionEd25519(wire, null, SERVER_KEY);
   ok(!noId.ok && /does not know its agent id/.test(noId.reason), "with the agent id not yet known the action is refused, saying why");
   const badKey = actions.verifyActionEd25519(wire, "agent-1", "garbage");
   ok(!badKey.ok && /not a valid Ed25519 public key/.test(badKey.reason), "an unusable pinned key refuses, naming the config problem");
-  ok(!actions.verifyActionEd25519({ ...wire, sigEd25519: "!!" }, "agent-1", SERVER_KEY).ok, "a malformed signature is a refusal, never a throw");
+  ok(!actions.verifyActionEd25519({ ...wire, sigEd25519V2: "!!" }, "agent-1", SERVER_KEY).ok, "a malformed signature is a refusal, never a throw");
 }
 
 // ───────────────────────────── 5. a real agent
@@ -430,7 +437,12 @@ async function runAgent(env: Record<string, string>, mockPort: number, dir: stri
 const wireAction = (id: string, actionType: string, params: Record<string, unknown>, signer: ((c: string) => string) | null) => {
   const createdAt = new Date().toISOString();
   const input = { agentId: "mock-agent-1", actionType, params, createdAt, ttlSecs: 900 };
-  return { id, actionType, params, reason: "gate", ttlSecs: 900, createdAt, signature: "x".repeat(64), ...(signer ? { sigEd25519: signer(canonicalActionPayload(input)) } : {}) };
+  // v1 and v2, both made by `signer`, as the real route sends them.
+  const v2 = { kind: "action" as const, id, agentId: "mock-agent-1", type: actionType, params, createdAt, ttlSecs: 900 };
+  return {
+    id, actionType, params, reason: "gate", ttlSecs: 900, createdAt, signature: "x".repeat(64),
+    ...(signer ? { sigEd25519: signer(canonicalActionPayload(input)), expiresAt: signAgentCommandV2(v2).expiresAt, sigEd25519V2: signer(canonicalAgentCommandV2(v2)) } : {}),
+  };
 };
 const readAgentConfig = (dir: string) => { try { return JSON.parse(readFileSync(join(dir, "agent-config.json"), "utf8")); } catch { return null; } };
 

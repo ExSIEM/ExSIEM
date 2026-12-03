@@ -280,6 +280,7 @@ import { registerAgentInstallerCapabilitiesRoute } from './routes/agentInstaller
 import { rolloutTick, haltRollout } from './agentRollout';
 import { normalizeHealthMetrics, resolveHealthPolicy, buildLastHealth, computeDesiredStatus, DEFAULT_HEALTH_POLICY, type HealthStatus } from './agentHealth';
 import { computeQuerySignature, verifyQuerySignature, validateQuery, boundResult, computeQuerySigEd25519 } from './liveQuery';
+import { signAgentCommandV2 } from './agentCommandSigning';
 import { clientCertFingerprint, evaluateAgentCertPin, describeCertPinVerdict, normalizeFingerprint, isValidSha256Fingerprint, fingerprintFromPem } from './agentMtls';
 import { assembleThreatScanBlock, validateThreatRuleDefinition, VALID_SEVERITIES } from './threatScan';
 import { annotateRejectedRules, assembleLogPipelineBlock, validatePipelineRule } from './logPipeline';
@@ -4674,6 +4675,10 @@ function maskForwarderIds<T extends Record<string, any> | null | undefined>(tena
         // server key — deterministic over the stored row, so it is computed
         // at delivery and a redelivery carries the same value.
         sigEd25519: computeActionSigEd25519({ agentId: action.agentId, actionType: action.actionType, params: action.params ?? {}, createdAt: action.createdAt, ttlSecs: action.ttlSecs }),
+        // Version 2 — binds the action's id and a signed expiry, so a captured
+        // action cannot be replayed under another id. Current agents require
+        // it; v1 above stays for agents installed before it existed.
+        ...signAgentCommandV2({ kind: "action", id: action.id, agentId: action.agentId, type: action.actionType, params: action.params ?? {}, createdAt: action.createdAt, ttlSecs: action.ttlSecs }),
       }));
 
       await storage.updateAgentLastSeen(agent.id, req.ip);
@@ -4980,6 +4985,9 @@ function maskForwarderIds<T extends Record<string, any> | null | undefined>(tena
         // server key — deterministic over the stored row, so it is computed
         // at delivery and a redelivery carries the same value.
         sigEd25519: computeQuerySigEd25519({ agentId: query.agentId, queryType: query.queryType, params: query.params ?? {}, createdAt: query.createdAt, ttlSecs: query.ttlSecs }),
+        // Version 2 — binds the query's id and a signed expiry (see the
+        // actions route above and server/agentCommandSigning.ts).
+        ...signAgentCommandV2({ kind: "query", id: query.id, agentId: query.agentId, type: query.queryType, params: query.params ?? {}, createdAt: query.createdAt, ttlSecs: query.ttlSecs }),
       }));
 
       await storage.updateAgentLastSeen(agent.id, req.ip);

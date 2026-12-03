@@ -2738,6 +2738,13 @@ this server signs, so a console cannot aim an endpoint's root-privileged
 self-replacement anywhere else. It is audited like any privileged action — a
 reason is required, and the outcome comes back per agent.
 
+**Upgrade the server before the agents.** Every action and live query now
+carries a version-2 signature that binds its own id and expiry, and an agent
+runs each id at most once. Older agents keep working off the version-1
+signature the server still sends beside it, but an upgraded agent refuses a
+command with only version 1 — so it cannot take actions from a server older
+than itself. Details and the rollout: `agent/README.md`, *Command signatures v2*.
+
 **This is a separate switch from auto-upgrade.** `enableAutoUpgrade` ("replace
 yourself on a timer, unattended") stays **off** by default; `enableRemoteUpgrade`
 ("accept an admin's Update") is **on**, and does not require arming Active
