@@ -144,12 +144,14 @@ router.post("/offenses/bulk/update", isAuthenticated, requireAnalyst, enforceTen
       updates.assignedTo = assignee;
     }
 
-    // Terminal-state guard: closed/false_positive offenses cannot be transitioned
-    // out of (mirrors the single-item PATCH). Only apply the status change to rows
-    // that are not already terminal (or whose target equals their current status).
-    const statusGuard = status
-      ? sql`(${offenses.status} NOT IN ('closed','false_positive') OR ${offenses.status} = ${status})`
-      : sql`true`;
+    // Terminal-state guard: a closed / false_positive offense is frozen (mirrors the
+    // single-item PATCH, server/routes/offenseStatusTransition.ts). No bulk write
+    // reaches one — not a status change, and not a severity or owner change either:
+    // the guard used to apply only when `status` was sent, so a bulk Assign over a
+    // selection that included closed offenses re-owned them, and a re-sent
+    // "closed" let severity and assignee ride along. Re-closing a closed row is a
+    // no-op, so excluding it loses nothing.
+    const statusGuard = sql`${offenses.status} NOT IN ('closed','false_positive')`;
     // Who owned each target BEFORE the write, so afterwards only a NEW owner
     // hears about it (server/userNotifications.ts) — not one restated, and
     // not the actor assigning the page to themselves.
