@@ -19557,9 +19557,10 @@ Be specific, actionable, and concise. Use security terminology.`;
   // red on exactly this. requireAdmin expresses the same role rule the body
   // was duplicating.
   app.get("/api/system/parser-health", isAuthenticated, apiLimiter, requireAdmin, enforceTenantIsolation, (req: any, res) => {
-    const callerRole = req.user?.role;
     const health = getParserHealthStats(100);
-    if (callerRole !== "superadmin") {
+    // req.isSuperAdmin, not req.user.role: a superadmin-OWNED API key keeps the
+    // role but is pinned to its own tenant by enforceTenantIsolation.
+    if ((req as any).isSuperAdmin !== true) {
       const tenantId = (req as any).tenantId ?? req.user?.tenantId;
       health.top = health.top.filter(s => s.tenantId === tenantId);
     }

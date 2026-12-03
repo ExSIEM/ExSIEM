@@ -57,6 +57,9 @@ function walk(dir: string, out: string[] = []): string[] {
 // to roleAtLeast, compared against superadmin.
 const PATTERNS = [
   /\b(currentUser|callerUser|dbUser|caller|me)\??\.role\s*[!=]==?\s*['"]superadmin['"]/,
+  // The request user's role read into a local and compared in the handler —
+  // the same re-derivation one step removed (GET /api/system/parser-health).
+  /\bcallerRole\s*[!=]==?\s*['"]superadmin['"]/,
   /roleAtLeast\(\s*(req\.user|user)\??\.role\s*,\s*['"]superadmin['"]\s*\)/,
 ];
 // Role-LEVEL comparisons — who may do a superadmin-only act — not tenant reach.
