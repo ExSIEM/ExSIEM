@@ -84,6 +84,7 @@ import { rejectedRegexConditions } from "./realtimePipeline";
 import { z } from "zod";
 import { db, readQuery } from "./db";
 import { refuseLiveHostnameClaim } from "./agentEnrollGuard";
+import { credentialMustBeReentered, movedDestination, bagCredentials } from "./lib/credentialDestination";
 import { invalidateReadiness } from "./readiness";
 import { sql, and, eq, inArray, desc } from "drizzle-orm";
 import { sendThreatAlertEmail } from "./emailService";
@@ -20870,6 +20871,11 @@ ${briefCtx}
         if (body.baseUrl && !isAllowedFetchUrl(String(body.baseUrl), undefined, true)) {
           return res.status(400).json({ message: "baseUrl must be an http(s) URL. Private/loopback addresses are blocked unless EXSIEM_ALLOW_PRIVATE_INTEGRATION_URLS=true; cloud metadata addresses are always blocked." });
         }
+        // A new baseUrl/platform with a masked/omitted secret would send the stored one there (lib/credentialDestination).
+        const movedProblem = credentialMustBeReentered(movedDestination([["baseUrl", body.baseUrl, (existing as any).baseUrl], ["platform", body.platform, (existing as any).platform]]), [
+          { field: "clientSecret", stored: (existing as any).clientSecret, incoming: body.clientSecret }, { field: "apiToken", stored: (existing as any).apiToken, incoming: body.apiToken },
+          ...bagCredentials("extraConfig", (existing as any).extraConfig, body.extraConfig, (k) => EXTRA_CONFIG_SECRET_KEY_RE.test(k))]);
+        if (movedProblem) return res.status(400).json({ message: movedProblem });
         // Restore any masked secret placeholders the client posted back unchanged,
         // so an untouched masked extraConfig secret isn't persisted as "***".
         if (body.extraConfig !== undefined) unmaskExtraConfigInto(body.extraConfig, (existing as any).extraConfig);

@@ -106,7 +106,10 @@ export function createIngestAdminRouter(): Router {
         auditLog(SecurityEvents.CONFIG_CHANGE,
           { action: "azure_collector_updated", id: req.params.id, tenantId: tid(req) }, req);
         res.json(redactAzureCollector(row as any));
-      } catch (e) { fail(res, "update azure collector", e); }
+      } catch (e) {
+        if (isValidationError(e)) return res.status(400).json({ error: e.message });
+        fail(res, "update azure collector", e);
+      }
     });
 
   r.delete("/azure-collectors/:id", apiLimiter, isAuthenticated, requireAdmin, enforceTenantIsolation,
@@ -174,7 +177,7 @@ export function createIngestAdminRouter(): Router {
           { action: "firewall_connector_updated", id: req.params.id, tenantId: tid(req) }, req);
         res.json(maskFirewallConnector(row));
       } catch (e: any) {
-        if (/valid|require|unsupported|unknown vendor/i.test(String(e?.message))) {
+        if (isValidationError(e) || /valid|require|unsupported|unknown vendor/i.test(String(e?.message))) {
           return res.status(400).json({ error: e.message });
         }
         fail(res, "update firewall connector", e);

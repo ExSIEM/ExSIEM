@@ -102,6 +102,7 @@ import { isPublicFetchUrlSafe, safeFetchJson } from "./lib/ssrfGuard";
 import { DEFAULT_TENANT_ID } from "@shared/schema";
 
 import { providerConfigProblems } from "@shared/ssoProviders";
+import { credentialMustBeReentered, movedDestination } from "./lib/credentialDestination";
 
 const log = createChildLogger("sso-config");
 
@@ -2418,6 +2419,13 @@ export function createSsoConfigRouter(deps: SsoRouterDeps = {}): Router {
 
       const patch = bodyToPatch(req.body);
       dropMaskedSecrets(patch);
+      // OIDC sends clientSecret to the token endpoint the issuer/discovery URL
+      // names: moving either while keeping the stored secret would hand it to the
+      // new IdP at the next login. Enter it again (server/lib/credentialDestination.ts).
+      const movedSecret = credentialMustBeReentered(
+        movedDestination([["issuerUrl", patch.issuerUrl, existing.issuerUrl], ["discoveryUrl", patch.discoveryUrl, existing.discoveryUrl]]),
+        [{ field: "clientSecret", stored: existing.clientSecret, incoming: patch.clientSecret }]);
+      if (movedSecret) return fail(res, 400, movedSecret);
       if (req.body?.protocol && req.body.protocol !== existing.protocol) {
         return fail(res, 400, "protocol cannot be changed — delete this configuration and create one for the other protocol");
       }

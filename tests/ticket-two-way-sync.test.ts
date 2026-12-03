@@ -174,6 +174,9 @@ const serverEnv = {
   // The documented on-prem switch: private/loopback integration targets are
   // permitted (metadata never is). The fake providers are on 127.0.0.1.
   EXSIEM_ALLOW_PRIVATE_INTEGRATION_URLS: "true",
+  // …and they speak plain http. An instance URL carries the Basic credential,
+  // so a new one must be https unless this is set (as for a webhook URL).
+  EXSIEM_WEBHOOK_ALLOW_HTTP: "true",
   // The sweep is driven explicitly below; the scheduler must accept 0 = off.
   TICKET_SYNC_INTERVAL_MINUTES: "0",
   // Loopback must not go through any egress proxy this host may have.
@@ -399,6 +402,7 @@ process.env.DATABASE_URL = DATABASE_URL;
 process.env.FIELD_ENCRYPTION_KEY = FIELD_KEY;
 process.env.SESSION_SECRET ||= "test-session-secret-at-least-32-chars-long";
 process.env.EXSIEM_ALLOW_PRIVATE_INTEGRATION_URLS = "true";
+process.env.EXSIEM_WEBHOOK_ALLOW_HTTP = "true";
 process.env.EXSIEM_OFFLINE = "true";
 process.env.HTTP_PROXY = ""; process.env.http_proxy = "";
 process.env.NO_PROXY = "127.0.0.1,localhost"; process.env.no_proxy = "127.0.0.1,localhost";
