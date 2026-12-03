@@ -118,6 +118,36 @@ export async function updateNotebook(id: string, tenantId: string, userId: strin
   return n;
 }
 
+export const appendCellSchema = z.object({
+  type: z.enum(["markdown", "query"]),
+  source: z.string().min(1).max(MAX_CELL_SOURCE),
+  timeRange: z.string().max(20).nullable().optional(),
+}).strict();
+
+/**
+ * Add one cell at the end, in a single UPDATE: the array is extended in the
+ * database, so a cell appended from Log Search is not lost to another save
+ * that read the notebook a moment earlier, and the cell limit holds under
+ * concurrent appends. The id is the server's; a result is never accepted.
+ */
+export async function appendCell(
+  id: string, tenantId: string, userId: string | null, input: z.infer<typeof appendCellSchema>,
+): Promise<{ status: 201; cell: NotebookCell } | { status: 404 | 409; error: string }> {
+  const cell: NotebookCell = {
+    id: `c${Date.now().toString(36)}${Math.random().toString(36).slice(2, 8)}`,
+    type: input.type, source: input.source, timeRange: input.type === "query" ? (input.timeRange ?? null) : null, result: null,
+  };
+  const r: any = await db.execute(sql`
+    UPDATE investigation_notebooks
+       SET cells = cells || ${JSON.stringify([cell])}::jsonb, updated_by = ${userId}, updated_at = now()
+     WHERE id = ${id} AND tenant_id = ${tenantId} AND jsonb_array_length(cells) < ${MAX_CELLS}
+     RETURNING id`);
+  if (((r?.rows ?? r) as unknown[]).length > 0) return { status: 201, cell };
+  return (await getNotebook(id, tenantId))
+    ? { status: 409, error: `This notebook already has ${MAX_CELLS} cells` }
+    : { status: 404, error: "Notebook not found" };
+}
+
 export async function deleteNotebook(id: string, tenantId: string): Promise<boolean> {
   const r = await db.delete(investigationNotebooks).where(and(eq(investigationNotebooks.id, id), eq(investigationNotebooks.tenantId, tenantId))).returning({ id: investigationNotebooks.id });
   return r.length > 0;

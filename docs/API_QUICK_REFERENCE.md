@@ -1439,6 +1439,7 @@ Notes and ExQL query cells in order; a query cell keeps a snapshot of what it re
 | `GET` | `/api/notebooks/:id` | Get a notebook with its cells and snapshots |
 | `PUT` | `/api/notebooks/:id` | Save title, case link and cells; a query cell whose text or time range changed loses its snapshot |
 | `DELETE` | `/api/notebooks/:id` | Delete a notebook |
+| `POST` | `/api/notebooks/:id/cells` | Append one cell `{"type":"markdown"\|"query","source","timeRange"?}` at the end, atomically (Log Search's *Add to notebook*); the server names it, never with a result; `409` at 200 cells |
 | `POST` | `/api/notebooks/:id/cells/:cellId/run` | Run one query cell through search's limiter, in-flight cap and preflight; stores columns, the first 50 rows, the total and when, or the refusal |
 | `GET` | `/api/notebooks/:id/export.md` | The notebook as Markdown, for a case file |
 

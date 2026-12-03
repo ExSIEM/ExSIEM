@@ -5,6 +5,7 @@
  *   POST   /api/notebooks                 create
  *   GET    /api/notebooks/:id             read
  *   PUT    /api/notebooks/:id             save title, case link and cells
+ *   POST   /api/notebooks/:id/cells       append one cell (Log Search's "Add to notebook")
  *   DELETE /api/notebooks/:id             delete
  *   POST   /api/notebooks/:id/cells/:cellId/run   run one query cell, store its snapshot
  *   GET    /api/notebooks/:id/export.md   the notebook as Markdown
@@ -21,7 +22,7 @@ import { exqlInFlightCap } from "../exqlInFlight";
 import { asyncHandler } from "../lib/asyncHandler";
 import { enrichExQLQuery } from "./featureRoutes";
 import {
-  caseBelongsToTenant, cellsAreValid, createNotebook, deleteNotebook, getNotebook, listNotebooks,
+  appendCell, appendCellSchema, caseBelongsToTenant, cellsAreValid, createNotebook, deleteNotebook, getNotebook, listNotebooks,
   notebookInputSchema, notebookToMarkdown, runQueryCell, updateNotebook,
 } from "../notebooks";
 
@@ -91,6 +92,17 @@ export function registerNotebookRoutes(app: Express): void {
       return res.status(400).json({ message: "No such case in this tenant" });
     }
     res.json(await updateNotebook(previous.id, tenantId, userOf(req), parsed.data, previous));
+  }));
+
+  // eslint-disable-next-line @typescript-eslint/no-misused-promises
+  app.post("/api/notebooks/:id/cells", apiLimiter, isAuthenticated, requireAnalyst, enforceTenantIsolation, asyncHandler(async (req: any, res) => {
+    const tenantId = tenantOf(req);
+    if (!tenantId) return res.status(400).json({ message: "Tenant context required" });
+    const parsed = appendCellSchema.safeParse(req.body ?? {});
+    if (!parsed.success) return res.status(400).json({ message: "Invalid cell", errors: parsed.error.issues.slice(0, 10) });
+    const r = await appendCell(String(req.params.id), tenantId, userOf(req), parsed.data);
+    if (r.status !== 201) return res.status(r.status).json({ message: r.error });
+    res.status(201).json(r.cell);
   }));
 
   // eslint-disable-next-line @typescript-eslint/no-misused-promises

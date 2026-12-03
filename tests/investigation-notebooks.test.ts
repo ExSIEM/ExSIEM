@@ -17,7 +17,10 @@
  *   6. the run route carries search's limiter and in-flight cap, and API keys
  *      need a search or log scope to read a notebook and manage:search to run one;
  *   7. the case page lists a case's notebooks and starts a linked one, and
- *      /notebooks?open=<id> opens it with a link back to the case (rendered).
+ *      /notebooks?open=<id> opens it with a link back to the case (rendered);
+ *   8. Log Search appends the query that ran: atomically (twelve concurrent
+ *      appends all kept), tenant-scoped, never with a result, within the cell
+ *      limit, and not offered for a cross-tenant sweep.
  *
  * Run: DATABASE_URL=… npx tsx tests/investigation-notebooks.test.ts
  */
@@ -194,6 +197,46 @@ async function main() {
       const closed = render(qc3, React.createElement(NotebooksPage, { embedded: true }), "/notebooks", "");
       ok(closed.includes("Pick a notebook"), "…and without ?open= none is open (so the check above is not vacuous)");
       ok(page.includes('href="/cases/case-1"'), "…and a linked notebook links back to its case");
+    }
+
+    console.log("\n── 8. added to from Log Search ──");
+    {
+      const nb = (await api(analystA, "POST", "/api/notebooks", { title: `Append ${S}`, cells: [{ id: "m0", type: "markdown", source: "start" }] })).body;
+      const q = `logs source=${SRC} | head 10`;
+      ok((await api(viewerA, "POST", `/api/notebooks/${nb.id}/cells`, { type: "query", source: q })).status === 403, "a viewer cannot append");
+      ok((await api(analystB, "POST", `/api/notebooks/${nb.id}/cells`, { type: "query", source: q })).status === 404, "another tenant's analyst cannot append to it");
+      ok((await api(analystA, "POST", `/api/notebooks/${nb.id}/cells`, { type: "query", source: q, result: { total: 9 } })).status === 400, "an appended cell cannot carry a result");
+      const a1 = await api(analystA, "POST", `/api/notebooks/${nb.id}/cells`, { type: "query", source: q });
+      ok(a1.status === 201 && /^c[a-z0-9]+$/.test(a1.body?.id ?? "") && a1.body?.result === null, `an analyst appends a query cell; the server names it  [${a1.status}]`);
+      // Twelve appends at once, beside a stale full save: none of the appends may be lost to each other.
+      const many = await Promise.all(Array.from({ length: 12 }, (_, i) => api(analystA, "POST", `/api/notebooks/${nb.id}/cells`, { type: "markdown", source: `note ${i}` })));
+      ok(many.every((r) => r.status === 201), "twelve concurrent appends all answer 201");
+      const after = (await api(analystA, "GET", `/api/notebooks/${nb.id}`)).body;
+      const sources = (after?.cells ?? []).map((x: any) => x.source);
+      ok(after?.cells?.length === 14 && sources[0] === "start" && sources[1] === q, `…and all are kept, after the cells already there  [${after?.cells?.length}]`);
+      ok(new Set((after?.cells ?? []).map((x: any) => x.id)).size === 14, "…each with its own id");
+      const run = await api(analystA, "POST", `/api/notebooks/${nb.id}/cells/${a1.body?.id}/run`);
+      ok(run.status === 200 && run.body?.result?.total === 3, `the appended query runs in the notebook and keeps its snapshot  [${run.status} total=${run.body?.result?.total}]`);
+      await pool.query(`UPDATE investigation_notebooks SET cells = (SELECT jsonb_agg(jsonb_build_object('id','f'||g,'type','markdown','source','x')) FROM generate_series(1,200) g) WHERE id = $1`, [nb.id]);
+      const full = await api(analystA, "POST", `/api/notebooks/${nb.id}/cells`, { type: "markdown", source: "one too many" });
+      ok(full.status === 409, `a notebook at the cell limit refuses another  [${full.status}]`);
+      ok((await api(analystA, "POST", `/api/notebooks/no-such-${S}/cells`, { type: "markdown", source: "x" })).status === 404, "an unknown notebook is 404");
+
+      const ls = readFileSync(join(ROOT, "client/src/pages/log-search.tsx"), "utf8");
+      ok(/!searchResults\.sweep && getSelectedTenant\(\) !== "all"[^\n]*\n\s*<AddToNotebookDialog query=\{searchResults\.query\}/.test(ls), "Log Search offers it for the query that ran, and not for a sweep or the all-tenants view");
+      const React = (await import("react")).default;
+      const { renderToStaticMarkup } = await import("react-dom/server");
+      const { QueryClient, QueryClientProvider } = await import("@tanstack/react-query");
+      const { Router } = await import("wouter");
+      const { AddToNotebookDialog } = await import("../client/src/components/notebooks/AddToNotebookDialog");
+      const wrap = (c: any) => React.createElement(QueryClientProvider, { client: c }, React.createElement(Router, { ssrPath: "/search" }, React.createElement(AddToNotebookDialog, { query: q })));
+      const qc = new QueryClient({ defaultOptions: { queries: { retry: false, enabled: false } } });
+      qc.setQueryData(["/api/notebooks"], [{ id: "nb-1", title: "Spray" }]);
+      ok(renderToStaticMarkup(wrap(qc)).includes('data-testid="button-add-to-notebook"'), "the button renders for a role that can read notebooks");
+      const qcE = new QueryClient({ defaultOptions: { queries: { retry: false, enabled: false } } });
+      qcE.getQueryCache().build(qcE, { queryKey: ["/api/notebooks"] }).setState({ status: "error", error: new Error("403"), data: undefined } as any);
+      ok(renderToStaticMarkup(wrap(qcE)) === "", "…and not for one that cannot");
+      await pool.query(`DELETE FROM investigation_notebooks WHERE id = $1`, [nb.id]);
     }
   } finally {
     server.close();

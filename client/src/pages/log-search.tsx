@@ -35,6 +35,7 @@ import type { SearchCompleteness } from "@shared/searchCompleteness";
 import { SweepTenantPicker, SweepNotSearchedPanel, sweepLimitOf } from "@/components/SweepTenantPicker";
 import { mergeSweepResults, notSearchedLabel, type SweepCapacity } from "@shared/sweep";
 import { LogFieldTable } from "@/components/LogFieldTable";
+import { AddToNotebookDialog } from "@/components/notebooks/AddToNotebookDialog";
 import { PageContainer } from "@/components/layout/PageContainer";
 import { formatDateTime, formatNumber } from "@/lib/clock";
 import { useAggregatedView } from "@/lib/tenantScope";
@@ -2668,6 +2669,10 @@ export default function LogSearchPage({ embedded = false }: { embedded?: boolean
                         </div>
                       </DialogContent>
                     </Dialog>
+                    {/* A notebook belongs to one tenant: not offered for a sweep or the all-tenants view. */}
+                    {!searchResults.sweep && getSelectedTenant() !== "all" && searchResults.query?.trim() && (
+                      <AddToNotebookDialog query={searchResults.query} />
+                    )}
                     <Button variant="outline" size="sm" onClick={() => {
                       // The raw line is exported alongside the parsed message —
                       // an export that carried only the parser's summary was
