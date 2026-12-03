@@ -233,8 +233,10 @@ async function main() {
       // Terminal states, also read from the route: the page must freeze both
       // controls on exactly those, since section 4 showed the route refuses
       // every edit there.
-      const termAt = handlerAt >= 0 ? rt.indexOf("const terminalStates = [", handlerAt) : -1;
-      const termSrc = termAt >= 0 ? rt.slice(termAt, rt.indexOf("]", termAt)) : "";
+      // The handler delegates its freeze to frozenOffensePatch (offenseStatusTransition.ts), whose list is read.
+      const freezesAt = handlerAt >= 0 ? rt.indexOf("frozenOffensePatch(existingOffense", handlerAt) : -1;
+      const termAt = freezesAt > handlerAt ? tx.indexOf("const terminalStates = [") : -1;
+      const termSrc = termAt >= 0 ? tx.slice(termAt, tx.indexOf("]", termAt)) : "";
       const terminal = [...termSrc.matchAll(/"([a-z_]+)"/g)].map((m) => m[1]);
       const frozenDef = od.match(/const isFrozenStatus = \(s: string \| undefined\) => (.+);/)?.[1] ?? "";
       ok(terminal.length >= 2, `the route's terminal states were read from source  [${terminal.join(", ")}]`);

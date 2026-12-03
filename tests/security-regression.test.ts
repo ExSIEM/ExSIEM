@@ -6996,7 +6996,11 @@ function goCaseWords(src: string, probe: string): string[] {
   // autoCreateCaseForOffense (escalation to critical/high) for an already-closed incident.
   // A pre-whitelist guard must reject any field change on a terminal offense when status is
   // absent — before updateData is built and before the auto-case trigger can fire.
-  ok(/const terminalStates = \["closed", "false_positive"\];\s*\n\s*if \(terminalStates\.includes\(existingOffense\.status \?\? ""\) && status === undefined\) \{\s*\n\s*return res\.status\(400\)/.test(rt),
+  // Since 2026-12 the guard lives in frozenOffensePatch (it also refuses a same-status re-send
+  // that carries other changes); its behaviour is driven over HTTP by
+  // tests/a-closed-offense-stays-closed.test.ts.
+  ok(/const terminalStates = \["closed", "false_positive"\];\s*\n\s*if \(!terminalStates\.includes\(current\)\) return null;\s*\n\s*if \(body\.status === undefined\) return \{ refuse:/.test(rt)
+      && /const frozen = frozenOffensePatch\(existingOffense as any, req\.body \?\? \{\}\);\s*\n\s*if \(frozen && "refuse" in frozen\) return res\.status\(400\)[^\n]*\n\s*if \(frozen\) return res\.json\(existingOffense\);/.test(rt),
     "offense PATCH: a terminal offense must reject a statusless field mutation before updateData/auto-case (no case spawned on a closed offense)");
 }
 

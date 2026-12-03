@@ -256,7 +256,7 @@ import { registerNotebookRoutes } from './routes/notebooks';
 import { registerReferenceSetRoutes } from './routes/referenceSets';
 import { registerAttackPathRoutes } from './routes/attackPaths';
 import { registerUebaRoutes } from './routes/ueba';
-import { applyOffenseStatusChange } from './routes/offenseStatusTransition';
+import { applyOffenseStatusChange, frozenOffensePatch } from './routes/offenseStatusTransition';
 import { recordOffenseChanges } from './offenseActivityLog';
 import { notifyOffenseAssigned } from './userNotifications';
 import { resolveContainmentCase, recordCaseContainment } from './caseContainmentLog';
@@ -12858,14 +12858,11 @@ Be specific, actionable, and concise. Use security terminology.`;
       const { title, description, severity, status, category, source, assignedTo,
               resolvedAt, firstSeen, lastUpdated, offenseData, tags, mispTags,
               riskScore, impactAssessment, responseActions } = req.body;
-      // Terminal offenses (closed/false_positive) are frozen — enforced BEFORE the
-      // field-whitelist so a mutation that omits `status` can't slip past (a
-      // severity-only PATCH used to mutate a closed offense and, on escalation,
-      // spawn a fresh open case for it). Only re-transitioning its status is handled below.
-      const terminalStates = ["closed", "false_positive"];
-      if (terminalStates.includes(existingOffense.status ?? "") && status === undefined) {
-        return res.status(400).json({ message: `Offense is ${existingOffense.status} and cannot be modified` });
-      }
+      // Terminal offenses (closed/false_positive) are frozen, with or without `status` in
+      // the body: a same-status re-send may change nothing (server/routes/offenseStatusTransition.ts).
+      const frozen = frozenOffensePatch(existingOffense as any, req.body ?? {});
+      if (frozen && "refuse" in frozen) return res.status(400).json({ message: frozen.refuse });
+      if (frozen) return res.json(existingOffense);
       const updateData: Record<string, any> = {};
       if (title       !== undefined) updateData.title       = title;
       if (description !== undefined) updateData.description = description;

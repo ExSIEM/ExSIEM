@@ -59,3 +59,51 @@ export function applyOffenseStatusChange(
   }
   return null;
 }
+
+/** The fields PATCH /api/offenses/:id may write, as the request names them → the offense column they land in. */
+const PATCHABLE: Record<string, string> = {
+  title: "title", description: "description", severity: "severity", category: "category", source: "source",
+  assignedTo: "assignedTo", offenseData: "offenseData", tags: "mispTags", mispTags: "mispTags", riskScore: "riskScore",
+  impactAssessment: "impactAssessment", responseActions: "responseActions", firstSeen: "firstSeen", resolvedAt: "resolvedAt",
+};
+
+function sameValue(field: string, sent: unknown, stored: unknown): boolean {
+  const blank = (v: unknown) => v === null || v === undefined || v === "" || (Array.isArray(v) && v.length === 0);
+  if (blank(sent) && blank(stored)) return true;
+  if (field === "firstSeen" || field === "resolvedAt") {
+    const a = sent == null ? NaN : new Date(sent as any).getTime(), b = stored == null ? NaN : new Date(stored as any).getTime();
+    return a === b;
+  }
+  if (field === "riskScore") return Number(sent) === Number(stored);
+  if (field === "tags" || field === "mispTags") sent = Array.isArray(sent) ? sent : [sent];
+  if (typeof sent === "object" || typeof stored === "object") return JSON.stringify(sent ?? null) === JSON.stringify(stored ?? null);
+  return sent === stored;
+}
+
+/**
+ * A closed / false_positive offense is frozen. The status machine above has no
+ * transition out of a terminal state, so the only request it accepts is one
+ * that re-sends the SAME status — and that request used to be a key to the
+ * whole record: `{status:"closed", severity:"high", title, assignedTo}` passed
+ * the "status was sent" check, rewrote every field, and the severity made
+ * autoCreateCaseForOffense open a case for an offense that was already closed.
+ *
+ * Returns null for a live offense (the PATCH proceeds), `{ refuse }` with the
+ * 400 message, or `{ noop: true }` for a same-status re-send that changes
+ * nothing (a full-object save of the record as it stands) — answered with the
+ * offense as it is, nothing written, no case created.
+ */
+export function frozenOffensePatch(
+  existing: Record<string, any>,
+  body: Record<string, any>,
+): { refuse: string } | { noop: true } | null {
+  const current = existing.status ?? "";
+  const terminalStates = ["closed", "false_positive"];
+  if (!terminalStates.includes(current)) return null;
+  if (body.status === undefined) return { refuse: `Offense is ${current} and cannot be modified` };
+  const wanted = body.status === "in_progress" ? "investigating" : body.status;
+  if (wanted !== current) return { refuse: `Offense is ${current} and cannot be transitioned` };
+  const changed = Object.keys(PATCHABLE).filter((f) => body[f] !== undefined && !sameValue(f, body[f], existing[PATCHABLE[f]]));
+  if (changed.length > 0) return { refuse: `Offense is ${current}: its ${changed.join(", ")} cannot be changed` };
+  return { noop: true };
+}
