@@ -1695,6 +1695,11 @@ router.patch("/alerts/:id", isAuthenticated, requireAnalyst, enforceTenantIsolat
     if (!existingAlert) {
       return res.status(404).json({ error: "Alert not found" });
     }
+    // The assignee must be a user of THIS alert's tenant — alerts.assigned_to is a bare
+    // users.id, so any UUID used to land (same check as offense and case assignment).
+    if (validation.data.assignedTo && !(await resolveEscalationTarget(tenantId, validation.data.assignedTo)).ok) {
+      return res.status(400).json({ error: "Cannot assign alert: user is not in this tenant" });
+    }
     
     const updateData: any = { ...validation.data, updatedAt: new Date() };
     
