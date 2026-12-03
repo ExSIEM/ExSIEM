@@ -1636,38 +1636,55 @@ export function stopStorageTiering(): void {
 // tiny wrapped-DEK metadata (encryption_key_id) changes. This is the payoff of
 // envelope encryption. Operational flow: add a new EXSIEM_COLD_MASTER_KEY (the new
 // primary) while keeping the previous key in EXSIEM_COLD_MASTER_KEY_RING so in-flight
-// DEKs still unwrap, then run this. Idempotent: a DEK already wrapped by the primary
-// is skipped.
-export async function rewrapColdTierKeys(opts: { tenantId?: string; limit?: number } = {}): Promise<{ scanned: number; rewrapped: number }> {
+// DEKs still unwrap, then run tools/exsiem-cold-rekey.ts. Idempotent.
+//
+// Only references NOT already wrapped by the primary are selected, and they are
+// walked by id (keyset paging) to the end. This used to take the first 10,000
+// envelope references of any key, once: past 10,000 objects it re-scanned the same
+// already-current rows on every run and never reached the rest, so the old key
+// could never safely be removed. `failed` is returned so the caller can say so.
+export async function rewrapColdTierKeys(opts: { tenantId?: string; pageSize?: number } = {}): Promise<{ scanned: number; rewrapped: number; failed: number }> {
   const { rewrapColdKey, coldPrimaryKeyId } = await import("./coldTierEncryption");
   const primary = coldPrimaryKeyId();
   if (!primary) {
     tlog.warn("rewrapColdTierKeys: no cold master key configured — nothing to do");
-    return { scanned: 0, rewrapped: 0 };
+    return { scanned: 0, rewrapped: 0, failed: 0 };
   }
-  const res: any = await db.execute(sql`
-    SELECT id, encryption_key_id AS wrapped
-    FROM log_object_references
-    WHERE encryption_algorithm = 'aes-256-gcm-env' AND encryption_key_id IS NOT NULL
-    ${opts.tenantId ? sql`AND tenant_id = ${opts.tenantId}` : sql``}
-    LIMIT ${opts.limit ?? 10000}
-  `);
-  const rows: Array<{ id: string; wrapped: string }> = res.rows ?? res ?? [];
-  let rewrapped = 0;
-  for (const r of rows) {
-    if (!r.wrapped) continue;
-    try {
-      const next = rewrapColdKey(r.wrapped);
-      if (next !== r.wrapped) {
-        await db.execute(sql`UPDATE log_object_references SET encryption_key_id = ${next} WHERE id = ${r.id}`);
-        rewrapped++;
+  const page = Math.max(1, opts.pageSize ?? 1000);
+  const current = `env:1:${primary.replace(/[\\%_]/g, (c) => "\\" + c)}:%`; // LIKE-escaped: `_` in a key id is not a wildcard
+  let scanned = 0, rewrapped = 0, failed = 0;
+  let after = "";
+  for (;;) {
+    const res: any = await db.execute(sql`
+      SELECT id, encryption_key_id AS wrapped
+      FROM log_object_references
+      WHERE encryption_algorithm = 'aes-256-gcm-env' AND encryption_key_id IS NOT NULL
+        AND encryption_key_id NOT LIKE ${current}
+        AND id > ${after}
+      ${opts.tenantId ? sql`AND tenant_id = ${opts.tenantId}` : sql``}
+      ORDER BY id
+      LIMIT ${page}
+    `);
+    const rows: Array<{ id: string; wrapped: string }> = res.rows ?? res ?? [];
+    if (rows.length === 0) break;
+    for (const r of rows) {
+      scanned++;
+      try {
+        const next = rewrapColdKey(r.wrapped);
+        if (next !== r.wrapped) {
+          await db.execute(sql`UPDATE log_object_references SET encryption_key_id = ${next} WHERE id = ${r.id} AND encryption_key_id = ${r.wrapped}`);
+          rewrapped++;
+        }
+      } catch (err: any) {
+        failed++;
+        tlog.error(`rewrapColdTierKeys: failed to re-wrap ref ${r.id}: ${err?.message ?? String(err)}`);
       }
-    } catch (err: any) {
-      tlog.error(`rewrapColdTierKeys: failed to re-wrap ref ${r.id}: ${err?.message ?? String(err)}`);
     }
+    after = rows[rows.length - 1].id;
+    if (rows.length < page) break;
   }
-  tlog.info(`rewrapColdTierKeys: scanned ${rows.length}, re-wrapped ${rewrapped} DEK(s) to primary KEK '${primary}' (blobs untouched)`);
-  return { scanned: rows.length, rewrapped };
+  tlog.info(`rewrapColdTierKeys: scanned ${scanned}, re-wrapped ${rewrapped}, failed ${failed} DEK(s) to primary KEK '${primary}' (blobs untouched)`);
+  return { scanned, rewrapped, failed };
 }
 
 // Manual trigger
