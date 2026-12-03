@@ -6,7 +6,6 @@ import {
   exportTableData, getStorageInfo
 } from './backupService';
 import { checkBackupDirReadiness, backupOutcomeHttpStatus } from './backupStorage';
-import { storage } from './storage';
 import { requireAdmin } from './rbac';
 import { auditLog, SecurityEvents } from './security';
 
@@ -88,13 +87,14 @@ export function registerBackupRoutes(app: any, isAuthenticated: any, enforceTena
   app.get('/api/exports/:tableName', apiLimiter, isAuthenticated, requireAdmin, enforceTenantIsolation, async (req: any, res: any) => {
     try {
       const tenantId = req.tenantId;
-      const userId = req.user?.claims?.sub;
       // Global tables (users, tenants) require superadmin specifically —
       // tenant admins shouldn't see other tenants' users/tenant rows.
       const globalTables = ['users', 'tenants'];
       if (globalTables.includes(req.params.tableName)) {
-        const currentUser = await storage.getUser(userId);
-        if (currentUser?.role !== 'superadmin') {
+        // req.isSuperAdmin, not the stored role: these two tables are every
+        // tenant's rows, and a superadmin-OWNED API key is pinned to its own
+        // tenant (enforceTenantIsolation sets isSuperAdmin=false for it).
+        if ((req as any).isSuperAdmin !== true) {
           return res.status(403).json({ error: 'Superadmin access required for global tables' });
         }
       }

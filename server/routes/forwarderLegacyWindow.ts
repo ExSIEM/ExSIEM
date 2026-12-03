@@ -42,8 +42,9 @@ export function registerForwarderLegacyWindowRoutes(app: Express): void {
   // without each grant being a deliberate, logged act.
   app.post("/api/tenants/:id/forwarder-legacy-window", isAuthenticated, apiLimiter, requireAdmin, enforceTenantIsolation, (req: any, res) => { void (async () => {
     try {
-      const currentUser = await storage.getUser(req.user?.claims?.sub || req.user?.id);
-      const isSuper = currentUser?.role === "superadmin";
+      // Resolved by enforceTenantIsolation — false for an API key, whatever its
+      // owner's stored role, so a superadmin-owned key stays in its own tenant.
+      const isSuper = (req as any).isSuperAdmin === true;
       const id = req.params.id === "current" ? (req as any).tenantId : req.params.id;
       if (!id) return res.status(400).json({ message: "Tenant context required" });
       if (!isSuper && id !== (req as any).tenantId) return res.status(403).json({ message: "Access denied" });
@@ -91,8 +92,9 @@ export function registerForwarderLegacyWindowRoutes(app: Express): void {
   // Close a window early. Same boundary as granting one.
   app.delete("/api/tenants/:id/forwarder-legacy-window", isAuthenticated, apiLimiter, requireAdmin, enforceTenantIsolation, (req: any, res) => { void (async () => {
     try {
-      const currentUser = await storage.getUser(req.user?.claims?.sub || req.user?.id);
-      const isSuper = currentUser?.role === "superadmin";
+      // Resolved by enforceTenantIsolation — false for an API key, whatever its
+      // owner's stored role, so a superadmin-owned key stays in its own tenant.
+      const isSuper = (req as any).isSuperAdmin === true;
       const id = req.params.id === "current" ? (req as any).tenantId : req.params.id;
       if (!id) return res.status(400).json({ message: "Tenant context required" });
       if (!isSuper && id !== (req as any).tenantId) return res.status(403).json({ message: "Access denied" });

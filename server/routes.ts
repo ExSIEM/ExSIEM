@@ -2855,12 +2855,11 @@ export async function registerRoutes(app: Express): Promise<Server> {
   // admin/non-admin split described only the loaded page.
   app.get("/api/users/stats", apiLimiter, isAuthenticated, enforceTenantIsolation, async (req: any, res) => {
     try {
-      const currentUser = await storage.getUser(req.user?.claims?.sub || req.user?.id);
       if (!roleAtLeast(effectiveRoleFor(req), "admin")) {
         return res.status(403).json({ message: "Admin access required" });
       }
       // Scope mirrors the list handler exactly, so the tiles and the table agree.
-      const isSuper = currentUser?.role === 'superadmin';
+      const isSuper = (req as any).isSuperAdmin === true; // resolved by enforceTenantIsolation: false for an API key, whatever its owner's role
       const requestedTenant = req.query.tenantId ? String(req.query.tenantId) : null;
       const listTenantId = isSuper ? (requestedTenant ?? undefined) : (req as any).tenantId;
       const scope = listTenantId ? sql`WHERE tenant_id = ${listTenantId}` : sql``;
@@ -2884,7 +2883,6 @@ export async function registerRoutes(app: Express): Promise<Server> {
 
   app.get("/api/users", apiLimiter, isAuthenticated, enforceTenantIsolation, async (req: any, res) => {
     try {
-      const currentUser = await storage.getUser(req.user?.claims?.sub || req.user?.id);
       if (!roleAtLeast(effectiveRoleFor(req), "admin")) {
         return res.status(403).json({ message: "Admin access required" });
       }
@@ -2893,7 +2891,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
       // tenants' users (audit F5 — listing was wrongly scoped to one tenant).
       // An explicit ?tenantId scopes the list; everyone else is locked to their
       // own tenant regardless of query params.
-      const isSuper = currentUser?.role === 'superadmin';
+      const isSuper = (req as any).isSuperAdmin === true; // resolved by enforceTenantIsolation: false for an API key, whatever its owner's role
       const requestedTenant = req.query.tenantId ? String(req.query.tenantId) : null;
       const listTenantId = isSuper ? (requestedTenant ?? undefined) : (req as any).tenantId;
       // Hard cap to keep tenants with very large directories from OOM-ing the
@@ -2937,8 +2935,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
   // sensitive fields — so it's least-privilege and safe for non-admins.
   app.get("/api/users/assignable", apiLimiter, isAuthenticated, enforceTenantIsolation, async (req: any, res) => {
     try {
-      const currentUser = await storage.getUser(req.user?.claims?.sub || req.user?.id);
-      const isSuper = currentUser?.role === 'superadmin';
+      const isSuper = (req as any).isSuperAdmin === true; // resolved by enforceTenantIsolation: false for an API key, whatever its owner's role
       const tenantId = isSuper ? undefined : (req as any).tenantId;
       const all = await storage.getAllUsers(tenantId);
       const assignable = all.map((u: any) => ({
@@ -3412,14 +3409,13 @@ export async function registerRoutes(app: Express): Promise<Server> {
 
   app.post("/api/users/:id/reset-password", authLimiter, isAuthenticated, enforceTenantIsolation, async (req: any, res) => {
     try {
-      const currentUser = await storage.getUser(req.user?.claims?.sub || req.user?.id);
       if (!roleAtLeast(effectiveRoleFor(req), "admin")) {
         return res.status(403).json({ message: "Admin access required" });
       }
 
       const { id } = req.params;
       const targetUser = await storage.getUser(id);
-      const isSuperAdmin = currentUser?.role === 'superadmin';
+      const isSuperAdmin = (req as any).isSuperAdmin === true; // resolved by enforceTenantIsolation: false for an API key, whatever its owner's role
       if (!targetUser || (!isSuperAdmin && targetUser.tenantId !== (req as any).tenantId)) {
         return res.status(403).json({ message: "Access denied" });
       }
@@ -3644,7 +3640,6 @@ function maskForwarderIds<T extends Record<string, any> | null | undefined>(tena
   app.get("/api/tenants", isAuthenticated, apiLimiter, enforceTenantIsolation, async (req, res) => {
     try {
       const callerTenantId = (req as any).tenantId;
-      const callerUser = await storage.getUser((req as any).user?.claims?.sub);
       const cache = CacheService.getInstance();
       res.set("Cache-Control", "no-store, private"); // mutation-backed read (B56-CONFIG-001/B56-AGENT-001): the client invalidates this key after a mutation, and a browser-cached response answers that refetch with the pre-mutation state
       // The CACHE holds the unmasked rows (one entry serves every caller);
@@ -3653,7 +3648,9 @@ function maskForwarderIds<T extends Record<string, any> | null | undefined>(tena
       // same key afterwards.
       const reveal = roleAtLeast(effectiveRoleFor(req), "admin");
       // Only superadmin sees all tenants; tenant admins see only their own
-      if (callerUser?.role === 'superadmin') {
+      // req.isSuperAdmin, not the stored role: a superadmin-owned API key is pinned
+      // to its own tenant by enforceTenantIsolation and must not list every tenant.
+      if ((req as any).isSuperAdmin === true) {
         const cacheKey = `tenants:all`;
         const cached = cache.get<any[]>('query', cacheKey);
         if (cached) return res.json(cached.map((t) => maskForwarderIds(t, reveal)));
@@ -3792,8 +3789,7 @@ function maskForwarderIds<T extends Record<string, any> | null | undefined>(tena
 
   app.patch("/api/tenants/:id", isAuthenticated, apiLimiter, requireAdmin, enforceTenantIsolation, async (req, res) => {
     try {
-      const currentUser = await storage.getUser((req as any).user?.claims?.sub || (req as any).user?.id);
-      const isSuper = currentUser?.role === 'superadmin';
+      const isSuper = (req as any).isSuperAdmin === true; // resolved by enforceTenantIsolation: false for an API key, whatever its owner's role
       // `current` is a convenience alias for the caller's tenant IN SCOPE.
       const id = req.params.id === "current" ? (req as any).tenantId : req.params.id;
       // `current` has no answer in the aggregate ("all tenants") superadmin view:
@@ -3959,8 +3955,7 @@ function maskForwarderIds<T extends Record<string, any> | null | undefined>(tena
   // cache to flush, because the ingest routes read the tenant per request.
   app.post("/api/tenants/:id/forwarder-secret", isAuthenticated, apiLimiter, requireAdmin, enforceTenantIsolation, async (req: any, res) => {
     try {
-      const currentUser = await storage.getUser(req.user?.claims?.sub || req.user?.id);
-      const isSuper = currentUser?.role === "superadmin";
+      const isSuper = (req as any).isSuperAdmin === true; // resolved by enforceTenantIsolation: false for an API key, whatever its owner's role
       const id = req.params.id === "current" ? (req as any).tenantId : req.params.id;
       if (!id) return res.status(400).json({ message: "Tenant context required" });
       if (!isSuper && id !== (req as any).tenantId) return res.status(403).json({ message: "Access denied" });
@@ -4031,7 +4026,7 @@ function maskForwarderIds<T extends Record<string, any> | null | undefined>(tena
   app.post("/api/tenants/:id/rotate-agent-id", isAuthenticated, apiLimiter, requireAdmin, enforceTenantIsolation, async (req, res) => {
     try {
       const currentUser = await storage.getUser((req as any).user?.claims?.sub || (req as any).user?.id);
-      const isSuper = currentUser?.role === 'superadmin';
+      const isSuper = (req as any).isSuperAdmin === true; // resolved by enforceTenantIsolation: false for an API key, whatever its owner's role
       const id = req.params.id === "current" ? (req as any).tenantId : req.params.id;
       if (!id) return res.status(400).json({ message: "Tenant context required" });
       if (!isSuper && id !== (req as any).tenantId) {
@@ -4061,13 +4056,12 @@ function maskForwarderIds<T extends Record<string, any> | null | undefined>(tena
   // NOTE: must be registered BEFORE /api/tenants/:id to avoid "health" being parsed as an id
   app.get("/api/tenants/health", isAuthenticated, apiLimiter, enforceTenantIsolation, async (req: any, res) => {
     try {
-      const callerUser = await storage.getUser(req.user?.claims?.sub || req.user?.id);
       if (!roleAtLeast(effectiveRoleFor(req), "admin")) {
         return res.status(403).json({ message: "Admin access required" });
       }
 
       const _hCache = CacheService.getInstance();
-      const _hCacheKey = `health:${callerUser?.role === 'superadmin' ? 'all' : req.tenantId}`;
+      const _hCacheKey = `health:${(req as any).isSuperAdmin === true ? 'all' : req.tenantId}`;
       const _hCached = _hCache.get<any[]>('query', _hCacheKey);
       if (_hCached) {
         res.set("Cache-Control", "no-store, private"); // mutation-backed read (B56-CONFIG-001/B56-AGENT-001): the client invalidates this key after a mutation, and a browser-cached response answers that refetch with the pre-mutation state
@@ -4075,7 +4069,7 @@ function maskForwarderIds<T extends Record<string, any> | null | undefined>(tena
       }
 
       let tenantList: { id: string }[];
-      if (callerUser?.role === 'superadmin') {
+      if ((req as any).isSuperAdmin === true) {
         tenantList = await db.select({ id: tenantsTable.id }).from(tenantsTable).limit(500);
       } else {
         tenantList = [{ id: req.tenantId }];
@@ -4137,11 +4131,10 @@ function maskForwarderIds<T extends Record<string, any> | null | undefined>(tena
   // them in step if that rule changes.
   app.get("/api/tenants/health/summary", isAuthenticated, apiLimiter, enforceTenantIsolation, async (req: any, res) => {
     try {
-      const callerUser = await storage.getUser(req.user?.claims?.sub || req.user?.id);
       if (!roleAtLeast(effectiveRoleFor(req), "admin")) {
         return res.status(403).json({ message: "Admin access required" });
       }
-      const scope = callerUser?.role === 'superadmin'
+      const scope = (req as any).isSuperAdmin === true
         ? sql``
         : sql`WHERE t.id = ${req.tenantId}`;
       const result: any = await db.execute(sql`

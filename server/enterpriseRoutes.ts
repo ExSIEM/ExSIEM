@@ -22,7 +22,6 @@ import { db } from './db';
 import { aiModels } from '@shared/schema';
 import { eq } from 'drizzle-orm';
 import { z } from 'zod';
-import { roleAtLeast } from "./rbac";
 
 const router = Router();
 
@@ -35,7 +34,9 @@ router.use(enforceTenantIsolation);
 // process-global stores (dead-letter queue, AI budgets) from leaking across
 // tenants to a per-tenant admin.
 function scopeTenant(req: any): string | null {
-  return roleAtLeast(req.user?.role, "superadmin") ? null : ((req as any).tenantId ?? null);
+  // req.isSuperAdmin (resolved by enforceTenantIsolation), not the stored role:
+  // a superadmin-OWNED API key is pinned to its own tenant and gets false here.
+  return (req as any).isSuperAdmin === true ? null : ((req as any).tenantId ?? null);
 }
 
 
