@@ -91,7 +91,9 @@ export function registerNotebookRoutes(app: Express): void {
     if (parsed.data.caseId && parsed.data.caseId !== previous.caseId && !(await caseBelongsToTenant(parsed.data.caseId, tenantId))) {
       return res.status(400).json({ message: "No such case in this tenant" });
     }
-    res.json(await updateNotebook(previous.id, tenantId, userOf(req), parsed.data, previous));
+    const saved = await updateNotebook(previous.id, tenantId, userOf(req), parsed.data, previous);
+    if (!saved) return res.status(409).json({ message: "This notebook changed since you opened it (another save, or a query added from Log Search). Reload it, then make your change again." });
+    res.json(saved);
   }));
 
   // eslint-disable-next-line @typescript-eslint/no-misused-promises

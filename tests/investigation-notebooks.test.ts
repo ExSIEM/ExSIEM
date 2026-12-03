@@ -20,7 +20,9 @@
  *      /notebooks?open=<id> opens it with a link back to the case (rendered);
  *   8. Log Search appends the query that ran: atomically (twelve concurrent
  *      appends all kept), tenant-scoped, never with a result, within the cell
- *      limit, and not offered for a cross-tenant sweep.
+ *      limit, and not offered for a cross-tenant sweep;
+ *   9. a save from an editor that loaded the notebook before an append (or
+ *      another save) is refused with 409 instead of dropping it.
  *
  * Run: DATABASE_URL=… npx tsx tests/investigation-notebooks.test.ts
  */
@@ -236,6 +238,27 @@ async function main() {
       const qcE = new QueryClient({ defaultOptions: { queries: { retry: false, enabled: false } } });
       qcE.getQueryCache().build(qcE, { queryKey: ["/api/notebooks"] }).setState({ status: "error", error: new Error("403"), data: undefined } as any);
       ok(renderToStaticMarkup(wrap(qcE)) === "", "…and not for one that cannot");
+      await pool.query(`DELETE FROM investigation_notebooks WHERE id = $1`, [nb.id]);
+    }
+
+    console.log("\n── 9. a stale editor cannot drop what was added since ──");
+    {
+      const nb = (await api(analystA, "POST", "/api/notebooks", { title: `Stale ${S}`, cells: [{ id: "m0", type: "markdown", source: "start" }] })).body;
+      const opened = (await api(analystA, "GET", `/api/notebooks/${nb.id}`)).body; // the editor loads it
+      const added = await api(analystA, "POST", `/api/notebooks/${nb.id}/cells`, { type: "query", source: `logs source=${SRC}` }); // Log Search, another tab
+      const afterAppend = (await api(analystA, "GET", `/api/notebooks/${nb.id}`)).body;
+      ok(Math.abs(Date.parse(afterAppend?.updatedAt) - Date.now()) < 60_000, `an append's updatedAt reads back as now (the pool pins sessions to UTC, server/db.ts)  [${afterAppend?.updatedAt}]`);
+      const stale = await api(analystA, "PUT", `/api/notebooks/${nb.id}`, { title: "edited", cells: opened.cells, baseUpdatedAt: opened.updatedAt });
+      ok(stale.status === 409, `saving the editor's older copy is refused  [${stale.status}]`);
+      const kept = (await api(analystA, "GET", `/api/notebooks/${nb.id}`)).body;
+      ok(kept?.cells?.length === 2 && kept.cells[1].id === added.body?.id && kept.title === `Stale ${S}`, "…and the appended cell and the title are as they were");
+      const fresh = await api(analystA, "PUT", `/api/notebooks/${nb.id}`, { title: "edited", cells: kept.cells, baseUpdatedAt: kept.updatedAt });
+      ok(fresh.status === 200 && fresh.body?.title === "edited", `a save from the current copy goes through  [${fresh.status}]`);
+      const again = await api(analystA, "PUT", `/api/notebooks/${nb.id}`, { title: "edited twice", cells: kept.cells, baseUpdatedAt: fresh.body?.updatedAt });
+      ok(again.status === 200, `…and so does the next one, from what that save returned  [${again.status}]`);
+      ok((await api(analystA, "PUT", `/api/notebooks/${nb.id}`, { title: "no base", baseUpdatedAt: "yesterday" })).status === 400, "a baseUpdatedAt that is not a timestamp is refused");
+      ok((await api(analystA, "PUT", `/api/notebooks/${nb.id}`, { title: "no base" })).status === 200, "a client that sends no baseUpdatedAt still saves (last write wins, as documented)");
+      ok(/baseUpdatedAt: data\?\.updatedAt/.test(readFileSync(join(ROOT, "client/src/pages/notebooks.tsx"), "utf8")), "the notebook editor sends the copy it loaded");
       await pool.query(`DELETE FROM investigation_notebooks WHERE id = $1`, [nb.id]);
     }
   } finally {

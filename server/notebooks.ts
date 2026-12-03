@@ -55,6 +55,8 @@ export const notebookInputSchema = z.object({
   title: z.string().trim().min(1).max(200),
   caseId: z.string().max(64).nullable().optional(),
   cells: z.array(cellSchema).max(MAX_CELLS).optional(),
+  /** The `updatedAt` the client last read. When sent, the save applies only if nobody saved or appended since. */
+  baseUpdatedAt: z.string().datetime({ offset: true }).optional(),
 }).strict();
 
 export function cellsAreValid(cells: NotebookCell[]): string | null {
@@ -99,7 +101,9 @@ export async function createNotebook(tenantId: string, userId: string | null, in
 }
 
 /**
- * Save the notebook. A query cell whose text or time range changed loses its
+ * Save the notebook; with `baseUpdatedAt`, only if it has not changed since
+ * (null otherwise), so a stale editor cannot drop a cell appended from Log
+ * Search or another analyst's save. A query cell whose text or time range changed loses its
  * snapshot: the snapshot belongs to the query that produced it, and keeping it
  * under a different query would misstate what was run.
  */
@@ -113,9 +117,13 @@ export async function updateNotebook(id: string, tenantId: string, userId: strin
   });
   const [n] = await db.update(investigationNotebooks)
     .set({ title: input.title, caseId: input.caseId === undefined ? previous.caseId : input.caseId, cells, updatedBy: userId, updatedAt: new Date() })
-    .where(and(eq(investigationNotebooks.id, id), eq(investigationNotebooks.tenantId, tenantId)))
+    .where(and(
+      eq(investigationNotebooks.id, id), eq(investigationNotebooks.tenantId, tenantId),
+      // Compared to the millisecond: the client holds the JSON timestamp, the column keeps microseconds.
+      input.baseUpdatedAt ? sql`date_trunc('milliseconds', ${investigationNotebooks.updatedAt}) = ${new Date(input.baseUpdatedAt).toISOString()}::timestamptz AT TIME ZONE 'UTC'` : undefined,
+    ))
     .returning();
-  return n;
+  return n ?? null; // null: changed since baseUpdatedAt
 }
 
 export const appendCellSchema = z.object({

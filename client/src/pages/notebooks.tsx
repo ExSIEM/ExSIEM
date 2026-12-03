@@ -63,7 +63,8 @@ function Editor({ id, onDeleted }: { id: string; onDeleted: () => void }) {
 
   const edit = (next: Cell[]) => { setCells(next); setDirty(true); };
   const save = async (): Promise<Notebook> => {
-    const body = { title: title.trim() || "Untitled notebook", caseId: caseId.trim() || null, cells: cells.map(({ result, ...c }) => c) };
+    // baseUpdatedAt: the server refuses (409) if the notebook changed since this editor loaded it.
+    const body = { title: title.trim() || "Untitled notebook", caseId: caseId.trim() || null, cells: cells.map(({ result, ...c }) => c), baseUpdatedAt: data?.updatedAt };
     const n = await apiJson<Notebook>(`/api/notebooks/${id}`, "PUT", body);
     qc.setQueryData(["/api/notebooks", id], n);
     void qc.invalidateQueries({ queryKey: ["/api/notebooks"], exact: true });

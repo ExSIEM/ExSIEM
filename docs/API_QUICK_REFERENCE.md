@@ -1437,7 +1437,7 @@ Notes and ExQL query cells in order; a query cell keeps a snapshot of what it re
 | `GET` | `/api/notebooks` | List the tenant's notebooks (`?caseId=` for one case's) |
 | `POST` | `/api/notebooks` | Create `{"title","caseId"?,"cells":[{"id","type":"markdown"\|"query","source","timeRange"?}]}`; a result sent by the client is never kept |
 | `GET` | `/api/notebooks/:id` | Get a notebook with its cells and snapshots |
-| `PUT` | `/api/notebooks/:id` | Save title, case link and cells; a query cell whose text or time range changed loses its snapshot |
+| `PUT` | `/api/notebooks/:id` | Save title, case link and cells; a query cell whose text or time range changed loses its snapshot. Send `baseUpdatedAt` (the `updatedAt` you read) and a notebook changed since is refused with `409` instead of overwritten; without it the last write wins |
 | `DELETE` | `/api/notebooks/:id` | Delete a notebook |
 | `POST` | `/api/notebooks/:id/cells` | Append one cell `{"type":"markdown"\|"query","source","timeRange"?}` at the end, atomically (Log Search's *Add to notebook*); the server names it, never with a result; `409` at 200 cells |
 | `POST` | `/api/notebooks/:id/cells/:cellId/run` | Run one query cell through search's limiter, in-flight cap and preflight; stores columns, the first 50 rows, the total and when, or the refusal |
