@@ -3106,9 +3106,7 @@ export async function cleanupOrphanedExecutions(): Promise<void> {
 // actions (block_ip / isolate_host) long after the triggering alert was stale. Cancel
 // them once the window lapses; setting approval_timeout_minutes = 0 opts a playbook out.
 // Runs periodically (leader-gated). Tenant-agnostic UPDATE keyed only on the timeout.
-export async function expireStalePendingApprovals(): Promise<void> {
-  try {
-    const result = await db.execute(sql`
+const expireApprovalsSql = (only?: string) => sql`
       UPDATE soar_playbook_executions e
          SET status        = 'cancelled',
              error_message = 'Approval timed out — no approver within the playbook''s approvalTimeoutMinutes window',
@@ -3118,7 +3116,22 @@ export async function expireStalePendingApprovals(): Promise<void> {
          AND e.status      = 'waiting_approval'
          AND COALESCE(p.approval_timeout_minutes, 60) > 0
          AND e.started_at <= NOW() - (COALESCE(p.approval_timeout_minutes, 60) * INTERVAL '1 minute')
-    `);
+         ${only ? sql`AND e.id = ${only}` : sql``}`;
+
+/**
+ * Expire ONE waiting approval now if it is past its window — what the approval
+ * route asks before it approves. The sweep below runs every five minutes on the
+ * leader, so an approval landing between the deadline and the next sweep used
+ * to run a playbook whose approval window had closed. True when it expired.
+ */
+export async function expireApprovalIfStale(executionId: string): Promise<boolean> {
+  const result = await db.execute(expireApprovalsSql(executionId));
+  return ((result as any).rowCount ?? 0) > 0;
+}
+
+export async function expireStalePendingApprovals(): Promise<void> {
+  try {
+    const result = await db.execute(expireApprovalsSql());
     const expired = (result as any).rowCount ?? 0;
     if (expired > 0) slog.warn(`Expired ${expired} SOAR approval(s) past their approvalTimeoutMinutes window`);
   } catch (err: any) {

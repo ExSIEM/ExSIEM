@@ -124,7 +124,7 @@ console.log("\n=== V70-SOAR-002: disabled playbooks are refused before any execu
   ok(routeBody.includes("No execution was created"),
     "…and says so in the response, so the operator knows nothing is pending");
   const patchRoute = routes.indexOf('app.patch("/api/soar/executions/:id"');
-  const patchBody = routes.slice(patchRoute, patchRoute + 6000);
+  const patchBody = routes.slice(patchRoute, patchRoute + 7000);
   ok(/updateSoarPlaybookExecutionIfStatus\(\s*req\.params\.id,\s*"approved",\s*\{\s*status: "failed"/.test(patchBody),
     "an approval-resume failure atomically marks the execution terminal failed (guarded on it still being 'approved', so a promoted run is never clobbered)");
   ok(patchBody.includes("Approval resume failed before execution started"),

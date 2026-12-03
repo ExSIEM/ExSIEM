@@ -192,7 +192,7 @@ import { selectOffenseSummary } from './offenseSummarySelection';
 import { stripRetryMarker } from "./soarRetry";
 import { registerSoarRetryRoute } from "./routes/soarRetryRoute";
 import { registerLogSourceOnboardingRoutes } from "./routes/logSourceOnboardingRoutes";
-import { executePlaybook, playbookCooldownActive, encryptActionConfigSecrets, decryptActionConfigSecrets, redactActionConfigSecrets, mergeActionConfigSecrets, maskedActionConfigField, playbookStepsBudgetProblem, playbookStepsHash } from "./soarEngine";
+import { executePlaybook, playbookCooldownActive, encryptActionConfigSecrets, decryptActionConfigSecrets, redactActionConfigSecrets, mergeActionConfigSecrets, maskedActionConfigField, playbookStepsBudgetProblem, playbookStepsHash, expireApprovalIfStale } from "./soarEngine";
 import { snapshotPlaybookVersion, listPlaybookVersions, revertPlaybookToVersion } from './soarPlaybookVersions';
 // Redact each step's action_config secrets for a GET response so a webhook/API
 // token in a playbook step is never returned in cleartext to a tenant user.
@@ -18179,6 +18179,8 @@ Be specific, actionable, and concise. Use security terminology.`;
       }
       const updateData: Record<string, unknown> = { status };
       if (status === "approved") {
+        // Past approvalTimeoutMinutes it is expired here and now, not run because the 5-minute sweep had not reached it.
+        if (await expireApprovalIfStale(existing.id)) return res.status(409).json({ message: "This approval request timed out and has been cancelled — re-run the playbook to request approval again." });
         // Separation of duties: the approver must differ from the requester. A
         // requiresApproval playbook is the human checkpoint for dangerous actions
         // (host isolation, run_script), so letting the analyst who triggered it also
