@@ -41,7 +41,7 @@ const sysLog = createChildLogger("syslog");
 import net from "net";
 import { SyslogTcpFramer } from "./syslogTcpFraming";
 import { batchLogWriter } from "./batchLogWriter";
-import { gateLog, gateLogSync, getTenantRulesCached, getGateStats } from "./logGate";
+import { gateLog, gateLogSync, getTenantRulesCached, getGateStats, releaseDedupReservation, type DedupReservation } from "./logGate";
 import { customParseForTenant } from "./parsers/customParseForTenant";
 import { storage } from "./storage";
 import { lookupSourceConfig, startSourceConfigCache, getSourceConfigCacheStats } from "./sourceConfigCache";
@@ -686,6 +686,8 @@ async function runWorkers(rawLines: string[], sourceIp: string, forceFastLane = 
   const results = await Promise.all(
     chunks.map(c => pool.run({ lines: c, sourceIp, fastLane, srcTzOffsetMin }) as Promise<WorkerEntry[]>),
   );
+  // Each worker numbered the lines of its own chunk; number them in the batch.
+  results.forEach((r, c) => { if (c > 0) for (const e of r) if (e.line !== undefined) e.line += c * chunkSize; });
   return ([] as WorkerEntry[]).concat(...results);
 }
 
@@ -695,7 +697,12 @@ async function runWorkers(rawLines: string[], sourceIp: string, forceFastLane = 
  * async gate otherwise, and tenant-scoped custom parsers either way (ING-17).
  * Exported for the gate test; processBatch is its only production caller.
  */
-export async function gateSyslogEntries(entries: WorkerEntry[], tenantId: string): Promise<any[]> {
+export async function gateSyslogEntries(
+  entries: WorkerEntry[], tenantId: string,
+  /** Filled in step with the returned rows: the entry each row came from, and
+   *  the dedup window its store verdict opened (to close if it is not kept). */
+  out?: { entry: number[]; reservation: Array<DedupReservation | undefined> },
+): Promise<any[]> {
   // Tenant-scoped custom parsers (audit 110 ING-17). The workers parse with no
   // tenant and no custom-parser hook (it is installed on the main thread
   // only), so a line a tenant's custom parser owns over HTTP was stored over
@@ -739,11 +746,11 @@ export async function gateSyslogEntries(entries: WorkerEntry[], tenantId: string
   const cachedRules = getTenantRulesCached(tenantId);
   if (cachedRules !== null) {
     const batch: any[] = [];
-    const claimed: Array<{ e: WorkerEntry; p: NonNullable<ReturnType<typeof customParseForTenant>> }> = [];
+    const claimed: Array<{ e: WorkerEntry; p: NonNullable<ReturnType<typeof customParseForTenant>>; i: number }> = [];
     for (let i = 0; i < entries.length; i++) {
       const e = entries[i];
       const claim = customClaims.get(i);
-      if (claim) { claimed.push({ e, p: claim }); continue; }
+      if (claim) { claimed.push({ e, p: claim, i }); continue; }
       _dbgGateIn++;
       const gate = gateLogSync(
         { raw: e.raw, source: e.hostname, isNoise: e.isNoise, parsedOk: e.parsedOk,
@@ -752,6 +759,7 @@ export async function gateSyslogEntries(entries: WorkerEntry[], tenantId: string
         tenantId, cachedRules,
       );
       if (gate.action === 'drop') { _dbgGateDrop++; continue; }
+      out?.entry.push(i); out?.reservation.push(gate.dedupReservation);
       batch.push({
         tenantId,
         source:          e.hostname,
@@ -778,10 +786,11 @@ export async function gateSyslogEntries(entries: WorkerEntry[], tenantId: string
     }
     if (claimed.length > 0) {
       _dbgGateIn += claimed.length;
-      const gatedClaims = await Promise.all(claimed.map(({ e, p }) =>
-        gateLog(e.raw, e.hostname, e.level as any, e.category, tenantId, { preParsed: p }).then((gate) => ({ e, gate }))));
-      for (const { e, gate } of gatedClaims) {
+      const gatedClaims = await Promise.all(claimed.map(({ e, p, i }) =>
+        gateLog(e.raw, e.hostname, e.level as any, e.category, tenantId, { preParsed: p }).then((gate) => ({ e, gate, i }))));
+      for (const { e, gate, i } of gatedClaims) {
         if (gate.action === 'drop') { _dbgGateDrop++; continue; }
+        out?.entry.push(i); out?.reservation.push(gate.dedupReservation);
         batch.push(claimedRow(e, gate));
       }
     }
@@ -793,11 +802,12 @@ export async function gateSyslogEntries(entries: WorkerEntry[], tenantId: string
   const gatePromises = entries.map((e, i) => {
     const claim = customClaims.get(i);
     return gateLog(e.raw, e.hostname, e.level as any, e.category, tenantId, claim ? { preParsed: claim } : undefined)
-      .then(gate => ({ e, gate, claimed: !!claim }));
+      .then(gate => ({ e, gate, claimed: !!claim, i }));
   });
   const gated = await Promise.all(gatePromises);
-  const batch = gated
-    .filter(({ gate }) => gate.action !== 'drop')
+  const kept = gated.filter(({ gate }) => gate.action !== 'drop');
+  for (const { gate, i } of kept) { out?.entry.push(i); out?.reservation.push(gate.dedupReservation); }
+  const batch = kept
     .map(({ e, gate, claimed }) => claimed ? claimedRow(e, gate) : ({
       tenantId,
       source:          e.hostname,
@@ -899,6 +909,29 @@ async function processBatchInner(rawLinesIn: string[], sourceIp: string, ctl: Ba
     for (const ts of lineTok.slice(lineTok.length - n)) ctl.keep.push(...ts);
     lineTok = lineTok.slice(0, lineTok.length - n);
     return true;
+  };
+  // Hand the rows to the writer one by one and keep open ONLY the journal
+  // entries of the lines it refused (lane full and nothing could be spooled).
+  // This used to set ctl.retry on any refusal, so every token of the batch
+  // stayed open and the WHOLE batch came back: the rows that had landed were
+  // written again under new random ids, and a refused row whose gate had
+  // opened a dedup window was then discarded on the retry as a "duplicate" of
+  // itself. The refused rows' windows are closed here, as the HTTP receivers
+  // close theirs (ING-01). `lineOf[k]` is the index in `rawLines` of row k.
+  const writeRows = (rows: any[], lineOf: Array<number | undefined>, resv?: Array<DedupReservation | undefined>): void => {
+    const refused = new Set<number>();
+    let unplaced = 0;
+    for (let k = 0; k < rows.length; k++) {
+      if (batchLogWriter.enqueue(rows[k])) continue;
+      releaseDedupReservation(resv?.[k]);
+      const li = lineOf[k];
+      if (li === undefined || !lineTok || !lineTok[li]) unplaced++; else refused.add(li);
+    }
+    const dropped = refused.size + unplaced;
+    syslogDropStats.batchWriterDropped += dropped;
+    if (dropped === 0) return;
+    if (unplaced > 0) { ctl.retry = true; return; }      // cannot name the lines: the whole batch comes back
+    for (const li of refused) ctl.keep.push(...lineTok![li]);
   };
   // Two-tier weighted backpressure (see the fairness block above). Track this
   // source's recent rate FIRST so the shed decision sees its own contribution.
@@ -1064,9 +1097,7 @@ async function processBatchInner(rawLinesIn: string[], sourceIp: string, ctl: Ba
     } as any));
 
     _dbgEnqueued += batch.length;
-    const { dropped } = batchLogWriter.enqueueMany(batch);
-    syslogDropStats.batchWriterDropped += dropped;
-    if (dropped > 0) ctl.retry = true;
+    writeRows(batch, entries.map((e) => e.line));
     return;
   }
 
@@ -1102,14 +1133,13 @@ async function processBatchInner(rawLinesIn: string[], sourceIp: string, ctl: Ba
     return;
   }
 
-  const batch = await gateSyslogEntries(entries, tenantId);
+  const gated: { entry: number[]; reservation: Array<DedupReservation | undefined> } = { entry: [], reservation: [] };
+  const batch = await gateSyslogEntries(entries, tenantId, gated);
   if (batch.length > 0) {
     _dbgEnqueued += batch.length;
-    const { dropped } = batchLogWriter.enqueueMany(batch);
-    syslogDropStats.batchWriterDropped += dropped;
-    // The writer could neither queue nor spool some of it (no disk): keep the
-    // lines journaled rather than call the batch finished.
-    if (dropped > 0) ctl.retry = true;
+    // The writer could neither queue nor spool some of it (no disk): those
+    // lines stay journaled; the rest of the batch is finished.
+    writeRows(batch, gated.entry.map((i) => entries[i]?.line), gated.reservation);
   }
   } finally {
     _dbgPending--;
