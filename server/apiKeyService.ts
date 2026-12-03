@@ -219,7 +219,9 @@ const WRITE_PATH_RULES: Array<{ prefixes: string[]; scopes: string[] }> = [
   // the ingestion rule (first match wins), so a narrowly-scoped write:logs ingestion
   // key can't reach these — they require config-management. Otherwise an admin who
   // mints a "push logs" key unknowingly grants it the power to wipe/archive all logs.
-  { prefixes: ["/api/logs/emergency-cleanup", "/api/logs/archive", "/api/logs/cleanup"], scopes: ["manage:config"] },
+  // POST /api/logs/reparse rewrites the stored logs' extracted fields IN PLACE
+  // (apply:true) — log administration, not ingestion — so it sits here too.
+  { prefixes: ["/api/logs/emergency-cleanup", "/api/logs/archive", "/api/logs/cleanup", "/api/logs/reparse"], scopes: ["manage:config"] },
   // Log ingestion. socOperations (POST /logs/ingest/batch) is mounted at /api, /api/soc
   // AND /api/v1, so include the /api/soc and /api/v1 spellings or a key lacking write:logs
   // slips through the coarse write-floor at those mounts.
@@ -264,6 +266,19 @@ const WRITE_PATH_RULES: Array<{ prefixes: string[]; scopes: string[] }> = [
   // ingest key read the log store through it. Creating, saving and running a
   // notebook is managing saved queries.
   { prefixes: ["/api/notebooks"], scopes: ["manage:search"] },
+  // Hunts are saved queries too, and two of their writes answer with log rows:
+  // POST /api/threat-hunts/:id/queries runs an ExQL query, stores it on the
+  // hunt WITH its rows and returns them. Unmapped, both families fell to the
+  // coarse floor, where an ingest key (write:logs) could create a hunt and read
+  // the log store back through it. Running a SAVED hunt
+  // (POST /api/hunts/:id/run) is a read and is matched before this rule by
+  // isReadViaPostSearchPath; AI sub-actions (/analyze) keep use:ai via
+  // AI_ACTION_RE.
+  // Saved searches and learned ExQL queries are what manage:search advertises
+  // ("Create, edit, and delete saved searches and learned queries") and were
+  // mapped nowhere, so any write-ish scope could delete them. Running a saved
+  // search and executing ExQL are reads, matched before this list.
+  { prefixes: ["/api/hunts", "/api/threat-hunts", "/api/saved-searches", "/api/siem/saved-searches", "/api/exql"], scopes: ["manage:search"] },
   // UEBA.
   { prefixes: ["/api/ueba"], scopes: ["manage:ueba"] },
   // Reports.
@@ -384,17 +399,32 @@ const SOAR_TRIGGER_RE = /\/(execute|check-triggers)(\/|$)/i;
 // deputy. Fix: recognize these read-via-POST paths and authorize them against the
 // SEARCH READ scopes, not the write floor. Saved-search matches ONLY the `/:id/run`
 // execute sub-path — creating/deleting a saved search stays a write.
+//
+// The list was written for the Log Search page's endpoints and nothing else, so
+// every other POST that answers with log rows stayed on the write floor:
+// /api/exql/execute and /api/logs/exql (the ExQL console, its /api/v1 spelling
+// collapsed by canonicalScopePath), /api/siem/ai-log-search (the AI-assisted
+// search), /api/hunts/:id/run (a saved hunt's query, run now) and
+// /api/federated/search (the same query fanned out to partner instances). Each
+// let a write:logs ingest key read the log store and refused the read:search /
+// read:logs keys the scopes advertise. They are listed here now. A POST that
+// runs a query AND writes something an analyst authored stays a write under
+// manage:search (/api/notebooks/:id/cells/:cellId/run, POST
+// /api/threat-hunts/:id/queries) — see the WRITE_PATH_RULES entries for those.
 const READ_VIA_POST_SEARCH_PATHS = new Set([
   "/api/logs/ai-search", "/api/logs/search", "/api/log-search",
   "/api/siem/logs/search", "/api/siem/search",
+  "/api/exql/execute", "/api/logs/exql", "/api/siem/ai-log-search",
+  "/api/federated/search",
 ]);
 const SAVED_SEARCH_RUN_RE = /^\/api\/(?:siem\/)?saved-searches\/[^/]+\/run$/;
+const SAVED_HUNT_RUN_RE = /^\/api\/hunts\/[^/]+\/run$/;
 const SEARCH_READ_SCOPES = new Set(["read:logs", "read:search", "manage:search"]);
 
 /** Whether a path is an ExQL/saved-search READ exposed over POST (query in body). */
 export function isReadViaPostSearchPath(path: string): boolean {
   const p = (path || "").toLowerCase();
-  return READ_VIA_POST_SEARCH_PATHS.has(p) || SAVED_SEARCH_RUN_RE.test(p);
+  return READ_VIA_POST_SEARCH_PATHS.has(p) || SAVED_SEARCH_RUN_RE.test(p) || SAVED_HUNT_RUN_RE.test(p);
 }
 
 /**

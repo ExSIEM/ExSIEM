@@ -1394,6 +1394,9 @@ curl -X POST http://localhost:5000/api/logs/ingest/batch \
 Create an API key in **Settings → API Keys**. A key authenticates as its owner but
 never manages the owner's sign-in: adding or removing a passkey or MFA factor needs an
 interactive session, so a leaked ingest key cannot turn itself into a console login.
+An ingest key (`write:logs`) pushes logs and cannot read them back: every search and
+query endpoint, including the ExQL console, hunts and federated search, takes
+`read:search` or `read:logs` ([docs/API.md → Scopes](docs/API.md#scopes)).
 
 **CEF (ArcSight format):**
 ```bash
