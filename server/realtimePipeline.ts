@@ -4931,15 +4931,15 @@ async function createAlertFromRule(rule: CompiledRule, triggerLog: BatchLogEntry
     // A simulated (purple-team drill) alert must not trigger real SOAR response
     // actions (block_ip / isolate_host) or page the SOC — it still persists,
     // tagged "simulated", as the drill record and feeds the coverage scorer.
-    // Response (SOAR + paging) is deduped by the EVENT, not the alert: see
-    // responseAlreadyDispatched. The alert row is always written; only the
-    // repeat automated response and repeat page are suppressed.
+    // SOAR is deduped per (event, PLAYBOOK) inside checkPlaybookTriggers — each
+    // distinct playbook the event's alerts match runs once. Paging stays deduped
+    // per EVENT (responseAlreadyDispatched). The alert row is always written.
     const _eventKey = (alert?.sourceLogIds?.[0] ?? alert?.source_log_ids?.[0] ?? (triggerLog as any)?.id ?? null) as string | null;
-    if (!isSimulated && !responseAlreadyDispatched(tenantId, _eventKey, alert?.severity ?? rule.severity)) {
-      checkPlaybookTriggers("alert", soarContext, tenantId).catch(err => plog.warn(`SOAR trigger failed: ${(err as any)?.message ?? String(err)}`, { stack: (err as any)?.stack }));
-
-      // Dispatch notifications for this alert
-      dispatchAlertNotifications(alert, tenantId).catch(err => plog.warn(`Notification dispatch failed: ${(err as any)?.message ?? String(err)}`, { stack: (err as any)?.stack }));
+    if (!isSimulated) {
+      checkPlaybookTriggers("alert", soarContext, tenantId, { eventKey: _eventKey }).catch(err => plog.warn(`SOAR trigger failed: ${(err as any)?.message ?? String(err)}`, { stack: (err as any)?.stack }));
+      if (!responseAlreadyDispatched(tenantId, _eventKey, alert?.severity ?? rule.severity)) {
+        dispatchAlertNotifications(alert, tenantId).catch(err => plog.warn(`Notification dispatch failed: ${(err as any)?.message ?? String(err)}`, { stack: (err as any)?.stack }));
+      }
     }
 
     // Auto-create offense for critical/high alerts — but NOT for simulated
@@ -4954,7 +4954,7 @@ async function createAlertFromRule(rule: CompiledRule, triggerLog: BatchLogEntry
   }
 }
 
-// ── Event-level response dedup (SOAR + notifications) ────────────────────────
+// ── Event-level notification dedup (SOAR is per event AND playbook: lib/playbookEventDedup) ──
 // Alert identity is per-RULE — alertFingerprint() hashes
 // tenantId:ruleId:discriminator:bucket — so N rules matching ONE event mint N
 // distinct fingerprints and N alert rows. Measured: a single mimikatz execution
@@ -4966,9 +4966,9 @@ async function createAlertFromRule(rule: CompiledRule, triggerLog: BatchLogEntry
 // containment runs — five isolate_host / block_ip actions — for one event, plus
 // five pages to the SOC.
 //
-// So the RESPONSE is deduped by the EVENT that caused it, while every alert row
-// is still written (rule attribution is preserved, and the Alerts UI keeps its
-// per-rule detail). A later alert on the same event is allowed through only if
+// So the PAGE is deduped by the EVENT that caused it (SOAR: once per event per
+// playbook — an event-wide mark here starved rule-targeted playbooks), while every
+// alert row is still written. A later alert on the same event pages only if
 // it is MORE severe than the one already dispatched, so a critical is never
 // suppressed by a medium that happened to be evaluated first.
 //

@@ -57,6 +57,7 @@ import { resolveCaseIdForSoarTrigger, recordPlaybookRunOnCase, createCaseFromSoa
 import { findOrCreateOffenseByTitle } from "./offenseTitleStitch";
 import { isActionAllowed, parseStoredPolicy, refusalReason, surfaceOf, type ExecutionPolicy } from "./soarExecutionSurface";
 import { creditAnalystAction } from "./socGamificationRoutes";
+import { claimPlaybookForEvent, releasePlaybookForEvent } from "./lib/playbookEventDedup";
 // The AI steps live in server/soarAiSteps.ts and are imported where they run:
 // that module reaches the investigator, which reaches back into this engine for
 // run_playbook, and a static import here would close that cycle.
@@ -2716,6 +2717,8 @@ export async function checkPlaybookTriggers(
   entityType: "alert" | "offense",
   entity: any,
   tenantId: string,
+  /** The log event behind this alert: a playbook runs at most once per event (lib/playbookEventDedup). */
+  opts: { eventKey?: string | null } = {},
 ): Promise<void> {
   try {
     const triggerType = entityType === "alert" ? "alert_based" : "offense_based";
@@ -2786,6 +2789,10 @@ export async function checkPlaybookTriggers(
         });
         if (!matched) continue;
       }
+
+      // This playbook matched. Once per event: another rule's alert on the same
+      // event may already have run it — but only IT, never a different playbook.
+      if (!claimPlaybookForEvent(tenantId, opts.eventKey, playbook.id)) continue;
 
       // An approval-required playbook is QUEUED for an analyst, not skipped.
       // Every other trigger path (manual, mobile, AI analyst, the scheduler)
@@ -2975,6 +2982,7 @@ export async function checkPlaybookTriggers(
           // hiccup indistinguishable from dedup: the containment playbook just
           // didn't run, with zero log. Still skip (fail-closed), but say so.
           slog.error(`Auto-trigger dedup transaction failed for playbook ${playbook.id} on ${entityType} ${entity.id} — skipping this trigger: ${txErr?.message ?? String(txErr)}`, { stack: txErr?.stack });
+          releasePlaybookForEvent(tenantId, opts.eventKey, playbook.id);
         });
 
         if (!dedupExecutionId) continue;
