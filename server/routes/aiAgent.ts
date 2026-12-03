@@ -12,6 +12,7 @@ import { clearRevocation, listRevocations, revocationCacheAge, revokeAgent } fro
 import { listInstances } from "../aiAgentService";
 import { isAuthenticated } from "../auth";
 import { effectiveRoleFor, requireAdmin, requireAnalyst } from "../rbac";
+import { requirePlatformSession } from "../middleware/interactiveSession";
 import { aiSearchLimiter, apiLimiter, enforceTenantIsolation } from "../security";
 import { runAgentTask } from "../aiAgentRuntime";
 import { registerMcpRoutes } from "./mcp";
@@ -163,7 +164,7 @@ app.get("/api/ai-agent/policy", apiLimiter, isAuthenticated, requireAdmin, enfor
 // remove the escalate-to-human rules tenant B's investigator runs under. It is
 // platform configuration, so it takes the platform role (on the EFFECTIVE role:
 // a superadmin switched into a tenant is that tenant's admin here).
-app.put("/api/ai-agent/policy", apiLimiter, isAuthenticated, requireAdmin, enforceTenantIsolation, async (req: any, res) => {
+app.put("/api/ai-agent/policy", apiLimiter, isAuthenticated, requirePlatformSession, requireAdmin, enforceTenantIsolation, async (req: any, res) => {
   try {
     if (effectiveRoleFor(req) !== "superadmin") {
       return res.status(403).json({ error: "The AI agent policy is platform-wide; superadmin access required" });

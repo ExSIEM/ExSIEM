@@ -89,6 +89,9 @@ const route = (method: string, path: string): Reg | undefined =>
 /** A request shaped exactly as Express hands it to a role guard. */
 function req(opts: { role: string; selected?: string; authMethod?: string; tenantId?: string }): any {
   return {
+    // These are all GET routes; requireSuperAdmin refuses an API key on any
+    // other method (tests/platform-actions-need-an-interactive-session.test.ts).
+    method: "GET",
     headers: opts.selected ? { "x-selected-tenant": opts.selected } : {},
     user: { id: "u1", role: opts.role, tenantId: opts.tenantId ?? "home-tenant" },
     authMethod: opts.authMethod,

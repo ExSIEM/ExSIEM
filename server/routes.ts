@@ -59,7 +59,7 @@ import { recordAgentDecoyEvent } from "./deceptionEngine";
 export const AGENT_TELEMETRY_CATEGORIES = new Set(
   ["file-integrity", "compliance-sca", "asset-inventory", "performance", "endpoint-security"].map(foldLogCategory),
 );
-import { requireAdmin, requireSuperAdmin, requireContentDev, requireAnalyst, roleAtLeast, requirePermission, requireRole, effectiveRoleFor } from "./rbac";
+import { requireAdmin, requireSuperAdmin, requireContentDev, requireAnalyst, roleAtLeast, requirePermission, effectiveRoleFor } from "./rbac";
 import { redactPlatformTelemetry } from "./platformTelemetryScope";
 import { setupAuth, isAuthenticated, recordLoginEvent, recordSessionCreation, invalidateAuthUserCache } from "./auth";
 
@@ -83,7 +83,7 @@ import { unsupportedRuleFieldUses } from "./dataFieldCatalog";
 import { rejectedRegexConditions } from "./realtimePipeline";
 import { z } from "zod";
 import { db, readQuery } from "./db";
-import { refuseLiveHostnameClaim } from "./agentEnrollGuard";
+import { refuseHeldHostnameClaim, createUnderHostnameHold } from "./agentEnrollGuard";
 import { claimArtifactUpload, completeArtifactUpload, releaseArtifactUpload } from "./agentArtifactClaim";
 import { credentialMustBeReentered, movedDestination, bagCredentials } from "./lib/credentialDestination";
 import { invalidateReadiness } from "./readiness";
@@ -98,7 +98,7 @@ import { isSafeRegex } from "./customParserEngine";
 import { AiCacheService } from "./aiCacheService";
 import { CacheService } from "./cacheService";
 import { PerformanceMonitor } from "./middleware/performance-monitoring";
-import { requireInteractiveSession as requireInteractiveSessionFor } from "./middleware/interactiveSession";
+import { requireInteractiveSession as requireInteractiveSessionFor, requirePlatformSession, refusedForApiKey } from "./middleware/interactiveSession";
 import { aiModelProvider } from './aiModelProvider';
 import { isTaskAllowedForUser } from './aiTaskAcl';
 import { searchBudgetLimiter } from './lib/searchRateBudget';
@@ -280,6 +280,7 @@ import { registerAgentInstallerCapabilitiesRoute } from './routes/agentInstaller
 import { rolloutTick, haltRollout } from './agentRollout';
 import { normalizeHealthMetrics, resolveHealthPolicy, buildLastHealth, computeDesiredStatus, DEFAULT_HEALTH_POLICY, type HealthStatus } from './agentHealth';
 import { computeQuerySignature, verifyQuerySignature, validateQuery, boundResult, computeQuerySigEd25519 } from './liveQuery';
+import { signAgentCommandV2 } from './agentCommandSigning';
 import { clientCertFingerprint, evaluateAgentCertPin, describeCertPinVerdict, normalizeFingerprint, isValidSha256Fingerprint, fingerprintFromPem } from './agentMtls';
 import { assembleThreatScanBlock, validateThreatRuleDefinition, VALID_SEVERITIES } from './threatScan';
 import { annotateRejectedRules, assembleLogPipelineBlock, validatePipelineRule } from './logPipeline';
@@ -2981,7 +2982,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
     }
   });
 
-  app.get("/api/users/:id/tenant-grants", apiLimiter, isAuthenticated, requireRole("superadmin"), enforceTenantIsolation, async (req: any, res) => {
+  app.get("/api/users/:id/tenant-grants", apiLimiter, isAuthenticated, requireSuperAdmin, enforceTenantIsolation, async (req: any, res) => {
     try {
       const rows = await db.select({
         tenantId: userTenantGrantsTable.tenantId,
@@ -3000,7 +3001,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
 
   // Replace a user's grant set. Superadmin-only: this hands cross-tenant reach
   // to an account, the exact power the isolation middleware exists to withhold.
-  app.put("/api/users/:id/tenant-grants", apiLimiter, isAuthenticated, requireRole("superadmin"), enforceTenantIsolation, async (req: any, res) => {
+  app.put("/api/users/:id/tenant-grants", apiLimiter, isAuthenticated, requireSuperAdmin, enforceTenantIsolation, async (req: any, res) => {
     try {
       const targetId = req.params.id;
       const grantedBy = req.user?.id ?? req.user?.claims?.sub;
@@ -3087,6 +3088,8 @@ export async function registerRoutes(app: Express): Promise<Server> {
       if (!roleAtLeast(effectiveRoleFor(req), requestedRole as any)) {
         return res.status(403).json({ message: `You cannot create a user with role '${requestedRole}' — it exceeds your own role.` });
       }
+      // Minting a superadmin is a platform grant: a signed-in operator, never an API key.
+      if (requestedRole === "superadmin" && refusedForApiKey(req, res)) return;
 
       // Hash plain-text password if provided (admin user creation)
       let computedPasswordHash: string | undefined;
@@ -3226,6 +3229,9 @@ export async function registerRoutes(app: Express): Promise<Server> {
       if (updateData.role === 'superadmin' && currentUser?.role !== 'superadmin') {
         return res.status(403).json({ message: "Only a superadmin can assign the superadmin role" });
       }
+      // Granting or revoking superadmin — or deactivating/editing a superadmin at
+      // all — is a platform-privilege change: a signed-in operator, never an API key.
+      if ((updateData.role === 'superadmin' || (targetUser as any).role === 'superadmin') && refusedForApiKey(req, res)) return;
       // General role ceiling, mirroring the POST create path: an admin must not be
       // able to grant a role ABOVE their own — not merely the superadmin special
       // case above. With the current 5-role ladder the two are equivalent, but the
@@ -3431,6 +3437,8 @@ export async function registerRoutes(app: Express): Promise<Server> {
       if (!roleAtLeast(effectiveRoleFor(req), ((targetUser as any).role || 'viewer'))) {
         return res.status(403).json({ message: "You cannot reset the password of a user whose role exceeds your own." });
       }
+      // Setting a superadmin's password is taking over the platform account.
+      if ((targetUser as any).role === 'superadmin' && refusedForApiKey(req, res)) return;
 
       const { newPassword } = req.body;
       const resetPwErr = validatePasswordStrength(newPassword);
@@ -3483,6 +3491,8 @@ export async function registerRoutes(app: Express): Promise<Server> {
       if (!roleAtLeast(effectiveRoleFor(req), ((targetUser as any).role || 'viewer'))) {
         return res.status(403).json({ message: "You cannot delete a user whose role exceeds your own." });
       }
+      // Deleting a superadmin revokes platform privilege: a signed-in operator only.
+      if ((targetUser as any).role === 'superadmin' && refusedForApiKey(req, res)) return;
 
       // Check system security configuration for lockdown mode
       const systemSec = await storage.getSystemSecurity((req as any).tenantId);
@@ -3675,7 +3685,7 @@ function maskForwarderIds<T extends Record<string, any> | null | undefined>(tena
     }
   });
 
-  app.post("/api/tenants", isAuthenticated, apiLimiter, enforceTenantIsolation, async (req: any, res) => {
+  app.post("/api/tenants", isAuthenticated, requirePlatformSession, apiLimiter, enforceTenantIsolation, async (req: any, res) => {
     try {
       // Creating a tenant is an install-level, cross-tenant provisioning action
       // (it fans out heavy per-tenant seeding). It must be superadmin-only, like
@@ -4674,6 +4684,10 @@ function maskForwarderIds<T extends Record<string, any> | null | undefined>(tena
         // server key — deterministic over the stored row, so it is computed
         // at delivery and a redelivery carries the same value.
         sigEd25519: computeActionSigEd25519({ agentId: action.agentId, actionType: action.actionType, params: action.params ?? {}, createdAt: action.createdAt, ttlSecs: action.ttlSecs }),
+        // Version 2 — binds the action's id and a signed expiry, so a captured
+        // action cannot be replayed under another id. Current agents require
+        // it; v1 above stays for agents installed before it existed.
+        ...signAgentCommandV2({ kind: "action", id: action.id, agentId: action.agentId, type: action.actionType, params: action.params ?? {}, createdAt: action.createdAt, ttlSecs: action.ttlSecs }),
       }));
 
       await storage.updateAgentLastSeen(agent.id, req.ip);
@@ -4980,6 +4994,9 @@ function maskForwarderIds<T extends Record<string, any> | null | undefined>(tena
         // server key — deterministic over the stored row, so it is computed
         // at delivery and a redelivery carries the same value.
         sigEd25519: computeQuerySigEd25519({ agentId: query.agentId, queryType: query.queryType, params: query.params ?? {}, createdAt: query.createdAt, ttlSecs: query.ttlSecs }),
+        // Version 2 — binds the query's id and a signed expiry (see the
+        // actions route above and server/agentCommandSigning.ts).
+        ...signAgentCommandV2({ kind: "query", id: query.id, agentId: query.agentId, type: query.queryType, params: query.params ?? {}, createdAt: query.createdAt, ttlSecs: query.ttlSecs }),
       }));
 
       await storage.updateAgentLastSeen(agent.id, req.ip);
@@ -5343,24 +5360,26 @@ function maskForwarderIds<T extends Record<string, any> | null | undefined>(tena
 
       const { hostname, platform, version, nodeVersion } = parsed.data;
 
-      // Agent NAME must be unique per tenant (agents_tenant_name_unique). Two
-      // machines can legitimately share a hostname (a re-imaged host, a cloned
-      // VM, two "DESKTOP-ABC123" defaults), so the name gets a short random
-      // discriminator rather than colliding or silently adopting the existing row.
+      // Agent NAME must be unique per tenant (agents_tenant_name_unique), so the
+      // name gets a short random discriminator rather than colliding with an
+      // earlier, retired agent of the same host.
       //
       // Adoption is refused on purpose: if enrolment could take over an existing
       // agent by claiming its hostname, anyone holding the fleet token could
       // become "dc01" and inherit that host's config and telemetry identity. A
-      // duplicate row after a re-image is visible and prunable; a hijacked
-      // identity is neither.
+      // second agent under the same hostname is refused too (below) until an
+      // admin retires the first: a re-imaged host, a cloned VM or two machines
+      // left on the same default name need a person to say which one is real.
       const safeHost = hostname.replace(/[\x00-\x1f\x7f]/g, "").slice(0, 200) || "endpoint";
-      // …and a hostname a LIVE agent holds is refused (server/agentEnrollGuard.ts):
-      // containment and live queries find their agent by hostname.
-      if (await refuseLiveHostnameClaim(req, res, token, safeHost)) return;
+      // …and a hostname an existing, non-retired agent holds — online or not —
+      // is refused (server/agentEnrollGuard.ts): containment and live queries
+      // find their agent by hostname. An admin revokes/removes the old agent first.
+      // The check and the insert run under one per-(tenant, hostname) advisory
+      // lock, so concurrent enrolments of one new name cannot all pass the check.
       const suffix = randomBytes(3).toString("hex");
       const agentName = `${safeHost}-${suffix}`.slice(0, 200);
 
-      const created = await storage.createAgent({
+      const held = await createUnderHostnameHold(token.tenantId, safeHost, (tx) => storage.createAgent({
         name: agentName,
         type: "endpoint",
         // Tenant comes from the TOKEN ROW, never from the request body. A
@@ -5382,7 +5401,9 @@ function maskForwarderIds<T extends Record<string, any> | null | undefined>(tena
             nodeVersion: nodeVersion ? String(nodeVersion).slice(0, 50) : undefined,
           },
         },
-      } as any);
+      } as any, tx));
+      if (held.holders) { await refuseHeldHostnameClaim(req, res, token, safeHost, held.holders); return; }
+      const created = held.created;
 
       await storage.updateAgentLastSeen(created.id, req.ip);
       await storage.recordAgentActivity({
@@ -16660,7 +16681,7 @@ Be specific, actionable, and concise. Use security terminology.`;
     }
   });
 
-  app.post("/api/logs/archive", apiLimiter, isAuthenticated, enforceTenantIsolation, async (req: any, res) => {
+  app.post("/api/logs/archive", apiLimiter, isAuthenticated, requirePlatformSession, enforceTenantIsolation, async (req: any, res) => {
     try {
       const currentUser = await storage.getUser(req.user?.claims?.sub || req.user?.id);
       // The files this copies are the PROCESS-WIDE audit and security logs — every

@@ -1176,6 +1176,22 @@ at the top of each window) rather than rolling per key.
 
 ---
 
+## API key write floor
+
+A key with an explicit scope list may `POST`/`PUT`/`PATCH`/`DELETE` only where
+one of its scopes covers the path. Most namespaces have a rule naming the scope
+(for example `/api/purple-team` and `/api/detection-validation` take
+`manage:rules`; the full map is in [API.md](API.md#scopes)). A path with **no**
+rule falls through to a catch-all, and this setting decides what that catch-all
+accepts. Unscoped keys (bounded by the owner's role) and `admin` keys are not
+affected either way, and neither is any path that has a rule.
+
+| Variable | Default | Description |
+|---|---|---|
+| `EXSIEM_APIKEY_STRICT_WRITE_FLOOR` | `false` | **Off (default):** an unmapped write path accepts a key holding *any* write-ish scope (`write:*`, `manage:*`, `respond:*`, `use:*`, …) — so an ingest key scoped only `write:logs` can write to every namespace nobody has mapped yet. That keeps scoped integrations that write to the long tail working, and it is exactly how purple-team runs were reachable from an ingest key until they were mapped. **On** (`true`, `1`, `yes` or `on`): an unmapped write path requires a `manage:*` scope, so a narrow `write:logs` / `write:alerts` / `use:ai` key is refused there with `403 insufficient_scope`. Turn it on when your keys are scoped deliberately and you would rather an integration fail loudly than a leaked narrow key reach an unmapped write. Set it in `.env` and restart the server. |
+
+---
+
 ## LDAP (on-premises directory)
 
 **Set the directory on the page instead.** A superadmin enters the connection under **Sign-in & Access → Single sign-on → On-premises Active Directory / LDAP**: server, port, LDAPS, base DN, service account and its password, tests it, saves it, and syncs. It takes effect at once with no restart, and the password is stored encrypted (`FIELD_ENCRYPTION_KEY`) and never shown again. The page says when the connection in force comes from these variables instead.
@@ -1849,7 +1865,7 @@ presents at startup; exactly one of the two is required.
 | Variable | Default | Description |
 |---|---|---|
 | `EXSIEM_API_KEY` | *(unset)* | This agent's **own** unique key. What the per-agent installer bakes in. Mutually exclusive with `EXSIEM_ENROLL_TOKEN`. |
-| `EXSIEM_ENROLL_TOKEN` | *(unset)* | A **shared fleet enrollment token** (`exse_…`), for one artifact deployed to many machines. On first boot the agent calls `POST /api/agents/enroll`, receives its own unique key, writes that key to `agent-config.json` and **deletes the shared token from its config** — so the token is not left sitting on every endpoint it enrolled. Because the key is persisted, a restart never re-enrolls, which is what stops reboots from draining a token's `maxUses` or accumulating duplicate agent rows. Mutually exclusive with `EXSIEM_API_KEY`. |
+| `EXSIEM_ENROLL_TOKEN` | *(unset)* | A **shared fleet enrollment token** (`exse_…`), for one artifact deployed to many machines. On first boot the agent calls `POST /api/agents/enroll`, receives its own unique key, writes that key to `agent-config.json` and **deletes the shared token from its config** — so the token is not left sitting on every endpoint it enrolled. Because the key is persisted, a restart never re-enrolls, which is what stops reboots from draining a token's `maxUses` or accumulating duplicate agent rows. Enrolment under a hostname that an agent of the tenant already holds (online or not, until an administrator revokes or removes it) is refused with 409 `hostname_in_use`; the agent logs what to do and asks again every 5 minutes, so a reinstalled host enrols once its old agent is retired (README → *Deploying to a fleet*). Mutually exclusive with `EXSIEM_API_KEY`. |
 
 Tokens are minted server-side (`POST /api/agent-enrollment-tokens`, admin) and
 only their SHA-256 is stored — the plaintext is shown once at creation and cannot

@@ -125,12 +125,14 @@ function authorizeTrapBody(
   if (!trapContentTypeIsActive(contentType)) return { ok: true, activeContentApproved: false };
 
   const role = (req as any).user?.role;
-  if (role !== "superadmin") {
+  // A superadmin's API key is not the superadmin signed in: script on the
+  // shared origin is a platform-level grant (middleware/interactiveSession.ts).
+  if (role !== "superadmin" || (req as any).authMethod === "api_key") {
     return {
       ok: false,
       message:
         "A decoy body of this content type can execute script on the shared application origin, " +
-        "so it may only be authored by a superadmin. Use text/plain, application/json or text/csv, " +
+        "so it may only be authored by a superadmin signed in interactively (not with an API key). Use text/plain, application/json or text/csv, " +
         "or ask a superadmin to create this honeypot.",
     };
   }

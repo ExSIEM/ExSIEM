@@ -71,8 +71,8 @@ export const AGENT_LIVE_WINDOW_MS = 5 * 60 * 1000;
  * hostname, so "two live agents say they are dc01" can be an impostor
  * standing next to the real host. Picking one let the impostor receive dc01's
  * isolation (and the real dc01 stay connected), its kill_process and its live
- * queries. Enrolment now refuses a hostname a live agent holds
- * (liveAgentsHoldingHostname); this is the other half — callers see every match
+ * queries. Enrolment now refuses a hostname any non-retired agent holds
+ * (server/agentEnrollGuard.ts); this is the other half — callers see every match
  * and decide: containment goes to all of them, a live query to none.
  *
  * Matching is tiered so one host is never confused with its neighbours:
@@ -148,24 +148,6 @@ async function auditAmbiguousTarget(tenantId: string, target: string, list: any[
   } catch (e: any) {
     log.warn(`could not audit ambiguous agent target '${target}': ${e?.message ?? e}`);
   }
-}
-
-/**
- * Live agents (active, in the live window) of `tenantId` whose hostname is
- * `hostname`, ignoring case and a trailing dot. Enrolment refuses a hostname
- * one of these holds.
- */
-export async function liveAgentsHoldingHostname(tenantId: string, hostname: string): Promise<Array<{ id: string; name: string }>> {
-  const h = String(hostname ?? "").trim().toLowerCase().replace(/\.$/, "");
-  if (!h) return [];
-  const cutoff = new Date(Date.now() - AGENT_LIVE_WINDOW_MS).toISOString();
-  const r: any = await db.execute(sql`
-    SELECT id, name FROM agents
-    WHERE tenant_id = ${tenantId} AND status = 'active'
-      AND rtrim(lower(hostname), '.') = ${h}
-      AND GREATEST(COALESCE(last_seen, 'epoch'::timestamp), COALESCE(last_heartbeat_at, 'epoch'::timestamp)) >= ${cutoff}::timestamp
-    LIMIT 10`);
-  return r.rows ?? r;
 }
 
 /** Enqueue a signed action for the covering agent to execute. */

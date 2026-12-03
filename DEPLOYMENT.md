@@ -412,6 +412,17 @@ Scope `maxUses` to the size of the rollout and `expiresInDays` to its duration.
 Both bound what a token is worth if it leaks out of the deployment package, and
 neither can be widened after the fact — mint a new token instead.
 
+**Re-imaging or reinstalling a machine.** One hostname, one agent: while an agent
+of the tenant holds a hostname — online or not — a new enrolment under it is
+refused (409 `hostname_in_use`), so a token holder cannot take over a host's
+containment by enrolling its name while it is switched off. Before re-imaging,
+**Revoke** the old agent on the Agents page (or **Uninstall & remove** it, or
+**Delete record** once the machine is gone). The reinstalled agent keeps retrying
+every 5 minutes and enrols once the old one is retired. Cloned VMs and machines
+left on a default name need distinct hostnames. Restarting or upgrading an
+installed agent never re-enrols. Details in
+[README → Deploying to a fleet](README.md#deploying-to-a-fleet--one-token-one-artifact).
+
 The MSI is produced by `.github/workflows/agent-msi.yml`. It is Authenticode-signed
 and timestamped there **only when the repository owner configures the
 organisation's certificate** — secrets `MSI_SIGNING_PFX_BASE64` and

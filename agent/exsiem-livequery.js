@@ -10,16 +10,19 @@
  *
  * ── TRUST MODEL ────────────────────────────────────────────────────────────────
  * The agent authenticates every request to the SIEM with its Bearer API key
- * over TLS. Each query then carries two signatures over ONE canonical string
- * (agentId | queryType | params with sorted keys | createdAt | ttlSecs) — the
- * same shape, and the same rule, as an action in exsiem-actions.js:
- *   - `sigEd25519` — Ed25519 under the server's agent signing key. THE AGENT
- *     VERIFIES THIS LOCALLY (verifyQueryEd25519) against the public key it
- *     pins as serverSigningKey, bound to its OWN agent id so a query signed
- *     for another endpoint cannot be replayed here. With a key pinned, a query
- *     without a valid signature is refused BEFORE any collector runs and the
- *     refusal is reported to the server as a failed result. No server secret
- *     is on the endpoint.
+ * over TLS. Each query then carries the same signatures, under the same rule,
+ * as an action in exsiem-actions.js:
+ *   - `sigEd25519V2` — Ed25519 under the server's agent signing key over the
+ *     version-2 string: the query's ID, this agent's id, queryType, params and
+ *     the signed expiry. THE AGENT VERIFIES THIS LOCALLY (verifyQueryEd25519)
+ *     against the public key it pins as serverSigningKey. With a key pinned, a
+ *     query without a valid v2 signature is refused BEFORE any collector runs
+ *     and the refusal is reported to the server as a failed result. No server
+ *     secret is on the endpoint. A query id the agent has already answered is
+ *     not run again (the executed-command ledger in exsiem-actions.js).
+ *   - `sigEd25519` — version 1 (agentId | queryType | sorted params |
+ *     createdAt | ttlSecs), which does not bind the query's id. Sent for
+ *     agents older than this one; this agent never accepts it.
  *   - `signature` — HMAC-SHA256 under a secret the agent does NOT hold, which
  *     the SERVER re-verifies when the agent reports the result (tamper/replay
  *     of the query row between enqueue and completion).
@@ -49,9 +52,9 @@
 "use strict";
 
 const path = require("path");
-// The fleet's ONE Ed25519 implementation (shared with exsiem-actions.js and
-// exsiem-ktelfetch.js): a query is verified with exactly the code an action is.
-const { verifyEd25519Signature, signingKeyIdOf, isEd25519PublicKey } = require("./exsiem-selfupdate");
+// A query is verified with exactly the code an action is: verifyQueryEd25519
+// below calls verifyCommandV2 in exsiem-actions.js, which uses the fleet's ONE
+// Ed25519 implementation (exsiem-selfupdate.js verifyEd25519Signature).
 
 const QUERY_TYPES = [
   "processes",
@@ -183,34 +186,22 @@ function canonicalQueryPayload(query, agentId) {
 }
 
 /**
- * The pinned-key verdict for one query: does `query.sigEd25519` verify under
- * `publicKeyBase64` over the canonical payload bound to THIS agent's id? Never
- * throws. The reason is what the failed result reports to the server, so it
- * names the actual problem: a missing signature (an older server), an unknown
- * agent id (registration has not answered yet), an unusable pinned key, or a
- * signature that does not verify (another key, another agent, or tampering).
- * Same contract as verifyActionEd25519 in exsiem-actions.js.
+ * The pinned-key verdict for one query. Version 2 only (verifyCommandV2 in
+ * exsiem-actions.js, kind "query"): the signature binds the query's ID, this
+ * agent's id, the type, the params and the signed expiry, so a captured query
+ * cannot be replayed under another id or have its rows reported against
+ * another query. A query carrying only the v1 `sigEd25519` (which binds none
+ * of that) is refused — never a fallback. The server sends both, for agents
+ * older than this one. Never throws.
  * @returns {{ok:boolean, reason?:string, keyId:string|null}}
  */
-function verifyQueryEd25519(query, agentId, publicKeyBase64) {
-  const keyId = signingKeyIdOf(publicKeyBase64);
-  if (!isEd25519PublicKey(publicKeyBase64)) {
-    return { ok: false, keyId, reason: "the pinned serverSigningKey in agent-config.json is not a valid Ed25519 public key — fix it or remove it and reinstall" };
-  }
-  if (!query || typeof query !== "object") return { ok: false, keyId, reason: "query is not an object" };
-  if (typeof agentId !== "string" || !agentId) {
-    return { ok: false, keyId, reason: "this agent does not know its agent id yet (registration has not answered), so the query's signature cannot be bound to it" };
-  }
-  if (typeof query.sigEd25519 !== "string" || !query.sigEd25519) {
-    return { ok: false, keyId, reason: `the query carries no Ed25519 signature — this agent pins the server's signing key (${keyId}) and refuses an unsigned query` };
-  }
-  if (query.createdAt === undefined || query.createdAt === null || query.ttlSecs === undefined || query.ttlSecs === null) {
-    return { ok: false, keyId, reason: "the query has no createdAt/ttlSecs to bind the signature to" };
-  }
-  if (!verifyEd25519Signature(canonicalQueryPayload(query, agentId), query.sigEd25519, publicKeyBase64)) {
-    return { ok: false, keyId, reason: `the query's Ed25519 signature does not verify under the pinned server key (${keyId}) for this agent — refused` };
-  }
-  return { ok: true, keyId };
+function verifyQueryEd25519(query, agentId, publicKeyBase64, opts = {}) {
+  const { verifyCommandV2 } = require("./exsiem-actions");
+  return verifyCommandV2("query", query, agentId, publicKeyBase64, {
+    maxTtlSecs: MAX_QUERY_TTL_SECS,
+    maxSkewMs: MAX_QUERY_CLOCK_SKEW_MS,
+    ...opts,
+  });
 }
 
 /**

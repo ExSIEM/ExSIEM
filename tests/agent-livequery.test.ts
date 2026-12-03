@@ -218,18 +218,24 @@ async function main() {
   assert(canonicalizeQueryParams({ namePattern: "*.conf", dir: "/etc" }) === '{"dir":"/etc","namePattern":"*.conf"}', "params canonicalize with top-level keys sorted");
   assert(canonicalQueryPayload(q, "agent-1") === `agent-1|find_file|{"dir":"/etc","namePattern":"*.conf"}|${q.createdAt}|300`,
     "the canonical payload is agentId|queryType|params|createdAt|ttlSecs, createdAt as sent");
-  const signed = { ...q, sigEd25519: server.sign(canonicalQueryPayload(q, "agent-1")) };
+  // The agent requires the version-2 signature (agent/exsiem-actions.js
+  // canonicalCommandPayloadV2): it binds the query's id and a signed expiry.
+  const { canonicalCommandPayloadV2 } = requireCjs("../agent/exsiem-actions.js");
+  const qv2 = { ...q, expiresAt: new Date(new Date(q.createdAt).getTime() + 300_000).toISOString() };
+  const signed = { ...qv2, sigEd25519: server.sign(canonicalQueryPayload(q, "agent-1")), sigEd25519V2: server.sign(canonicalCommandPayloadV2("query", qv2, "agent-1")) };
   const v = verifyQueryEd25519(signed, "agent-1", server.publicKeyBase64);
   assert(v.ok === true && v.keyId === server.keyId, "a query signed by the pinned key for this agent verifies, naming the key");
   assert(!verifyQueryEd25519({ ...signed, params: { namePattern: "*", dir: "/" } }, "agent-1", server.publicKeyBase64).ok, "tampered params -> refused");
   assert(!verifyQueryEd25519({ ...signed, ttlSecs: 3600 }, "agent-1", server.publicKeyBase64).ok, "widened TTL -> refused");
+  assert(!verifyQueryEd25519({ ...signed, id: "q2" }, "agent-1", server.publicKeyBase64).ok, "presented under another query id -> refused");
+  assert(!verifyQueryEd25519({ ...signed, sigEd25519V2: undefined }, "agent-1", server.publicKeyBase64).ok, "v1 signature only -> refused (no downgrade)");
   assert(!verifyQueryEd25519(signed, "agent-2", server.publicKeyBase64).ok, "signed for another agent -> refused here");
-  assert(!verifyQueryEd25519({ ...q, sigEd25519: impostor.sign(canonicalQueryPayload(q, "agent-1")) }, "agent-1", server.publicKeyBase64).ok, "signed by another key -> refused");
+  assert(!verifyQueryEd25519({ ...qv2, sigEd25519V2: impostor.sign(canonicalCommandPayloadV2("query", qv2, "agent-1")) }, "agent-1", server.publicKeyBase64).ok, "signed by another key -> refused");
   const unsigned = verifyQueryEd25519(q, "agent-1", server.publicKeyBase64);
   assert(!unsigned.ok && /carries no Ed25519 signature/.test(unsigned.reason) && unsigned.reason.includes(server.keyId), "unsigned -> refused, naming the pinned key");
   assert(!verifyQueryEd25519(signed, null, server.publicKeyBase64).ok && /agent id/.test(verifyQueryEd25519(signed, null, server.publicKeyBase64).reason), "agent id unknown -> refused, saying why");
   assert(!verifyQueryEd25519(signed, "agent-1", "garbage").ok && /not a valid Ed25519 public key/.test(verifyQueryEd25519(signed, "agent-1", "garbage").reason), "unusable pinned key -> refused, naming the config problem");
-  assert(!verifyQueryEd25519({ ...signed, sigEd25519: "!!" }, "agent-1", server.publicKeyBase64).ok && !verifyQueryEd25519(null, "agent-1", server.publicKeyBase64).ok, "malformed signature / non-object -> refused, never a throw");
+  assert(!verifyQueryEd25519({ ...signed, sigEd25519V2: "!!" }, "agent-1", server.publicKeyBase64).ok && !verifyQueryEd25519(null, "agent-1", server.publicKeyBase64).ok, "malformed signature / non-object -> refused, never a throw");
 
   console.log(`\n═══════════════════════════════════════════════════`);
   console.log(`  Live Query agent tests: ${passed} passed, ${failed} failed`);

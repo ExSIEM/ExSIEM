@@ -1401,10 +1401,21 @@ Create an API key in **Settings → API Keys**. A key authenticates as its owner
 never manages the owner's sign-in: adding or removing a passkey or MFA factor, or
 subscribing a browser to offense push alerts, needs an interactive session, so a leaked
 ingest key cannot turn itself into a console login or a feed of the tenant's offenses.
+A superadmin's key reads platform status but never performs a platform action — granting
+or revoking superadmin, creating a tenant, restoring a backup, minting a node enrollment
+token, updating the platform, or any other superadmin-only write answers
+`403 interactive_session_required` — so a leaked key is not control of the deployment
+(full list: [docs/API_QUICK_REFERENCE.md](docs/API_QUICK_REFERENCE.md)).
 An ingest key (`write:logs`) pushes logs and cannot read them back: every search and
 query endpoint, including the ExQL console, hunts and federated search, takes
 `read:search` or `read:logs`; the Git configuration backup takes `export:data`, and the
-AI agent's policy and revocations take `manage:ai` ([docs/API.md → Scopes](docs/API.md#scopes)).
+AI agent's policy and revocations take `manage:ai`; starting a purple-team simulation or a
+detection-validation run, which injects fabricated attacks that raise real alerts, takes
+`manage:rules` ([docs/API.md → Scopes](docs/API.md#scopes)). A write path no rule names
+accepts any write scope unless `EXSIEM_APIKEY_STRICT_WRITE_FLOOR` is on
+([docs/CONFIGURATION.md](docs/CONFIGURATION.md#api-key-write-floor)). Demo seeding,
+federated peers, cluster administration and user invites take the `admin` scope, and fleet
+enrollment tokens take `manage:config`.
 
 **CEF (ArcSight format):**
 ```bash
@@ -2655,6 +2666,8 @@ full of entries nobody can explain:
   endpoint confirms.
 - **Delete record** removes the entry from this console only, for a machine that
   is already gone: reimaged, scrapped, or a duplicate left by a re-enrolment.
+  Until the old agent is revoked or removed, a reinstalled host cannot enrol
+  under the same hostname (see *Deploying to a fleet* below).
   The server **refuses** while the agent is still checking in unless you
   explicitly override — deleting a live agent's record would leave it installed
   and reporting under an id nothing can resolve.
@@ -2743,6 +2756,13 @@ The command carries **no version and no URL**: an agent upgrades only to what
 this server signs, so a console cannot aim an endpoint's root-privileged
 self-replacement anywhere else. It is audited like any privileged action — a
 reason is required, and the outcome comes back per agent.
+
+**Upgrade the server before the agents.** Every action and live query now
+carries a version-2 signature that binds its own id and expiry, and an agent
+runs each id at most once. Older agents keep working off the version-1
+signature the server still sends beside it, but an upgraded agent refuses a
+command with only version 1 — so it cannot take actions from a server older
+than itself. Details and the rollout: `agent/README.md`, *Command signatures v2*.
 
 **This is a separate switch from auto-upgrade.** `enableAutoUpgrade` ("replace
 yourself on a timer, unattended") stays **off** by default; `enableRemoteUpgrade`
@@ -2868,16 +2888,25 @@ in comes from the **token row**, never from the enrolling machine's request, so 
 token holder cannot bind itself to another tenant. And enrolling **never adopts an
 existing agent**: each enrollment creates a new row with a collision-safe name, so
 nobody holding the fleet token can claim to be `dc01` and inherit that host's
-identity and telemetry. The cost is that a re-imaged host appears as a new agent
-and the stale row needs pruning — visible and reversible, which an identity
-takeover would not be.
+identity and telemetry.
 
-Nor can it enrol a **second agent under a hostname a live agent holds**:
-containment, kill-process and live queries find their agent by hostname, so an
-enrolment as a name an active agent has used in the last 5 minutes is refused
-(409, audited). A re-imaged host enrols once its old agent is silent — or remove
-or disable the old agent first. If two live agents still claim one host,
-containment is sent to both (and the result says so) and a live query is refused.
+Nor can it enrol a **second agent under a hostname an agent already holds** —
+online or not. Containment, kill-process and live queries find their agent by
+hostname, so while any agent of the tenant that has not been revoked or removed
+holds a name, an enrolment under it is refused (409 `hostname_in_use`, audited
+as `agent_enroll_hostname_in_use`). Waiting until the real host is switched off
+does not get round it; only an administrator does.
+
+**Re-imaged or reinstalled host:** on the Agents page, **Revoke** the old agent
+(or **Uninstall & remove** it, or **Delete record** for a machine that is gone),
+then let the new install enrol. The new agent keeps asking every 5 minutes while
+it is refused, so it enrols on its own once the old one is retired; the refusal
+it logs says what to do. Restarts and upgrades of an installed agent are
+unaffected — it keeps the key it was issued and never enrols again. Two machines
+that share a default name (cloned VMs, `DESKTOP-ABC123`) need distinct
+hostnames. If two live agents still claim one host (enrolled before this check),
+containment is sent to both (and the result says so) and a live query is
+refused.
 
 > **The MSI is built in CI, not in this repository** — see
 > `.github/workflows/agent-msi.yml`. **A released MSI is Authenticode-signed or

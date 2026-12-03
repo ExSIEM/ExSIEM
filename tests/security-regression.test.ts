@@ -182,7 +182,7 @@ function ok(cond: any, msg: string) { if (cond) { passed++; } else { failed++; f
   ok(/"\/api\/purple-team\/run"[\s\S]{0,120}requireAnalyst/.test(pt),
     "purpleTeamRoutes.ts: POST /run (injects attack telemetry) must gate on requireAnalyst");
   const lic = stripComments(read("server/licenseRoutes.ts"));
-  ok(/license\/activate"[\s\S]{0,80}requireRole\("superadmin"\)/.test(lic),
+  ok(/license\/activate"[\s\S]{0,80}requireSuperAdmin/.test(lic),
     "licenseRoutes.ts: install-wide license activate must gate on superadmin");
 }
 
@@ -1083,7 +1083,7 @@ function ok(cond: any, msg: string) { if (cond) { passed++; } else { failed++; f
       "licenseRoutes.ts: a refused key is recorded by 5-char prefix only");
   }
   // Consent must be withdrawable, install-wide and superadmin-gated like the grant.
-  ok(/app\.delete\("\/api\/license\/activate",[\s\S]{0,180}requireRole\("superadmin"\)/.test(lr2),
+  ok(/app\.delete\("\/api\/license\/activate",[\s\S]{0,180}requireSuperAdmin/.test(lr2),
     "licenseRoutes.ts: revoking support access must exist and be superadmin-only");
   const deact = ls.slice(ls.indexOf("export async function deactivateLicense"), ls.indexOf("export function invalidateLicenseCache"));
   ok(/\.delete\(systemSettings\)[\s\S]{0,200}eq\(systemSettings\.key, "license_key"\)/.test(deact),
@@ -24201,8 +24201,11 @@ function goCaseWords(src: string, probe: string): string[] {
     "911: the config document's signature is checked before any key of it is applied");
   ok(/const verdict = verifyConfigEd25519\(parsed, serverAgentId, config\.serverSigningKey\);/.test(core) && /event: "config-signature"/.test(core) && /configSignatureRefused\.has\(stamp\)/.test(core),
     "911: a refused document is reported as agent-tamper config-signature, once per configUpdatedAt");
-  ok(/verifyEd25519Signature\(canonicalQueryPayload\(query, agentId\), query\.sigEd25519, publicKeyBase64\)/.test(read("agent/exsiem-livequery.js")),
-    "911: exsiem-livequery.js verifies sigEd25519 over the canonical query payload with the shared Ed25519 helper");
+  // Since the version-2 signature (tests/agent-command-signature-binds-id.test.ts)
+  // a query is verified by the same code as an action, which binds its id.
+  ok(/return verifyCommandV2\("query", query, agentId, publicKeyBase64,/.test(read("agent/exsiem-livequery.js"))
+    && /verifyEd25519Signature\(canonicalCommandPayloadV2\(kind, cmd, agentId\), cmd\.sigEd25519V2, publicKeyBase64\)/.test(read("agent/exsiem-actions.js")),
+    "911: exsiem-livequery.js verifies the query's signature (v2) with the shared Ed25519 helper");
   const act = read("agent/exsiem-actions.js");
   ok(/verifyEd25519Signature\(canonicalConfigPayload\(doc, agentId\), doc\.sigEd25519, publicKeyBase64\)/.test(act) && /function canonicalConfigJson\(/.test(act),
     "911: exsiem-actions.js verifies the config document over agentId|config|sha256(canonical JSON)|configUpdatedAtMs");

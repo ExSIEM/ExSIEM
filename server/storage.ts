@@ -550,7 +550,8 @@ export interface IStorage {
   resetOnboardingProgress(userId: string): Promise<OnboardingProgress>;
 
   // Agent Management operations
-  createAgent(agent: InsertAgent): Promise<Agent>;
+  /** `executor`: a transaction to insert in (enrolment holds a hostname lock in one). */
+  createAgent(agent: InsertAgent, executor?: typeof db): Promise<Agent>;
   getAgents(tenantId?: string, filters?: { search?: string; conn?: "online" | "offline"; heartbeatCutoff?: Date; limit?: number; offset?: number }): Promise<Agent[]>;
   getAgentCount(tenantId: string, filters?: { search?: string; conn?: "online" | "offline"; heartbeatCutoff?: Date }): Promise<number>;
   getAgentFleetSummary(tenantId: string, heartbeatCutoff?: Date): Promise<{ total: number; online: number; offline: number; byVersion: Record<string, number> }>;
@@ -3926,7 +3927,7 @@ export class DatabaseStorage implements IStorage {
     return row;
   }
 
-  async createAgent(agent: InsertAgent): Promise<Agent> {
+  async createAgent(agent: InsertAgent, executor: typeof db = db): Promise<Agent> {
     const crypto = await import('crypto');
     const apiKey = `exs_${crypto.randomBytes(32).toString('hex')}`;
     const apiKeyHash = crypto.createHash('sha256').update(apiKey).digest('hex');
@@ -3935,7 +3936,7 @@ export class DatabaseStorage implements IStorage {
     // dump / backup leak / SQLi therefore yields no usable agent credential.
     // The plaintext is surfaced to the caller once (below) so the POST /api/agents
     // response can show it, mirroring the enterprise api_keys design.
-    const [result] = await db.insert(agents).values({
+    const [result] = await executor.insert(agents).values({
       ...agent,
       apiKey: null,
       apiKeyHash,

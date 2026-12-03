@@ -86,6 +86,7 @@ const { agentSigningPublicKeyBase64, agentSigningKeyId, signAgentPayload, verify
 const { canonicalQueryPayload, canonicalizeQueryParams, computeQuerySigEd25519, computeQuerySignature } = await import("../server/liveQuery");
 const { canonicalConfigJson, configDocumentHash, configUpdatedAtMs, canonicalAgentConfigPayload, signAgentConfig, verifyAgentConfigSignature } = await import("../server/agentConfig");
 const { RUNTIME_JS } = await import("../server/agentInstaller");
+const { canonicalAgentCommandV2, signAgentCommandV2, agentCommandExpiresAtMs } = await import("../server/agentCommandSigning");
 
 const livequery = requireCjs("../agent/exsiem-livequery.js");
 const actions = requireCjs("../agent/exsiem-actions.js");
@@ -111,11 +112,15 @@ ok(agentReady, "agent/exsiem-livequery.js exports verifyQueryEd25519, canonicalQ
 // ───────────────────────────── 1. queries
 section("1. live queries: signed by the server, verified by the agent bound to its own id");
 await guard("1. live queries", () => {
-  const createdAt = new Date("2026-09-21T12:00:00.000Z");
+  // Now, not a fixed date: the agent checks the signed expiry against its clock.
+  const createdAt = new Date();
   const input = { agentId: "agent-1", queryType: "find_file", params: { namePattern: "*.conf", dir: "/etc" }, createdAt, ttlSecs: 300 };
   const sigEd25519 = computeQuerySigEd25519(input);
-  // What GET /api/agents/queries/pending emits (res.json turns the Date into its ISO string).
-  const wire = { id: "q-1", queryType: "find_file", params: { namePattern: "*.conf", dir: "/etc" }, ttlSecs: 300, createdAt: createdAt.toISOString(), signature: computeQuerySignature(input), sigEd25519 };
+  const v2Input = { kind: "query" as const, id: "q-1", agentId: "agent-1", type: "find_file", params: { namePattern: "*.conf", dir: "/etc" }, createdAt, ttlSecs: 300 };
+  // What GET /api/agents/queries/pending emits (res.json turns the Date into its ISO string):
+  // v1 for agents installed before v2, and the v2 fields this agent requires
+  // (tests/agent-command-signature-binds-id.test.ts covers v2 itself).
+  const wire = { id: "q-1", queryType: "find_file", params: { namePattern: "*.conf", dir: "/etc" }, ttlSecs: 300, createdAt: createdAt.toISOString(), signature: computeQuerySignature(input), sigEd25519, ...signAgentCommandV2(v2Input) };
   ok(Buffer.from(sigEd25519, "base64").length === 64, "sigEd25519 is a 64-byte Ed25519 signature");
   ok(verifyAgentPayload(canonicalQueryPayload(input), sigEd25519), "…over the canonical query payload — the SAME string the HMAC covers");
   ok(livequery.canonicalQueryPayload(wire, "agent-1") === canonicalQueryPayload(input),
@@ -124,6 +129,8 @@ await guard("1. live queries", () => {
     "…with the same params canonicalization (top-level keys sorted)");
   const good = livequery.verifyQueryEd25519(wire, "agent-1", SERVER_KEY);
   ok(good.ok === true && good.keyId === SERVER_KEY_ID, "the AGENT verifies the server's query signature with the public key, naming the key");
+  const v1only = livequery.verifyQueryEd25519({ ...wire, sigEd25519V2: undefined }, "agent-1", SERVER_KEY);
+  ok(!v1only.ok && /version-1/.test(v1only.reason), "…and requires the version-2 signature: the v1 one alone is refused");
   const tampered = livequery.verifyQueryEd25519({ ...wire, params: { namePattern: "*", dir: "/" } }, "agent-1", SERVER_KEY);
   ok(!tampered.ok && /does not verify/.test(tampered.reason), "a query whose params were altered is refused");
   ok(!livequery.verifyQueryEd25519({ ...wire, ttlSecs: 3600 }, "agent-1", SERVER_KEY).ok, "…so is one whose TTL was widened");
@@ -131,15 +138,15 @@ await guard("1. live queries", () => {
   ok(!livequery.verifyQueryEd25519({ ...wire, createdAt: new Date(createdAt.getTime() + 1).toISOString() }, "agent-1", SERVER_KEY).ok, "…or whose createdAt was moved");
   ok(!livequery.verifyQueryEd25519(wire, "agent-2", SERVER_KEY).ok, "a query signed for ANOTHER agent is refused here (no cross-endpoint replay)");
   const other = otherKey();
-  ok(!livequery.verifyQueryEd25519({ ...wire, sigEd25519: other.sign(canonicalQueryPayload(input)) }, "agent-1", SERVER_KEY).ok, "a query signed by a different key is refused");
-  const unsigned = livequery.verifyQueryEd25519({ ...wire, sigEd25519: undefined }, "agent-1", SERVER_KEY);
+  ok(!livequery.verifyQueryEd25519({ ...wire, sigEd25519: other.sign(canonicalQueryPayload(input)), sigEd25519V2: other.sign(canonicalAgentCommandV2(v2Input)) }, "agent-1", SERVER_KEY).ok, "a query signed by a different key is refused");
+  const unsigned = livequery.verifyQueryEd25519({ ...wire, sigEd25519: undefined, sigEd25519V2: undefined }, "agent-1", SERVER_KEY);
   ok(!unsigned.ok && /carries no Ed25519 signature/.test(unsigned.reason) && new RegExp(SERVER_KEY_ID).test(unsigned.reason),
     "a query with no Ed25519 signature is refused, naming the pinned key");
   const noId = livequery.verifyQueryEd25519(wire, null, SERVER_KEY);
   ok(!noId.ok && /does not know its agent id/.test(noId.reason), "with the agent id not yet known the query is refused, saying why");
   const badKey = livequery.verifyQueryEd25519(wire, "agent-1", "garbage");
   ok(!badKey.ok && /not a valid Ed25519 public key/.test(badKey.reason), "an unusable pinned key refuses, naming the config problem");
-  ok(!livequery.verifyQueryEd25519({ ...wire, sigEd25519: "!!" }, "agent-1", SERVER_KEY).ok, "a malformed signature is a refusal, never a throw");
+  ok(!livequery.verifyQueryEd25519({ ...wire, sigEd25519V2: "!!" }, "agent-1", SERVER_KEY).ok, "a malformed signature is a refusal, never a throw");
   ok(!livequery.verifyQueryEd25519({ ...wire, createdAt: undefined }, "agent-1", SERVER_KEY).ok, "a query with no createdAt to bind to is refused");
   ok(!livequery.verifyQueryEd25519(null, "agent-1", SERVER_KEY).ok, "a non-object is refused");
 });
@@ -296,7 +303,12 @@ const AGENT_ID = "mock-agent-1";
 const wireQuery = (id: string, queryType: string, params: Record<string, unknown>, signer: ((c: string) => string) | null, forAgent = AGENT_ID) => {
   const createdAt = new Date().toISOString();
   const input = { agentId: forAgent, queryType, params, createdAt, ttlSecs: 300 };
-  return { id, queryType, params, ttlSecs: 300, createdAt, signature: "x".repeat(64), ...(signer ? { sigEd25519: signer(canonicalQueryPayload(input)) } : {}) };
+  // v1 and v2, both made by `signer`, as the real route sends them.
+  const v2 = { kind: "query" as const, id, agentId: forAgent, type: queryType, params, createdAt, ttlSecs: 300 };
+  return {
+    id, queryType, params, ttlSecs: 300, createdAt, signature: "x".repeat(64),
+    ...(signer ? { sigEd25519: signer(canonicalQueryPayload(input)), expiresAt: new Date(agentCommandExpiresAtMs(createdAt, 300)).toISOString(), sigEd25519V2: signer(canonicalAgentCommandV2(v2)) } : {}),
+  };
 };
 const LIVE_QUERY_ON = { enableLiveQuery: true, queryPollSecs: 10 };
 const STAMP_A = "2026-09-21T00:00:00.000Z", STAMP_B = "2026-09-21T01:00:00.000Z";
@@ -313,7 +325,6 @@ if (!serverReady) {
 // (3) key offered on first contact; a signed config; five queries
 if (serverReady) await guard("3. key offered on first contact", async () => {
   const attacker = otherKey();
-  const tamperedInput = { agentId: AGENT_ID, queryType: "file", params: { path: "/etc/hostname" }, createdAt: new Date().toISOString(), ttlSecs: 300 };
   const state: Mock = {
     offeredKey: SERVER_KEY, configPulls: 0, queryPolls: 0, logBodies: [], queryResults: new Map(),
     configDoc: () => ({ config: LIVE_QUERY_ON, configUpdatedAt: STAMP_A, ...signAgentConfig({ agentId: AGENT_ID, config: LIVE_QUERY_ON, configUpdatedAt: STAMP_A }) }),
@@ -323,7 +334,7 @@ if (serverReady) await guard("3. key offered on first contact", async () => {
       wireQuery("q-foreign", "processes", {}, attacker.sign),
       wireQuery("q-other-agent", "processes", {}, signAgentPayload, "mock-agent-2"),
       // Signed for /etc/hostname, delivered asking for another file.
-      { id: "q-tampered", queryType: "file", params: { path: "/etc/passwd" }, ttlSecs: 300, createdAt: tamperedInput.createdAt, signature: "x".repeat(64), sigEd25519: signAgentPayload(canonicalQueryPayload(tamperedInput)) },
+      { ...wireQuery("q-tampered", "file", { path: "/etc/hostname" }, signAgentPayload), params: { path: "/etc/passwd" } },
     ],
   };
   const mock = await startMock(state);

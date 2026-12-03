@@ -129,7 +129,7 @@ console.log("\n=== the server gates nothing on licence state ===");
   // The activation endpoint exists (support grants are real) but is superadmin-
   // only and additive — nothing depends on it having been called.
   const routes = read("server/licenseRoutes.ts");
-  ok(/requireRole\("superadmin"\)/.test(routes),
+  ok(/requireSuperAdmin/.test(routes),
     "activation is superadmin-only — an ordinary user is never asked for a key");
   ok(/valid: false/.test(read("server/licenseService.ts")) || /valid:\s*false/.test(routes),
     "…and 'no key' is a valid reported state, not an error condition");
