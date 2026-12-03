@@ -1274,7 +1274,7 @@ export class AIModelProvider {
         // matching the OpenAI sibling below. Charging only systemContent dropped the
         // entire user-message input from the tenant's budget whenever a custom
         // Anthropic-compatible endpoint returned no `usage` object.
-        recordUsage(options.tenantId, used || estimateTokens(JSON.stringify(lockedMessages)) + estimateTokens(rawText)).catch(() => {});
+        recordUsage(options.tenantId, used || estimateTokens(JSON.stringify(lockedMessages)) + estimateTokens(content)).catch(() => {});
       }
       return { content, modelUsed: model.displayName ?? model.name };
     }
