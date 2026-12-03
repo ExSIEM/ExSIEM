@@ -191,6 +191,26 @@ export function keyAllowsWrite(scopes: string[] | null | undefined): boolean {
   return scopes.some((s) => WRITE_SCOPE_RE.test(String(s)));
 }
 
+/**
+ * Whether `p` is `pre` or a path beneath it — a SEGMENT boundary, never a bare
+ * string prefix. Both floors use it.
+ *
+ * The write floor used to accept a bare `p.startsWith(pre)` as well, so a rule
+ * captured every namespace that merely began with the same letters:
+ * "/api/config" took /api/config-backup/* (manage:config could repoint and run
+ * the configuration backup the export:data rule was written for — that rule
+ * never matched), "/api/ai" took /api/ais/*, /api/ai-agent/*, /api/ai-analyst/*
+ * and /api/ai-analyses (use:ai could change the AI agent's policy and
+ * revocations), "/api/misp" took /api/misp-configs and "/api/dark-web" took
+ * /api/dark-web-mentions. The read floor already used the boundary. A trailing
+ * "/" in a prefix is ignored, so "/api/response/" means the /api/response
+ * namespace.
+ */
+function pathUnder(p: string, pre: string): boolean {
+  const base = pre.length > 1 && pre.endsWith("/") ? pre.slice(0, -1) : pre;
+  return p === base || p.startsWith(base + "/");
+}
+
 // Resource-aware write authorization for a mutating (POST/PUT/PATCH/DELETE) request.
 //
 // The coarse floor above (`keyAllowsWrite`) only asks "does this key hold ANY
@@ -208,7 +228,7 @@ export function keyAllowsWrite(scopes: string[] | null | undefined): boolean {
 // accept the AI scopes since those endpoints hang off alert/offense namespaces.
 const WRITE_PATH_RULES: Array<{ prefixes: string[]; scopes: string[] }> = [
   // Active response — the most dangerous mutations (isolate host, block IP).
-  { prefixes: ["/api/response/", "/api/active-response", "/api/block-ip", "/api/unblock-ip", "/api/isolate-host", "/api/unisolate-host"], scopes: ["respond:actions", "manage:soar"] },
+  { prefixes: ["/api/response", "/api/active-response", "/api/block-ip", "/api/unblock-ip", "/api/isolate-host", "/api/unisolate-host"], scopes: ["respond:actions", "manage:soar"] },
   // The MCP endpoint (server/routes/mcp.ts): an external AI client's tool calls.
   // Reads unless the server offers side effects (EXSIEM_MCP_SIDE_EFFECTS) and the
   // key's role may act — the per-call grant and the gateway decide that; this
@@ -225,7 +245,7 @@ const WRITE_PATH_RULES: Array<{ prefixes: string[]; scopes: string[] }> = [
   // Log ingestion. socOperations (POST /logs/ingest/batch) is mounted at /api, /api/soc
   // AND /api/v1, so include the /api/soc and /api/v1 spellings or a key lacking write:logs
   // slips through the coarse write-floor at those mounts.
-  { prefixes: ["/api/logs", "/api/log/", "/api/ingest", "/api/siem/logs", "/api/agents/logs", "/api/otlp", "/api/hec", "/api/collector"], scopes: ["write:logs"] },
+  { prefixes: ["/api/logs", "/api/log", "/api/ingest", "/api/siem/logs", "/api/agents/logs", "/api/otlp", "/api/hec", "/api/collector"], scopes: ["write:logs"] },
   // Detection content (rules / sigma / suppression / gate).
   { prefixes: ["/api/content-packs", "/api/correlation-rules", "/api/detection-rules", "/api/siem/correlation-rules", "/api/siem/rules", "/api/siem/detection-rules", "/api/sigma", "/api/siem/sigma", "/api/siem/detections", "/api/rules", "/api/suppression", "/api/siem/suppression-rules", "/api/siem/data-fields", "/api/log-gate", "/api/gate-rules", "/api/agent-detection-rules"], scopes: ["manage:rules"] },
   // SOAR playbooks. Base scope is manage:soar — authoring/editing/deleting/importing a
@@ -241,7 +261,10 @@ const WRITE_PATH_RULES: Array<{ prefixes: string[]; scopes: string[] }> = [
   // still authorizes the mobile trigger alias.
   { prefixes: ["/api/soar", "/api/playbooks", "/api/mobile/playbooks"], scopes: ["manage:soar"] },
   // Threat intel (feeds, MISP, dark web, community, TAXII/STIX).
-  { prefixes: ["/api/threat-intel", "/api/misp", "/api/dark-web", "/api/darkweb", "/api/community", "/api/taxii", "/api/stix"], scopes: ["manage:threat-intel"] },
+  // "/api/misp-configs" (MISP connections, sync, import) and
+  // "/api/dark-web-mentions" are their own namespaces under the segment
+  // boundary (see pathUnder) and are listed, so they keep this rule.
+  { prefixes: ["/api/threat-intel", "/api/misp", "/api/misp-configs", "/api/dark-web", "/api/dark-web-mentions", "/api/darkweb", "/api/community", "/api/taxii", "/api/stix"], scopes: ["manage:threat-intel"] },
   // IOCs. socOperations is mounted at /api, /api/soc, AND /api/v1, so the IOC
   // bulk-import/write routes are reachable under all three spellings — list them
   // all or a key lacking write:ioc slips through the coarse write-floor at the
@@ -306,7 +329,23 @@ const WRITE_PATH_RULES: Array<{ prefixes: string[]; scopes: string[] }> = [
   // AI harness / analysis invocation namespaces. These mix invoke + config, and legitimate
   // use:ai invocation POSTs here (not all of which match AI_ACTION_RE), so use:ai remains
   // accepted; manage:ai also covers them.
-  { prefixes: ["/api/ai", "/api/harness", "/api/agentic"], scopes: ["use:ai", "manage:ai"] },
+  //
+  // The AI agent's own controls are configuration, not invocation: its tool
+  // policy (PUT /api/ai-agent/policy) and its revocations (POST/DELETE
+  // /api/ai-agent/revocations) are admin-gated routes, and the agent identity
+  // service's management routes (register, revoke, revoke-type,
+  // revoke-principal, restore-principal, override under /api/ais) issue and
+  // withdraw AI-agent credentials — manage:ai, with manage:config accepted for
+  // /api/ais as on the read floor, which treats issuing agent credentials as
+  // configuration. Starting an agent run (POST /api/ai-agent/runs) is
+  // invocation and keeps use:ai; the run's grants are bounded by the key's
+  // scopes inside runAgentTask. These used to ride the "/api/ai" rule by bare
+  // string prefix, so an invoke-only use:ai key could rewrite the agent's
+  // policy or lift a revocation. Specific-first: listed before "/api/ai".
+  { prefixes: ["/api/ai-agent/runs"], scopes: ["use:ai", "manage:ai"] },
+  { prefixes: ["/api/ai-agent"], scopes: ["manage:ai"] },
+  { prefixes: ["/api/ais"], scopes: ["manage:ai", "manage:config"] },
+  { prefixes: ["/api/ai", "/api/ai-analyst", "/api/ai-analyses", "/api/harness", "/api/agentic"], scopes: ["use:ai", "manage:ai"] },
   // Compliance.
   { prefixes: ["/api/compliance", "/api/siem/compliance-reports"], scopes: ["manage:compliance"] },
   // Users / roles / access. /api/scim is the SCIM provisioning-token lifecycle:
@@ -478,7 +517,7 @@ export function keyAllowsWriteToPath(scopes: string[] | null | undefined, path: 
     return held.has("respond:actions") || held.has("manage:config");
   }
   for (const rule of WRITE_PATH_RULES) {
-    if (rule.prefixes.some((pre) => p === pre || p.startsWith(pre + "/") || p.startsWith(pre))) {
+    if (rule.prefixes.some((pre) => pathUnder(p, pre))) {
       const accepted = new Set(rule.scopes);
       if (AI_ACTION_RE.test(p)) { accepted.add("use:ai"); accepted.add("manage:ai"); }
       if (SOAR_TRIGGER_RE.test(p)) accepted.add("respond:actions");
@@ -848,7 +887,7 @@ export function classifyReadPath(path: string): string[] | null {
   const p = canonicalScopePath(path);
   if (AGENT_INSTALLER_RE.test(p)) return ["manage:config"];
   for (const rule of READ_SENSITIVE_PATH_RULES) {
-    if (rule.prefixes.some((pre) => p === pre || p.startsWith(pre + "/"))) return [...rule.scopes];
+    if (rule.prefixes.some((pre) => pathUnder(p, pre))) return [...rule.scopes];
   }
   return null;
 }
@@ -864,7 +903,7 @@ export function keyAllowsReadToPath(scopes: string[] | null | undefined, path: s
     return held.has("manage:config");
   }
   for (const rule of READ_SENSITIVE_PATH_RULES) {
-    if (rule.prefixes.some((pre) => p === pre || p.startsWith(pre + "/"))) {
+    if (rule.prefixes.some((pre) => pathUnder(p, pre))) {
       for (const s of rule.scopes) if (held.has(s)) return true;
       return false; // sensitive read namespace, but the key holds no scope that covers it
     }

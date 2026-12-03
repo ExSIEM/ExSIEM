@@ -1396,7 +1396,8 @@ never manages the owner's sign-in: adding or removing a passkey or MFA factor ne
 interactive session, so a leaked ingest key cannot turn itself into a console login.
 An ingest key (`write:logs`) pushes logs and cannot read them back: every search and
 query endpoint, including the ExQL console, hunts and federated search, takes
-`read:search` or `read:logs` ([docs/API.md → Scopes](docs/API.md#scopes)).
+`read:search` or `read:logs`; the Git configuration backup takes `export:data`, and the
+AI agent's policy and revocations take `manage:ai` ([docs/API.md → Scopes](docs/API.md#scopes)).
 
 **CEF (ArcSight format):**
 ```bash
