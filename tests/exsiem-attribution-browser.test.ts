@@ -515,6 +515,9 @@ try {
     await page.evaluate(() => fetch("/api/auth/logout", { method: "POST" }));
     await page.click('button[aria-label="Refresh all data"]');
     await page.waitForSelector('input[type="password"]', { timeout: 15_000 });
+    // The logo is an <img> with no fixed size: it measures 0 px wide until the
+    // image has loaded, which on a slow runner is after the password box appears.
+    await page.waitForFunction(() => Array.from(document.querySelectorAll("img")).some((i) => /exsiem-(logo|icon)\.png/.test(i.getAttribute("src") ?? "") && i.complete && i.getBoundingClientRect().width > 0), undefined, { timeout: 10_000 }).catch(() => undefined);
     const login = await page.evaluate(() => ({
       css: !!document.getElementById("tenant-custom-css"),
       colour: document.documentElement.style.getPropertyValue("--brand-primary"),

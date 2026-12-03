@@ -4272,7 +4272,9 @@ jobs:
     # 92-route page-walk alone needs ~13 minutes on a 1-core runner, and the
     # job carries fifty-plus steps including two full browser walks and several
     # production-server boots. 20 minutes cancelled it mid-walk.
-    timeout-minutes: 60
+    # 80, not 60: by December 2026 the job ran ~50 minutes on a typical runner and a
+    # slower one was cancelled 20 seconds before its last step finished.
+    timeout-minutes: 80
     env:
       DATABASE_URL: postgresql://exsiem_it:exsiem_it_pw@localhost:5432/exsiem_it
     steps:
