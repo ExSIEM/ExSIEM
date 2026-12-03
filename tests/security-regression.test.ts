@@ -182,7 +182,7 @@ function ok(cond: any, msg: string) { if (cond) { passed++; } else { failed++; f
   ok(/"\/api\/purple-team\/run"[\s\S]{0,120}requireAnalyst/.test(pt),
     "purpleTeamRoutes.ts: POST /run (injects attack telemetry) must gate on requireAnalyst");
   const lic = stripComments(read("server/licenseRoutes.ts"));
-  ok(/license\/activate"[\s\S]{0,80}requireRole\("superadmin"\)/.test(lic),
+  ok(/license\/activate"[\s\S]{0,80}requireSuperAdmin/.test(lic),
     "licenseRoutes.ts: install-wide license activate must gate on superadmin");
 }
 
@@ -1083,7 +1083,7 @@ function ok(cond: any, msg: string) { if (cond) { passed++; } else { failed++; f
       "licenseRoutes.ts: a refused key is recorded by 5-char prefix only");
   }
   // Consent must be withdrawable, install-wide and superadmin-gated like the grant.
-  ok(/app\.delete\("\/api\/license\/activate",[\s\S]{0,180}requireRole\("superadmin"\)/.test(lr2),
+  ok(/app\.delete\("\/api\/license\/activate",[\s\S]{0,180}requireSuperAdmin/.test(lr2),
     "licenseRoutes.ts: revoking support access must exist and be superadmin-only");
   const deact = ls.slice(ls.indexOf("export async function deactivateLicense"), ls.indexOf("export function invalidateLicenseCache"));
   ok(/\.delete\(systemSettings\)[\s\S]{0,200}eq\(systemSettings\.key, "license_key"\)/.test(deact),

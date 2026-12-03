@@ -99,7 +99,9 @@ app.post("/api/system-security/unlock", apiLimiter, isAuthenticated, enforceTena
     // Superadmin is the recovery authority: it may force-unlock without the code so a
     // lost code can never permanently brick a tenant. A tenant admin MUST supply the
     // correct break-glass code (verified constant-time, with a failed-attempt cooldown).
-    const bypass = currentUser?.role === 'superadmin';
+    // The no-code recovery is the platform operator's, signed in: a superadmin's
+    // API key supplies the code like anyone else (requirePlatformSession's rule).
+    const bypass = currentUser?.role === 'superadmin' && req.authMethod !== 'api_key';
 
     let systemSec;
     try {

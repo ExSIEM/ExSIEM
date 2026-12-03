@@ -12,6 +12,7 @@ import { sql } from "drizzle-orm";
 import { isAuthenticated } from "./auth";
 import { apiLimiter } from "./security";
 import { requireAdmin, requireSuperAdmin, effectiveRoleFor } from "./rbac";
+import { requirePlatformSession, refusedForApiKey } from "./middleware/interactiveSession";
 import { withSseSessionCheck, platformSseAuth } from "./liveLogBus";
 import { storage } from "./storage";
 import { DEFAULT_TENANT_ID } from "@shared/schema";
@@ -779,6 +780,9 @@ export function registerUpdateRoutes(app: Express): void {
       if (effectiveRoleFor(req) !== "superadmin") {
         return res.status(403).json({ error: "Superadmin role required to trigger a system update" });
       }
+      // Restarting the platform on new code is a platform action: a signed-in
+      // operator, never an API key (the node path above uses the cluster key).
+      if (refusedForApiKey(req, res)) return;
     }
 
     // This endpoint updates the node it runs on and nothing else; the fleet
@@ -880,7 +884,7 @@ export function registerUpdateRoutes(app: Express): void {
   // Admin-only: cluster update kicks off out-of-band commands on every node.
   // A viewer should never reach this; the inline role check matches the
   // sibling /api/system/update path above (which can also be cluster-key auth).
-  app.post("/api/system/cluster-update", isAuthenticated, (req: any, res) => {
+  app.post("/api/system/cluster-update", isAuthenticated, requirePlatformSession, (req: any, res) => {
     // Superadmin only, on the EFFECTIVE role (an MSSP grant clamps to analyst):
     // this delivers CLUSTER_KEY to every node and restarts each of them.
     if (effectiveRoleFor(req) !== "superadmin") {

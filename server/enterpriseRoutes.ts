@@ -10,7 +10,7 @@ const entLog = createChildLogger('enterprise-routes');
 import { Router } from 'express';
 import { isAuthenticated } from './auth';
 import { enforceTenantIsolation } from './security';
-import { requireAdmin, requireRole, requireSuperAdmin } from './rbac';
+import { requireAdmin, requireSuperAdmin } from './rbac';
 import { eventQueue, EventQueueService } from './eventQueueService';
 import { aiLoadBalancer } from './aiLoadBalancer';
 import { getBudgetStatus, setMonthlyBudget, getAllBudgetStatuses } from './aiTokenBudget';
@@ -478,7 +478,7 @@ router.get('/ai-resource', isAuthenticated, requireSuperAdmin, async (req, res) 
 /** POST /api/enterprise/ai-resource/mode — set override mode.
  *  superadmin-only: setMode() is a process-GLOBAL override (affects every
  *  tenant's AI processing), so a per-tenant admin must not be able to flip it. */
-router.post('/ai-resource/mode', requireRole("superadmin"), async (req, res) => {
+router.post('/ai-resource/mode', requireSuperAdmin, async (req, res) => {
   const { mode } = req.body;
   const valid = ['auto', 'cpu_only', 'gpu_always', 'rule_based'];
   if (!valid.includes(mode)) {

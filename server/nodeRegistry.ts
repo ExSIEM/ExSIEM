@@ -4,6 +4,7 @@ import { sql } from "drizzle-orm";
 import { securityLogs } from "@shared/schema";
 import { isAuthenticated } from "./auth";
 import { requireSuperAdmin } from "./rbac";
+import { requirePlatformSession } from "./middleware/interactiveSession";
 import { apiLimiter, auditLog, SecurityEvents } from "./security";
 import { enforceClusterTransport } from "./lib/clusterTls";
 import { collectLocalNodeStats, getLocalRecentAlerts } from "./fleetMonitor";
@@ -433,7 +434,7 @@ export function registerNodeRegistryRoutes(app: Express): void {
   // expiring, tenant-scoped enrollment token (EX-001/EX-002). The token is the
   // ONLY way to bind a new cluster node to a tenant. Body: { tenantId?, nodeType?,
   // ttlMinutes? }. tenantId defaults to the caller's own tenant.
-  app.post("/api/cluster/enrollment-tokens", isAuthenticated, asyncHandler(async (req: any, res) => {
+  app.post("/api/cluster/enrollment-tokens", isAuthenticated, requirePlatformSession, asyncHandler(async (req: any, res) => {
     try {
       const userRole = req.user?.role /* server-stamped DB role only; never the IdP claim */;
       if (userRole !== "superadmin") {
@@ -514,7 +515,7 @@ export function registerNodeRegistryRoutes(app: Express): void {
   }));
 
   // DELETE /api/cluster/nodes/:id
-  app.delete("/api/cluster/nodes/:id", isAuthenticated, asyncHandler(async (req: any, res) => {
+  app.delete("/api/cluster/nodes/:id", isAuthenticated, requirePlatformSession, asyncHandler(async (req: any, res) => {
     try {
       const userRole = req.user?.role /* server-stamped DB role only; never the IdP claim */;
       if (userRole !== "superadmin") {

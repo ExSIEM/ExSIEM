@@ -1395,6 +1395,11 @@ Create an API key in **Settings → API Keys**. A key authenticates as its owner
 never manages the owner's sign-in: adding or removing a passkey or MFA factor, or
 subscribing a browser to offense push alerts, needs an interactive session, so a leaked
 ingest key cannot turn itself into a console login or a feed of the tenant's offenses.
+A superadmin's key reads platform status but never performs a platform action — granting
+or revoking superadmin, creating a tenant, restoring a backup, minting a node enrollment
+token, updating the platform, or any other superadmin-only write answers
+`403 interactive_session_required` — so a leaked key is not control of the deployment
+(full list: [docs/API_QUICK_REFERENCE.md](docs/API_QUICK_REFERENCE.md)).
 An ingest key (`write:logs`) pushes logs and cannot read them back: every search and
 query endpoint, including the ExQL console, hunts and federated search, takes
 `read:search` or `read:logs`; the Git configuration backup takes `export:data`, and the
