@@ -1398,7 +1398,11 @@ ingest key cannot turn itself into a console login or a feed of the tenant's off
 An ingest key (`write:logs`) pushes logs and cannot read them back: every search and
 query endpoint, including the ExQL console, hunts and federated search, takes
 `read:search` or `read:logs`; the Git configuration backup takes `export:data`, and the
-AI agent's policy and revocations take `manage:ai` ([docs/API.md → Scopes](docs/API.md#scopes)).
+AI agent's policy and revocations take `manage:ai`; starting a purple-team simulation or a
+detection-validation run, which injects fabricated attacks that raise real alerts, takes
+`manage:rules` ([docs/API.md → Scopes](docs/API.md#scopes)). A write path no rule names
+accepts any write scope unless `EXSIEM_APIKEY_STRICT_WRITE_FLOOR` is on
+([docs/CONFIGURATION.md](docs/CONFIGURATION.md#api-key-write-floor)).
 
 **CEF (ArcSight format):**
 ```bash

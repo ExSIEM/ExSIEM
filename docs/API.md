@@ -324,6 +324,8 @@ Notes:
 - Log ingestion specifically requires `write:logs` — a key scoped only to e.g. `use:ai` cannot ingest.
 - A query sent over `POST` is a read. Every POST that answers with log rows — `/api/logs/search`, `/api/logs/ai-search`, `/api/log-search`, `/api/siem/logs/search`, `/api/siem/search`, `/api/exql/execute`, `/api/logs/exql`, `/api/siem/ai-log-search`, `/api/saved-searches/:id/run`, `/api/hunts/:id/run`, `/api/federated/search` — takes `read:search`, `read:logs` or `manage:search`, and `write:logs` does **not** reach it: an ingest key pushes logs, it does not read them back. Saved searches, learned queries (`/api/exql/learned`), hunts and threat hunts — including `POST /api/threat-hunts/:id/queries`, which runs a query and stores its rows — are `manage:search`. `POST /api/logs/reparse` (rewrites stored logs in place) is `manage:config`.
 - A scope rule covers its namespace and the paths beneath it, never a namespace that merely starts with the same letters: `/api/config` (`manage:config`) does not cover `/api/config-backup`, and `/api/ai` does not cover `/api/ai-agent` or `/api/ais`. So the configuration backup to Git (`/api/config-backup/*`) takes `export:data`, not `manage:config`; the AI agent's policy and revocations (`/api/ai-agent/policy`, `/api/ai-agent/revocations`) take `manage:ai` (starting a run, `POST /api/ai-agent/runs`, stays `use:ai`); and the agent identity service's management routes (`/api/ais/*`) take `manage:ai` or `manage:config` — with or without `EXSIEM_APIKEY_STRICT_WRITE_FLOOR`.
+- Starting a purple-team simulation (`POST /api/purple-team/run`) or a detection-validation run (`POST /api/detection-validation/run`) takes `manage:rules`. Both inject fabricated attack telemetry into the live pipeline, where it raises alerts, opens offenses and can fire playbooks; previously neither namespace had a write rule, so a key holding any write scope — an ingest key scoped only `write:logs` — could start one. The key's owner must also be analyst or above.
+- A write (`POST`/`PUT`/`PATCH`/`DELETE`) to a path that no scope rule names is **not** default-deny: it accepts a key holding any write-ish scope, unless `EXSIEM_APIKEY_STRICT_WRITE_FLOOR` is on, in which case it needs a `manage:*` scope ([CONFIGURATION.md → API key write floor](CONFIGURATION.md#api-key-write-floor)).
 - `export:data` gates full backups and per-table exports (the most concentrated exfiltration capability) — nothing else implies it; grant sparingly.
 - `read:agents` gates the endpoint-agent fleet — `GET /api/agents`, `/api/agents/summary`, `/api/agents/:id`, `/api/agent-groups`, `/api/agent-detection-rules`, `/api/agent-version` and `/api/fleet/*`. These were previously unmapped, so any explicitly-scoped key inherited its owner's fleet view. Grant it deliberately: the fleet surface includes per-host OS and agent versions, heartbeat liveness, cloud metadata, and `certificateFingerprint` / `authMethod` — i.e. which hosts are unpatched, which are silent, and which are not mTLS-pinned. `manage:config` also satisfies it. `GET /api/agents/:id/installer` is **not** covered — it mints an enrollment credential and remains `manage:config` only.
 - `GET /api/security-brief` requires `read:analytics` or `manage:reports`. It was previously unmapped and reachable by any scoped key; it is both a tenant telemetry summary and an AI model invocation.
@@ -1350,7 +1352,7 @@ Continuous purple-team validation — injects fabricated telemetry and verifies 
 
 ```
 GET  /api/detection-validation/history    — coverage time series + regression stats (?limit=96, max 500)
-POST /api/detection-validation/run        — run one cycle now (analyst+); { "scenarioIds"?: [...] }
+POST /api/detection-validation/run        — run one cycle now (analyst+; API key: manage:rules); { "scenarioIds"?: [...] }
 ```
 
 **Run response:** `{ "snapshot": { "overallCoverage", "detectedCount", "partialCount", "missedCount", "perScenario": [...], "regressions": [...] }, "regressionCount": 1 }`. Returns `409` with code `VALIDATION_RUN_IN_PROGRESS` if a cycle is already running.
@@ -1483,7 +1485,7 @@ GET    /api/supply-chain/scan-history      — last 20 scans
 
 ### Attack Simulation (`/api/purple-team`)
 
-Built-in scenario library; running a simulation **injects fabricated attack telemetry into the live pipeline** (fires real alerts) — analyst+ required.
+Built-in scenario library; running a simulation **injects fabricated attack telemetry into the live pipeline** (fires real alerts) — analyst+ required, and an API key needs `manage:rules`.
 
 ```
 GET  /api/purple-team/scenarios       — scenario library (?tactic=&category=&difficulty=)

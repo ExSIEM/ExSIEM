@@ -1204,6 +1204,21 @@ A git repository of Sigma rules, planned and applied with each rule's own test l
 | `POST` | `/api/siem/detections/plan` | `{"source","files":[{"path","yaml"}],"enableNew"?,"retire"?}` → create / update / unchanged / retire per rule, with test results; changes nothing. Content developer or `manage:rules` |
 | `POST` | `/api/siem/detections/apply` | Same body; applies the plan in one transaction, or `422` and nothing changed while any test or file fails |
 
+#### Purple team and detection validation (`/api/purple-team/...`, `/api/detection-validation/...`)
+
+A run injects fabricated attack telemetry into the live pipeline: it raises real alerts, can open offenses and fire playbooks. Starting one needs analyst or above, and an API key needs `manage:rules` (a key with only e.g. `write:logs` gets `403 insufficient_scope`).
+
+| Method | Path | Description |
+|--------|------|-------------|
+| `GET` | `/api/purple-team/scenarios` | Scenario library (`?tactic=&category=&difficulty=`) |
+| `GET` | `/api/purple-team/scenarios/:id` | Scenario detail, including log templates |
+| `POST` | `/api/purple-team/run` | Start a simulation `{"scenarioIds":"all"\|[…],"dryRun"?,"delayMs"?}` — analyst+, API key `manage:rules` |
+| `GET` | `/api/purple-team/runs` | Recent runs (`?limit=`) |
+| `GET` | `/api/purple-team/runs/:id` | One run with per-scenario results |
+| `GET` | `/api/purple-team/coverage` | Coverage matrix by MITRE tactic (`?historyLimit=`) |
+| `GET` | `/api/detection-validation/history` | Coverage time series and regressions (`?limit=`, max 500) |
+| `POST` | `/api/detection-validation/run` | Run one validation cycle now `{"scenarioIds"?:[…]}` — analyst+, API key `manage:rules`; `409` while one is running |
+
 #### Log Gate Rules (`/api/gate-rules/...`)
 
 Gate rules filter/drop logs before they hit the database — used to reduce noise and control storage costs.
