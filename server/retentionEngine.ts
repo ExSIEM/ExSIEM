@@ -29,6 +29,7 @@ import { eq, and, sql, lte, inArray } from "drizzle-orm";
 // never showed, including purging a tenant the UI reported as under legal hold.
 import { POLICY_PRECEDENCE_SQL, pickPolicyPerTenant } from "./retentionPolicyResolution";
 import { probe, takeCapped } from "./sweepCoverage";
+import { isOpenOffenseEvidence, OPEN_OFFENSE_STATUS_LIST } from "./lib/openOffenseEvidence";
 
 // Backstop against an unbounded fan-out inside a setInterval, not an expected
 // limit. Crossing it means tenants go unenforced, so it is env-tunable and — via
@@ -393,7 +394,7 @@ export async function dropExpiredLogPartitions(opts: { table?: string; now?: Dat
     const evidence: any = await db.execute(sql`
       SELECT 1 FROM log_offense_mapping m
       JOIN offenses o ON o.id = m.offense_id
-      WHERE o.status IN ('open', 'investigating', 'escalated')
+      WHERE o.status IN ${OPEN_OFFENSE_STATUS_LIST}
         AND EXISTS (SELECT 1 FROM ${partition} l WHERE l.id = m.log_id)
       LIMIT 1
     `);
@@ -444,11 +445,7 @@ async function enforceRetentionForTenant(tenantId: string, ret: ResolvedRetentio
       WHERE id IN (
         SELECT l.id FROM security_logs l
         WHERE l.tenant_id = ${tenantId} AND l.timestamp < ${securityLogsCutoff}
-          AND NOT EXISTS (
-            SELECT 1 FROM log_offense_mapping m
-            JOIN offenses o ON o.id = m.offense_id
-            WHERE m.log_id = l.id AND o.status IN ('open', 'investigating', 'escalated')
-          )
+          AND NOT ${isOpenOffenseEvidence(sql`l.id`)}
         LIMIT ${BATCH_SIZE}
       )
     `);
@@ -500,7 +497,7 @@ async function enforceRetentionForTenant(tenantId: string, ret: ResolvedRetentio
   // …and only alerts whose offense (if any) is itself closed.
   const alertCount = await batchedDelete("alerts",
     sql`tenant_id = ${tenantId} AND created_at < ${alertCutoff} AND status IN ('resolved', 'closed', 'false_positive')
-        AND NOT EXISTS (SELECT 1 FROM offenses o WHERE o.id = alerts.offense_id AND o.status IN ('open', 'investigating', 'escalated'))`);
+        AND NOT EXISTS (SELECT 1 FROM offenses o WHERE o.id = alerts.offense_id AND o.status IN ${OPEN_OFFENSE_STATUS_LIST})`);
   if (alertCount > 0) results.push({ table: "alerts", deletedCount: alertCount });
 
   // ai_insights
@@ -515,7 +512,7 @@ async function enforceRetentionForTenant(tenantId: string, ret: ResolvedRetentio
   // ueba_anomalies — only delete resolved
   const uebaCount = await batchedDelete("ueba_anomalies",
     sql`tenant_id = ${tenantId} AND created_at < ${cutoff} AND status IN ('resolved', 'false_positive')
-        AND NOT EXISTS (SELECT 1 FROM offenses o WHERE o.id = ueba_anomalies.linked_offense_id AND o.status IN ('open', 'investigating', 'escalated'))`);
+        AND NOT EXISTS (SELECT 1 FROM offenses o WHERE o.id = ueba_anomalies.linked_offense_id AND o.status IN ${OPEN_OFFENSE_STATUS_LIST})`);
   if (uebaCount > 0) results.push({ table: "ueba_anomalies", deletedCount: uebaCount });
 
   // soar_playbook_executions — delete completed/failed

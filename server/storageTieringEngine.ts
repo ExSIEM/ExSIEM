@@ -30,6 +30,7 @@ const tlog = createChildLogger("tiering");
 import { db, pool } from "./db";
 import { writeFileDurable } from "./lib/durableWrite";
 import { usableLocalBucketDir } from "./lib/localStoragePath";
+import { isOpenOffenseEvidence } from "./lib/openOffenseEvidence";
 import {
   securityLogs, retentionPolicies, tenants,
   logStorageBuckets, logObjectReferences, logStorageConfigs,
@@ -378,11 +379,20 @@ async function _transitionWarmToColdLocked(tenantId: string, config: TierConfig)
   let hasMore = true;
 
   while (hasMore) {
+    // Rows that are evidence of a still-open offense are neither exported nor
+    // deleted: the DELETE below cascades log_offense_mapping, so tiering them out
+    // emptied the investigation (getLogsByOffense returned nothing) at
+    // warmRetentionDays — 7 days by default — while the retention engine, at
+    // logRetentionDays, kept exactly these rows. Same definition as that engine.
+    // They stay warm in PostgreSQL and tier out on the first cycle after the
+    // offense closes. Selecting them out (rather than skipping them at the
+    // DELETE) keeps export and delete in agreement: nothing is half-moved.
     const warmLogs = await db.select().from(securityLogs)
       .where(and(
         eq(securityLogs.tenantId, tenantId),
         eq(securityLogs.storageTier, "warm"),
         lt(securityLogs.timestamp, cutoff),
+        sql`NOT ${isOpenOffenseEvidence(sql`${securityLogs.id}`)}`,
       ))
       .orderBy(securityLogs.timestamp)
       .limit(BATCH_SIZE);
@@ -640,9 +650,26 @@ async function _transitionWarmToColdLocked(tenantId: string, config: TierConfig)
         // fan-out results and double-counting every materialized view (EPS, source,
         // threat rollups) for all tiered data. The ingest write is authoritative;
         // this transition only needs to move the row out of Postgres.
+        // A row that became evidence of an open offense AFTER the batch was
+        // selected (an offense opened mid-export) must not be deleted — and must
+        // not be left behind while its copy sits in this object either. Abort
+        // the whole cutover: it rolls back, the blob is cleaned up below, and the
+        // next cycle's selection leaves that row out.
+        // FOR UPDATE first: a mapping insert takes KEY SHARE on its log row (the
+        // FK), so from here no new mapping to these rows can commit before we do.
+        const idList = sql.join(ids.map((id: string) => sql`${id}`), sql`, `);
+        await tx.execute(sql`SELECT id FROM security_logs WHERE id IN (${idList}) FOR UPDATE`);
+        const nowEvidence: any = await tx.execute(sql`
+          SELECT l.id FROM security_logs l
+          WHERE l.id IN (${idList}) AND ${isOpenOffenseEvidence(sql`l.id`)}
+          LIMIT 1
+        `);
+        if (((nowEvidence.rows ?? nowEvidence) as any[]).length > 0) {
+          throw new Error(`warm→cold cutover for ${objectKey} aborted: a row in the batch became evidence of an open offense while it was being exported — retried next cycle without it`);
+        }
         await tx.execute(sql`
           DELETE FROM security_logs
-          WHERE id IN (${sql.join(ids.map((id: string) => sql`${id}`), sql`, `)})
+          WHERE id IN (${idList})
         `);
       });
     } catch (err: any) {

@@ -3088,7 +3088,7 @@ is honest — and the docs say so in the same words.
 - **Works Day One** — 1,070 out-of-box correlation rules, 3,499 log parsers, 60 MITRE technique detectors
 - **Any AI Model** — OpenAI, Anthropic, Ollama (local CPU), vLLM, llamafile, or any OpenAI-compatible API
 - **Universal Log Ingestion** — syslog (RFC 3164/5424), JSON/NDJSON, CEF, LEEF, file upload, REST API — all normalized to the same schema
-- **Tiered Storage** — hot/warm/cold/frozen tiering with automatic data lifecycle
+- **Tiered Storage** — hot/warm/cold/frozen tiering with automatic data lifecycle. Logs that are evidence of a still-open offense stay in PostgreSQL past the warm window and tier out once the offense closes — moving them to cold used to delete their offense links, leaving the investigation with no events
 - **Alert Intelligence** — alert stitching, SmartScore risk prioritization, agentic AI investigation
 - **SOAR Built-In** — 16 action types, 52 out-of-box playbooks, variable interpolation, real async execution engine with per-step retry and on-failure branching
 - **Real-Time Live Streaming** — SSE-based terminal log viewer with sub-100ms latency; no polling
