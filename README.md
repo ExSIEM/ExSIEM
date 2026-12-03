@@ -99,7 +99,7 @@ per-tenant role ceiling (a superadmin switches it on from the Single sign-on pag
 Sigma import **and export** (a rule leaves as portable Sigma YAML with a lossless native block, so a library can live in git and come back exactly), and [detection as code](docs/DETECTION_AS_CODE.md): a repository of rules is planned and applied from CI, each rule's own example log lines checked by the engine's evaluator before it deploys · every rule edit, disable, delete and engine auto-disable is an immutable **version** with a field diff and an actor, restorable from the rule list (a deleted rule comes back under its original id) · AES-256-GCM encryption at rest · a 1,609-invariant
 security-regression gate run on every change.
 
-**Ingest surfaces:** syslog (UDP/TCP/TLS, with log sources auto-discovered on a
+**Ingest surfaces:** syslog (UDP/TCP/TLS — TCP newline-framed or RFC 6587 octet-counted, as syslog-ng's `syslog()` driver and rsyslog's `octet-counted` framing send — with log sources auto-discovered on a
 device's first event — point a firewall at the port and it registers itself, and
 unlike most SIEMs a badly-parsed row is not forever: stored logs with an unknown
 source are re-run through the current parsers by a slow background sweep and
