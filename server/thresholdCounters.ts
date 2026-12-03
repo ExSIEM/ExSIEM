@@ -18,7 +18,7 @@
  * writes them all with ONE upsert (unnest), reads the window sum for every
  * touched key with ONE query, and fires the keys that crossed their
  * threshold through the pipeline's existing cooldown / stamp / alert path.
- * Cost per flush is proportional to the DISTINCT KEYS touched in that
+ * Cost per flush is proportional to the DISTINCT (KEY, BUCKET) PAIRS touched in that
  * interval, never to events, and security_logs is never read.
  *
  * WHY POSTGRESQL AND NOT A MAP. Every node of a cluster correlates the
@@ -30,7 +30,11 @@
  *
  * SEMANTICS KEPT FROM THE RECOUNT. The window ends at the EVENT's time, not
  * the wall clock, so late and out-of-order events count in the window they
- * belong to; group keys are case-folded by the same resolveGroupKey; a
+ * belong to — and ONLY in it: a window is bounded above by the bucket holding
+ * its anchor event, so events stamped AFTER the anchor never count toward it
+ * (2026-12: a replayed 09:50/09:51 pair was summed with live 10:00–10:03
+ * events and fired a "5 in 5 minutes" rule no real window supports). Each
+ * event-time bucket touched in a flush is checked as its own window; group keys are case-folded by the same resolveGroupKey; a
  * `uniqueField` rule counts DISTINCT members (threshold_members); the alert
  * carries contributing log ids (a bounded set of the most recent ones);
  * simulated (purple-team) triggers bypass the cooldown as before. The one
@@ -100,14 +104,28 @@ export const THRESHOLD_COUNTER_DDL: readonly string[] = [
      PRIMARY KEY (rule_id, tenant_id, group_key, bucket)
    )`,
   `CREATE INDEX IF NOT EXISTS threshold_buckets_bucket_idx ON threshold_buckets (bucket)`,
+  // One row per (member, bucket) it was seen in. A single "latest bucket" per
+  // member cannot answer a bounded window: a member seen at 09:51 and again at
+  // 10:02 would read as 10:02 only and drop out of the 09:51 window — and a
+  // first/last pair is no better (seen 09:40 and 10:02 is not "in" 09:46–09:51).
   `CREATE TABLE IF NOT EXISTS threshold_members (
      rule_id   TEXT NOT NULL,
      tenant_id TEXT NOT NULL,
      group_key TEXT NOT NULL,
      member    TEXT NOT NULL,
      bucket    TIMESTAMPTZ NOT NULL,
-     PRIMARY KEY (rule_id, tenant_id, group_key, member)
+     PRIMARY KEY (rule_id, tenant_id, group_key, member, bucket)
    )`,
+  // A table created before the per-bucket key kept one row per member: widen its key in place (rows stay valid).
+  `DO $$
+   DECLARE pk text;
+   BEGIN
+     SELECT c.conname INTO pk FROM pg_constraint c JOIN pg_index i ON i.indexrelid = c.conindid
+      WHERE c.conrelid = to_regclass('threshold_members') AND c.contype = 'p' AND i.indnatts = 4;
+     IF pk IS NOT NULL THEN
+       EXECUTE format('ALTER TABLE threshold_members DROP CONSTRAINT %I, ADD PRIMARY KEY (rule_id, tenant_id, group_key, member, bucket)', pk);
+     END IF;
+   END $$`,
   `CREATE INDEX IF NOT EXISTS threshold_members_bucket_idx ON threshold_members (bucket)`,
   `CREATE TABLE IF NOT EXISTS threshold_fired (
      rule_id   TEXT NOT NULL,
@@ -119,9 +137,10 @@ export const THRESHOLD_COUNTER_DDL: readonly string[] = [
 ];
 
 interface PendingBucket { ruleId: string; tenantId: string; groupKey: string; bucketMs: number; n: number; ids: string[] }
+/** One (rule, tenant, group, event-time bucket) touched in a flush: checked as the window ending at its latest event. */
 interface Touched {
-  rule: ThresholdRuleLike; log: BatchLogEntry; groupKey: string; anchorMs: number; simulated: boolean;
-  members: Map<string, number> | null; // member → latest bucket
+  rule: ThresholdRuleLike; log: BatchLogEntry; groupKey: string; anchorMs: number; bucketMs: number; simulated: boolean;
+  members: Set<string> | null; // distinct members seen in this bucket
 }
 
 let _hooks: ThresholdEngineHooks | null = null;
@@ -149,8 +168,12 @@ export interface FlushReport { buckets: number; members: number; checked: number
 function pendingKey(ruleId: string, tenantId: string, groupKey: string, bucketMs: number): string {
   return `${ruleId}\u0000${tenantId}\u0000${groupKey}\u0000${bucketMs}`;
 }
-function touchedKey(ruleId: string, tenantId: string, groupKey: string): string {
-  return `${ruleId}\u0000${tenantId}\u0000${groupKey}`;
+function touchedKey(ruleId: string, tenantId: string, groupKey: string, bucketMs: number): string {
+  return `${ruleId}\u0000${tenantId}\u0000${groupKey}\u0000${bucketMs}`;
+}
+/** First bucket of the window that ends at anchorMs. */
+function windowStartBucket(x: Touched): number {
+  return Math.floor((x.anchorMs - x.rule.timeWindowMs) / THRESHOLD_BUCKET_MS) * THRESHOLD_BUCKET_MS;
 }
 
 export async function ensureThresholdCounterTables(): Promise<void> {
@@ -247,20 +270,17 @@ export function recordThresholdHit(rule: ThresholdRuleLike, log: BatchLogEntry):
   const id = (log as any).id;
   if (typeof id === "string" && id && b.ids.length < THRESHOLD_RECENT_IDS_PER_BUCKET) b.ids.push(id);
 
-  const tk = touchedKey(rule.id, tenantId, groupKey);
+  const tk = touchedKey(rule.id, tenantId, groupKey, bucketMs);
   let t = _touched.get(tk);
   if (!t) {
-    t = { rule, log, groupKey, anchorMs, simulated: hooks.isSimulated(log), members: rule.uniqueField ? new Map() : null };
+    t = { rule, log, groupKey, anchorMs, bucketMs, simulated: hooks.isSimulated(log), members: rule.uniqueField ? new Set() : null };
     _touched.set(tk, t);
   } else if (anchorMs >= t.anchorMs) {
     t.rule = rule; t.log = log; t.anchorMs = anchorMs; t.simulated = hooks.isSimulated(log);
   }
   if (t.members && rule.uniqueField) {
     const member = hooks.resolveEntryField(log, rule.uniqueField);
-    if (member) {
-      const prev = t.members.get(member);
-      if (prev === undefined || bucketMs > prev) t.members.set(member, bucketMs);
-    }
+    if (member) t.members.add(member);
   }
   stats.hits++;
   if (_pendingHits++ === 0) _oldestPendingAt = Date.now();
@@ -325,35 +345,39 @@ async function doFlush(): Promise<FlushReport> {
     const mr: string[] = [], mt: string[] = [], mg: string[] = [], mm: string[] = [], mb: Date[] = [];
     for (const x of touched.values()) {
       if (!x.members) continue;
-      for (const [member, bucketMs] of x.members) { mr.push(x.rule.id); mt.push(x.log.tenantId || ""); mg.push(x.groupKey); mm.push(member.length > GROUP_KEY_MAX_CHARS ? member.slice(0, GROUP_KEY_MAX_CHARS) : member); mb.push(new Date(bucketMs)); }
+      for (const member of x.members) { mr.push(x.rule.id); mt.push(x.log.tenantId || ""); mg.push(x.groupKey); mm.push(member.length > GROUP_KEY_MAX_CHARS ? member.slice(0, GROUP_KEY_MAX_CHARS) : member); mb.push(new Date(x.bucketMs)); }
     }
     if (mr.length > 0) {
       await pool.query(
         `INSERT INTO threshold_members AS m (rule_id, tenant_id, group_key, member, bucket)
          SELECT * FROM unnest($1::text[], $2::text[], $3::text[], $4::text[], $5::timestamptz[])
-         ON CONFLICT (rule_id, tenant_id, group_key, member) DO UPDATE SET bucket = GREATEST(m.bucket, EXCLUDED.bucket)`,
+         ON CONFLICT (rule_id, tenant_id, group_key, member, bucket) DO NOTHING`,
         [mr, mt, mg, mm, mb],
       );
       report.members = mr.length; stats.upsertedMembers += mr.length;
     }
 
-    // Window sums for every touched key, in one statement each (counts, then distinct members).
-    const cr: string[] = [], ct: string[] = [], cg: string[] = [], cws: Date[] = [], keys: Touched[] = [];
-    const dr: string[] = [], dt: string[] = [], dg: string[] = [], dws: Date[] = [], dkeys: Touched[] = [];
+    // Window sums for every touched (key, bucket), in one statement each (counts,
+    // then distinct members). A window is [start bucket, the anchor's bucket]:
+    // without the upper bound a late event's window also summed every bucket
+    // after it, so replayed history plus live traffic crossed thresholds no
+    // real window did.
+    const cr: string[] = [], ct: string[] = [], cg: string[] = [], cws: Date[] = [], cwe: Date[] = [], keys: Touched[] = [];
+    const dr: string[] = [], dt: string[] = [], dg: string[] = [], dws: Date[] = [], dwe: Date[] = [], dkeys: Touched[] = [];
     for (const x of touched.values()) {
-      const windowStartMs = Math.floor((x.anchorMs - x.rule.timeWindowMs) / THRESHOLD_BUCKET_MS) * THRESHOLD_BUCKET_MS;
-      if (x.members) { dr.push(x.rule.id); dt.push(x.log.tenantId || ""); dg.push(x.groupKey); dws.push(new Date(windowStartMs)); dkeys.push(x); }
-      else { cr.push(x.rule.id); ct.push(x.log.tenantId || ""); cg.push(x.groupKey); cws.push(new Date(windowStartMs)); keys.push(x); }
+      const ws = new Date(windowStartBucket(x)), we = new Date(x.bucketMs);
+      if (x.members) { dr.push(x.rule.id); dt.push(x.log.tenantId || ""); dg.push(x.groupKey); dws.push(ws); dwe.push(we); dkeys.push(x); }
+      else { cr.push(x.rule.id); ct.push(x.log.tenantId || ""); cg.push(x.groupKey); cws.push(ws); cwe.push(we); keys.push(x); }
     }
     const crossed: Touched[] = [];
     if (keys.length > 0) {
       const res = await pool.query(
         `SELECT u.i, COALESCE(sum(b.n), 0)::int AS n
-           FROM unnest($1::text[], $2::text[], $3::text[], $4::timestamptz[]) WITH ORDINALITY AS u(r, t, g, ws, i)
+           FROM unnest($1::text[], $2::text[], $3::text[], $4::timestamptz[], $5::timestamptz[]) WITH ORDINALITY AS u(r, t, g, ws, we, i)
            LEFT JOIN threshold_buckets b
-             ON b.rule_id = u.r AND b.tenant_id = u.t AND b.group_key = u.g AND b.bucket >= u.ws
+             ON b.rule_id = u.r AND b.tenant_id = u.t AND b.group_key = u.g AND b.bucket >= u.ws AND b.bucket <= u.we
           GROUP BY u.i`,
-        [cr, ct, cg, cws],
+        [cr, ct, cg, cws, cwe],
       );
       for (const row of res.rows as Array<{ i: string | number; n: number }>) {
         const x = keys[Number(row.i) - 1];
@@ -362,12 +386,12 @@ async function doFlush(): Promise<FlushReport> {
     }
     if (dkeys.length > 0) {
       const res = await pool.query(
-        `SELECT u.i, count(m.member)::int AS n
-           FROM unnest($1::text[], $2::text[], $3::text[], $4::timestamptz[]) WITH ORDINALITY AS u(r, t, g, ws, i)
+        `SELECT u.i, count(DISTINCT m.member)::int AS n
+           FROM unnest($1::text[], $2::text[], $3::text[], $4::timestamptz[], $5::timestamptz[]) WITH ORDINALITY AS u(r, t, g, ws, we, i)
            LEFT JOIN threshold_members m
-             ON m.rule_id = u.r AND m.tenant_id = u.t AND m.group_key = u.g AND m.bucket >= u.ws
+             ON m.rule_id = u.r AND m.tenant_id = u.t AND m.group_key = u.g AND m.bucket >= u.ws AND m.bucket <= u.we
           GROUP BY u.i`,
-        [dr, dt, dg, dws],
+        [dr, dt, dg, dws, dwe],
       );
       for (const row of res.rows as Array<{ i: string | number; n: number }>) {
         const x = dkeys[Number(row.i) - 1];
@@ -376,6 +400,8 @@ async function doFlush(): Promise<FlushReport> {
     }
     report.checked = keys.length + dkeys.length; stats.checks += report.checked;
 
+    // Earliest window first: the cooldown then anchors on the first window that crossed.
+    crossed.sort((a, b) => a.anchorMs - b.anchorMs);
     for (const x of crossed) enqueueFire(x);
     report.crossed = crossed.length; stats.crossed += crossed.length;
     stats.flushes++;
@@ -390,7 +416,7 @@ async function doFlush(): Promise<FlushReport> {
     for (const [k, x] of touched) {
       const cur = _touched.get(k);
       if (!cur) _touched.set(k, x);
-      else if (cur.members && x.members) for (const [m, b] of x.members) if ((cur.members.get(m) ?? -1) < b) cur.members.set(m, b);
+      else if (cur.members && x.members) for (const m of x.members) cur.members.add(m);
     }
     _pendingHits = Math.max(_pendingHits, 1);
     if (!_oldestPendingAt) _oldestPendingAt = startedAt;
@@ -449,12 +475,12 @@ async function fireOne(x: Touched): Promise<void> {
       );
       if ((gate.rowCount ?? gate.rows?.length ?? 0) === 0) return;
     }
-    const windowStartMs = Math.floor((x.anchorMs - x.rule.timeWindowMs) / THRESHOLD_BUCKET_MS) * THRESHOLD_BUCKET_MS;
+    // Evidence from the same bounded window that crossed — never from events after the anchor.
     const idsRes = await pool.query(
       `SELECT recent_ids FROM threshold_buckets
-        WHERE rule_id = $1 AND tenant_id = $2 AND group_key = $3 AND bucket >= $4
+        WHERE rule_id = $1 AND tenant_id = $2 AND group_key = $3 AND bucket >= $4 AND bucket <= $5
         ORDER BY bucket DESC LIMIT 16`,
-      [x.rule.id, tenantId, x.groupKey, new Date(windowStartMs)],
+      [x.rule.id, tenantId, x.groupKey, new Date(windowStartBucket(x)), new Date(x.bucketMs)],
     );
     const ids: string[] = [];
     const seen = new Set<string>();
