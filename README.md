@@ -3728,8 +3728,9 @@ Configure in **Settings → Notification Channels**. All outbound webhooks enfor
 **A stored credential is only sent where it was entered for.** Editing a
 connector's destination — a Jira or ServiceNow instance URL, a Splunk HEC URL,
 a webhook URL, an AI model's endpoint, an EDR or firewall base URL, an Azure
-storage account, an OIDC issuer, a cloud-API log source's endpoint — needs its
-secret typed again in the same save; with the secret left masked the save is
+storage account, an OIDC issuer, a cloud-API log source's endpoint, an OTLP
+export drain's endpoint — needs its secret (or the drain's headers) typed again
+in the same save; with the secret left masked the save is
 refused (400, naming the field), so nobody can repoint a key they cannot see.
 Every destination field gets the same address check as a webhook URL.
 

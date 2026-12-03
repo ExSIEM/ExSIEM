@@ -10,7 +10,8 @@
  * shape: an AI model's endpoint with apiKey "***hidden***", a webhook's url
  * with its masked headers, an EDR collector's / firewall connector's baseUrl,
  * an Azure collector's storage account, an OIDC issuer, a cloud-API log
- * source's apiEndpoint.
+ * source's apiEndpoint, an OTLP export drain's endpoint (whose write-only
+ * headers carry the collector token).
  *
  * WHAT THIS CHECKS, through the real routes against a real database, for each
  * surface:
@@ -27,6 +28,8 @@
  * Shown to fail: with integrationWriteProblem() returning null, the
  * integration surfaces go red (200 instead of 400); with
  * credentialMustBeReentered() returning null, every surface goes red.
+ * With the OTLP drain's endpoint check disabled, its two pins go red (200,
+ * the endpoint moved with the stored headers).
  *
  * Run: DATABASE_URL=… npx tsx tests/a-stored-credential-does-not-follow-a-new-destination.test.ts
  */
@@ -178,6 +181,20 @@ async function main() {
       await surface("log source apiEndpoint", "pollCredentials.token", (b) => api("PATCH", `/api/siem/log-sources/${lid}`, b),
         (t) => ({ apiEndpoint: `${EVIL_IP}/events`, ...(t === undefined ? {} : { pollCredentials: { authType: "bearer", token: t } }) }), "••••••••", "poll-token-2", { name: `src renamed ${S}` });
     }
+
+    console.log("\n── OTLP export drain ──");
+    // The drain's headers are write-only (GET says only has_headers) — there is
+    // no mask to send back, so "keep" is the omitted field.
+    const o = await api("POST", "/api/data-export/otlp", { name: `otlp ${S}`, endpoint: "https://otel.example.test/v1/logs", headers: { Authorization: "Bearer otlp-1" } });
+    ok(o.status === 201 || o.status === 200, `an OTLP drain is created  [${o.status} ${o.said.slice(0, 80)}]`);
+    const oid = o.body?.otlp?.id;
+    const op = (b: any) => api("PUT", `/api/data-export/otlp/${oid}`, b);
+    const oMove = await op({ endpoint: `${EVIL}/v1/logs` });
+    ok(oMove.status === 400 && oMove.said.includes("headers"), `moving the drain's endpoint with its headers left out is refused, naming them  [${oMove.status} ${oMove.said.slice(0, 80)}]`);
+    ok((await pool.query(`SELECT endpoint FROM data_export_otlp WHERE id = $1`, [oid])).rows[0]?.endpoint === "https://otel.example.test/v1/logs", "…and the endpoint did not move");
+    ok((await op({ name: `otlp renamed ${S}`, endpoint: "https://otel.example.test/v1/logs" })).status === 200, "an unrelated edit (same endpoint, headers left out) still saves");
+    ok((await op({ endpoint: `${EVIL}/v1/logs`, headers: { Authorization: "Bearer otlp-2" } })).status === 200, "moving it with the headers typed again is accepted");
+    ok((await op({ endpoint: "https://otel2.example.test/v1/logs", headers: null })).status === 200, "…as is moving it and dropping the headers");
   } finally {
     server.close();
     await purgeTenant(pool, tenantId).catch(() => {});
