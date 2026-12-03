@@ -158,11 +158,14 @@ async function main() {
     ok(cli(["--tenant", "../etc", "--out", OUT3]).status === 1, "a tenant id that is not a safe directory name is refused");
 
     console.log("\n── 8. another engine reads it ──");
-    const py = spawnSync("python3", ["-I", "-c", "import duckdb,sys\nr=duckdb.sql(\"select count(*), count(distinct dt), min(tenant_id) from read_parquet('\"+sys.argv[1]+\"/exsiem_logs/*/*/*.parquet', hive_partitioning=true)\").fetchall()[0]\nprint(r[0], r[1], r[2])", OUT], { encoding: "utf8" });
+    const py = spawnSync("python3", ["-P", "-c", "import duckdb,sys\nr=duckdb.sql(\"select count(*), count(distinct dt), min(tenant_id) from read_parquet('\"+sys.argv[1]+\"/exsiem_logs/*/*/*.parquet', hive_partitioning=true)\").fetchall()[0]\nprint(r[0], r[1], r[2])", OUT], { encoding: "utf8" });
     if (py.status === 0) {
       const [n, nd, tid] = py.stdout.trim().split(" ");
       ok(Number(n) === ids.length && Number(nd) === 2 && tid === T, `DuckDB reads it with hive partitioning: ${n} rows, ${nd} days, tenant ${tid}`);
     } else if (/No module named '?duckdb/.test(py.stderr ?? "") || py.error) {
+      // CI installs DuckDB in this step (ci.yml), so there a missing module is the
+      // check silently not running — which happened once (-I hid the --user install).
+      ok(!process.env.CI, "CI installs DuckDB for this step, so it must be importable there");
       console.log("  · NOT VERIFIED: python3 has no duckdb here, so no second engine read the export (pip install duckdb to check)");
     } else {
       ok(false, `DuckDB could not read the export: ${(py.stderr ?? "").trim().split("\n").pop()}`);
