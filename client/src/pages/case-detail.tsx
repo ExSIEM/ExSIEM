@@ -13,6 +13,7 @@ import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogFooter } from "
 import { Separator } from "@/components/ui/separator";
 import { useToast } from "@/hooks/use-toast";
 import { apiJson, apiUpload } from "@/lib/queryClient";
+import { CaseNotebooksCard } from "@/components/cases/CaseNotebooksCard";
 import { ObservablePivots } from "@/components/ObservablePivots";
 import { TuneDialog } from "@/components/TuneDialog";
 import { ShortcutsDialog, type Shortcut } from "@/components/ShortcutsDialog";
@@ -1756,6 +1757,9 @@ export default function CaseDetailPage() {
 
               {/* Linked offense — severity, live status, AI narrative, deep link */}
               {caseData.offenseId && <LinkedOffenseCard offenseId={caseData.offenseId} />}
+
+              {/* Investigation notebooks linked to this case, and a new one already linked */}
+              <CaseNotebooksCard caseId={caseData.id} caseTitle={caseData.title} />
 
               {/* Linked Jira / ServiceNow ticket — key, last status, last sync */}
               <TicketCard caseId={caseData.id} links={caseData.ticketLinks ?? []} />

@@ -4,6 +4,7 @@
  * A tab of Threat Hunting (pages/hunting-hub.tsx).
  */
 import { useEffect, useState } from "react";
+import { Link, useSearch } from "wouter";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
@@ -96,6 +97,7 @@ function Editor({ id, onDeleted }: { id: string; onDeleted: () => void }) {
       <div className="flex flex-wrap items-center gap-2">
         <Input value={title} onChange={(e) => { setTitle(e.target.value); setDirty(true); }} className="max-w-md font-semibold" aria-label="Notebook title" data-testid="input-notebook-title" />
         <Input value={caseId} onChange={(e) => { setCaseId(e.target.value); setDirty(true); }} placeholder="Case ID (optional)" className="max-w-xs" aria-label="Linked case" data-testid="input-notebook-case" />
+        {data.caseId && <Link href={`/cases/${encodeURIComponent(data.caseId)}`} className="text-sm underline" data-testid="link-notebook-case">Open case</Link>}
         <Button size="sm" onClick={() => saveM.mutate()} disabled={!dirty || saveM.isPending} data-testid="button-save-notebook"><Save className="h-4 w-4 mr-1" />Save</Button>
         <Button size="sm" variant="outline" onClick={() => { apiDownload(`/api/notebooks/${id}/export.md`, "notebook.md").catch((e: Error) => toast({ title: "Export failed", description: e.message, variant: "destructive" })); }} data-testid="button-export-notebook"><Download className="h-4 w-4 mr-1" />Export Markdown</Button>
         <Button size="sm" variant="ghost" className="text-destructive" onClick={() => { if (confirm("Delete this notebook?")) del.mutate(); }} data-testid="button-delete-notebook"><Trash2 className="h-4 w-4" /></Button>
@@ -145,7 +147,10 @@ export default function NotebooksPage({ embedded = false }: { embedded?: boolean
   const { toast } = useToast();
   const qc = useQueryClient();
   const { data: list = [], isLoading } = useQuery<NotebookSummary[]>({ queryKey: ["/api/notebooks"] });
-  const [selected, setSelected] = useState<string | null>(null);
+  // ?open=<id> — the case page's notebook links land on the notebook itself.
+  const search = useSearch();
+  const [selected, setSelected] = useState<string | null>(() => new URLSearchParams(search).get("open"));
+  useEffect(() => { const id = new URLSearchParams(search).get("open"); if (id) setSelected(id); }, [search]);
   const create = useMutation({
     mutationFn: () => apiJson<Notebook>("/api/notebooks", "POST", { title: "Untitled investigation", cells: [{ id: newId(), type: "markdown", source: "" }] }),
     onSuccess: (n) => { void qc.invalidateQueries({ queryKey: ["/api/notebooks"], exact: true }); setSelected(n.id); },

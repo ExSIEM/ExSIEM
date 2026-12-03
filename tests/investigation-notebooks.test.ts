@@ -15,7 +15,9 @@
  *      to its case;
  *   5. Markdown export carries the notes, queries and result tables;
  *   6. the run route carries search's limiter and in-flight cap, and API keys
- *      need a search or log scope to read a notebook and manage:search to run one.
+ *      need a search or log scope to read a notebook and manage:search to run one;
+ *   7. the case page lists a case's notebooks and starts a linked one, and
+ *      /notebooks?open=<id> opens it with a link back to the case (rendered).
  *
  * Run: DATABASE_URL=… npx tsx tests/investigation-notebooks.test.ts
  */
@@ -158,6 +160,41 @@ async function main() {
     ok(/"\/api\/notebooks\/:id\/cells\/:cellId\/run", exqlSearchLimiter, isAuthenticated, requireAnalyst, exqlInFlightCap, enforceTenantIsolation/.test(src), "the run route carries search's limiter and in-flight cap");
     ok((await api(analystA, "DELETE", `/api/notebooks/${id}`)).status === 204, "the owner's analyst deletes it");
     ok((await pool.query(`SELECT 1 FROM investigation_notebooks WHERE id = $1`, [id])).rowCount === 0, "…and it is gone");
+
+    console.log("\n── 7. reached from the case ──");
+    {
+      const React = (await import("react")).default;
+      (globalThis as any).React = React; // the client is compiled for the classic runtime under tsx
+      const { renderToStaticMarkup } = await import("react-dom/server");
+      const { QueryClient, QueryClientProvider } = await import("@tanstack/react-query");
+      const { Router } = await import("wouter");
+      const { CaseNotebooksCard } = await import("../client/src/components/cases/CaseNotebooksCard");
+      const NotebooksPage = (await import("../client/src/pages/notebooks")).default;
+      const render = (qc: any, el: any, path: string, search = "") => renderToStaticMarkup(
+        React.createElement(QueryClientProvider, { client: qc }, React.createElement(Router, { ssrPath: path, ssrSearch: search }, el)));
+      const fresh = () => new QueryClient({ defaultOptions: { queries: { retry: false, enabled: false, queryFn: async () => null } } });
+
+      const qc1 = fresh();
+      qc1.setQueryData(["/api/notebooks", "case", "case-1"], [{ id: "nb-1", title: "Spray write-up", cellCount: 3, updatedAt: new Date().toISOString() }]);
+      const card = render(qc1, React.createElement(CaseNotebooksCard, { caseId: "case-1", caseTitle: "Spray" }), "/cases/case-1");
+      ok(card.includes("Spray write-up") && card.includes('href="/notebooks?open=nb-1"'), "the case page lists its notebooks, each linking to the notebook itself");
+      ok(card.includes('data-testid="button-case-new-notebook"'), "…and offers a new notebook already linked to the case");
+      const cardSrc = readFileSync(join(ROOT, "client/src/components/cases/CaseNotebooksCard.tsx"), "utf8");
+      ok(/caseId,\s*\n\s*cells:/.test(cardSrc) && /`\/api\/notebooks\?caseId=\$\{encodeURIComponent\(caseId\)\}`/.test(cardSrc), "…created with the case id, listed by the case id");
+      const qc2 = fresh();
+      qc2.getQueryCache().build(qc2, { queryKey: ["/api/notebooks", "case", "case-1"] }).setState({ status: "error", error: new Error("403"), data: undefined } as any);
+      ok(render(qc2, React.createElement(CaseNotebooksCard, { caseId: "case-1", caseTitle: "Spray" }), "/cases/case-1") === "", "a role that cannot read notebooks sees no card");
+      ok(readFileSync(join(ROOT, "client/src/pages/case-detail.tsx"), "utf8").includes("<CaseNotebooksCard caseId={caseData.id}"), "the case page renders the card");
+
+      const qc3 = fresh();
+      qc3.setQueryData(["/api/notebooks"], [{ id: "nb-1", title: "Spray write-up", caseId: "case-1", cellCount: 1, updatedAt: new Date().toISOString() }]);
+      qc3.setQueryData(["/api/notebooks", "nb-1"], { id: "nb-1", title: "Spray write-up", caseId: "case-1", cells: [{ id: "m", type: "markdown", source: "note" }], updatedAt: new Date().toISOString() });
+      const page = render(qc3, React.createElement(NotebooksPage, { embedded: true }), "/notebooks", "open=nb-1");
+      ok(page.includes('data-testid="input-notebook-title"') && !page.includes("Pick a notebook"), "/notebooks?open=<id> opens that notebook");
+      const closed = render(qc3, React.createElement(NotebooksPage, { embedded: true }), "/notebooks", "");
+      ok(closed.includes("Pick a notebook"), "…and without ?open= none is open (so the check above is not vacuous)");
+      ok(page.includes('href="/cases/case-1"'), "…and a linked notebook links back to its case");
+    }
   } finally {
     server.close();
     for (const t of [tA, tB]) await purgeTenant(pool, t).catch(() => {});
