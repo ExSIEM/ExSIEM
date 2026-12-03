@@ -37,6 +37,8 @@
 //
 // Run: DATABASE_URL=… npx tsx tools/rule-conjunction-audit.mjs [--json]
 
+import { runUnderTsx } from "./lib/run-under-tsx.mjs";
+runUnderTsx(import.meta.url); // the rule library is TypeScript: under plain `node` this re-runs under tsx
 import { randomBytes } from "node:crypto";
 
 // ── Runner shim (B36 audit T-01) ──────────────────────────────────────────────

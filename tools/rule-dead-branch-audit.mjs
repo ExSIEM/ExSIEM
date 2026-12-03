@@ -36,6 +36,8 @@
  *
  * #StumpIndustriesLLC;)
  */
+import { runUnderTsx } from "./lib/run-under-tsx.mjs";
+runUnderTsx(import.meta.url); // the rule library is TypeScript: under plain `node` this re-runs under tsx
 import { readFileSync } from "fs";
 import { randomBytes } from "crypto";
 if (!process.env.SESSION_SECRET) process.env.SESSION_SECRET = randomBytes(48).toString("hex");

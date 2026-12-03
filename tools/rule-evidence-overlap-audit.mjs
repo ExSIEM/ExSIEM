@@ -55,6 +55,8 @@
 // Usage:  node tools/rule-evidence-overlap-audit.mjs [--min 0.34] [--rule "<name>"]
 //         npm run rules:evidence
 
+import { runUnderTsx } from "./lib/run-under-tsx.mjs";
+runUnderTsx(import.meta.url); // the rule library is TypeScript: under plain `node` this re-runs under tsx
 import { readFileSync, readdirSync } from "fs";
 import { dirname, join } from "path";
 import { fileURLToPath } from "url";

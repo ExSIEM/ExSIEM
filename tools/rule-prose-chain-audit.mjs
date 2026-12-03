@@ -35,10 +35,13 @@
 // not a chain, and an alternation of one is not evidence of anything.
 
 import { readFileSync } from "fs";
-import { OUT_OF_BOX_RULES, resolveRuleLibrary } from "../server/outOfBoxRules.js";
-import { ALL_CLOUD_RULES } from "../server/cloudDetectionRules.js";
-import { ALL_AI_SECURITY_RULES } from "../server/aiSecurityRules.js";
-import { isSafeRegexShape } from "../server/customParserEngine.js";
+import { runUnderTsx } from "./lib/run-under-tsx.mjs";
+runUnderTsx(import.meta.url); // the rule library is TypeScript: under plain `node` this re-runs under tsx
+// Dynamic, so a plain-node start reaches the relaunch above before resolving TypeScript.
+const { OUT_OF_BOX_RULES, resolveRuleLibrary } = await import("../server/outOfBoxRules.js");
+const { ALL_CLOUD_RULES } = await import("../server/cloudDetectionRules.js");
+const { ALL_AI_SECURITY_RULES } = await import("../server/aiSecurityRules.js");
+const { isSafeRegexShape } = await import("../server/customParserEngine.js");
 
 const ROOT = new URL("..", import.meta.url).pathname.replace(/\/$/, "");
 const JSON_OUT = process.argv.includes("--json");

@@ -46,6 +46,8 @@
 //
 // Run: DATABASE_URL=… npx tsx tools/rule-vocabulary-audit.mjs [--json] [--limit=N]
 
+import { runUnderTsx } from "./lib/run-under-tsx.mjs";
+runUnderTsx(import.meta.url); // the rule library is TypeScript: under plain `node` this re-runs under tsx
 import { randomBytes } from "node:crypto";
 
 if (!process.env.SESSION_SECRET) process.env.SESSION_SECRET = randomBytes(48).toString("hex");

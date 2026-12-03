@@ -28,6 +28,8 @@
  * broken". It follows tools/rule-promises in printing leads and letting a human
  * decide, for the same reason: its false positives are structural.
  */
+import { runUnderTsx } from "./lib/run-under-tsx.mjs";
+runUnderTsx(import.meta.url); // the rule library is TypeScript: under plain `node` this re-runs under tsx
 import { readFileSync, readdirSync, existsSync } from "fs";
 import { join } from "path";
 

@@ -25,6 +25,8 @@
  *
  * Exits non-zero if any rule is unreachable.
  */
+import { runUnderTsx } from "./lib/run-under-tsx.mjs";
+runUnderTsx(import.meta.url); // the rule library is TypeScript: under plain `node` this re-runs under tsx
 import { readFileSync, readdirSync, existsSync } from "node:fs";
 import { randomBytes } from "node:crypto";
 

@@ -53,6 +53,8 @@
 //      node tools/rule-name-collision-audit.mjs --rule "<name>"  (pre-flight)
 //      node tools/rule-name-collision-audit.mjs --min 0.4        (wider sweep)
 
+import { runUnderTsx } from "./lib/run-under-tsx.mjs";
+runUnderTsx(import.meta.url); // the rule library is TypeScript: under plain `node` this re-runs under tsx
 import { randomBytes } from "node:crypto";
 process.env.SESSION_SECRET ||= randomBytes(48).toString("hex");
 process.env.FIELD_ENCRYPTION_KEY ||= randomBytes(32).toString("hex");
