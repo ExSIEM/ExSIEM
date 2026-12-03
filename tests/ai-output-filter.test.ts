@@ -17,7 +17,14 @@
  *      answer without it;
  *   3. aiService's exported answer extraction, run on a provider response;
  *   4. every other place an answer leaves a model call (aiService's private
- *      extractor, aiLoadBalancer, the stream classifier) routes through it.
+ *      extractor, aiLoadBalancer, the stream classifier) routes through it;
+ *   5. the real AIModelProvider.chatWithModel — the harness router's path
+ *      (aiSmallFirstRouter → POST /api/ai/harness/route, whose summary lands in
+ *      ai_inference_events) — for an Anthropic and an OpenAI-compatible model;
+ *   6. structurally, over aiModelProvider / aiService / aiLoadBalancer: no
+ *      `return` hands back text read off a provider response without the filter.
+ *      Shown to fail: with chatWithModel's two filterModelOutput calls removed,
+ *      sections 5 and 6 go red.
  *
  * DB-free. Run: npx tsx tests/ai-output-filter.test.ts
  */
@@ -98,6 +105,54 @@ async function main() {
   const prov = read("server/aiModelProvider.ts");
   const inv = prov.slice(prov.indexOf("private async invokeOnce("), prov.indexOf("\n  async ", prov.indexOf("private async invokeOnce(")));
   ok(!/\n\s+return content;\n/.test(inv) && !/return extractOpenAIChatContent\(/.test(inv), "invokeOnce has no return that bypasses the filter");
+
+  console.log("\n── 5. the real AIModelProvider.chatWithModel (the harness router's path) ──");
+  // chatWithModel builds its own client, so the two builders are stood in for on
+  // the instance; the call itself, its domain lock and its return are the real ones.
+  const realAnthropic = provider.createAnthropicClient, realOpenAI = provider.createOpenAIClient;
+  provider.createAnthropicClient = () => ({ messages: { create: async () => ({ content: [{ type: "text", text: ANSWER }], usage: {} }) } });
+  provider.createOpenAIClient = () => ({ chat: { completions: { create: async () => ({ choices: [{ message: { content: ANSWER }, finish_reason: "stop" }], usage: {} }) } } });
+  try {
+    for (const [label, modelType] of [["Anthropic", "anthropic"], ["OpenAI-compatible", "openai"]] as const) {
+      const model = { id: `gate-${modelType}`, name: "gate-model", displayName: "Gate", modelType, endpoint: null, apiKey: "gate-key", headers: null, maxTokens: 256, temperature: 0 };
+      let got: string;
+      try { got = (await provider.chatWithModel(model, [{ role: "user", content: "summarise" }], {})).content; } catch (e: any) { got = `THREW ${e?.message}`; }
+      ok(got.length > 0 && !got.includes(AWS) && !got.includes("Winter2026!") && got.includes("jsmith"), `${label}: chatWithModel's answer reaches the router without the secrets  [${got.slice(0, 90)}]`);
+    }
+  } finally {
+    provider.createAnthropicClient = realAnthropic; provider.createOpenAIClient = realOpenAI;
+  }
+
+  console.log("\n── 6. no provider-return path in the inference modules skips the filter ──");
+  // Structural, over every method: an answer read off a provider response
+  // (Anthropic content[0], OpenAI choices[0].message.content, the shared
+  // extractor) may reach a `return` only through filterModelOutput. A new
+  // method that returns model text unfiltered — the chatWithModel shape —
+  // goes red here without anyone having to remember to add a pin for it.
+  const READ = /(\.content\[0\](\?)?\.(type|text)|choices\??\.?\[0\]\??\.(message|text)|extractOpenAIChatContent\()/;
+  for (const file of ["server/aiModelProvider.ts", "server/aiService.ts", "server/aiLoadBalancer.ts"]) {
+    const src = read(file);
+    const lines = src.split("\n");
+    const bad: string[] = [];
+    let fn = "";
+    const tainted = new Set<string>();
+    for (let i = 0; i < lines.length; i++) {
+      const line = lines[i];
+      const head = line.match(/^\s*(?:export\s+)?(?:(?:private|public|static|async)\s+)*(?:function\s+)?(\w+)\s*(?:<[^>]*>)?\(/);
+      if (head && /^(\s{0,2})(export |function |async |private |public )/.test(line)) { fn = head[1]; tainted.clear(); }
+      // The raw extractors' only callers are the filtered wrappers pinned in section 4.
+      if (/Raw$/.test(fn) || fn === "extractOpenAIChatContent") continue;
+      const assigned = line.match(/^\s*(?:const|let)\s+(\w+)\s*=\s*(.*)$/);
+      // Taint follows assignment: `const content = rawText` is still unfiltered.
+      if (assigned && !/filterModelOutput\(/.test(assigned[2]) && (READ.test(assigned[2]) || Array.from(tainted).some((v) => new RegExp(`\\b${v}\\b`).test(assigned[2])))) tainted.add(assigned[1]);
+      if (!/\breturn\b/.test(line) && !/^\s*content:/.test(line)) continue;
+      const stmt = line + (/[{,(]\s*$/.test(line) ? lines.slice(i + 1, i + 4).join(" ") : "");
+      if (/filterModelOutput\(/.test(stmt)) continue;
+      const leaks = READ.test(stmt) || Array.from(tainted).some((v) => new RegExp(`(return\\s+${v}\\b|content:\\s*${v}\\b|[{,]\\s*${v}\\s*[,}])`).test(stmt) && !(v === "content" && /^\s*\w+\.content\b/.test(stmt)));
+      if (leaks) bad.push(`${file}:${i + 1} (${fn}) ${line.trim().slice(0, 80)}`);
+    }
+    ok(bad.length === 0, `${file}: every return of model text goes through filterModelOutput${bad.length ? `  [${bad.join(" | ")}]` : ""}`);
+  }
 }
 
 main()
