@@ -172,7 +172,11 @@ router.post("/offenses/bulk/update", isAuthenticated, requireAnalyst, enforceTen
 
     // Report the ACTUAL rows changed — statusGuard skips rows already terminal,
     // so offenseIds.length overstated the result.
-    res.json({ success: true, updated: changed.length, changes: updates });
+    // `changes` echoes what was written. resolvedAt is a SQL expression (COALESCE per
+    // row), not a value: echoing it made res.json throw on a circular drizzle object,
+    // so every bulk close/resolve committed and then answered 500 "Bulk update failed".
+    const { resolvedAt: _resolvedAtExpr, ...written } = updates;
+    res.json({ success: true, updated: changed.length, changes: written });
   } catch (error: any) {
     log.error(`Route error: ${error?.message ?? String(error)}`, { stack: error?.stack });
     res.status(500).json({ error: "Bulk update failed" });
