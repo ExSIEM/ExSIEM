@@ -1402,7 +1402,9 @@ AI agent's policy and revocations take `manage:ai`; starting a purple-team simul
 detection-validation run, which injects fabricated attacks that raise real alerts, takes
 `manage:rules` ([docs/API.md → Scopes](docs/API.md#scopes)). A write path no rule names
 accepts any write scope unless `EXSIEM_APIKEY_STRICT_WRITE_FLOOR` is on
-([docs/CONFIGURATION.md](docs/CONFIGURATION.md#api-key-write-floor)).
+([docs/CONFIGURATION.md](docs/CONFIGURATION.md#api-key-write-floor)). Demo seeding,
+federated peers, cluster administration and user invites take the `admin` scope, and fleet
+enrollment tokens take `manage:config`.
 
 **CEF (ArcSight format):**
 ```bash

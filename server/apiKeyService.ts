@@ -384,6 +384,25 @@ const WRITE_PATH_RULES: Array<{ prefixes: string[]; scopes: string[] }> = [
   // to a repository, and its settings name where. export:data, not manage:config.
   { prefixes: ["/api/backups", "/api/exports"], scopes: ["export:data"] },
   { prefixes: ["/api/config-backup"], scopes: ["export:data"] },
+  // Platform and trust administration. None of these had a write rule, so each
+  // fell to the coarse floor, where a key holding any write-ish scope passes:
+  // an admin-owned ingest key (["write:logs"]) could seed or purge synthetic
+  // data, mint a cluster enrollment token, register a federated peer (a stored
+  // credential to another SIEM), invite a user or fire a deception honeypot
+  // test. They take the `admin` scope — which, as everywhere on this floor, an
+  // unscoped key also satisfies (it is bounded by its owner's role).
+  // /api/api-keys and /api/tenant-hierarchy already refuse every API key at the
+  // route (denyApiKeyAuth / denyApiKey); they are mapped here as well so the
+  // floor never treats them as long-tail paths.
+  { prefixes: ["/api/api-keys", "/api/apikeys", "/api/cluster", "/api/onboarding/invite",
+               "/api/federated/instances", "/api/tenant-hierarchy",
+               "/api/demo", "/api/integration/full-seed", "/api/_debug", "/api/deception/test"],
+    scopes: ["admin"] },
+  // Fleet enrollment tokens mint agent credentials: the same capability as
+  // GET /api/agents/:id/installer (AGENT_INSTALLER_RE) and the read rule for
+  // this namespace, both manage:config. The deployment shape is a platform
+  // setting, read under read:config / manage:config.
+  { prefixes: ["/api/agent-enrollment-tokens", "/api/deployment-shape"], scopes: ["manage:config"] },
   // Tenant security configuration. These were mapped for READ (read:config)
   // but not for WRITE, so a POST fell to the coarse "any write-ish scope"
   // floor (LAST in the list: a namespace an earlier rule maps more narrowly

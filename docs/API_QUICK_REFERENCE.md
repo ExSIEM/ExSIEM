@@ -1338,7 +1338,7 @@ Gate rules filter/drop logs before they hit the database — used to reduce nois
 | `DELETE` | `/api/deception/honeypots/:id` | Remove honeypot |
 | `GET` | `/api/deception/events` | Honeypot interaction events |
 | `GET` | `/api/deception/stats` | Deception statistics and attacker activity |
-| `POST` | `/api/deception/test/:id` | Trigger a test interaction against honeypot |
+| `POST` | `/api/deception/test/:id` | Trigger a test interaction against honeypot (admin; API key `admin` scope) |
 | `GET` | `/api/offenses/:id/replay` | Replay an offense against the other tenants in the caller's scope (`X-Tenant-Scope: aggregated`, or superadmin): its unusual actions by one account or host, and its public addresses; `?days=` 1–90 |
 | `GET` | `/api/containment/impact` | What the logs show depending on an account (`?kind=user&target=`) or host (`?kind=host&host=&ip=`) before it is disabled or isolated; `?days=` 1–90 |
 | `GET` | `/api/assurance/ledger` | The ingest ledger: per source over `?hours=` (1–744), lines received, filtered (and why), stored, waiting on disk and lost, with a verdict per source; `refused` lists by sender what syslog turned away before the gate, with the reason; `node` carries the counters for the rest |
@@ -1766,7 +1766,7 @@ Search across multiple ExSIEM instances from one query.
 | `POST` | `/api/federated/instances` | Add instance `{"name","url","apiKey"}` |
 | `PATCH` | `/api/federated/instances/:id` | Update instance |
 | `DELETE` | `/api/federated/instances/:id` | Remove instance |
-| `POST` | `/api/federated/instances/:id/ping` | Ping instance for connectivity check |
+| `POST` | `/api/federated/instances/:id/ping` | Ping instance for connectivity check. An API key needs the `admin` scope for every write under `/api/federated/instances` |
 | `POST` | `/api/federated/search` | Execute federated search `{"query","instances":["all"\|id]}` |
 | `GET` | `/api/federated/search/history` | Federated search history |
 
