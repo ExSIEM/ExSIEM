@@ -10,6 +10,7 @@ import {
   worstLevel, vendorTime } from "./common";
 import { parseAzureADSignIn } from "./pack02-sonicwall";
 import { cefDeviceTime, leefDevTime } from "./cefLeefTime";
+import { defenderNetworkEnds } from "./defenderNetworkEnds";
 import { parseAzureBlobJson, parseAzureNSGFlowJson } from "./pack12-batch-80-json-parsers";
 import { parseWindowsCredentialAccess, parseWindowsPowerShellEvent } from "./pack13-juniper-fortinac-varonis-proofpoint-tap-mime";
 import { parseAzureFirewallJson, parseGoogleCloudIDSJson } from "./pack14-more-endpoint-email-security";
@@ -5547,9 +5548,10 @@ export function parseEDRJson(obj: any): NormalizedLog | null {
                 obj.RemoteIP ? `→ ${obj.RemoteIP}:${obj.RemotePort ?? ""}` : "",
                ].filter(Boolean).join(" ").trim()
         || JSON.stringify(obj).substring(0, 300),
-      sourceIp: safeIp(obj.MachineIp || obj.DeviceIp || obj.SourceIP || obj.sourceIPAddress || obj.LocalIP),
-      destinationIp: safeIp(obj.RemoteIP),
-      port: safePort(obj.RemotePort),
+      // An inbound DeviceNetworkEvents row is the REMOTE end connecting in (defenderNetworkEnds.ts).
+      sourceIp: safeIp(obj.MachineIp || obj.DeviceIp || obj.SourceIP || obj.sourceIPAddress || defenderNetworkEnds(obj).src),
+      destinationIp: safeIp(defenderNetworkEnds(obj).dst),
+      port: safePort(defenderNetworkEnds(obj).port),
       protocol: safeProto(obj.Protocol),
       // The ALERTS api nests the account under `RelatedUser` — the
       // advanced-hunting spellings above are the only ones that were read, so

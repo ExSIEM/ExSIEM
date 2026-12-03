@@ -2,6 +2,7 @@
 // Parser bodies are byte-verbatim; only `export` was added. Dispatch ORDER is
 // defined solely by server/logParsers.ts — adding a parser here does nothing
 // until the barrel's dispatch chain calls it.
+import { defenderNetworkEnds } from "./defenderNetworkEnds";
 import {
   _kvq, _kvZoneSuffix,
   NormalizedLog, _isIdsAlertLine, _flexibleEventTime, _isJsonDoc, _mispIndicators, _twistlockAudit, _twistlockCommand, _twistlockPeerIp, extractHashIocs,
@@ -3361,6 +3362,7 @@ export function parseDefenderAdvancedHunting(obj: any): NormalizedLog | null {
       : p.InitiatingProcessAccountUpn ?? (p.InitiatingProcessAccountName
         ? (p.InitiatingProcessAccountDomain ? `${p.InitiatingProcessAccountDomain}\\${p.InitiatingProcessAccountName}` : p.InitiatingProcessAccountName)
         : p.RecipientEmailAddress));
+  const net = defenderNetworkEnds(p);
   const what = s(p.ProcessCommandLine ?? p.Title ?? p.RemoteUrl ?? p.FolderPath ?? p.RegistryKey ?? p.Subject ?? p.FileName, 300);
   return {
     timestamp: (p.Timestamp || obj.time) ? vendorTime(p.Timestamp || obj.time) : new Date(),
@@ -3369,11 +3371,12 @@ export function parseDefenderAdvancedHunting(obj: any): NormalizedLog | null {
       : failed || blocked ? "warn" : "info",
     category,
     message: `${table}${actionType ? ` ${actionType}` : ""}${p.DeviceName ? ` on ${p.DeviceName}` : ""}${what ? `: ${what}` : ""}`.slice(0, 600),
-    // For a network event the device is the source and the remote end the
-    // destination; for a logon the remote end is where the logon came FROM.
-    sourceIp: safeIp(isLogon ? (p.RemoteIP ?? p.IPAddress) : (p.LocalIP ?? p.SenderIPv4 ?? p.IPAddress)),
-    destinationIp: safeIp(isLogon ? undefined : p.RemoteIP),
-    port: safePort(isLogon ? undefined : p.RemotePort),
+    // For a logon the remote end is where the logon came FROM. For a network
+    // event the ActionType says which end connected (defenderNetworkEnds):
+    // outbound, the device is the source; InboundConnectionAccepted, the remote.
+    sourceIp: safeIp(isLogon ? (p.RemoteIP ?? p.IPAddress) : (net.src ?? p.SenderIPv4 ?? p.IPAddress)),
+    destinationIp: safeIp(isLogon ? undefined : net.dst),
+    port: safePort(isLogon ? undefined : net.port),
     protocol: table === "DeviceNetworkEvents" ? safeProto(String(p.Protocol ?? "").replace(/^(Tcp|Udp|Icmp).*$/i, "$1").toLowerCase() || undefined) : undefined,
     user: safeUser(account),
     hostname: s(p.DeviceName, 255),
