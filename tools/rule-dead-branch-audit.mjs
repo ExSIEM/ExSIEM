@@ -49,48 +49,19 @@ const all = rp._compiledRulesSnapshot().filter((r) => (r.tenantId || "") === "de
 let led = {};
 try { led = JSON.parse(readFileSync(ROOT + "/tests/fixtures/rule-verification-ledger.json","utf8")).byRule ?? {}; } catch {}
 
-// Words that state a CONCLUSION about an event rather than describe it. A log
-// line carries these only when the product has already decided — which for most
-// of these techniques no product does.
-const VERDICT = /\b(detect(ed|ion|s)?|unauthoriz(ed|ation)|malicious|anomal(y|ous|ies)|attack(s|ed)?|exploit(ed|ation)?|suspicious|abuse|violation|bypass(ed)?|compromis(e|ed)|breach|tamper(ed|ing)?|spoof(ed|ing)?|hijack(ed|ing)?|\bevil\b|\bbad\b|illegitimate|rogue|unusual|unexpected|abnormal|threat|intrusion|\bmass\b|\bbulk\b|excessive)\b/i;
-
-// Split on TOP-LEVEL `|` only.
-function branches(src) {
-  const out = []; let depth = 0, cls = false, cur = "";
-  for (let i = 0; i < src.length; i++) {
-    const c = src[i];
-    if (c === "\\") { cur += c + (src[++i] ?? ""); continue; }
-    if (cls) { cur += c; if (c === "]") cls = false; continue; }
-    if (c === "[") { cls = true; cur += c; continue; }
-    if (c === "(") depth++;
-    if (c === ")") depth--;
-    if (c === "|" && depth === 0) { out.push(cur); cur = ""; continue; }
-    cur += c;
-  }
-  out.push(cur);
-  return out;
-}
-// literal text a branch demands, with regex syntax stripped
-const literals = (b) => b.replace(/\\[dwsSWDbBAZznrt]/g, " ").replace(/\[[^\]]*\]/g, " ")
-  .replace(/\{\d+(,\d*)?\}/g, " ").replace(/[()^$?*+.|\\]/g, " ");
+// Words that state a CONCLUSION about an event rather than describe it — and
+// the judgement of one branch — live in tools/lib/dead-branch-judgement.mjs: a
+// vendor's own structured verdict field (`"scanResult":"malicious"`) is what
+// the product emits, not prose, and is not counted dead.
+const { branchNeedsVerdictWord, ruleBranches } = await import(ROOT + "/tools/lib/dead-branch-judgement.mjs");
 
 const rows = [];
 for (const r of all) {
   for (const c of r.conditions ?? []) {
     if (c.field !== "message" || c.operator !== "regex" || !c.value) continue;
-    let body = String(c.value).replace(/^\(\?i\)/, "");
-    // peel one wrapping group so the alternation inside is visible
-    // `^\(\?:?` requires a LITERAL `?` after the paren — it never matched a plain
-    // `(alt|alt)` group, so the peel never ran and every rule looked like one
-    // branch. The `?:` is what is optional, not the `?`.
-    while (/^\((\?:)?/.test(body) && body.endsWith(")")) {
-      const inner = body.replace(/^\((\?:)?/, "").slice(0, -1);
-      if (branches(inner).length <= 1 && !/^\(/.test(inner)) break;
-      body = inner;
-    }
-    const bs = branches(body).filter((b) => b.trim());
+    const bs = ruleBranches(c.value);
     if (bs.length < 2) continue;
-    const dead = bs.filter((b) => VERDICT.test(literals(b)));
+    const dead = bs.filter((b) => branchNeedsVerdictWord(b));
     if (!dead.length) continue;
     rows.push({ name: r.name, sev: r.outputSeverity ?? r.severity ?? "?",
                 led: led[r.name] ?? "UNTESTED", total: bs.length, dead: dead.length,
