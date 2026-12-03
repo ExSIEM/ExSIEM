@@ -59,7 +59,7 @@ import { recordAgentDecoyEvent } from "./deceptionEngine";
 export const AGENT_TELEMETRY_CATEGORIES = new Set(
   ["file-integrity", "compliance-sca", "asset-inventory", "performance", "endpoint-security"].map(foldLogCategory),
 );
-import { requireAdmin, requireSuperAdmin, requireContentDev, requireAnalyst, roleAtLeast, requirePermission, requireRole, effectiveRoleFor } from "./rbac";
+import { requireAdmin, requireSuperAdmin, requireContentDev, requireAnalyst, roleAtLeast, requirePermission, effectiveRoleFor } from "./rbac";
 import { redactPlatformTelemetry } from "./platformTelemetryScope";
 import { setupAuth, isAuthenticated, recordLoginEvent, recordSessionCreation, invalidateAuthUserCache } from "./auth";
 

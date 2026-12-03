@@ -266,7 +266,7 @@ async function live() {
   }
 }
 
-(async () => {
+void (async () => {
   try {
     await routeStack();
     await live();
