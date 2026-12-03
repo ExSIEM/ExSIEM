@@ -1005,13 +1005,36 @@ async function purgeExpiredObjectPage(
         // COLD_EXPORT_DIR for label-only frozen objects (the tier LABEL changed but
         // the file never physically moved out of the cold dir). The old code looked
         // under FROZEN_EXPORT_DIR, which almost never held the bytes.
+        //
+        // ENOENT below is only proof of erasure when we looked where the bytes
+        // actually are. An object whose bucket is no longer known — its bucket row
+        // was deleted (bucket_id is ON DELETE SET NULL, so the reference keeps
+        // only the bucket's NAME) or cannot be found — lives in that bucket's
+        // directory, not in COLD_EXPORT_DIR. Unlinking in the fallback dir would
+        // find nothing, and counting that as "erased" deleted the reference and
+        // reported a purge while the real bytes stayed on disk, referenced by
+        // nothing. Those references are retained and reported instead.
+        // (bucketName "local" with no bucketId is what an export with NO bucket
+        // records — those bytes genuinely live in COLD_EXPORT_DIR.)
         let baseResolved = path.resolve(COLD_EXPORT_DIR);
+        if (unknownBucketOf(obj)) {
+          tlog.error(
+            `Retention purge: ${obj.objectKey} was written to storage bucket '${(obj as any).bucketName}', which no longer exists — ` +
+            `its bytes are not in ${baseResolved} and cannot be located, so they cannot be erased. Reference retained (not reported as purged); ` +
+            `delete the files from that bucket's old location by hand, then delete this reference (log_object_references.id=${obj.id}).`,
+          );
+          continue;
+        }
         if ((obj as any).bucketId) {
           const [bucket] = await db.select().from(logStorageBuckets)
             .where(eq(logStorageBuckets.id, (obj as any).bucketId)).limit(1);
+          if (!bucket) {
+            tlog.error(`Retention purge skipped for ${obj.objectKey}: bucket ${(obj as any).bucketId} not found — reference retained`);
+            continue;
+          }
           // Only a directory inside the bucket's tenant's storage area is purged
           // in; one outside it (saved before that rule, or restored) is refused.
-          try { if (bucket) baseResolved = await usableLocalBucketDir(bucket, COLD_EXPORT_DIR); }
+          try { baseResolved = await usableLocalBucketDir(bucket, COLD_EXPORT_DIR); }
           catch (e: any) { tlog.error(`Frozen purge: ${e?.message ?? String(e)} — reference retained`); continue; }
         }
         const localPath = path.resolve(baseResolved, obj.objectKey || "");
@@ -1039,6 +1062,22 @@ async function purgeExpiredObjectPage(
   }
 
   return refsDeleted;
+}
+
+/**
+ * True when an object reference names a storage bucket that is no longer known:
+ * no bucketId (its bucket row was deleted — ON DELETE SET NULL) but a bucket
+ * name other than "local", which is what an export written with NO bucket
+ * records. Such an object's bytes are in the deleted bucket's location, never in
+ * COLD_EXPORT_DIR, so nothing that looks only in COLD_EXPORT_DIR may conclude
+ * anything about them. (A local bucket literally named "local" whose row was
+ * deleted before deletion was refused is indistinguishable from the no-bucket
+ * case; that is the one residue this cannot see.) Exported for tests.
+ */
+export function unknownBucketOf(obj: { bucketId?: string | null; bucketName?: string | null }): boolean {
+  if (obj.bucketId) return false;
+  const name = String(obj.bucketName ?? "").trim();
+  return name !== "" && name !== "local";
 }
 
 // ── Helper: Get configured buckets ───────────────────────────────────────────
