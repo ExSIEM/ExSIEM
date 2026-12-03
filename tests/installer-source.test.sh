@@ -45,16 +45,27 @@ SCRIPT_DIR="$SRC"; OLDPWD=""; out="$(cd /tmp && resolve_source_root)"
 
 # 3. resolve_source_root via $PWD (the curl|bash-from-source-dir case — the bug)
 # shellcheck disable=SC2034  # read by resolve_source_root, extracted from install.sh above
-SCRIPT_DIR=""; out="$(cd "$SRC" && resolve_source_root)"
-[[ "$out" == "$(cd "$SRC" && pwd)" ]] && ok "resolve_source_root: finds source via \$PWD when SCRIPT_DIR is empty (piped install)" || no "resolve_source_root via PWD (got '$out')"
+# (sourcing install.sh recorded THIS harness's directory as INVOKE_DIR; a piped
+# install started in $SRC records $SRC.)
+SCRIPT_DIR=""; out="$(cd "$SRC" && INVOKE_DIR="$SRC" && resolve_source_root)"
+[[ "$out" == "$(cd "$SRC" && pwd)" ]] && ok "resolve_source_root: finds source via the start directory when SCRIPT_DIR is empty (piped install)" || no "resolve_source_root via the start directory (got '$out')"
 
 # 4. resolve_source_root returns non-zero when no source on ANY candidate path.
-#    Isolate all four candidates (SCRIPT_DIR, its parent, PWD, OLDPWD) to
-#    non-source dirs so the harness's own repo dir can't leak in via OLDPWD.
+#    Isolate every candidate (SCRIPT_DIR, its parent, the start directory) to
+#    non-source dirs; OLDPWD is seeded too, and must not be consulted.
 NOPE2="$(mktemp -d)"   # a second non-source dir to seed OLDPWD
-out="$(cd "$NOPE2" && cd "$NOPE" && SCRIPT_DIR="$NOPE" resolve_source_root)"; rc=$?
+out="$(cd "$NOPE2" && cd "$NOPE" && SCRIPT_DIR="$NOPE" INVOKE_DIR="$NOPE" resolve_source_root)"; rc=$?
 [[ $rc -ne 0 && -z "$out" ]] && ok "resolve_source_root: no source found → non-zero, empty" || no "resolve_source_root no-source (rc=$rc out='$out')"
 rm -rf "$NOPE2"
+
+# 4b. The directory the shell was in BEFORE (OLDPWD) is not a source: an
+#     operator who left an old checkout for /root and piped the installer must
+#     get main, not that checkout. The start directory (INVOKE_DIR) is, even
+#     after the installer has cd'd elsewhere (setup_database runs `cd /`).
+out="$(cd "$SRC" && cd "$NOPE" && SCRIPT_DIR="" INVOKE_DIR="$NOPE" resolve_source_root)"; rc=$?
+[[ $rc -ne 0 && -z "$out" ]] && ok "resolve_source_root: an unrelated previous directory (OLDPWD) is never taken as the source" || no "resolve_source_root took OLDPWD (rc=$rc out='$out')"
+out="$(cd / && SCRIPT_DIR="" INVOKE_DIR="$SRC" resolve_source_root)"
+[[ "$out" == "$(cd "$SRC" && pwd)" ]] && ok "resolve_source_root: the start directory is found after the installer cd's to /" || no "resolve_source_root via INVOKE_DIR (got '$out')"
 
 # 5. sync_source_tree copies code, excludes .git/logs/.env/node_modules, --delete clears stale
 DEST="$(mktemp -d)"

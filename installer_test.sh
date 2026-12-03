@@ -210,12 +210,15 @@ else
     fail "source install: local-source-first / idempotent-clone guard missing — re-run over existing /opt/exsiem or a private repo will fail"
 fi
 
-# ── 1.11c  Source resolution must consider \$PWD, not just the script dir, so a
-#           piped `curl … | bash` from inside the download still finds source. ─
-if grep -qE 'for cand in "\$SCRIPT_DIR".*"\$PWD"' "$INSTALL_SH"; then
-    pass "source install: resolve_source_root checks \$PWD (piped install from source dir works)"
+# ── 1.11c  Source resolution must consider the directory the installer was
+#           started in ($PWD, recorded as INVOKE_DIR before anything cd's), not
+#           just the script dir, so a piped `curl … | bash` from inside the
+#           download still finds source. ─
+if grep -qE '^INVOKE_DIR="\$PWD"$' "$INSTALL_SH" \
+   && grep -qE 'for cand in "\$SCRIPT_DIR".*"\$\{INVOKE_DIR:-\$PWD\}"' "$INSTALL_SH"; then
+    pass "source install: resolve_source_root checks the start directory (piped install from source dir works)"
 else
-    fail "source install: resolve_source_root does not consider \$PWD — piped installs can't find local source"
+    fail "source install: resolve_source_root does not consider the start directory — piped installs can't find local source"
 fi
 
 # ── 1.11d  Local source must be preferred OVER the git-fetch update path, so an

@@ -190,19 +190,36 @@ check "the DATABASE_URL password is percent-encoded" test "$(PATH="$BIN:$PATH" b
 
 # ── INS-10 / INS-11: root runs only administrator-controlled copies ──────────
 echo "── INS-10/11: pg-tune.sh and the validator come from an administrator-controlled tree ──"
+# These runs stage and EXECUTE a pg-tune.sh. Only the fake ones this test writes
+# may ever run — a resolution bug that reached the repository's real
+# scripts/pg-tune.sh once retuned and restarted the PostgreSQL of the machine
+# running the test. So every run gets a scratch HOME and start directory
+# (INVOKE_DIR), and stubs for everything the real script would touch: `find`
+# (how it locates postgresql.conf — empty, so it stops before writing), the
+# service managers and psql/sudo. Each stub records its call in sys.log.
+SAFE="$TMP/safe"; mkdir -p "$SAFE/home" "$SAFE/cwd" "$SAFE/no-pgdata"
+for t in find systemctl service pg_ctlcluster pg_lsclusters pg_ctl psql sudo; do
+    printf '#!/bin/sh\necho "STUB %s $*" >> "%s/sys.log"\nexit 1\n' "$t" "$SAFE" > "$BIN/$t"; chmod +x "$BIN/$t"
+done
+SAFE_ENV=(env HOME="$SAFE/home" INVOKE_DIR="$SAFE/cwd" EXSIEM_PG_DATA_DIR="$SAFE/no-pgdata" PATH="$BIN:$PATH")
+cp "$ROOT/scripts/pg-tune.sh" "$SAFE/real-pg-tune.sh"
+out=$(cd "$SAFE/cwd" && "${SAFE_ENV[@]}" bash "$SAFE/real-pg-tune.sh" 2>&1); rc=$?
+check "safety net: the real pg-tune.sh, run under these stubs, stops at the find stub and writes nothing" \
+    bash -c '[[ $1 -ne 0 ]] && grep -q "postgresql.conf not found" <<< "$2" && grep -q "^STUB find /etc/postgresql" "$3/sys.log"' _ "$rc" "$out" "$SAFE"
+rm -f "$SAFE/sys.log"
 lib "$TMP/trust.sh" stage_trusted_root_scripts _path_admin_controlled _group_is_private resolve_source_root is_exsiem_source tune_postgresql
 mk_src() { mkdir -p "$1/scripts" "$1/tools"; echo '{"name": "exsiem"}' > "$1/package.json"
     printf '#!/bin/bash\necho TUNED-FROM-%s\n' "$2" > "$1/scripts/pg-tune.sh"; printf '#!/bin/bash\necho ok\n' > "$1/tools/validate-install.sh"; chmod -R go-w "$1"; }
 mk_src "$TMP/admin-src" admin
-out=$(bash -c 'source "$1"; INSTALL_DIR="$2/opt/exsiem"; SERVICE_USER=nobody-x; EXSIEM_TMPDIR="$2"; SCRIPT_DIR="$3"; OLDPWD=""; cd /
+out=$("${SAFE_ENV[@]}" bash -c 'source "$1"; INSTALL_DIR="$2/opt/exsiem"; SERVICE_USER=nobody-x; EXSIEM_TMPDIR="$2"; SCRIPT_DIR="$3"; cd /
     stage_trusted_root_scripts; tune_postgresql' _ "$TMP/trust.sh" "$TMP" "$TMP/admin-src" 2>&1)
 check "an administrator's checkout is staged and its pg-tune.sh copy runs" grep -q TUNED-FROM-admin <<< "$out"
 mkdir -p "$TMP/opt/exsiem"; mk_src "$TMP/opt/exsiem" installtree
-out=$(bash -c 'source "$1"; INSTALL_DIR="$2/opt/exsiem"; SERVICE_USER=nobody-x; EXSIEM_TMPDIR="$2/t2"; mkdir -p "$EXSIEM_TMPDIR"; SCRIPT_DIR="$2/opt/exsiem"; OLDPWD=""; cd /
+out=$("${SAFE_ENV[@]}" bash -c 'source "$1"; INSTALL_DIR="$2/opt/exsiem"; SERVICE_USER=nobody-x; EXSIEM_TMPDIR="$2/t2"; mkdir -p "$EXSIEM_TMPDIR"; SCRIPT_DIR="$2/opt/exsiem"; cd /
     stage_trusted_root_scripts; tune_postgresql' _ "$TMP/trust.sh" "$TMP" 2>&1)
 check "an installer run from inside INSTALL_DIR never runs that tree's pg-tune.sh as root" bash -c '! grep -q TUNED-FROM <<< "$1"' _ "$out"
 mk_src "$TMP/loose-src" loose; chmod o+w "$TMP/loose-src/scripts"
-out=$(bash -c 'source "$1"; INSTALL_DIR="$2/opt/exsiem"; SERVICE_USER=nobody-x; EXSIEM_TMPDIR="$2/t3"; mkdir -p "$EXSIEM_TMPDIR"; SCRIPT_DIR="$2/loose-src"; OLDPWD=""; cd /
+out=$("${SAFE_ENV[@]}" bash -c 'source "$1"; INSTALL_DIR="$2/opt/exsiem"; SERVICE_USER=nobody-x; EXSIEM_TMPDIR="$2/t3"; mkdir -p "$EXSIEM_TMPDIR"; SCRIPT_DIR="$2/loose-src"; cd /
     stage_trusted_root_scripts; tune_postgresql' _ "$TMP/trust.sh" "$TMP" 2>&1)
 check "a script in a world-writable directory is not staged" bash -c '! grep -q TUNED-FROM <<< "$1"' _ "$out"
 # A checkout made with the usual umask of 002 — what `git clone` in a home
@@ -215,7 +232,7 @@ not_warned()  { ! grep -q "Not staging" <<< "$1"; }
 refused_out() { not_tuned "$1" && grep -q "Not staging" <<< "$1"; }
 trust_run() {  # $1 = source dir, $2 = scratch name → output of staging + tuning
     # shellcheck disable=SC2016  # the script is for the child bash to expand
-    PATH="$BIN:$PATH" bash -c 'source "$1"; INSTALL_DIR="$2/opt/exsiem"; SERVICE_USER=nobody-x; EXSIEM_TMPDIR="$2/$4"; mkdir -p "$EXSIEM_TMPDIR"; SCRIPT_DIR="$3"; OLDPWD=""; cd /
+    "${SAFE_ENV[@]}" bash -c 'source "$1"; INSTALL_DIR="$2/opt/exsiem"; SERVICE_USER=nobody-x; EXSIEM_TMPDIR="$2/$4"; mkdir -p "$EXSIEM_TMPDIR"; SCRIPT_DIR="$3"; cd /
         stage_trusted_root_scripts; tune_postgresql' _ "$TMP/trust.sh" "$TMP" "$1" "$2" 2>&1
 }
 fake_getent() {  # $1 = extra passwd line or "", $2 = member list of the group
@@ -245,6 +262,64 @@ fake_getent "mallory:x:4242:$_me_gid::/home/mallory:/bin/bash" ""
 out=$(trust_run "$TMP/umask002-src" t7)
 check "…nor when another account has that group as its primary group" not_tuned "$out"
 rm -f "$BIN/getent"; chmod g-w "$TMP"
+check "no INS-10/11 run reached a real script (every stub call log is empty)" test ! -s "$SAFE/sys.log"
+
+# The piped install (`curl … | sudo bash`): no source tree on disk. It used to
+# clone main straight into $INSTALL_DIR after PostgreSQL was tuned, so it ran
+# untuned and unverified. It now clones main first, into a root-owned directory,
+# and stages from that clone under the same checks. git is stubbed: a "clone"
+# writes an ExSIEM tree at its target (GIT_STUB_LOOSE makes it world-writable).
+echo "── the piped install stages pg-tune.sh and the validator from its own clone of main ──"
+lib "$TMP/piped.sh" fetch_source_early stage_trusted_root_scripts _path_admin_controlled _group_is_private resolve_source_root is_exsiem_source tune_postgresql
+check "fetch_source_early() was lifted from install.sh" bash -c '! grep -q MISSING_FUNCTION "$1"' _ "$TMP/piped.sh"
+cat > "$BIN/git" <<GITSTUB
+#!/bin/bash
+echo "git \$*" >> "$TMP/git.log"
+t="\${@: -1}"
+mkdir -p "\$t/scripts" "\$t/tools" "\$t/server"
+echo '{"name": "exsiem"}' > "\$t/package.json"
+printf '#!/bin/bash\necho TUNED-FROM-github\n' > "\$t/scripts/pg-tune.sh"
+printf '#!/bin/bash\necho ok\n' > "\$t/tools/validate-install.sh"
+[[ -n "\${GIT_STUB_LOOSE:-}" ]] && chmod o+w "\$t/scripts"
+exit 0
+GITSTUB
+chmod +x "$BIN/git"
+mkdir -p "$TMP/piped-cwd"
+piped_run() {  # $1 = scratch name, $2 = extra shell before staging, $3 = SCRIPT_DIR → output
+    rm -f "$TMP/git.log"
+    # shellcheck disable=SC2016  # the script is for the child bash to expand
+    "${SAFE_ENV[@]}" INVOKE_DIR="$TMP/piped-cwd" bash -c 'source "$1"; umask 077; INSTALL_DIR="$2/opt/exsiem-piped"; SERVICE_USER=nobody-x; EXSIEM_TMPDIR="$2/$3"; mkdir -p "$EXSIEM_TMPDIR"; chmod 700 "$EXSIEM_TMPDIR"
+        GITHUB_REPO=https://github.com/ExSIEM/ExSIEM-fixed.git; SCRIPT_DIR="$5"; cd "$2/piped-cwd"
+        # Only ever trees this test made: a real pg-tune.sh found by accident would
+        # retune and restart this host'"'"'s PostgreSQL.
+        _r=$(resolve_source_root || true); [[ -z "$_r" || "$_r" == "$2"/* ]] || { echo "UNSAFE: would stage from $_r"; exit 1; }
+        '"$2"'
+        stage_trusted_root_scripts; tune_postgresql; echo "FETCHED=$FETCHED_SRC"; ls "$TRUSTED_SCRIPT_DIR"' _ "$TMP/piped.sh" "$TMP" "$1" "" "${3:-$TMP/piped-cwd}" 2>&1
+}
+out=$(piped_run p1 "")
+check "piped: main is cloned once, from the repository, with hooks and repository config off" \
+    bash -c 'grep -c "clone --depth 1 https://github.com/ExSIEM/ExSIEM-fixed.git" "$1" | grep -qx 1 && grep -q "core.hooksPath=/dev/null" "$1"' _ "$TMP/git.log"
+check "piped: the clone's pg-tune.sh is staged and run (PostgreSQL is tuned)" grep -q TUNED-FROM-github <<< "$out"
+check "…and it was the test's stub that ran — no real script touched find/systemctl/psql/sudo" test ! -s "$SAFE/sys.log"
+check "piped: the clone's validate-install.sh is staged for the closing self-check" grep -qx validate-install.sh <<< "$out"
+check "piped: the clone is kept under the root-only scratch directory for setup_application (FETCHED_SRC)" \
+    grep -q "^FETCHED=$TMP/p1/fetched-source/repo$" <<< "$out"
+out=$(piped_run p2 "GIT_STUB_LOOSE=1; export GIT_STUB_LOOSE;")
+check "piped: the clone gets no exemption — a world-writable scripts/ in it is NOT staged" refused_out "$out"
+out=$(piped_run p3 "NETWORK_OFFLINE=true;")
+check "piped under --offline: no clone is attempted and nothing is staged" \
+    bash -c '[[ ! -s "$1" ]] && ! grep -q TUNED-FROM <<< "$2"' _ "$TMP/git.log" "$out"
+mkdir -p "$TMP/opt/exsiem-piped"; mk_src "$TMP/opt/exsiem-piped" installtree
+out=$(piped_run p4 "" "$TMP/opt/exsiem-piped")
+check "a re-run from inside INSTALL_DIR stages from a fresh clone, never from the service account's tree" \
+    bash -c 'grep -q TUNED-FROM-github <<< "$1" && ! grep -q TUNED-FROM-installtree <<< "$1"' _ "$out"
+rm -f "$BIN/git"
+check "setup_application installs that clone (both network branches) instead of cloning again" \
+    bash -c '[[ $(sed -n "/^setup_application() {/,/^}/p" "$1" | grep -c "if \[\[ -n \"\$FETCHED_SRC\" && -d \"\$FETCHED_SRC\" \]\]; then") -eq 2 ]]' _ "$INSTALLER"
+check "main stages the root-run scripts before PostgreSQL is tuned" \
+    bash -c 'm=$(sed -n "/^main() {/,/^}/p" "$1"); a=$(grep -n "^    stage_trusted_root_scripts" <<< "$m" | cut -d: -f1); b=$(grep -n "tune_postgresql$" <<< "$m" | head -1 | cut -d: -f1); [[ -n "$a" && -n "$b" && $a -lt $b ]]' _ "$INSTALLER"
+check "a skipped self-check is said, not silent" \
+    bash -c 'sed -n "/^display_summary() {/,/^}/p" "$1" | grep -q "print_warning \"Install self-verification skipped"' _ "$INSTALLER"
 check "display_summary runs the staged validator, not \$INSTALL_DIR/tools/validate-install.sh" \
     bash -c 'd=$(sed -n "/^display_summary() {/,/^}/p" "$1"); grep -q "bash \"\$TRUSTED_SCRIPT_DIR/validate-install.sh\" --fix" <<< "$d" && ! grep -q "bash \"\$INSTALL_DIR/tools/validate-install.sh\"" <<< "$d"' _ "$INSTALLER"
 

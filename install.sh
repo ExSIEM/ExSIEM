@@ -178,8 +178,16 @@ _missing_base_tools_labelled() {
 
 # Directory this script lives in. BASH_SOURCE is reliable for a file invocation;
 # when the script is piped (curl … | bash) it may be empty/"bash", so callers
-# also consider $PWD (see resolve_source_root). Computed defensively.
+# also consider the directory it was started in (see resolve_source_root).
+# Computed defensively.
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]:-$0}")" 2>/dev/null && pwd || echo "")"
+# The directory the installer was started in, recorded before anything changes
+# it: setup_database later does `cd /`. resolve_source_root used to look at
+# $PWD and $OLDPWD instead, so it answered differently before and after that
+# cd — and before it, $OLDPWD is whatever directory the shell of the operator
+# was in previously (an unrelated, perhaps older, checkout), which could then
+# be taken as the source tree root runs scripts from.
+INVOKE_DIR="$PWD"
 
 # ── Deployment-mode globals (set by select_deployment_mode or CLI flags) ────────
 DEPLOY_MODE=""          # standalone | manager | ingest | database
@@ -2957,6 +2965,15 @@ setup_remote_database() {
 # directory on that path belongs to the service account or is writable by
 # group/other without the sticky bit. Root then runs those copies only.
 TRUSTED_SCRIPT_DIR=""
+# The piped install (`curl … | sudo bash`) has no source tree on disk. It used to
+# clone main straight into $INSTALL_DIR — after PostgreSQL was tuned, and into a
+# tree the service account owns — so neither script was ever staged: the
+# one-command install ran untuned and unverified. It now clones main once, up
+# front, into a root-owned directory under $EXSIEM_TMPDIR; the scripts are
+# staged from that clone under the same checks as any other tree, and
+# setup_application installs the same clone (FETCHED_SRC) instead of cloning
+# a second time.
+FETCHED_SRC=""
 # $1 = gid, $2 = uid of the path's owner. True when the group is the owner's
 # OWN: it is the owner's primary group, no other account has it as a primary
 # group, and it has no other member. Ubuntu, RHEL and their relatives give every
@@ -3008,14 +3025,43 @@ _path_admin_controlled() {  # $1 = file
     done
     return 0
 }
+# Clone main into a root-owned directory (no hooks, no repository config) and
+# set FETCHED_SRC to it. Never offline; a failure is not fatal here —
+# setup_application tries the network again and reports it there.
+fetch_source_early() {
+    [[ "${NETWORK_OFFLINE:-false}" != "true" ]] || return 1
+    command -v git &>/dev/null || return 1
+    local root="$EXSIEM_TMPDIR/fetched-source"
+    rm -rf "$root"
+    install -d -m 0700 "$root" || return 1
+    print_status "No local ExSIEM source tree — cloning ${GITHUB_REPO} (main) into a root-owned directory..."
+    if git -c core.hooksPath=/dev/null -c core.fsmonitor=false -c core.pager=cat \
+           -c credential.helper= -c protocol.ext.allow=never \
+           clone --depth 1 "$GITHUB_REPO" "$root/repo" 2>/dev/null \
+       && is_exsiem_source "$root/repo" && [[ -d "$root/repo/server" ]]; then
+        FETCHED_SRC="$root/repo"
+        return 0
+    fi
+    rm -rf "$root"
+    print_warning "Could not clone ${GITHUB_REPO} yet (offline, or GitHub unreachable) — the application step will try again."
+    return 1
+}
 stage_trusted_root_scripts() {
     TRUSTED_SCRIPT_DIR="$EXSIEM_TMPDIR/trusted-scripts"
     install -d -m 0700 "$TRUSTED_SCRIPT_DIR"
     local src rel inst_real src_real
     src="$(resolve_source_root || true)"
-    [[ -n "$src" ]] || return 0
-    src_real=$(readlink -f -- "$src" 2>/dev/null || echo "$src")
     inst_real=$(readlink -f -- "$INSTALL_DIR" 2>/dev/null || echo "$INSTALL_DIR")
+    # The install target itself is not a source (setup_application ignores it
+    # too): a re-run from inside $INSTALL_DIR is a piped install.
+    if [[ -n "$src" && "$(readlink -f -- "$src" 2>/dev/null || echo "$src")" == "$inst_real" ]]; then
+        src=""
+    fi
+    if [[ -z "$src" ]]; then
+        fetch_source_early || return 0
+        src="$FETCHED_SRC"
+    fi
+    src_real=$(readlink -f -- "$src" 2>/dev/null || echo "$src")
     if [[ "$src_real" == "$inst_real" || "$src_real" == "$inst_real"/* ]]; then
         print_warning "Installing from inside ${INSTALL_DIR}: its scripts belong to the service account, so root will not run pg-tune.sh or the validator from it."
         return 0
@@ -3028,6 +3074,10 @@ stage_trusted_root_scripts() {
             print_warning "Not staging $src/$rel for root: something on its path is owned by ${SERVICE_USER}, or can be changed by an account other than its owner (writable by everyone, or by a group with other members)."
         fi
     done
+    # A database node installs no application, so nothing else needs the clone.
+    if [[ -n "$FETCHED_SRC" && "${DEPLOY_MODE:-}" == "database" ]]; then
+        rm -rf "$(dirname "$FETCHED_SRC")"; FETCHED_SRC=""
+    fi
 }
 
 # ── Service user ───────────────────────────────────────────────────────────────
@@ -3263,7 +3313,7 @@ SQL
 
 # Echo the path of a local ExSIEM source tree (a directory whose package.json is
 # the exsiem app), or nothing if none is found. Checks the script's own dir, its
-# parent, the current dir, and the previous dir — so it works whether the
+# parent, and the directory the installer was started in — so it works whether the
 # installer was run as `bash /path/install.sh`, `./install.sh` from inside the
 # download, or piped via `curl … | bash` while sitting in the source directory.
 # This is what lets the installer use the source the operator already downloaded
@@ -3273,7 +3323,7 @@ is_exsiem_source() {
 }
 resolve_source_root() {
     local cand
-    for cand in "$SCRIPT_DIR" "${SCRIPT_DIR:+$SCRIPT_DIR/..}" "$PWD" "${OLDPWD:-}"; do
+    for cand in "$SCRIPT_DIR" "${SCRIPT_DIR:+$SCRIPT_DIR/..}" "${INVOKE_DIR:-$PWD}"; do
         [[ -n "$cand" && -d "$cand" ]] || continue
         if is_exsiem_source "$cand"; then
             (cd "$cand" && pwd)
@@ -3489,6 +3539,11 @@ setup_application() {
         # An existing git checkout and no local source → try to update from
         # origin. Tolerate an unreachable repo: keep the code on disk.
         print_status "Updating existing installation from GitHub..."
+      if [[ -n "$FETCHED_SRC" && -d "$FETCHED_SRC" ]]; then
+        # Cloned at the start of this run (fetch_source_early), root-owned.
+        sync_source_tree "$FETCHED_SRC" "$INSTALL_DIR"
+        rm -rf "$(dirname "$FETCHED_SRC")"; FETCHED_SRC=""
+      else
         # EXSIEM-106-001, same vector as exsiem-update's: this used to run
         # `git fetch` and `git reset --hard` as ROOT inside $INSTALL_DIR, which on a
         # re-run already belongs to the service account. `reset --hard` applies the
@@ -3513,10 +3568,23 @@ setup_application() {
         else
             print_warning "Could not create a staging directory — keeping the code already in $INSTALL_DIR"
         fi
+      fi
         cd "$INSTALL_DIR"
     else
         # No local source found (the piped `curl … | sudo bash` install) — clone
         # main. If GitHub cannot be reached, tell the operator to run from a copy.
+      if [[ -n "$FETCHED_SRC" && -d "$FETCHED_SRC" ]]; then
+        # Cloned at the start of this run (fetch_source_early) — the tree the
+        # root-run scripts were staged from. A whole clone into an empty
+        # directory keeps .git, exactly as cloning straight into it did.
+        print_status "Installing the clone of main made at the start of this run..."
+        if [[ -z "$(ls -A "$INSTALL_DIR" 2>/dev/null)" ]]; then
+            cp -a "$FETCHED_SRC/." "$INSTALL_DIR/"
+        else
+            sync_source_tree "$FETCHED_SRC" "$INSTALL_DIR"
+        fi
+        rm -rf "$(dirname "$FETCHED_SRC")"; FETCHED_SRC=""
+      else
         print_status "No local source found — cloning from GitHub..."
         local _clone_target="$INSTALL_DIR" _tmp_clone=""
         if [[ -n "$(ls -A "$INSTALL_DIR" 2>/dev/null)" ]]; then
@@ -3534,6 +3602,7 @@ setup_application() {
             sync_source_tree "$_tmp_clone" "$INSTALL_DIR"
             rm -rf "$_tmp_clone"
         fi
+      fi
         cd "$INSTALL_DIR"
     fi
 
@@ -7890,6 +7959,9 @@ display_summary() {
             print_warning "Validator: $_failed check(s) failed — inspect $_vlog"
             print_warning "   Re-run: sudo bash $INSTALL_DIR/tools/validate-install.sh"
         fi
+    else
+        # Never silent: an install that was not self-verified says so.
+        print_warning "Install self-verification skipped: no administrator-controlled tools/validate-install.sh was staged for root (see the staging warnings above). Run it yourself from a trusted checkout: sudo bash tools/validate-install.sh"
     fi
 }
 

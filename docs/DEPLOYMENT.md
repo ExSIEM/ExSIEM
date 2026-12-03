@@ -156,8 +156,7 @@ At 500K EPS syslog ingestion, expect approximately **250 Mbps** of sustained inb
 git clone https://github.com/ExSIEM/ExSIEM-fixed.git && cd ExSIEM-fixed
 sudo bash install.sh --tls-self-signed
 
-# Or as one command — it clones main itself, and skips the PostgreSQL tuning and
-# the closing self-check (root runs those only from an administrator's own tree):
+# Or as one command — it clones main itself and installs from that clone:
 #   curl -fsSL https://raw.githubusercontent.com/ExSIEM/ExSIEM-fixed/main/install.sh | sudo bash -s -- --tls-self-signed
 ```
 

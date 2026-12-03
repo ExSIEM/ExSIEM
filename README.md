@@ -220,16 +220,11 @@ git clone https://github.com/ExSIEM/ExSIEM-fixed.git && cd ExSIEM-fixed
 sudo bash install.sh --tls-self-signed
 ```
 
-Or as one command — the piped installer finds no source tree, so it clones `main` from GitHub into the install directory and installs from that:
+Or as one command — the piped installer finds no source tree, so it clones `main` from GitHub first and installs from that clone, the same way as from your own:
 
 ```bash
 curl -fsSL https://raw.githubusercontent.com/ExSIEM/ExSIEM-fixed/main/install.sh | sudo bash -s -- --tls-self-signed
 ```
-
-The one difference: root runs the PostgreSQL tuning and the closing self-check
-only from a source tree an administrator owns, and the piped install has none, so
-it skips both (the tuning with a warning). Run them afterwards from a clone if you
-want them: `sudo bash scripts/pg-tune.sh` and `sudo bash tools/validate-install.sh`.
 
 On a freshly booted Ubuntu or Debian server the installer may pause at a package
 step while the system's automatic updates hold the package lock; it waits for
@@ -486,7 +481,7 @@ git clone https://github.com/ExSIEM/ExSIEM-fixed.git && cd ExSIEM-fixed
 sudo bash install.sh --tls-self-signed
 ```
 
-Or as one command, which clones `main` itself (and skips the PostgreSQL tuning and the closing self-check — [why](#quick-start)):
+Or as one command, which clones `main` itself:
 
 ```bash
 curl -fsSL https://raw.githubusercontent.com/ExSIEM/ExSIEM-fixed/main/install.sh | sudo bash -s -- --tls-self-signed
