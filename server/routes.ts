@@ -83,6 +83,7 @@ import { unsupportedRuleFieldUses } from "./dataFieldCatalog";
 import { rejectedRegexConditions } from "./realtimePipeline";
 import { z } from "zod";
 import { db, readQuery } from "./db";
+import { refuseLiveHostnameClaim } from "./agentEnrollGuard";
 import { invalidateReadiness } from "./readiness";
 import { sql, and, eq, inArray, desc } from "drizzle-orm";
 import { sendThreatAlertEmail } from "./emailService";
@@ -5361,6 +5362,9 @@ function maskForwarderIds<T extends Record<string, any> | null | undefined>(tena
       // duplicate row after a re-image is visible and prunable; a hijacked
       // identity is neither.
       const safeHost = hostname.replace(/[\x00-\x1f\x7f]/g, "").slice(0, 200) || "endpoint";
+      // …and a hostname a LIVE agent holds is refused (server/agentEnrollGuard.ts):
+      // containment and live queries find their agent by hostname.
+      if (await refuseLiveHostnameClaim(req, res, token, safeHost)) return;
       const suffix = randomBytes(3).toString("hex");
       const agentName = `${safeHost}-${suffix}`.slice(0, 200);
 

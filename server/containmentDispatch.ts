@@ -49,50 +49,123 @@ export interface ContainmentOutcome {
   agentActionId?: string;
   /** The agent that enforced it — needed to tell the SAME agent to reverse it. */
   agentId?: string;
+  /**
+   * Every agent it was queued on, when more than one live agent claimed the
+   * target (the first is `agentId`). Each must be told to reverse it.
+   */
+  agentIds?: string[];
+  agentActionIds?: string[];
   connectorId?: string;
   /** Set when the action was not run because the target is protected and a person must decide (server/soarProtectedAssets.ts). */
   heldActionId?: string;
 }
 
 /** How recently an agent must have heartbeat to be considered live enough to command. */
-const AGENT_LIVE_WINDOW_MS = 5 * 60 * 1000;
+export const AGENT_LIVE_WINDOW_MS = 5 * 60 * 1000;
 
 /**
- * Find a live agent that covers `target` (a hostname or IP). Returns the most
- * recently-seen matching agent, or null. Only agents heartbeating within
- * AGENT_LIVE_WINDOW_MS are eligible — a silent/dead agent cannot contain.
+ * Every live agent that covers `target` (a hostname or IP), freshest first.
+ *
+ * More than one is not an edge case to paper over by picking the freshest:
+ * the fleet enrollment token lets any holder enrol an agent under any
+ * hostname, so "two live agents say they are dc01" can be an impostor
+ * standing next to the real host. Picking one let the impostor receive dc01's
+ * isolation (and the real dc01 stay connected), its kill_process and its live
+ * queries. Enrolment now refuses a hostname a live agent holds
+ * (liveAgentsHoldingHostname); this is the other half — callers see every match
+ * and decide: containment goes to all of them, a live query to none.
+ *
+ * Matching is tiered so one host is never confused with its neighbours:
+ *   1. exact hostname (case-insensitive);
+ *   2. the address the agent reports for itself (ip_address);
+ *   3. only if neither matched, the address it last connected FROM
+ *      (last_ip_address). That one is shared by every agent behind a NAT, so
+ *      several matches there are not "the same host twice" — they are many
+ *      hosts, and none is chosen (`sharedSourceAddress`).
+ *
+ * Only agents heartbeating within AGENT_LIVE_WINDOW_MS are eligible — a
+ * silent/dead agent cannot contain. The lookup is an exact match in SQL: the
+ * substring search it replaced returned at most 50 rows, worst-heartbeat
+ * first, so 50 never-heartbeating agents named like the target pushed the
+ * real one out of the result.
  */
-async function findLiveAgentForTarget(tenantId: string, target: string): Promise<any | null> {
-  let agents: any[];
+export async function findLiveAgentsForTarget(tenantId: string, target: string): Promise<{ agents: any[]; by: "hostname" | "ip" | "source-ip" | null; sharedSourceAddress?: boolean }> {
+  const t = String(target ?? "").trim().toLowerCase();
+  if (!t) return { agents: [], by: null };
+  let rows: any[];
   try {
-    // getAgents already supports a `search` that matches name/hostname/ipAddress.
-    agents = await storage.getAgents(tenantId, { search: target, limit: 50 });
+    // Liveness is the freshest contact we have, not lastHeartbeatAt alone. Every
+    // authenticated heartbeat bumps lastSeen (updateAgentLastSeen); lastHeartbeatAt
+    // is stamped only inside the health-SLA block, which can lag or be skipped. A
+    // just-enrolled agent that is genuinely heartbeating (fresh lastSeen, null/stale
+    // lastHeartbeatAt) was judged "not live" here, so a containment or kill_process
+    // aimed at it was refused for a window — found on 2026-11-03 when a SOAR
+    // kill_process could not reach an agent that had enrolled seconds earlier while
+    // an isolate_host two minutes later reached the same agent.
+    const cutoff = new Date(Date.now() - AGENT_LIVE_WINDOW_MS).toISOString();
+    const r: any = await db.execute(sql`
+      SELECT id, name, hostname, tenant_id AS "tenantId", status, ip_address AS "ipAddress", last_ip_address AS "lastIpAddress",
+             GREATEST(COALESCE(last_seen, 'epoch'::timestamp), COALESCE(last_heartbeat_at, 'epoch'::timestamp)) AS "liveAt"
+      FROM agents
+      WHERE tenant_id = ${tenantId} AND status = 'active'
+        AND (lower(hostname) = ${t} OR lower(ip_address) = ${t} OR lower(last_ip_address) = ${t})
+        AND GREATEST(COALESCE(last_seen, 'epoch'::timestamp), COALESCE(last_heartbeat_at, 'epoch'::timestamp)) >= ${cutoff}::timestamp
+      ORDER BY 8 DESC, id
+      LIMIT 50`);
+    rows = r.rows ?? r;
   } catch (e: any) {
     log.warn(`agent lookup failed for '${target}': ${e?.message ?? e}`);
-    return null;
+    return { agents: [], by: null };
   }
-  const cutoff = Date.now() - AGENT_LIVE_WINDOW_MS;
-  const t = target.toLowerCase();
-  // Liveness is the freshest contact we have, not lastHeartbeatAt alone. Every
-  // authenticated heartbeat bumps lastSeen (updateAgentLastSeen); lastHeartbeatAt
-  // is stamped only inside the health-SLA block, which can lag or be skipped. A
-  // just-enrolled agent that is genuinely heartbeating (fresh lastSeen, null/stale
-  // lastHeartbeatAt) was judged "not live" here, so a containment or kill_process
-  // aimed at it was refused for a window — found on 2026-11-03 when a SOAR
-  // kill_process could not reach an agent that had enrolled seconds earlier while
-  // an isolate_host two minutes later reached the same agent.
-  const liveness = (a: any): number => Math.max(
-    a.lastHeartbeatAt ? new Date(a.lastHeartbeatAt).getTime() : 0,
-    a.lastSeen ? new Date(a.lastSeen).getTime() : 0,
-  );
-  const matches = agents.filter((a) => {
-    const hn = String(a.hostname ?? "").toLowerCase();
-    const ip = String(a.ipAddress ?? a.lastIpAddress ?? "").toLowerCase();
-    const hostMatch = hn === t || ip === t;
-    return hostMatch && a.status === "active" && liveness(a) >= cutoff;
-  });
-  matches.sort((a, b) => liveness(b) - liveness(a));
-  return matches[0] ?? null;
+  const byHost = rows.filter((a) => String(a.hostname ?? "").toLowerCase() === t);
+  if (byHost.length) return { agents: byHost, by: "hostname" };
+  const byIp = rows.filter((a) => String(a.ipAddress ?? "").toLowerCase() === t);
+  if (byIp.length) return { agents: byIp, by: "ip" };
+  const bySource = rows.filter((a) => String(a.lastIpAddress ?? "").toLowerCase() === t);
+  if (bySource.length > 1) return { agents: [], by: "source-ip", sharedSourceAddress: true };
+  return { agents: bySource, by: bySource.length ? "source-ip" : null };
+}
+
+/** One line naming several agents, for a dispatch result and the audit trail. */
+function nameAgents(list: any[]): string {
+  return list.map((a) => `${a.name ?? a.id} (${a.id})`).join(", ");
+}
+
+/**
+ * Record that a host-directed action matched more than one live agent. It is a
+ * security event, not only a log line: a second live agent claiming a host's
+ * name is how an impostor enrolled with the fleet token would look.
+ */
+async function auditAmbiguousTarget(tenantId: string, target: string, list: any[], what: string): Promise<void> {
+  log.warn(`${what}: ${list.length} live agents match '${target}': ${nameAgents(list)}`);
+  try {
+    await storage.createSecurityAuditEvent({
+      eventType: "agent_target_ambiguous", severity: "high", source: "containment",
+      description: `${what}: ${list.length} live agents claim '${target}' — ${nameAgents(list)}. If one of them is not that machine, remove or disable it.`,
+      details: { target, agentIds: list.map((a) => a.id), what },
+      tenantId, ipAddress: "server", userAgent: "containment-dispatch", outcome: "success",
+    } as any);
+  } catch (e: any) {
+    log.warn(`could not audit ambiguous agent target '${target}': ${e?.message ?? e}`);
+  }
+}
+
+/**
+ * Live agents (active, in the live window) of `tenantId` whose hostname is
+ * `hostname`, ignoring case and a trailing dot. Enrolment refuses a hostname
+ * one of these holds.
+ */
+export async function liveAgentsHoldingHostname(tenantId: string, hostname: string): Promise<Array<{ id: string; name: string }>> {
+  const h = String(hostname ?? "").trim().toLowerCase().replace(/\.$/, "");
+  if (!h) return [];
+  const cutoff = new Date(Date.now() - AGENT_LIVE_WINDOW_MS).toISOString();
+  const r: any = await db.execute(sql`
+    SELECT id, name FROM agents
+    WHERE tenant_id = ${tenantId} AND status = 'active'
+      AND rtrim(lower(hostname), '.') = ${h}
+      AND GREATEST(COALESCE(last_seen, 'epoch'::timestamp), COALESCE(last_heartbeat_at, 'epoch'::timestamp)) >= ${cutoff}::timestamp
+    LIMIT 10`);
+  return r.rows ?? r;
 }
 
 /** Enqueue a signed action for the covering agent to execute. */
@@ -137,11 +210,26 @@ async function enqueueAgentAction(
  *   LOCAL account on the machine the user is on.
  */
 /**
- * The live agent covering `host` (hostname or IP; active, last contact within
- * the live window), or null. The SOAR agent_query step locates its target with it.
+ * The ONE live agent covering `host`, for a live query (the SOAR agent_query
+ * step, the AI investigator's agent_live_query). When two live agents claim
+ * the host there is no answer: a reply from an unknown one of two machines is
+ * not evidence about the host, so the query is refused with `detail` saying
+ * which agents and what to do.
  */
-export async function findLiveAgentForHost(tenantId: string, host: string): Promise<{ id: string; name?: string; hostname?: string } | null> {
-  return findLiveAgentForTarget(tenantId, host);
+export async function findLiveAgentForHost(tenantId: string, host: string): Promise<{ agent: { id: string; name?: string; hostname?: string } | null; detail: string }> {
+  const m = await findLiveAgentsForTarget(tenantId, host);
+  if (m.sharedSourceAddress) {
+    return { agent: null, detail: `several live agents connect from ${host} (a shared/NAT address) — name the host instead of the address` };
+  }
+  if (m.agents.length > 1) {
+    await auditAmbiguousTarget(tenantId, host, m.agents, "live query refused");
+    return {
+      agent: null,
+      detail: `${m.agents.length} live agents claim ${host} (${nameAgents(m.agents)}); an answer from one of them is not evidence about ${host}. Remove or disable the agent that is not that machine on the Agents page, then ask again`,
+    };
+  }
+  if (!m.agents.length) return { agent: null, detail: `No live agent covers ${host} (active, last contact within ${AGENT_LIVE_WINDOW_MS / 60_000} min)` };
+  return { agent: m.agents[0], detail: `agent ${m.agents[0].name ?? m.agents[0].id}` };
 }
 
 /**
@@ -156,16 +244,28 @@ export async function dispatchHostAgentAction(
   actionType: "kill_process",
   params: Record<string, any>,
   opts: { reason: string; requestedBy?: string | null },
-): Promise<{ effected: boolean; agentId?: string; agentActionId?: string; detail: string }> {
+): Promise<{ effected: boolean; agentId?: string; agentActionId?: string; agentIds?: string[]; agentActionIds?: string[]; detail: string }> {
   const protectedReason = await protectedTargetReason(tenantId, "isolate_host", host);
   if (protectedReason) {
     log.warn(`${actionType} refused for protected target '${host}': ${protectedReason}`);
     return { effected: false, detail: `refused: ${protectedReason}` };
   }
-  const agent = await findLiveAgentForTarget(tenantId, host);
-  if (!agent) return { effected: false, detail: `no live agent covers ${host} (active, last contact within ${AGENT_LIVE_WINDOW_MS / 60_000} min)` };
-  const agentActionId = await enqueueAgentAction(agent, actionType, params, opts.reason, opts.requestedBy ?? null);
-  return { effected: true, agentId: agent.id, agentActionId, detail: `${actionType} queued for agent ${agent.name ?? agent.id} on ${host}` };
+  const m = await findLiveAgentsForTarget(tenantId, host);
+  if (m.sharedSourceAddress) return { effected: false, detail: `several live agents connect from ${host} (a shared/NAT address) — name the host instead of the address` };
+  if (!m.agents.length) return { effected: false, detail: `no live agent covers ${host} (active, last contact within ${AGENT_LIVE_WINDOW_MS / 60_000} min)` };
+  // Every live agent that claims the host gets it (see findLiveAgentsForTarget):
+  // the real one must not be the one left out.
+  if (m.agents.length > 1) await auditAmbiguousTarget(tenantId, host, m.agents, `${actionType} dispatched to all`);
+  const agentActionIds: string[] = [];
+  for (const agent of m.agents) agentActionIds.push(await enqueueAgentAction(agent, actionType, params, opts.reason, opts.requestedBy ?? null));
+  const many = m.agents.length > 1;
+  return {
+    effected: true, agentId: m.agents[0].id, agentActionId: agentActionIds[0],
+    ...(many ? { agentIds: m.agents.map((a) => a.id), agentActionIds } : {}),
+    detail: many
+      ? `${actionType} queued on all ${m.agents.length} live agents that claim ${host}: ${nameAgents(m.agents)} — more than one agent claims this host; remove or disable the one that is not it`
+      : `${actionType} queued for agent ${m.agents[0].name ?? m.agents[0].id} on ${host}`,
+  };
 }
 
 /** Comma-separated hostnames / IPs / usernames that automation must never act on. */
@@ -238,7 +338,9 @@ export async function dispatchContainment(
   const outcome = await dispatchContainmentInner(tenantId, verb, target, opts);
   if (outcome.effected) {
     await recordContainmentEffect({
-      tenantId, verb, target, via: outcome.via, connectorId: outcome.connectorId ?? null, agentId: outcome.agentId ?? null,
+      tenantId, verb, target, via: outcome.via, connectorId: outcome.connectorId ?? null,
+      // Several agents → all of them, so the undo reaches every one (liftContainment).
+      agentId: outcome.agentIds?.length ? outcome.agentIds.join(",") : (outcome.agentId ?? null),
       reason: opts.reason, requestedBy: opts.requestedBy ?? null,
     });
   }
@@ -307,24 +409,44 @@ async function dispatchContainmentInner(
   // the perimeter firewall, which is where a hostile address is blocked anyway.
   const agentLocator = verb === "isolate_host" ? target : (opts.hostHint ?? "");
   if (agentLocator) {
-    const agent = await findLiveAgentForTarget(tenantId, agentLocator);
-    if (agent) {
+    // Every live agent that claims the host is told — not the freshest of them.
+    // When an impostor shares the name, picking one could leave the real host
+    // connected while the impostor "isolates"; sending to all reaches the real
+    // one too, and the result says that more than one answered to the name.
+    const m = await findLiveAgentsForTarget(tenantId, agentLocator);
+    if (m.agents.length) {
       const params =
         verb === "block_ip" ? { ip: target } :
         verb === "isolate_host" ? {} :
         { username: target };
-      try {
-        const id = await enqueueAgentAction(agent, verb, params, opts.reason, requestedBy);
+      if (m.agents.length > 1) await auditAmbiguousTarget(tenantId, agentLocator, m.agents, `${verb} dispatched to all`);
+      const queued: Array<{ agent: any; id: string }> = [];
+      const failedOn: string[] = [];
+      for (const agent of m.agents) {
+        try {
+          queued.push({ agent, id: await enqueueAgentAction(agent, verb, params, opts.reason, requestedBy) });
+        } catch (e: any) {
+          failedOn.push(`${agent.name ?? agent.id}: ${e?.message ?? e}`);
+          log.warn(`agent enqueue failed on ${agent.id}: ${e?.message ?? e}`);
+        }
+      }
+      if (queued.length) {
+        const many = m.agents.length > 1;
         return {
           effected: true,
           via: "agent",
-          detail: `queued ${verb} on agent ${agent.name} (${agent.hostname ?? agent.id}); signed action ${id}`,
-          agentActionId: id,
-          agentId: agent.id,
+          detail: many
+            ? `queued ${verb} on all ${queued.length} of ${m.agents.length} live agents that claim ${agentLocator}: ${queued.map((q) => `${q.agent.name ?? q.agent.id} (signed action ${q.id})`).join(", ")}` +
+              `${failedOn.length ? `; not queued on ${failedOn.join("; ")}` : ""} — more than one agent claims this host; remove or disable the one that is not it`
+            : `queued ${verb} on agent ${queued[0].agent.name} (${queued[0].agent.hostname ?? queued[0].agent.id}); signed action ${queued[0].id}`,
+          agentActionId: queued[0].id,
+          agentId: queued[0].agent.id,
+          ...(many ? { agentIds: queued.map((q) => q.agent.id), agentActionIds: queued.map((q) => q.id) } : {}),
         };
-      } catch (e: any) {
-        log.warn(`agent enqueue failed, falling back to EDR: ${e?.message ?? e}`);
       }
+      log.warn(`agent enqueue failed on every covering agent, falling back to EDR: ${failedOn.join("; ")}`);
+    } else if (m.sharedSourceAddress) {
+      log.warn(`${verb}: several live agents connect from ${agentLocator} (shared/NAT address); not choosing one`);
     }
   }
 
@@ -486,10 +608,23 @@ async function liftContainment(
   if (!lift) return { effected: false, detail: "no automated reverse for this verb" };
   try {
     if (r.via === "agent") {
-      const agent = r.agent_id ? await storage.getAgentById(r.agent_id) : (r.verb === "isolate_host" ? await findLiveAgentForTarget(r.tenant_id, r.target) : null);
-      if (!agent || (agent as any).tenantId !== r.tenant_id) return { effected: false, detail: "the agent that applied it is no longer enrolled — lift it on the host" };
-      const id = await enqueueAgentAction(agent, lift, lift === "unblock_ip" ? { ip: r.target } : {}, reason, requestedBy);
-      return { effected: true, detail: `queued ${lift} on agent ${(agent as any).name ?? (agent as any).id}; signed action ${id}` };
+      // agent_id holds every agent it was queued on (comma-separated when more
+      // than one claimed the host); each is told to reverse it.
+      const ids = String(r.agent_id ?? "").split(",").map((x) => x.trim()).filter(Boolean);
+      const found: any[] = [];
+      for (const id of ids) {
+        const a = await storage.getAgentById(id);
+        if (a && (a as any).tenantId === r.tenant_id) found.push(a);
+      }
+      if (!ids.length && r.verb === "isolate_host") found.push(...(await findLiveAgentsForTarget(r.tenant_id, r.target)).agents);
+      if (!found.length) return { effected: false, detail: "the agent that applied it is no longer enrolled — lift it on the host" };
+      const done: string[] = [];
+      for (const agent of found) {
+        const id = await enqueueAgentAction(agent, lift, lift === "unblock_ip" ? { ip: r.target } : {}, reason, requestedBy);
+        done.push(`agent ${(agent as any).name ?? (agent as any).id}; signed action ${id}`);
+      }
+      const gone = ids.length - found.length;
+      return { effected: true, detail: `queued ${lift} on ${done.join(", ")}${gone > 0 && ids.length ? ` (${gone} of the agents it was sent to are no longer enrolled)` : ""}` };
     }
     const res: any = lift === "unblock_ip"
       ? await dispatchFirewallBlock(r.tenant_id, r.target, { reason, unblock: true } as any)

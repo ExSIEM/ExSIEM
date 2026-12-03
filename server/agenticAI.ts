@@ -487,8 +487,9 @@ reg({
     const fail = (summary: string) => ({ actionName: "agent_live_query", success: false, duration: Date.now() - t0, summary, data: { hostname, queryType } });
     if (!hostname) return fail("No hostname given");
     if (reason.length < 3) return fail("A reason (min 3 chars) is required for audit");
-    const agent = await findLiveAgentForHost(ctx.tenantId, hostname);
-    if (!agent) return fail(`No live agent covers ${hostname} (active, last contact within 5 min)`);
+    const found = await findLiveAgentForHost(ctx.tenantId, hostname);
+    const agent = found.agent;
+    if (!agent) return fail(found.detail);
     const r = await askAgent({
       tenantId: ctx.tenantId, agentId: agent.id, queryType, params: params.params && typeof params.params === "object" ? params.params : {},
       reason: `${investigatorActor(ctx)}: ${reason}`.slice(0, 2000), requestedBy: ctx.userId ?? null,

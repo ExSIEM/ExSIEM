@@ -2851,6 +2851,13 @@ identity and telemetry. The cost is that a re-imaged host appears as a new agent
 and the stale row needs pruning — visible and reversible, which an identity
 takeover would not be.
 
+Nor can it enrol a **second agent under a hostname a live agent holds**:
+containment, kill-process and live queries find their agent by hostname, so an
+enrolment as a name an active agent has used in the last 5 minutes is refused
+(409, audited). A re-imaged host enrols once its old agent is silent — or remove
+or disable the old agent first. If two live agents still claim one host,
+containment is sent to both (and the result says so) and a live query is refused.
+
 > **The MSI is built in CI, not in this repository** — see
 > `.github/workflows/agent-msi.yml`. **A released MSI is Authenticode-signed or
 > it is not released.** Give CI your own certificate (`MSI_SIGNING_PFX_BASE64` /
