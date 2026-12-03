@@ -1205,6 +1205,21 @@ A git repository of Sigma rules, planned and applied with each rule's own test l
 | `POST` | `/api/siem/detections/plan` | `{"source","files":[{"path","yaml"}],"enableNew"?,"retire"?}` → create / update / unchanged / retire per rule, with test results; changes nothing. Content developer or `manage:rules` |
 | `POST` | `/api/siem/detections/apply` | Same body; applies the plan in one transaction, or `422` and nothing changed while any test or file fails |
 
+#### Purple team and detection validation (`/api/purple-team/...`, `/api/detection-validation/...`)
+
+A run injects fabricated attack telemetry into the live pipeline: it raises real alerts, can open offenses and fire playbooks. Starting one needs analyst or above, and an API key needs `manage:rules` (a key with only e.g. `write:logs` gets `403 insufficient_scope`).
+
+| Method | Path | Description |
+|--------|------|-------------|
+| `GET` | `/api/purple-team/scenarios` | Scenario library (`?tactic=&category=&difficulty=`) |
+| `GET` | `/api/purple-team/scenarios/:id` | Scenario detail, including log templates |
+| `POST` | `/api/purple-team/run` | Start a simulation `{"scenarioIds":"all"\|[…],"dryRun"?,"delayMs"?}` — analyst+, API key `manage:rules` |
+| `GET` | `/api/purple-team/runs` | Recent runs (`?limit=`) |
+| `GET` | `/api/purple-team/runs/:id` | One run with per-scenario results |
+| `GET` | `/api/purple-team/coverage` | Coverage matrix by MITRE tactic (`?historyLimit=`) |
+| `GET` | `/api/detection-validation/history` | Coverage time series and regressions (`?limit=`, max 500) |
+| `POST` | `/api/detection-validation/run` | Run one validation cycle now `{"scenarioIds"?:[…]}` — analyst+, API key `manage:rules`; `409` while one is running |
+
 #### Log Gate Rules (`/api/gate-rules/...`)
 
 Gate rules filter/drop logs before they hit the database — used to reduce noise and control storage costs.
@@ -1324,7 +1339,7 @@ Gate rules filter/drop logs before they hit the database — used to reduce nois
 | `DELETE` | `/api/deception/honeypots/:id` | Remove honeypot |
 | `GET` | `/api/deception/events` | Honeypot interaction events |
 | `GET` | `/api/deception/stats` | Deception statistics and attacker activity |
-| `POST` | `/api/deception/test/:id` | Trigger a test interaction against honeypot |
+| `POST` | `/api/deception/test/:id` | Trigger a test interaction against honeypot (admin; API key `admin` scope) |
 | `GET` | `/api/offenses/:id/replay` | Replay an offense against the other tenants in the caller's scope (`X-Tenant-Scope: aggregated`, or superadmin): its unusual actions by one account or host, and its public addresses; `?days=` 1–90 |
 | `GET` | `/api/containment/impact` | What the logs show depending on an account (`?kind=user&target=`) or host (`?kind=host&host=&ip=`) before it is disabled or isolated; `?days=` 1–90 |
 | `GET` | `/api/assurance/ledger` | The ingest ledger: per source over `?hours=` (1–744), lines received, filtered (and why), stored, waiting on disk and lost, with a verdict per source; `refused` lists by sender what syslog turned away before the gate, with the reason; `node` carries the counters for the rest |
@@ -1752,7 +1767,7 @@ Search across multiple ExSIEM instances from one query.
 | `POST` | `/api/federated/instances` | Add instance `{"name","url","apiKey"}` |
 | `PATCH` | `/api/federated/instances/:id` | Update instance |
 | `DELETE` | `/api/federated/instances/:id` | Remove instance |
-| `POST` | `/api/federated/instances/:id/ping` | Ping instance for connectivity check |
+| `POST` | `/api/federated/instances/:id/ping` | Ping instance for connectivity check. An API key needs the `admin` scope for every write under `/api/federated/instances` |
 | `POST` | `/api/federated/search` | Execute federated search `{"query","instances":["all"\|id]}` |
 | `GET` | `/api/federated/search/history` | Federated search history |
 

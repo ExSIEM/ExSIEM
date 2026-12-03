@@ -63,7 +63,7 @@ export const API_KEY_SCOPES: ApiScope[] = [
 
   // Detection & Response
   { id: "read:rules", label: "Read detection rules", group: "Detection & Response", description: "View correlation, detection, Sigma, and suppression/gate rules." },
-  { id: "manage:rules", label: "Manage detection rules", group: "Detection & Response", description: "Create, edit, test, and delete detection content." },
+  { id: "manage:rules", label: "Manage detection rules", group: "Detection & Response", description: "Create, edit, test, and delete detection content; run purple-team and detection-validation simulations." },
   { id: "read:soar", label: "Read playbooks", group: "Detection & Response", description: "View SOAR playbooks and execution history." },
   { id: "manage:soar", label: "Manage & run playbooks", group: "Detection & Response", description: "Create/edit playbooks and trigger SOAR response actions." },
   { id: "respond:actions", label: "Active response", group: "Detection & Response", description: "Block/unblock IPs, isolate hosts, watch/unwatch users." },
@@ -248,6 +248,14 @@ const WRITE_PATH_RULES: Array<{ prefixes: string[]; scopes: string[] }> = [
   { prefixes: ["/api/logs", "/api/log", "/api/ingest", "/api/siem/logs", "/api/agents/logs", "/api/otlp", "/api/hec", "/api/collector"], scopes: ["write:logs"] },
   // Detection content (rules / sigma / suppression / gate).
   { prefixes: ["/api/content-packs", "/api/correlation-rules", "/api/detection-rules", "/api/siem/correlation-rules", "/api/siem/rules", "/api/siem/detection-rules", "/api/sigma", "/api/siem/sigma", "/api/siem/detections", "/api/rules", "/api/suppression", "/api/siem/suppression-rules", "/api/siem/data-fields", "/api/log-gate", "/api/gate-rules", "/api/agent-detection-rules"], scopes: ["manage:rules"] },
+  // Purple-team simulations and detection-validation runs (server/purpleTeamRoutes.ts):
+  // POST /api/purple-team/run and POST /api/detection-validation/run inject fabricated
+  // attack telemetry into the tenant's live pipeline, where it raises alerts, opens
+  // offenses and can fire SOAR playbooks. Neither namespace was mapped, so both fell to
+  // the coarse floor and an ingest-only ["write:logs"] key could flood a tenant with
+  // fake attacks. Running a simulation is testing detection content — what manage:rules
+  // advertises ("Create, edit, test, and delete detection content").
+  { prefixes: ["/api/purple-team", "/api/detection-validation"], scopes: ["manage:rules"] },
   // SOAR playbooks. Base scope is manage:soar — authoring/editing/deleting/importing a
   // playbook is the manage:soar boundary ("Create/edit playbooks and trigger"), NOT
   // respond:actions ("active response only"). respond:actions is re-added below ONLY for
@@ -376,6 +384,25 @@ const WRITE_PATH_RULES: Array<{ prefixes: string[]; scopes: string[] }> = [
   // to a repository, and its settings name where. export:data, not manage:config.
   { prefixes: ["/api/backups", "/api/exports"], scopes: ["export:data"] },
   { prefixes: ["/api/config-backup"], scopes: ["export:data"] },
+  // Platform and trust administration. None of these had a write rule, so each
+  // fell to the coarse floor, where a key holding any write-ish scope passes:
+  // an admin-owned ingest key (["write:logs"]) could seed or purge synthetic
+  // data, mint a cluster enrollment token, register a federated peer (a stored
+  // credential to another SIEM), invite a user or fire a deception honeypot
+  // test. They take the `admin` scope — which, as everywhere on this floor, an
+  // unscoped key also satisfies (it is bounded by its owner's role).
+  // /api/api-keys and /api/tenant-hierarchy already refuse every API key at the
+  // route (denyApiKeyAuth / denyApiKey); they are mapped here as well so the
+  // floor never treats them as long-tail paths.
+  { prefixes: ["/api/api-keys", "/api/apikeys", "/api/cluster", "/api/onboarding/invite",
+               "/api/federated/instances", "/api/tenant-hierarchy",
+               "/api/demo", "/api/integration/full-seed", "/api/_debug", "/api/deception/test"],
+    scopes: ["admin"] },
+  // Fleet enrollment tokens mint agent credentials: the same capability as
+  // GET /api/agents/:id/installer (AGENT_INSTALLER_RE) and the read rule for
+  // this namespace, both manage:config. The deployment shape is a platform
+  // setting, read under read:config / manage:config.
+  { prefixes: ["/api/agent-enrollment-tokens", "/api/deployment-shape"], scopes: ["manage:config"] },
   // Tenant security configuration. These were mapped for READ (read:config)
   // but not for WRITE, so a POST fell to the coarse "any write-ish scope"
   // floor (LAST in the list: a namespace an earlier rule maps more narrowly
