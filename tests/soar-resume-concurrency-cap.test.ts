@@ -59,7 +59,7 @@ async function main() {
   }
   const { db } = await import("../server/db");
   const { sql } = await import("drizzle-orm");
-  const { executePlaybook } = await import("../server/soarEngine");
+  const { executePlaybook, playbookStepsHash } = await import("../server/soarEngine");
 
   const stamp = Date.now();
   const tenantId = `soarcc-t-${stamp}`;
@@ -75,11 +75,14 @@ async function main() {
       VALUES (${id}, 1, 'Set a local variable', 'set_variable', ${JSON.stringify({ name: "triaged", value: "yes" })}::jsonb)`);
   };
 
-  // An execution row in a given state, as the approval flow would leave it.
+  // An execution row in a given state, as the approval flow would leave it —
+  // signed with the step set the approver saw (an unsigned approved row fails closed).
   const mkExec = async (playbookId: string, status: string, ageMinutes = 0) => {
+    const st: any = await db.execute(sql`SELECT action_type, action_config, on_success, on_failure FROM soar_playbook_steps WHERE playbook_id = ${playbookId} ORDER BY step_order`);
+    const hash = playbookStepsHash((st.rows ?? st).map((x: any) => ({ actionType: x.action_type, actionConfig: x.action_config, onSuccess: x.on_success, onFailure: x.on_failure })));
     const r: any = await db.execute(sql`
       INSERT INTO soar_playbook_executions (playbook_id, trigger_source, status, started_at, total_steps, input_data, tenant_id)
-      VALUES (${playbookId}, 'manual_approval', ${status}, NOW() - make_interval(mins => ${ageMinutes}), 1, '{}'::jsonb, ${tenantId})
+      VALUES (${playbookId}, 'manual_approval', ${status}, NOW() - make_interval(mins => ${ageMinutes}), 1, ${JSON.stringify({ _approval: { stepsHash: hash } })}::jsonb, ${tenantId})
       RETURNING id`);
     return (r.rows ?? r)[0].id as string;
   };

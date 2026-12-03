@@ -1983,12 +1983,23 @@ export async function executePlaybook(
     // ('approved','running') + playbookId + tenantId keeps the engine fail-closed (an
     // arbitrary / not-yet-approved / other-tenant id updates zero rows → throw) while
     // still driving both real resume paths to running.
-    const approvedHash = (inputData as any)?._approval?.stepsHash;
-    if (typeof approvedHash === "string" && approvedHash !== playbookStepsHash(steps)) {
+    // The signed step set is read from the ROW the approver approved, not only
+    // from the caller's copy, and an approved row with NO signature fails
+    // closed: the auto-trigger path used to queue approvals without one, and a
+    // check that ran only `if (typeof hash === "string")` let edited steps run.
+    const [queued] = await db.select({ status: soarPlaybookExecutions.status, inputData: soarPlaybookExecutions.inputData })
+      .from(soarPlaybookExecutions)
+      .where(and(eq(soarPlaybookExecutions.id, existingExecutionId), eq(soarPlaybookExecutions.tenantId, playbook.tenantId)))
+      .limit(1);
+    const approvedHash = (queued?.inputData as any)?._approval?.stepsHash ?? (inputData as any)?._approval?.stepsHash;
+    const unsigned = queued?.status === "approved" && typeof approvedHash !== "string";
+    if (unsigned || (typeof approvedHash === "string" && approvedHash !== playbookStepsHash(steps))) {
       await db.update(soarPlaybookExecutions)
-        .set({ status: "failed", completedAt: new Date(), errorMessage: "playbook steps changed after approval — re-run and approve the current version" })
+        .set({ status: "failed", completedAt: new Date(), errorMessage: unsigned
+          ? "approval carries no signed step set — re-run and approve the current version"
+          : "playbook steps changed after approval — re-run and approve the current version" })
         .where(and(eq(soarPlaybookExecutions.id, existingExecutionId), eq(soarPlaybookExecutions.tenantId, playbook.tenantId)));
-      throw new Error("Playbook steps changed after approval; execution refused");
+      throw new Error(unsigned ? "Approved execution has no signed step set; execution refused" : "Playbook steps changed after approval; execution refused");
     }
     // maxConcurrentExecutions applies HERE too. It did not, and a playbook that
     // requires approval is exactly the kind that runs containment: queue ten
@@ -2806,6 +2817,11 @@ export async function checkPlaybookTriggers(
       // queue either); the row is inserted as waiting_approval and
       // executePlaybook is NOT called until an analyst approves it.
       const queueForApproval = !!playbook.requiresApproval;
+      // What the approver signs: the step set as it stands now, hashed exactly as
+      // the manual queue path does (executePlaybook re-checks it on resume).
+      const approvalSteps = queueForApproval
+        ? await db.select().from(soarPlaybookSteps).where(eq(soarPlaybookSteps.playbookId, playbook.id)).orderBy(asc(soarPlaybookSteps.stepOrder))
+        : null;
 
       // Dedup + cooldown guard: use an advisory lock to prevent two cluster workers
       // from both executing the same playbook for the same entity in the same
@@ -2969,8 +2985,8 @@ export async function checkPlaybookTriggers(
             caseId: entityCaseId,
             status: queueForApproval ? "waiting_approval" : "running",
             startedAt: new Date(),
-            totalSteps: 0,
-            inputData: entity || {},
+            totalSteps: approvalSteps?.length ?? 0,
+            inputData: approvalSteps ? { ...(entity || {}), _approval: { stepsHash: playbookStepsHash(approvalSteps) } } : (entity || {}),
             tenantId: playbook.tenantId,
           }).returning({ id: soarPlaybookExecutions.id });
           if (newExec) dedupExecutionId = newExec.id;
