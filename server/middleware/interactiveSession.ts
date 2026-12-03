@@ -24,3 +24,39 @@ export function requireInteractiveSession(message: string) {
     next();
   };
 }
+
+/**
+ * Platform-level actions — the ones that act on the whole deployment or hand
+ * out platform privilege — take an interactive session too.
+ *
+ * A superadmin's API key authenticates as a superadmin (rbac.apiKeyEffectiveRole
+ * keeps the owner's role when the key was issued under it). enforceTenantIsolation
+ * already pins such a key to its own tenant and drops req.isSuperAdmin, but every
+ * guard that reads the ROLE — requireSuperAdmin, effectiveRoleFor(req) ===
+ * "superadmin", req.user.role === "superadmin" — still admitted it. So a leaked
+ * key could grant superadmin, create tenants, restore a backup over the database
+ * or mint a node enrollment token for any tenant: a bearer string became full
+ * control of the deployment.
+ *
+ * requireSuperAdmin (server/rbac.ts) applies this to every write it guards, and
+ * the handful of routes whose superadmin check is inline carry it explicitly.
+ * Reads stay reachable by key, so monitoring automation keeps working.
+ * tests/platform-actions-need-an-interactive-session.test.ts holds the list.
+ */
+export const PLATFORM_ACTION_MESSAGE =
+  "Platform-level actions (superadmin grants, tenants, backups restore, node enrollment, deployment settings) " +
+  "need an interactive sign-in; an API key cannot perform them.";
+
+export const requirePlatformSession = requireInteractiveSession(PLATFORM_ACTION_MESSAGE);
+
+/**
+ * The same refusal for a handler whose platform reach is CONDITIONAL — e.g.
+ * PATCH /api/users/:id is an ordinary admin write until the body grants or
+ * revokes the superadmin role. Answers the 403 and returns true when the
+ * request came from an API key.
+ */
+export function refusedForApiKey(req: any, res: any, message: string = PLATFORM_ACTION_MESSAGE): boolean {
+  if (req?.authMethod !== "api_key") return false;
+  res.status(403).json({ error: "interactive_session_required", message });
+  return true;
+}

@@ -85,8 +85,8 @@ async function main() {
     "the sweep refuses api_key requests — a key never inherits its owner's cross-tenant grant reach (matching the middleware's api_key confinement)");
 
   console.log("\n=== grant management is superadmin-only and durably audited ===");
-  ok(/app\.put\("\/api\/users\/:id\/tenant-grants", apiLimiter, isAuthenticated, requireRole\("superadmin"\), enforceTenantIsolation/.test(routes),
-    "replacing a grant set requires superadmin — this hands out the exact power the middleware withholds");
+  ok(/app\.put\("\/api\/users\/:id\/tenant-grants", apiLimiter, isAuthenticated, requireSuperAdmin, enforceTenantIsolation/.test(routes),
+    "replacing a grant set requires superadmin, signed in (requireSuperAdmin refuses an API key on a write) — this hands out the exact power the middleware withholds");
   {
     const put = routes.slice(routes.indexOf('app.put("/api/users/:id/tenant-grants"'), routes.indexOf('app.post("/api/users"'));
     ok(/Superadmins already hold the full tenant switcher/.test(put),

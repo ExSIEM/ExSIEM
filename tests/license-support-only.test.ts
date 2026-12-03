@@ -125,7 +125,7 @@ console.log("\n=== the page is reachable, and documented ===");
     "…and is reachable from the PLATFORM nav — a security-status page has to be findable");
   ok(/Platform → Support Access/.test(licDoc) && /Platform → Support Access/.test(readme),
     "both docs name the nav path rather than only a bare URL");
-  ok(/license\/activate"[\s\S]{0,140}requireRole\("superadmin"\)/.test(routes) &&
+  ok(/license\/activate"[\s\S]{0,140}requireSuperAdmin/.test(routes) &&
      /superadmin-only/.test(readme) && /requires superadmin/.test(licDoc),
     "activation is superadmin-only in code, and both docs say so");
   ok(/EXSIEM_LICENSE_KEY/.test(readme) && /EXSIEM_LICENSE_KEY/.test(licDoc),
@@ -163,7 +163,7 @@ console.log("\n=== the audit record — the ONLY thing a support key does ===");
 
 console.log("\n=== consent can be withdrawn, not just granted ===");
 {
-  ok(/app\.delete\("\/api\/license\/activate",[\s\S]{0,160}requireRole\("superadmin"\)/.test(routes),
+  ok(/app\.delete\("\/api\/license\/activate",[\s\S]{0,160}requireSuperAdmin/.test(routes),
     "there is a superadmin-only revoke endpoint");
   ok(/export async function deactivateLicense\(\): Promise<\{ removed: boolean \}>/.test(svc),
     "…backed by a service function that reports whether anything was removed");

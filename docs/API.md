@@ -1910,7 +1910,7 @@ Multi-node deployments: collector/data nodes register with the manager and forwa
 POST   /api/cluster/nodes/register      — node self-registration (CLUSTER_KEY + x-enrollment-token; returns a per-node secret)
 POST   /api/cluster/nodes/heartbeat     — node liveness + EPS counters (x-node-id / x-node-secret)
 POST   /api/cluster/logs/forward        — forward a log batch (written under the registered node's tenant; body tenantId ignored)
-POST   /api/cluster/enrollment-tokens   — mint a single-use, expiring, tenant-bound token (superadmin): { "tenantId"?, "nodeType"?, "ttlMinutes"?: 1–10080 }
+POST   /api/cluster/enrollment-tokens   — mint a single-use, expiring, tenant-bound token (superadmin, signed in — an API key gets 403 interactive_session_required): { "tenantId"?, "nodeType"?, "ttlMinutes"?: 1–10080 }
 GET    /api/cluster/nodes               — list nodes with heartbeat age (superadmin)
 DELETE /api/cluster/nodes/:id           — mark a node offline (superadmin)
 GET    /api/cluster/status              — rollup { "mode", "nodeCount", "onlineCount", "totalEps", "managerIp" } (superadmin — platform-wide totals and the manager address; alias /api/system/cluster-status)

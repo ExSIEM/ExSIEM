@@ -26,6 +26,7 @@ export { type Role, ROLE_ORDER, roleAtLeast } from "./lib/roleRank";
 import { roleAtLeast, ROLE_ORDER, type Role } from "./lib/roleRank";
 import { peekHierarchyAccess } from "./tenantHierarchy";
 import { tenantScopeOf, roleUnderAggregationLink, type TenantSetScope } from "./tenantScope";
+import { requirePlatformSession } from "./middleware/interactiveSession";
 
 /**
  * The role an API key authenticates with: the LOWER of its owner's current role
@@ -182,8 +183,23 @@ export const requireAdmin = requireRole("admin", "superadmin");
  * middleware as every other route rather than a hand-rolled role comparison —
  * an inline `["superadmin"].includes(role)` is correct but invisible to any
  * audit of middleware chains, which is how v81/v82's routes went unnoticed.
+ *
+ * On anything but a read (GET/HEAD/OPTIONS) it also refuses an API key, with
+ * 403 interactive_session_required: a superadmin-only WRITE acts on the whole
+ * deployment, and that takes a signed-in operator, not a bearer key
+ * (server/middleware/interactiveSession.ts, requirePlatformSession). Reads stay
+ * key-reachable for monitoring. Use this, never requireRole("superadmin"), so
+ * the refusal cannot be skipped by spelling the guard differently.
  */
-export const requireSuperAdmin = requireRole("superadmin");
+const superAdminRole = requireRole("superadmin");
+const SAFE_METHODS = new Set(["GET", "HEAD", "OPTIONS"]);
+export function requireSuperAdmin(req: Request, res: Response, next: NextFunction) {
+  return superAdminRole(req, res, (err?: any) => {
+    if (err) return next(err);
+    if (SAFE_METHODS.has(String(req.method).toUpperCase())) return next();
+    return requirePlatformSession(req, res, next);
+  });
+}
 
 /** Shorthand: content_developer, admin, or superadmin */
 export const requireContentDev = requireRole("content_developer", "admin", "superadmin");

@@ -98,7 +98,7 @@ import { isSafeRegex } from "./customParserEngine";
 import { AiCacheService } from "./aiCacheService";
 import { CacheService } from "./cacheService";
 import { PerformanceMonitor } from "./middleware/performance-monitoring";
-import { requireInteractiveSession as requireInteractiveSessionFor } from "./middleware/interactiveSession";
+import { requireInteractiveSession as requireInteractiveSessionFor, requirePlatformSession, refusedForApiKey } from "./middleware/interactiveSession";
 import { aiModelProvider } from './aiModelProvider';
 import { isTaskAllowedForUser } from './aiTaskAcl';
 import { searchBudgetLimiter } from './lib/searchRateBudget';
@@ -2981,7 +2981,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
     }
   });
 
-  app.get("/api/users/:id/tenant-grants", apiLimiter, isAuthenticated, requireRole("superadmin"), enforceTenantIsolation, async (req: any, res) => {
+  app.get("/api/users/:id/tenant-grants", apiLimiter, isAuthenticated, requireSuperAdmin, enforceTenantIsolation, async (req: any, res) => {
     try {
       const rows = await db.select({
         tenantId: userTenantGrantsTable.tenantId,
@@ -3000,7 +3000,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
 
   // Replace a user's grant set. Superadmin-only: this hands cross-tenant reach
   // to an account, the exact power the isolation middleware exists to withhold.
-  app.put("/api/users/:id/tenant-grants", apiLimiter, isAuthenticated, requireRole("superadmin"), enforceTenantIsolation, async (req: any, res) => {
+  app.put("/api/users/:id/tenant-grants", apiLimiter, isAuthenticated, requireSuperAdmin, enforceTenantIsolation, async (req: any, res) => {
     try {
       const targetId = req.params.id;
       const grantedBy = req.user?.id ?? req.user?.claims?.sub;
@@ -3087,6 +3087,8 @@ export async function registerRoutes(app: Express): Promise<Server> {
       if (!roleAtLeast(effectiveRoleFor(req), requestedRole as any)) {
         return res.status(403).json({ message: `You cannot create a user with role '${requestedRole}' — it exceeds your own role.` });
       }
+      // Minting a superadmin is a platform grant: a signed-in operator, never an API key.
+      if (requestedRole === "superadmin" && refusedForApiKey(req, res)) return;
 
       // Hash plain-text password if provided (admin user creation)
       let computedPasswordHash: string | undefined;
@@ -3226,6 +3228,9 @@ export async function registerRoutes(app: Express): Promise<Server> {
       if (updateData.role === 'superadmin' && currentUser?.role !== 'superadmin') {
         return res.status(403).json({ message: "Only a superadmin can assign the superadmin role" });
       }
+      // Granting or revoking superadmin — or deactivating/editing a superadmin at
+      // all — is a platform-privilege change: a signed-in operator, never an API key.
+      if ((updateData.role === 'superadmin' || (targetUser as any).role === 'superadmin') && refusedForApiKey(req, res)) return;
       // General role ceiling, mirroring the POST create path: an admin must not be
       // able to grant a role ABOVE their own — not merely the superadmin special
       // case above. With the current 5-role ladder the two are equivalent, but the
@@ -3431,6 +3436,8 @@ export async function registerRoutes(app: Express): Promise<Server> {
       if (!roleAtLeast(effectiveRoleFor(req), ((targetUser as any).role || 'viewer'))) {
         return res.status(403).json({ message: "You cannot reset the password of a user whose role exceeds your own." });
       }
+      // Setting a superadmin's password is taking over the platform account.
+      if ((targetUser as any).role === 'superadmin' && refusedForApiKey(req, res)) return;
 
       const { newPassword } = req.body;
       const resetPwErr = validatePasswordStrength(newPassword);
@@ -3483,6 +3490,8 @@ export async function registerRoutes(app: Express): Promise<Server> {
       if (!roleAtLeast(effectiveRoleFor(req), ((targetUser as any).role || 'viewer'))) {
         return res.status(403).json({ message: "You cannot delete a user whose role exceeds your own." });
       }
+      // Deleting a superadmin revokes platform privilege: a signed-in operator only.
+      if ((targetUser as any).role === 'superadmin' && refusedForApiKey(req, res)) return;
 
       // Check system security configuration for lockdown mode
       const systemSec = await storage.getSystemSecurity((req as any).tenantId);
@@ -3675,7 +3684,7 @@ function maskForwarderIds<T extends Record<string, any> | null | undefined>(tena
     }
   });
 
-  app.post("/api/tenants", isAuthenticated, apiLimiter, enforceTenantIsolation, async (req: any, res) => {
+  app.post("/api/tenants", isAuthenticated, requirePlatformSession, apiLimiter, enforceTenantIsolation, async (req: any, res) => {
     try {
       // Creating a tenant is an install-level, cross-tenant provisioning action
       // (it fans out heavy per-tenant seeding). It must be superadmin-only, like
@@ -16660,7 +16669,7 @@ Be specific, actionable, and concise. Use security terminology.`;
     }
   });
 
-  app.post("/api/logs/archive", apiLimiter, isAuthenticated, enforceTenantIsolation, async (req: any, res) => {
+  app.post("/api/logs/archive", apiLimiter, isAuthenticated, requirePlatformSession, enforceTenantIsolation, async (req: any, res) => {
     try {
       const currentUser = await storage.getUser(req.user?.claims?.sub || req.user?.id);
       // The files this copies are the PROCESS-WIDE audit and security logs — every

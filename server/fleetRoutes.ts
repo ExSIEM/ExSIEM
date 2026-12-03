@@ -4,14 +4,13 @@ import { clusterCidrAllows } from "./lib/ssrfGuard";
 import { clusterFetch, clusterScheme, type ClusterResponse } from "./lib/clusterTls";
 import { sql } from "drizzle-orm";
 import { isAuthenticated } from "./auth";
-import { requireRole } from "./rbac";
+import { requireSuperAdmin } from "./rbac";
 // Fleet/cluster nodes are provider-operated ingest INFRASTRUCTURE spanning all
 // tenants (cluster_nodes / node_metrics have no per-tenant scoping, and
 // getFleetOverview/alerts aggregate every node). A tenant-scoped `admin` must not
 // see or fan out to other tenants' nodes — gate these on superadmin, matching the
 // sibling /api/cluster/nodes registry. (`admin` is tenant-scoped; only superadmin
 // is cross-tenant — see rbac.ts.)
-const requireSuperAdmin = requireRole("superadmin");
 import { createChildLogger } from "./logger";
 import { getFleetOverview, getLocalRecentAlerts, pollNode } from "./fleetMonitor";
 import { CacheService } from "./cacheService";

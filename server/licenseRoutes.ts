@@ -1,7 +1,7 @@
 import { Express, Request, Response } from "express";
 import { createChildLogger } from "./logger";
 import { isAuthenticated } from "./auth";
-import { requireAdmin, requireRole } from "./rbac";
+import { requireAdmin, requireSuperAdmin } from "./rbac";
 import { apiLimiter, auditLog, SecurityEvents } from "./security";
 import { getActiveLicense, activateLicense, deactivateLicense } from "./licenseService";
 import { storage } from "./storage";
@@ -47,7 +47,7 @@ export function registerLicenseRoutes(app: Express): void {
   // tenant scoped), so a per-tenant admin must not be able to downgrade or swap
   // the deployment's license for every other tenant. Matches the superadmin gate
   // on the analogous process-global toggles (enterpriseRoutes).
-  app.post("/api/license/activate", apiLimiter, isAuthenticated, requireRole("superadmin"), async (req: Request, res: Response) => {
+  app.post("/api/license/activate", apiLimiter, isAuthenticated, requireSuperAdmin, async (req: Request, res: Response) => {
     try {
       const { key } = req.body as { key?: unknown };
       if (!key || typeof key !== "string") {
@@ -92,7 +92,7 @@ export function registerLicenseRoutes(app: Express): void {
   // other half of granting it — without this the only ways to cut support access
   // short were editing system_settings by hand or waiting out up to 7 days.
   // Superadmin-only for the same reason activation is: the grant is install-wide.
-  app.delete("/api/license/activate", apiLimiter, isAuthenticated, requireRole("superadmin"), async (req: Request, res: Response) => {
+  app.delete("/api/license/activate", apiLimiter, isAuthenticated, requireSuperAdmin, async (req: Request, res: Response) => {
     try {
       const before = await getActiveLicense();
       const { removed } = await deactivateLicense();
