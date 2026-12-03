@@ -154,6 +154,8 @@ function safeDate(ms: number): Date {
 }
 
 function isRfc1918(ip: string): boolean {
+  // IPv6: the unique-local block fc00::/7 is the RFC 1918 analogue.
+  if (ip.includes(":")) return /^f[cd][0-9a-f]{0,2}:/i.test(ip);
   try {
     const n = ipToUint32(ip);
     return RFC1918_RANGES.some(r => n >= r.start && n <= r.end);
@@ -459,7 +461,7 @@ interface Nf9Header {
   sourceId:     number;
 }
 
-function parseNetflowV9(buf: Buffer, senderIp: string): void {
+function parseNetflowV9(buf: Buffer, senderIp: string, ipfix = false): void {
   if (buf.length < 20) return;
 
   const hdr: Nf9Header = {
@@ -610,8 +612,10 @@ function parseNetflowV9(buf: Buffer, senderIp: string): void {
         // Map IANA field types to v5-like structure
         // Type 8=SRC_ADDR, 12=DST_ADDR, 7=L4_SRC_PORT, 11=L4_DST_PORT
         // 4=PROTOCOL, 1=IN_BYTES, 2=IN_PKTS, 21=LAST_SWITCHED, 22=FIRST_SWITCHED
-        const srcIp = record[8] !== undefined ? uint32ToIp(record[8] as number) : "0.0.0.0";
-        const dstIp = record[12] !== undefined ? uint32ToIp(record[12] as number) : "0.0.0.0";
+        // 27/28 = sourceIPv6Address/destinationIPv6Address: an IPv6 flow
+        // carries no 8/12, and was stored as 0.0.0.0 -> 0.0.0.0.
+        const srcIp = record[8] !== undefined ? uint32ToIp(record[8] as number) : (ipv6Of(record[27]) ?? "0.0.0.0");
+        const dstIp = record[12] !== undefined ? uint32ToIp(record[12] as number) : (ipv6Of(record[28]) ?? "0.0.0.0");
         const proto  = toNum(record[4]);
         const bytes  = toNum(record[1]);
         const pkts   = toNum(record[2]);
@@ -641,19 +645,59 @@ function parseNetflowV9(buf: Buffer, senderIp: string): void {
         };
 
         const epochMs = hdr.unixSecs * 1000;
+        const span = ipfix ? ipfixFlowSpan(record, epochMs) : null;
         persistFlow({
           senderIp,
           version: 9,
           flow: f5,
-          durationMs,
-          flowStartAt: safeDate(epochMs - hdr.sysUptime + first),
-          flowEndAt:   safeDate(epochMs - hdr.sysUptime + last),
+          durationMs: span ? span.durationMs : durationMs,
+          flowStartAt: span ? safeDate(span.startMs) : safeDate(epochMs - hdr.sysUptime + first),
+          flowEndAt:   span ? safeDate(span.endMs)   : safeDate(epochMs - hdr.sysUptime + last),
         });
       }
     }
 
     pos += flowSetLen;
   }
+}
+
+/** A 16-octet field (hex, as the record mapper stores it) as an IPv6 address. */
+function ipv6Of(v: number | string | undefined): string | undefined {
+  if (typeof v !== "string" || !/^[0-9a-f]{32}$/i.test(v)) return undefined;
+  try { return new URL(`http://[${v.match(/.{4}/g)!.join(":")}]/`).hostname.slice(1, -1); } catch { return undefined; }
+}
+
+/**
+ * When an IPFIX flow started and ended.
+ *
+ * IPFIX has no sysUpTime in its header, so the v9 arithmetic this parser
+ * reuses (`exportTime - sysUptime + FIRST_SWITCHED`) ran with sysUptime 0:
+ * a flow carrying the uptime-relative 22/21 was dated exportTime PLUS the
+ * exporter's uptime (days ahead on a box up for days), and a flow carrying the
+ * absolute elements most IPFIX exporters send instead — flowStart/End
+ * Milliseconds (152/153) or Seconds (150/151) — was dated to the export time
+ * with a duration of 0. Read, in order: the absolute milliseconds, the absolute
+ * seconds, the uptime-relative pair anchored on systemInitTimeMilliseconds
+ * (160) when the exporter sends it, and failing all of those the relative pair
+ * as a duration ending at the export time.
+ */
+function ipfixFlowSpan(record: Record<number, number | string>, exportMs: number): { startMs: number; endMs: number; durationMs: number } {
+  const has = (id: number) => record[id] !== undefined;
+  const abs = (ms: number, s: number): number | undefined =>
+    has(ms) ? toNum(record[ms]) : has(s) ? toNum(record[s]) * 1000 : undefined;
+  let startMs = abs(152, 150), endMs = abs(153, 151);
+  if (has(160) && (has(22) || has(21))) {
+    const init = toNum(record[160]);
+    startMs ??= has(22) ? init + toNum(record[22]) : undefined;
+    endMs ??= has(21) ? init + toNum(record[21]) : undefined;
+  }
+  if (startMs === undefined && endMs === undefined && has(22) && has(21)) {
+    const d = Math.max(0, toNum(record[21]) - toNum(record[22]));
+    return { startMs: exportMs - d, endMs: exportMs, durationMs: d };
+  }
+  endMs ??= startMs ?? exportMs;
+  startMs ??= endMs;
+  return { startMs, endMs, durationMs: Math.max(0, endMs - startMs) };
 }
 
 // ── IPFIX / NetFlow v10 (simplified — fall back to v9 parser paths) ───────────
@@ -683,7 +727,7 @@ function parseIpfix(buf: Buffer, senderIp: string): void {
 
   const rest = buf.slice(16);
   const combined = Buffer.concat([v9Hdr, rest]);
-  parseNetflowV9(combined, senderIp);
+  parseNetflowV9(combined, senderIp, true);
 }
 
 // ── Persist to DB ─────────────────────────────────────────────────────────────
