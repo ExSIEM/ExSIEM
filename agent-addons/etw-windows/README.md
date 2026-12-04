@@ -111,4 +111,4 @@ path every other capability uses, and the same path the Linux eBPF sidecar feeds
   separately; observation ships first. See
   [../../docs/KERNEL_TELEMETRY_SCOPING.md](../../docs/KERNEL_TELEMETRY_SCOPING.md).
 
-GPLv2.
+AGPL-3.0-only (see [LICENSING.md](../../LICENSING.md)).

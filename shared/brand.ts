@@ -29,11 +29,13 @@ export const BRAND_VENDOR = "Stump Industries, LLC";
 export const BRAND_VENDOR_SHORT = "Stump Industries";
 
 /**
- * The copyright range. Pinned to LICENSE rather than to the wall clock: a
+ * The copyright range. Pinned to LICENSING.md rather than to the wall clock: a
  * copyright notice states when the work was published, so it must not silently
  * advance on New Year's Day in one place and not another. A regression
- * invariant asserts BRAND_COPYRIGHT_NOTICE appears verbatim in LICENSE, so
- * extending the range means editing both — which is the point.
+ * invariant asserts BRAND_COPYRIGHT_NOTICE appears verbatim in LICENSING.md
+ * (LICENSE carried it until the AGPLv3 relicensing; it is now the verbatim
+ * licence text alone), so extending the range means editing both — which is
+ * the point.
  *
  * SINCE was 2024 while LICENSE said 2019. `ea492b85` changed LICENSE from
  * 2024-2026 to 2019-2026, and 2.1376.0 then aligned README.md, LICENSING.md,
@@ -42,7 +44,7 @@ export const BRAND_VENDOR_SHORT = "Stump Industries";
  * the one left behind, so every page footer understated the copyright term by
  * five years while the LICENSE beside it said otherwise. The surfaces are
  * enumerated in tests/security-regression.test.ts now, this one among them, and
- * tests/brand-identity.test.ts reads the range OUT of LICENSE rather than
+ * tests/brand-identity.test.ts reads the range OUT of LICENSING.md rather than
  * comparing two pinned copies.
  */
 export const BRAND_COPYRIGHT_SINCE = 2019;
@@ -103,8 +105,12 @@ export const BRAND_ATTRIBUTION_ATTR = "data-exsiem-attribution";
  */
 export const BRAND_HASHTAG = "#StumpIndustriesLLC;)";
 
-/** The licence the whole repository ships under. Matches package.json + LICENSE. */
-export const BRAND_LICENSE = "GPL-2.0-only";
+/**
+ * The licence the whole repository ships under (SPDX). Matches package.json and
+ * LICENSE (the verbatim AGPLv3 text). The one exception, the eBPF kernel program
+ * under agent-addons/ebpf-linux/bpf/, is GPL-2.0 — see LICENSING.md.
+ */
+export const BRAND_LICENSE = "AGPL-3.0-only";
 
 /**
  * The canonical GitHub repository — owner and name, in ONE place, for the same

@@ -717,7 +717,7 @@ export const NAV_SECTIONS: NavSection[] = [
       {
         icon: ShieldCheck, label: "Support Access", href: "/license", minRole: "admin", hidden: true,
         description: "Who holds support access to this deployment, and until when",
-        keywords: ["license", "licence", "support access", "key", "activation", "grant", "revoke", "entitlement", "gplv2"],
+        keywords: ["license", "licence", "support access", "key", "activation", "grant", "revoke", "entitlement", "agpl", "agplv3"],
       },
     ],
   },

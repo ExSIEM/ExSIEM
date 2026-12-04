@@ -12,7 +12,9 @@ import { BRAND_PRODUCT, BRAND_VENDOR, brandCopyright } from "@shared/brand";
 // here: §4 tells the reader a second licensing track now exists. Someone who
 // accepted 2.0 was told GPLv2 was the only way to get ExSIEM, and that is no
 // longer the whole picture. Re-prompting is the point of the mechanism.
-export const EULA_VERSION = "3.0";
+// 4.0: ExSIEM was relicensed from the GPLv2 to the AGPLv3, which adds the
+// network-use clause (§13) — a change of terms, so everyone is re-prompted.
+export const EULA_VERSION = "4.0";
 
 const EULA_TEXT = `EXSIEM — FREE SOFTWARE NOTICE
 Version ${EULA_VERSION}
@@ -20,11 +22,13 @@ Version ${EULA_VERSION}
 ${brandCopyright()}. ${BRAND_PRODUCT} is published by ${BRAND_VENDOR}.
 
 ExSIEM is free and open-source software. The entire product is licensed to you
-under the GNU General Public License, version 2 (GPLv2). The full license text
-is in the LICENSE file included with ExSIEM.
+under the GNU Affero General Public License, version 3 (AGPLv3). The full
+license text is in the LICENSE file included with ExSIEM; LICENSING.md explains
+it in plain words. (The eBPF kernel program in the Linux add-on is GPLv2, as the
+kernel requires.)
 
 ──────────────────────────────────────────────────
-1. YOUR RIGHTS (GPLv2)
+1. YOUR RIGHTS (AGPLv3)
 ──────────────────────────────────────────────────
 At no charge, and without needing anyone's permission, you are free to:
 • Run ExSIEM for any purpose, including commercial use and self-hosting it for
@@ -32,10 +36,16 @@ At no charge, and without needing anyone's permission, you are free to:
 • Study how ExSIEM works and inspect its source code, which is publicly available.
 • Modify ExSIEM and adapt it to your needs.
 • Redistribute copies, including your modified versions, under the terms of the
-  GPLv2 (keep them under the GPLv2 and make corresponding source available).
+  AGPLv3 (keep them under the AGPLv3 and make corresponding source available).
+
+The network clause: if you MODIFY ExSIEM and let other people use your modified
+version over a network (for example, your clients logging into their tenants),
+you must offer those users the source code of your version (AGPLv3 §13).
+Running ExSIEM unmodified, or only inside your own organization, does not
+require you to publish anything.
 
 There are no "enterprise-only" code modules and no feature gating in the license.
-The GPLv2 applies to the whole product. Optional paid offerings — managed hosting
+The AGPLv3 applies to the whole product. Optional paid offerings — managed hosting
 (ExSIEM Cloud) and the ExSIEM ULA described in Section 4 — are available to fund
 development, but they are entirely optional and change nothing about your rights
 above.
@@ -56,7 +66,7 @@ EXTENT PERMITTED BY APPLICABLE LAW. EXSIEM IS PROVIDED "AS IS" WITHOUT WARRANTY
 OF ANY KIND, EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED TO THE IMPLIED
 WARRANTIES OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR PURPOSE. IT IS NOT
 WARRANTED TO BE ERROR-FREE, UNINTERRUPTED, OR TO DETECT ALL SECURITY THREATS.
-THE ENTIRE RISK AS TO QUALITY AND PERFORMANCE IS WITH YOU. (See GPLv2 §§11–12.)
+THE ENTIRE RISK AS TO QUALITY AND PERFORMANCE IS WITH YOU. (See AGPLv3 §§15–16.)
 
 ──────────────────────────────────────────────────
 4. OPTIONAL: THE EXSIEM ULA
@@ -66,14 +76,15 @@ License Agreement (ULA.md). It is a SECOND OFFER, not a restriction on anything
 above, and you do not need it:
 
 • Running ExSIEM for your own organization — one tenant, at any scale — is free
-  under the GPLv2, with EVERY feature, no key, no support subscription and no
+  under the AGPLv3, with EVERY feature, no key, no support subscription and no
   limit on users, agents, log sources, events per second, retention or data.
   If that is you, the ULA has nothing you need.
 • Running ExSIEM for clients, and running as many tenants as you like, is ALSO
-  already free under the GPLv2. The ULA does not and cannot take that away.
+  already free under the AGPLv3. The ULA does not and cannot take that away.
 
-What the ULA sells is what the GPLv2 does not give you: the right to keep your
-own modifications private while operating ExSIEM for third parties, a support
+What the ULA sells is what the AGPLv3 does not give you: the right to run or
+offer a modified ExSIEM to others over a network — or embedded in your own
+offering — without offering them its source, a support
 relationship with response commitments, and a limited warranty in place of the
 no-warranty disclaimer in Section 3. Under that agreement, the default tenant is
 included and each additional tenant requires licensed capacity — that is the
@@ -86,9 +97,9 @@ Accepting this notice does NOT enter you into the ULA.
 ACKNOWLEDGMENT
 ──────────────────────────────────────────────────
 By continuing, you acknowledge that you have read this notice, that your use of
-ExSIEM is governed by the GPLv2 (which grants you the freedoms in Section 1),
+ExSIEM is governed by the AGPLv3 (which grants you the freedoms in Section 1),
 and that ExSIEM is provided without warranty as described in Section 3. This
-acknowledgment does not add any restriction beyond the GPLv2, and does not enter
+acknowledgment does not add any restriction beyond the AGPLv3, and does not enter
 you into the optional agreement described in Section 4.`;
 
 interface EulaModalProps {
@@ -129,7 +140,7 @@ export function EulaModal({ open, onAccepted }: EulaModalProps) {
             {BRAND_PRODUCT} — Free Software Notice
           </DialogTitle>
           <p className="text-sm text-gray-400 mt-1">
-            ExSIEM is free and open source (GPLv2). Please read this short notice before proceeding. Scroll to the bottom to enable acceptance.
+            ExSIEM is free and open source (AGPLv3). Please read this short notice before proceeding. Scroll to the bottom to enable acceptance.
           </p>
         </DialogHeader>
 
@@ -154,7 +165,7 @@ export function EulaModal({ open, onAccepted }: EulaModalProps) {
             htmlFor="eula-accept"
             className={`text-sm leading-snug ${hasScrolled ? "text-white cursor-pointer" : "text-gray-500 dark:text-gray-400 cursor-not-allowed"}`}
           >
-            I have read and understood this notice. I understand that ExSIEM is free software licensed under the GPLv2 and is provided without warranty.
+            I have read and understood this notice. I understand that ExSIEM is free software licensed under the AGPLv3 and is provided without warranty.
           </label>
         </div>
 

@@ -1,6 +1,6 @@
 # ExSIEM — Open Source SIEM Platform
 
-> **No license key needed — ever.** ExSIEM is GPLv2 free software with no
+> **No license key needed — ever.** ExSIEM is AGPLv3 free software with no
 > feature gating: every feature works in production on a bare install, from
 > source, Docker, or `install.sh`. Register your admin account at `/register`
 > and go. The only key ExSIEM issues is an **optional** support-access grant —
@@ -11,7 +11,7 @@
 
 **Version 2.1405.0** | Free & Open Source | Enterprise-Grade Security | **3,499 Log Parsers · 1,143 Detection Rules · 42 Endpoint Agent Rules · 52 SOAR Playbooks** | **[Benchmarks](BENCHMARKS.md)**
 
-ExSIEM (**Extended SIEM**) is a **free, open-source (GPLv2) SIEM** built on the architecture the next
+ExSIEM (**Extended SIEM**) is a **free, open-source (AGPLv3) SIEM** built on the architecture the next
 generation of security platforms is converging on: **storage decoupled from
 compute**, with hot search in PostgreSQL, a ClickHouse long-range tier, and a
 columnar Parquet cold tier on S3-compatible object storage — so keeping **years
@@ -422,7 +422,7 @@ figures transfer to your hardware, which to measure first) ·
 <!-- release-history-pointer -->
 Earlier releases: **[docs/RELEASE_HISTORY.md](docs/RELEASE_HISTORY.md)** holds every earlier release banner, most recent first, and **[CHANGELOG.md](CHANGELOG.md)** the full notes.
 
-ExSIEM is a **free and open-source** (GPLv2) Security Information and Event Management platform — run, modify, and redistribute it freely, with optional managed hosting and support available for teams that want them (see [§ License](#license)). It runs on anything from a single laptop to a multi-node cluster; the measured throughput of each configuration, with the hardware named, is in [BENCHMARKS.md](BENCHMARKS.md).
+ExSIEM is a **free and open-source** (AGPLv3) Security Information and Event Management platform — run, modify, and redistribute it freely, with optional managed hosting and support available for teams that want them (see [§ License](#license)). It runs on anything from a single laptop to a multi-node cluster; the measured throughput of each configuration, with the hardware named, is in [BENCHMARKS.md](BENCHMARKS.md).
 
 ---
 
@@ -762,7 +762,7 @@ cd /opt/exsiem && sudo exsiem-update --source ~/ExSIEM-main   # or: sudo bash in
 
 #### No feature gating — a key is never required
 
-ExSIEM is GPLv2 free software: **every feature works without a key, in
+ExSIEM is AGPLv3 free software: **every feature works without a key, in
 production, forever.** There is no evaluation mode, no trial clock, no
 paywall, and no activation step — the license middleware is a documented
 pass-through and the UI never blocks on license state. The from-scratch
@@ -782,11 +782,13 @@ retention or data. Forever, for free. The ULA has nothing you need.
 
 The ULA matters most to MSSPs, and the honest version is worth stating plainly:
 **running ExSIEM for clients, with as many tenants as you like, is already free
-under the GPLv2** — GPLv2 §6 forbids adding restrictions on recipients, so no
-agreement could take that away. What the ULA sells is what the GPLv2 does not
-give you: keeping your own modifications private while operating for third
-parties, a support relationship with response commitments, and a limited warranty
-instead of the GPLv2's none. Within that agreement the default tenant is included
+under the AGPLv3** — AGPLv3 §10 forbids adding restrictions on recipients, so no
+agreement could take that away, and running it unmodified carries no source
+obligation at all. What the ULA sells is what the AGPLv3 does not give you:
+keeping your own modifications private while others use them over a network
+(AGPLv3 §13 would otherwise require offering those users the source), a support
+relationship with response commitments, and a limited warranty instead of the
+AGPLv3's none. Within that agreement the default tenant is included
 and each additional tenant needs licensed capacity — its pricing scope, not a
 gate. **Nothing in the software checks it**, which is why the no-license-wall and
 fresh-install-no-license gates below still pass unchanged.
@@ -4065,22 +4067,30 @@ Every release, with its full notes, is in **[CHANGELOG.md](CHANGELOG.md)**. The 
 **ExSIEM** is published by **Stump Industries, LLC**.
 `Copyright (C) 2019-2026 Stump Industries, LLC`
 
-ExSIEM is **free and open source** under the **GNU General Public License v2.0**
-([LICENSE](LICENSE)). You may run, study, modify, and redistribute the whole
-product under the GPLv2, with no "enterprise-only" code and no feature gating
-(see [LICENSING.md](LICENSING.md)).
+ExSIEM is **free and open source** under the **GNU Affero General Public License,
+version 3 only** (`AGPL-3.0-only`, [LICENSE](LICENSE)). You may run, study,
+modify, and redistribute the whole product under the AGPLv3, with no
+"enterprise-only" code and no feature gating. The one obligation beyond the
+GPL's is the network clause: if you **modify** ExSIEM and let others use it over
+a network, you must offer them your version's source. Running it unmodified, or
+only inside your own organization, triggers nothing. The eBPF kernel program
+stays GPLv2, as the kernel requires. [LICENSING.md](LICENSING.md) explains all
+of it in plain words.
 
 Development is funded through **optional** paid offerings — managed hosting
-(**ExSIEM Cloud**) and the **ExSIEM ULA** ([ULA.md](ULA.md)), a dual-licensing
-agreement carrying MSSP rights, support and a limited warranty. Both are offered
-alongside the software and never change or restrict the GPLv2 license of the
-code: multi-tenant and MSSP use remain free to every GPLv2 user, and no key is
-ever required. See [LICENSING.md](LICENSING.md) for the two tracks side by side.
+(**ExSIEM Cloud**) and the **ExSIEM ULA** ([ULA.md](ULA.md)), the commercial
+alternative for operators who want to run or offer ExSIEM — modified, as a
+network service, or embedded — without the AGPLv3's obligations, with support
+and a limited warranty. Both are offered alongside the software and never change
+or restrict the AGPLv3 license of the code: multi-tenant and MSSP use remain free
+to every AGPLv3 user, and no key is ever required.
 
-On first use the app shows a short **Free Software Notice** (GPLv2 + no-warranty
+On first use the app shows a short **Free Software Notice** (AGPLv3 + no-warranty
 disclaimer, plus a pointer to the optional ULA — accepting it does not enter you
-into that agreement). Contributions are accepted under the GPLv2 — see
-[CONTRIBUTING.md](CONTRIBUTING.md).
+into that agreement). Contributions are accepted under the AGPLv3, with a grant
+that lets Stump Industries also offer them under the ULA — see
+[CONTRIBUTING.md](CONTRIBUTING.md). Questions: beta@exsiem.com ·
+<https://exsiem.com>.
 
 ---
 
@@ -4090,4 +4100,4 @@ See [CONTRIBUTING.md](CONTRIBUTING.md). Bug reports and PRs welcome at https://g
 
 ---
 
-<sub>ExSIEM — a Stump Industries, LLC product. Copyright (C) 2019-2026 Stump Industries, LLC. Free software under the GNU GPL v2.</sub>
+<sub>ExSIEM — a Stump Industries, LLC product. Copyright (C) 2019-2026 Stump Industries, LLC. Free software under the GNU AGPL v3.</sub>

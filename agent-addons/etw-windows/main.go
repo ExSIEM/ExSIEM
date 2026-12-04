@@ -17,7 +17,7 @@
 // mapping (ktel.go) and this driver are portable, so `go test` verifies the
 // mapping on any OS and `GOOS=windows go build` verifies the ETW path compiles.
 //
-// GPLv2.
+// AGPL-3.0-only.
 package main
 
 import (

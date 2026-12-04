@@ -143,12 +143,12 @@ function Router() {
     );
   }
 
-  // ExSIEM is GPLv2 free software (see LICENSING.md) — core features are never
+  // ExSIEM is AGPLv3 free software (see LICENSING.md) — core features are never
   // gated behind a license key. The only key ExSIEM issues is an optional,
   // short-lived support-access grant, which users may add later via the /license
   // page; it is never required to use the product. So there is no license wall.
 
-  // Show the first-use notice (GPLv2 + no-warranty) once per current version,
+  // Show the first-use notice (AGPLv3 + no-warranty) once per current version,
   // independent of license state — a free product must still surface its terms.
   const showEula = isAuthenticated && eulaAccepted === false;
   const Frame = isPhoneRoute(routerLocation) ? PhoneFrame : AppShell;

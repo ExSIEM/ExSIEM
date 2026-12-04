@@ -1,6 +1,6 @@
 import { Request, Response, NextFunction } from "express";
 
-// ExSIEM is GPLv2 free software (see LICENSING.md): the entire product is open
+// ExSIEM is AGPLv3 free software (see LICENSING.md): the entire product is open
 // source and there is NO feature gating in the license. Core functionality must
 // work out of the box on any install — from source, Docker, or the installer —
 // without a license key. The ONLY key ExSIEM issues is an optional, short-lived

@@ -39,7 +39,7 @@ sections of `.env.example` — a CI gate keeps these documented):
 | `PUBLIC_BASE_URL` | The address browsers/phones reach you at — drives the mobile-app QR code and outbound links. |
 | `TRUST_PROXY_HOPS` | How many reverse proxies front the app (`1` for the documented nginx install, `0` if exposed directly). Security-critical: it decides how client IPs are derived for rate limiting and the first-admin gate. |
 
-**First run:** open the app, accept the GPLv2 free-software notice, and register
+**First run:** open the app, accept the AGPLv3 free-software notice, and register
 the first admin — registration must come from the local network (the
 `TRUST_PROXY_HOPS`-derived client IP enforces this). Then optionally load demo
 data: **Settings → Demo data**, or `POST /api/demo/seed` (GETTING_STARTED Step 2)

@@ -15,7 +15,7 @@ export function registerLicenseRoutes(app: Express): void {
       const status: any = await getActiveLicense();
       const active = status?.active ?? status?.valid;
       const tier = status?.tier ?? status?.type;
-      // ExSIEM is GPLv2 and always fully functional with no key: `edition` is
+      // ExSIEM is AGPLv3 and always fully functional with no key: `edition` is
       // therefore always "community", and `active` means only that an OPTIONAL,
       // time-boxed SUPPORT ACCESS grant is currently live. It gates nothing.
       //

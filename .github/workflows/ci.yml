@@ -2654,7 +2654,7 @@ jobs:
         name: No license wall on authenticated root route
         run: npx tsx tests/no-license-wall.test.ts
       - if: *j4s4
-        name: "Licensing consistency (GPLv2 and the ULA described the same way in ULA.md, LICENSING.md, README and the in-app notice; the default tenant is unrestricted; nothing in the product enforces any of it)"
+        name: "Licensing consistency (AGPLv3 and the ULA described the same way in ULA.md, LICENSING.md, README and the in-app notice; the default tenant is unrestricted; nothing in the product enforces any of it)"
         run: npx tsx tests/licensing-consistency.test.ts
       - if: *j4s4
         name: 'OTel resource attributes are searchable (every semconv key is dotted, and ExQL turns dots into JSONB path separators, so all of them were stored yet unqueryable)'
@@ -3988,6 +3988,9 @@ jobs:
       - if: *j5s6
         name: A signed agent command binds its id and expiry, and runs once
         run: npx tsx tests/agent-command-signature-binds-id.test.ts
+      - if: *j5s6
+        name: "ExSIEM is AGPL-3.0-only — LICENSE is the exact AGPLv3 text, every licence field says so, nothing current still states the GPLv2 (the eBPF kernel program excepted), and the licensing documents carry the real contact"
+        run: npx tsx tests/license-is-agpl-3.0.test.ts
 
   # ── Every test file that no step above names, run anyway ───────────────────
   # The workflow wires gates one step per file, which is the right shape: a red

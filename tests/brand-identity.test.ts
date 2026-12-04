@@ -54,11 +54,13 @@ console.log("\n=== the two names are distinct, and neither is empty ===");
     "the attribution string names both");
 }
 
-console.log("\n=== the copyright notice is pinned to LICENSE, not to the wall clock ===");
+console.log("\n=== the copyright notice is pinned to LICENSING.md, not to the wall clock ===");
 {
-  const license = read("LICENSE");
-  ok(license.includes(BRAND_COPYRIGHT_NOTICE),
-    `LICENSE carries the notice verbatim ("${BRAND_COPYRIGHT_NOTICE}") — extending the range means editing both`);
+  // LICENSE is the verbatim AGPLv3 text and nothing else (so licence detectors
+  // recognise it); the copyright notice that used to head it lives in LICENSING.md.
+  const licensing = read("LICENSING.md");
+  ok(licensing.includes(BRAND_COPYRIGHT_NOTICE),
+    `LICENSING.md carries the notice verbatim ("${BRAND_COPYRIGHT_NOTICE}") — extending the range means editing both`);
   ok(BRAND_COPYRIGHT_UNTIL >= BRAND_COPYRIGHT_SINCE, "the range does not run backwards");
   ok(brandCopyright() === `© ${BRAND_COPYRIGHT_SINCE}–${BRAND_COPYRIGHT_UNTIL} ${BRAND_VENDOR}`,
     `the default UI copyright matches the pinned range (${brandCopyright()})`);
@@ -139,8 +141,9 @@ console.log("\n=== the operator-facing surfaces carry the publisher ===");
   ok(/BRAND_PRODUCT/.test(footer) && !/>\s*ExSIEM\s*</.test(footer),
     "BrandFooter: the product name comes from the constant, not a literal");
 
-  // The Free Software Notice is the copy a user is asked to accept, and GPLv2 §1
-  // expects a distributed copy to carry an appropriate copyright notice.
+  // The Free Software Notice is the copy a user is asked to accept, and the
+  // AGPLv3 (§4, like GPLv2 §1 before it) expects a distributed copy to carry an
+  // appropriate copyright notice.
   const eula = read("client/src/components/EulaModal.tsx");
   ok(/\$\{brandCopyright\(\)\}/.test(eula) && /\$\{BRAND_VENDOR\}/.test(eula),
     "EulaModal: the notice names the copyright holder");
@@ -149,13 +152,14 @@ console.log("\n=== the operator-facing surfaces carry the publisher ===");
   // bump it — but §4 of the notice introduces a second licensing track the
   // reader was never told about, and that is a change of terms. Re-prompting is
   // correct here. See tests/licensing-consistency.test.ts §F.
-  ok(/export const EULA_VERSION = "3\.0"/.test(eula),
-    "EULA_VERSION is 3.0 — bumped for the ULA section, which IS a change of terms");
+  // Bumped again to 4.0 for the GPLv2 → AGPLv3 relicensing — also a change of terms.
+  ok(/export const EULA_VERSION = "4\.0"/.test(eula),
+    "EULA_VERSION is 4.0 — bumped for the AGPLv3 relicensing, which IS a change of terms");
 
   const html = read("client/index.html");
   ok(html.includes(`content="${BRAND_VENDOR}"`), "index.html declares the author meta");
   ok(/name="copyright"/.test(html) && html.includes(BRAND_COPYRIGHT_NOTICE),
-    "index.html declares the copyright meta, matching LICENSE");
+    "index.html declares the copyright meta, matching LICENSING.md");
   ok(html.includes(`<title>${BRAND_PRODUCT}`), "index.html still titles the page with the product");
 }
 

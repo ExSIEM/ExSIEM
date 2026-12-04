@@ -4,7 +4,7 @@
 
 ## What ExSIEM is
 
-ExSIEM is a **free, open-source (GPLv2) SIEM** built on the architecture the current
+ExSIEM is a **free, open-source (AGPLv3) SIEM** built on the architecture the current
 generation of security-data platforms is converging on: **storage decoupled from
 compute**. Hot data lives in PostgreSQL for millisecond search, long-range data in
 ClickHouse, and cold data as encrypted columnar Parquet on any S3-compatible object
@@ -68,7 +68,7 @@ regression gate on every change. The engineering log is public in the
   the track record is same-week root-caused fixes.
 - **Roadmap influence** — early partners set the priorities (detection content,
   integrations, deployment targets).
-- **Founding-partner standing** — free forever is already true for everyone (GPLv2);
+- **Founding-partner standing** — free forever is already true for everyone (AGPLv3);
   partners additionally get first access to the managed/cloud offering when it
   exists, and public credit if you want it.
 

@@ -246,7 +246,7 @@ router.get("/billing/info", isAuthenticated, enforceTenantIsolation, async (req:
         maxAiModels: "unlimited",
         slaSupport: false,
       },
-      message: "ExSIEM is free and open source (GPLv2) — no billing required. The only paid offering is optional managed hosting (ExSIEM Cloud); the self-hosted software is never restricted, and there is no support subscription to buy.",
+      message: "ExSIEM is free and open source (AGPLv3) — no billing required. The only paid offering is optional managed hosting (ExSIEM Cloud); the self-hosted software is never restricted, and there is no support subscription to buy.",
     });
   } catch (error: any) {
     missingLog.error(`Route error: ${error?.message ?? String(error)}`, { stack: error?.stack });

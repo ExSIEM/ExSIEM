@@ -22,7 +22,7 @@ const _licensePublicKey = createPublicKey({ key: LICENSE_PUBLIC_KEY_PEM, format:
 //
 // ExSIEM issues exactly ONE kind of key, and it is entirely OPTIONAL:
 // a short-lived SUPPORT ACCESS grant that a customer activates when they want
-// help with their install. It unlocks nothing — the product is GPLv2 and fully
+// help with their install. It unlocks nothing — the product is AGPLv3 and fully
 // functional with no key, forever (see LICENSING.md). It is a consent record:
 // signed, always expiring, and audit-logged like any other activation.
 //
@@ -52,7 +52,7 @@ let _cache: { status: LicenseStatus; at: number } | null = null;
 const CACHE_TTL_MS = 5 * 60 * 1000;
 
 // NOTE: the old EXSIEM_LICENSE_DEV_MODE bypass was removed when feature gating
-// was removed (see LICENSING.md — GPLv2, no gating). Nothing blocks on license
+// was removed (see LICENSING.md — AGPLv3, no gating). Nothing blocks on license
 // state any more, so a bypass has nothing to bypass; it only made
 // /api/license/status report a fictitious "dev" tier instead of the truth.
 // Status now always reflects the actual configured key (or its absence), and

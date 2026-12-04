@@ -1,7 +1,7 @@
 /**
  * A fresh install must never require, present, or be gated by a licence key.
  *
- * ExSIEM is GPLv2 with no feature gating (LICENSING.md). The only key it issues
+ * ExSIEM is AGPLv3 with no feature gating (LICENSING.md). The only key it issues
  * is an optional, short-lived support-access grant that unlocks nothing. So the
  * whole first-run path — installer → login → first-admin setup → onboarding →
  * dashboard — must be reachable with no key at any point.
@@ -173,7 +173,7 @@ console.log("\n=== the SHIPPED BUNDLE carries no licence wall ===");
 console.log(`\n${passed} passed, ${failed} failed${skipped ? `, ${skipped} skipped` : ""}`);
 if (failed > 0) {
   console.log("\nFailures:\n  - " + fails.join("\n  - "));
-  console.log("\nExSIEM is GPLv2 with no feature gating — see LICENSING.md.");
+  console.log("\nExSIEM is AGPLv3 with no feature gating — see LICENSING.md.");
   process.exit(1);
 }
 process.exit(0);

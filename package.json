@@ -16,7 +16,7 @@
     "url": "https://github.com/ExSIEM/ExSIEM/issues"
   },
   "type": "module",
-  "license": "GPL-2.0-only",
+  "license": "AGPL-3.0-only",
   "scripts": {
     "dev": "NODE_ENV=development tsx --env-file-if-exists=.env server/index.ts",
     "test": "tsx --env-file-if-exists=.env tests/smoke.test.ts",

@@ -111,7 +111,7 @@ async function main() {
       WEB_CONCURRENCY: "1",
       EXSIEM_OFFLINE: "true",
       // Deliberately NO license key (and no bypass flags exist any more):
-      // ExSIEM is GPLv2 free software with no feature gating, so a bare
+      // ExSIEM is AGPLv3 free software with no feature gating, so a bare
       // install must be fully functional. The assertions below would fail if
       // a paywall were ever reintroduced — that is the point.
       // The session cookie is Secure in production; express-session then refuses
@@ -172,7 +172,7 @@ async function main() {
     check(me.status === 200 && me.json?.role === "superadmin",
       "GET /api/auth/user returns role=superadmin (admin nav stays visible)", `got status=${me.status} role=${me.json?.role}`);
 
-    // No license is configured, yet the product is fully usable (GPLv2, no
+    // No license is configured, yet the product is fully usable (AGPLv3, no
     // feature gating). Status reports "no key"; the core endpoints below 200.
     const lic = await api("/api/license/status", { auth: true });
     check(lic.status === 200, "GET /api/license/status → 200 (never gated)", `got ${lic.status}`);

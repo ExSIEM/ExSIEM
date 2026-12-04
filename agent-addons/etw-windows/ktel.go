@@ -6,7 +6,7 @@
 // run). It emits the SAME KTEL wire contract the Linux eBPF sidecar does, which
 // the agent's exsiem-ktelemetry.js consumer already ingests.
 //
-// GPLv2.
+// AGPL-3.0-only.
 package main
 
 import (

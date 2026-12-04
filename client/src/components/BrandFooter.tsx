@@ -59,7 +59,7 @@ export default function BrandFooter({
                     <p className="text-xs text-center text-gray-500 dark:text-gray-400">
                         🔒 Secured by {BRAND_PRODUCT} | Built for MSSPs and Security Operations Centers
                         <br />
-                        <span className="opacity-80">A {BRAND_VENDOR} product · Free and open source under the GPLv2</span>
+                        <span className="opacity-80">A {BRAND_VENDOR} product · Free and open source under the AGPLv3</span>
                         <br />
                         <span className="opacity-60">{BRAND_HASHTAG}</span>
                     </p>

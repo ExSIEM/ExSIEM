@@ -143,7 +143,7 @@ function build(routes: Route[]) {
       description:
         "Complete REST API for the ExSIEM SIEM platform. Every endpoint the server serves is listed here (generated from the live route table via GET /api/meta/routes). All responses are JSON; the API is rate-limited, audited, and tenant-isolated. " +
         "Search answers carry a reliability receipt: POST /api/logs/ai-search may answer a query that matched nothing directly with evidence-store rows, and marks that with reliability=\"fallback\", hotStoreFallback=true and fallbackReason (\"query-rewrite\" or \"indexing-lag\"); an aggregate query keeps its executed result and carries the control in aggregateFallbackEvidence instead. A consumer needing strict predicate semantics must read reliability !== \"direct\" as zero direct matches and present the rows as evidence, never as field-filter hits.",
-      license: { name: "GPL-2.0", url: "https://www.gnu.org/licenses/old-licenses/gpl-2.0.html" },
+      license: { name: "AGPL-3.0-only", url: "https://www.gnu.org/licenses/agpl-3.0.html" },
     },
     servers: [{ url: "/", description: "This ExSIEM instance" }],
     tags,
