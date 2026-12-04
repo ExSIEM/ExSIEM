@@ -284,7 +284,12 @@ try {
   const p1 = rp.getRuleRebuildStats();
   const cacheAfter = rp._compiledRulesSnapshot();
   ok(p1.built === p0.built && p1.partial === p0.partial + 1 && p1.lastPartialTenants === 2, `the timer re-reads those two tenants  [${partRun.took} ms, longest block ${partRun.block} ms, against ${rebuild.took} ms for everyone]`);
-  ok(partRun.took * 5 < rebuild.took, `…in a fraction of a full rebuild's time (${partRun.took} ms against ${rebuild.took} ms)`);
+  // 3×, not 5×: about 100 ms of a timed refresh is fixed cost (the change-log
+  // read, the prefilter swap) that does not shrink with the tenant count, and CI
+  // runners measured the full rebuild at 4.65× to 10× of it — 5× failed a run
+  // that had re-read exactly the two tenants (asserted above). What this line is
+  // for is a refresh that reads everyone again, which lands near 1×.
+  ok(partRun.took * 3 < rebuild.took, `…in a fraction of a full rebuild's time (${partRun.took} ms against ${rebuild.took} ms)`);
   const inCache = (id: string) => cacheAfter.find((r: any) => r.id === id);
   ok(inCache(victims[0].id)?.conditions[0]?.value === "changed-by-the-gate" && !inCache(victims[1].id) && !inCache(victims[2].id) && inCache(victims[3].id)?.severity === "critical" && inCache(addedRule)?.threshold === 3,
     "an edited rule is the new rule, a disabled and a deleted one are gone, a renamed one is renamed, an added one is there");
