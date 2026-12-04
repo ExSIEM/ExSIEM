@@ -2253,22 +2253,26 @@ router.get("/alerts/sla/metrics", isAuthenticated, enforceTenantIsolation, async
 
     let totalCount = 0, totalAckCompliant = 0, totalResCompliant = 0;
 
+    // Built with Object.fromEntries, not obj[sev] = …: a severity is a stored
+    // string, and a key like __proto__ then stays an own property.
+    const bySev: Array<[string, any]> = [];
     for (const row of aggRows) {
       const sev = row.severity ?? 'unknown';
       const count = Number(row.total);
       const ackC = Number(row.ackCompliant);
       const resC = Number(row.resCompliant);
-      metrics.bySeverity[sev] = {
+      bySev.push([sev, {
         count,
         avgAckTime: Math.round(Number(row.avgAckMin)),
         avgResolveTime: Math.round(Number(row.avgResMin)),
         ackCompliance: count > 0 ? Math.round((ackC / count) * 100) : 0,
         resolveCompliance: count > 0 ? Math.round((resC / count) * 100) : 0,
-      };
+      }]);
       totalCount += count;
       totalAckCompliant += ackC;
       totalResCompliant += resC;
     }
+    metrics.bySeverity = Object.fromEntries(bySev);
 
     metrics.overall.totalResolved = totalCount;
     if (totalCount > 0) {
@@ -4296,18 +4300,22 @@ router.get("/sla-metrics", isAuthenticated, enforceTenantIsolation, async (req: 
         .groupBy(alerts.severity);
 
       let totalAckMet = 0, totalResolveMet = 0, totalWithSla = 0, totalBreached = 0;
+      // Built with Object.fromEntries, not obj[sev] = …: a severity is a stored
+      // string, and a key like __proto__ then stays an own property.
+      const bySev: Array<[string, any]> = [];
       for (const row of aggRows) {
         const sev = row.severity ?? 'unknown';
         const total = Number(row.total);
         if (total === 0) continue;
         const ackMet = Number(row.ackMet), resolveMet = Number(row.resolveMet), breached = Number(row.breached);
         totalAckMet += ackMet; totalResolveMet += resolveMet; totalWithSla += total; totalBreached += breached;
-        metrics.bySeverity[sev] = {
+        bySev.push([sev, {
           total,
           ackCompliance: Math.round((ackMet / total) * 100),
           resolveCompliance: Math.round((resolveMet / total) * 100),
-        };
+        }]);
       }
+      metrics.bySeverity = Object.fromEntries(bySev);
 
       metrics.overall.totalResolved = totalWithSla;
       if (totalWithSla > 0) {
