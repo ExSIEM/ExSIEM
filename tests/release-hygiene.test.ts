@@ -99,11 +99,11 @@ check("1a no interpreter caches or build-host artifacts in the tree",
 // rule says "this is not source", git history says "this ships". The one found
 // in the wild — .exsiem-state/file-tailer-offsets.json — was runtime state the
 // server rewrites on every boot, so every production run dirtied the working
-// tree and every release carried one machine's tailer offsets. The three
+// tree and every release carried one machine's tailer offsets. The two
 // allowlisted survivors are deliberate (a template env file with placeholder
-// values only, sample data matched by *.log, a root tool matched by a
-// leading-underscore rule); anything new here is a decision someone has to
-// make on purpose.
+// values only, sample data matched by *.log); anything new here is a decision
+// someone has to make on purpose. (A third, _a11yrank.mjs, was a one-off
+// scratch script and was deleted rather than excused.)
 {
   let trackedIgnored: string[] = [];
   try {
@@ -113,7 +113,6 @@ check("1a no interpreter caches or build-host artifacts in the tree",
       .split("\n").filter(Boolean);
   } catch { /* not a git checkout — nothing to assert */ }
   const KNOWN_INTENTIONAL = new Set([
-    "_a11yrank.mjs",
     "deploy/.env.production",
     "samples/attack-scenario.log",
   ]);

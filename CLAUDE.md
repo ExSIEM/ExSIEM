@@ -77,6 +77,12 @@ three above drifted apart in the first place.
 | `docs/API_QUICK_REFERENCE.md` | The by-domain endpoint tables (one row per route). A gate that checks "the docs list this route" reads README **and** this file. |
 | `CHANGELOG.md` / README banner | Written by the release tool. Never by hand. |
 | `docs/RELEASE_HISTORY.md` | Every release banner older than the five the README keeps. The release tool moves the overflow there on each cut (`tools/lib/readme-banners.mjs`); `tests/readme-stays-a-front-door.test.ts` holds the limit. Never by hand. |
+| `docs/audits/` | Audit triage, remediation records and internal reviews (V11–V17, B50, …). A new report goes here, not at the root. |
+
+The repository root is the public front page, so a new file does not land there by
+default: reports go in `docs/audits/`, hand-run scripts and one-off harnesses in
+`scripts/dev/`. `tests/repository-root-stays-tidy.test.ts` allow-lists every top-level
+file; a file whose job really is to sit at the root is added to that list with the reason.
 
 ## A new test file carries the ExSIEM label on its first line
 

@@ -55,7 +55,7 @@ export default defineConfig([
   globalIgnores(
     [
       // Everything at the top level is out unless a root below opts it back in:
-      // the one-off scripts there (test-*.ts, copy_bench.ts, seed-art-rules.ts)
+      // the one-off scripts kept in scripts/dev/ (test-*.ts, copy_bench.ts, seed-art-rules.ts)
       // are not in any tsconfig and are not product code.
       "*",
       "!server",

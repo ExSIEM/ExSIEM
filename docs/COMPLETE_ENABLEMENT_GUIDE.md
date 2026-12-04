@@ -449,7 +449,7 @@ at itself), then **Mobile App** (`/mobile-app`) shows the install QR;
   `DB_CLUSTER_NODE_COUNT` so nodes share the Postgres ceiling safely, and the
   *Distributed Cluster* env section; **Cluster Management**
   (`/cluster-management`) shows node health. Scale-out reference:
-  [docs/PETABYTE-SCALE.md](PETABYTE-SCALE.md), `multi_node_test.sh`.
+  [docs/PETABYTE-SCALE.md](PETABYTE-SCALE.md), `scripts/dev/multi_node_test.sh`.
 - **Update Center** (`/update-center`): in-place upgrades with changelog diff.
 - **System Health** (`/system-health`) and **Observability**
   (`/observability`): live pipeline, queue, and worker metrics.

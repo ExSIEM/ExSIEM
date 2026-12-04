@@ -5,14 +5,14 @@
  * MITRE technique in our SIEM rules, uses those real attack commands as log
  * data, and tests all 1800 correlation rules against them.
  *
- * Run: DATABASE_URL=postgresql://dummy npx tsx test-atomic-redteam.ts
+ * Run: DATABASE_URL=postgresql://dummy npx tsx scripts/dev/test-atomic-redteam.ts
  */
 
 import { execSync } from "child_process";
 import * as fs from "fs";
 import * as path from "path";
 import * as os from "os";
-import { OUT_OF_BOX_RULES } from "./server/outOfBoxRules.js";
+import { OUT_OF_BOX_RULES } from "../../server/outOfBoxRules.js";
 
 // ── Rule evaluator ─────────────────────────────────────────────────────────────
 

@@ -2,11 +2,11 @@
  * ExSIEM Parser Coverage Test
  * Tests all major log source parsers against realistic real-world log samples.
  * Covers 100+ distinct parsers across security, network, cloud, db, devops, auth.
- * Run: DATABASE_URL=... npx tsx test-parser-coverage.ts
+ * Run: DATABASE_URL=... npx tsx scripts/dev/test-parser-coverage.ts
  */
 
-import { parseLogLine } from "./server/logParsers.js";
-import { OUT_OF_BOX_RULES } from "./server/outOfBoxRules.js";
+import { parseLogLine } from "../../server/logParsers.js";
+import { OUT_OF_BOX_RULES } from "../../server/outOfBoxRules.js";
 
 // ── Minimal rule evaluator ────────────────────────────────────────────────────
 

@@ -121,7 +121,7 @@ console.log("\n=== 1. eslint.config.js parses and the rules that matter are on =
   ok(((seaCfg?.languageOptions?.globals ?? {}) as Record<string, unknown>).__EXSIEM_SEA_CONFIG__ === "readonly",
     "agent/exsiem-agent-sea.js: __EXSIEM_SEA_CONFIG__ is a readonly global (the single-executable build injects it)");
 
-  for (const ignored of ["client/src/components/ui/button.tsx", "agent/exsiem-proxy.d.ts", "migrations/x.sql", "dist/index.js", "test-exql-engine.ts"]) {
+  for (const ignored of ["client/src/components/ui/button.tsx", "agent/exsiem-proxy.d.ts", "migrations/x.sql", "dist/index.js", "test-exql-engine.ts", "scripts/dev/test-exql-engine.ts"]) {
     ok(await eslint.isPathIgnored(join(ROOT, ignored)), `${ignored} is out of scope`);
   }
   for (const linted of ["server/index.ts", "shared/schema.ts", "client/src/App.tsx", "tests/smoke.test.ts", "tools/lint-ratchet.mjs",

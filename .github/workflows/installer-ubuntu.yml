@@ -164,14 +164,14 @@ jobs:
           git archive --format=tar HEAD | $SSH 'mkdir -p exsiem && tar -xf - -C exsiem'
           $SSH 'ls exsiem | head -n 5; cat exsiem/VERSION'
 
-      # installer_test.sh needs root and runs the real uninstaller, so it cannot
+      # scripts/dev/installer_test.sh needs root and runs the real uninstaller, so it cannot
       # run on a CI runner — and for that reason ran nowhere, with one check
       # failing unnoticed (uninstall.sh on a host with nothing installed exited
       # 2). A throwaway host that has nothing installed yet is exactly its case.
-      - name: sudo bash installer_test.sh — on a host with nothing installed yet
+      - name: sudo bash scripts/dev/installer_test.sh — on a host with nothing installed yet
         run: |
           set -o pipefail
-          $SSH 'cd exsiem && sudo bash installer_test.sh' 2>&1 | tee vm/installer-test.log | sed 's/\x1b\[[0-9;]*m//g' | grep -aE "FAIL|PASSED:|FAILED:|CHECK" || true
+          $SSH 'cd exsiem && sudo bash scripts/dev/installer_test.sh' 2>&1 | tee vm/installer-test.log | sed 's/\x1b\[[0-9;]*m//g' | grep -aE "FAIL|PASSED:|FAILED:|CHECK" || true
           grep -aq "ALL [0-9]* CHECKS PASSED" vm/installer-test.log
 
       - name: sudo bash install.sh --yes --mode standalone --tls-self-signed

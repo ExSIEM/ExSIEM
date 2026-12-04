@@ -2,7 +2,7 @@
  * Playwright UI test — Custom Rule Creator
  * Tests the full Create / condition-builder / Rule Tester flow in a real browser.
  */
-import pkg from '/opt/node22/lib/node_modules/playwright/index.js';
+import pkg from 'playwright';
 const { chromium } = pkg;
 import { mkdirSync } from 'fs';
 

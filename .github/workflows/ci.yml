@@ -981,7 +981,7 @@ jobs:
       - if: *j3s3
         name: Secure backup whole-file encryption — envelope crypto
         run: npx tsx tests/secure-backup-whole-file.test.ts
-      # September 2026 security/defect sweep (V17_SECURITY_DEFECT_SWEEP.md).
+      # September 2026 security/defect sweep (docs/audits/V17_SECURITY_DEFECT_SWEEP.md).
       - if: *j3s3
         name: CommonJS namespace imports resolve every used member under Node ESM (ldapjs createClient was undefined in production)
         run: npx tsx tests/cjs-namespace-import-interop.test.ts
@@ -3974,6 +3974,9 @@ jobs:
         name: Tiering uses the primary bucket
         run: npx tsx tests/tiering-uses-the-primary-bucket.test.ts
       - if: *j5s6
+        name: The repository root holds only files whose job is to be there (reports in docs/audits/, hand-run scripts in scripts/dev/)
+        run: npx tsx tests/repository-root-stays-tidy.test.ts
+      - if: *j5s6
         name: An offline host's name cannot be enrolled until an admin retires its agent
         run: npx tsx tests/agent-offline-hostname-needs-admin-to-reenrol.test.ts
       - if: *j5s6
@@ -6624,7 +6627,7 @@ jobs:
       - if: &j23s1 ${{ !cancelled() && steps.setup1.outcome == 'success' }}
         name: Bash syntax (every shell script)
         run: |
-          git ls-files '*.sh' install.sh uninstall.sh watch_seclogs logs_collect generate_seclogs mock_seclogs installer_test.sh \
+          git ls-files '*.sh' install.sh uninstall.sh watch_seclogs logs_collect generate_seclogs mock_seclogs scripts/dev/installer_test.sh \
             | sort -u | while read -r f; do bash -n "$f" || { echo "::error::bash -n failed: $f"; exit 1; }; done
       # PINNED, with its checksum verified, for the reason
       # tests/workflow-actions-sha-pinned.test.ts gives about `uses:` tags one
@@ -6646,7 +6649,7 @@ jobs:
           tar -xJf shellcheck.tar.xz "shellcheck-v${SHELLCHECK_VERSION}/shellcheck"
           sudo install -m 0755 "shellcheck-v${SHELLCHECK_VERSION}/shellcheck" /usr/local/bin/shellcheck
           shellcheck --version
-          git ls-files '*.sh' install.sh uninstall.sh watch_seclogs logs_collect generate_seclogs mock_seclogs installer_test.sh \
+          git ls-files '*.sh' install.sh uninstall.sh watch_seclogs logs_collect generate_seclogs mock_seclogs scripts/dev/installer_test.sh \
             | sort -u | xargs shellcheck -S warning
       - if: *j23s1
         name: Rendered nginx templates parse (installs nginx for tests/nginx-proxy-hardening.test.ts)

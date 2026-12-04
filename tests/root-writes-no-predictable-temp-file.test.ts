@@ -159,17 +159,17 @@ console.log("\n── 3b. EVERY shipped script, not just the two installers ─�
   // recommendation was "audit ALL fixed /tmp paths", and this file checked two
   // files. Eight other shipped scripts had them, and the worst were not logs:
   //
-  //   feature_check.sh      /tmp/{admin,alice,bob}_cookies.txt — 55 uses of
+  //   scripts/dev/feature_check.sh  /tmp/{admin,alice,bob}_cookies.txt — 55 uses of
   //                         three FIXED cookie jars holding a live ADMIN
   //                         session. curl creates a jar at the process umask,
   //                         measured 0644, and the script's own header documents
   //                         running it against ANY deployment with real
   //                         credentials, so that session was readable by every
   //                         local user on the host.
-  //   full-setup.sh         /tmp/exsiem-setup-cookies.txt — the same, fixed.
-  //   full_e2e_test.sh      /tmp/e2e_*_$(date +%s).txt — admin and five MFA
+  //   scripts/dev/full-setup.sh  /tmp/exsiem-setup-cookies.txt — the same, fixed.
+  //   scripts/dev/full_e2e_test.sh  /tmp/e2e_*_$(date +%s).txt — admin and five MFA
   //                         jars; a timestamp is guessable within a window.
-  //   multi_node_test.sh    /tmp/.pgpass-cluster-$$ — the cluster DB PASSWORD,
+  //   scripts/dev/multi_node_test.sh  /tmp/.pgpass-cluster-$$ — the cluster DB PASSWORD,
   //                         written by two printfs and chmod 600'd AFTERWARDS,
   //                         so it existed world-readable with the password
   //                         already in it.
@@ -178,7 +178,7 @@ console.log("\n── 3b. EVERY shipped script, not just the two installers ─�
   // exists — both measured. A jar must be TRUNCATED rather than removed between
   // logins, or curl recreates it at the umask and the fix undoes itself.
   const scripts = execFileSync("git", ["ls-files", "*.sh", "install.sh", "uninstall.sh",
-    "watch_seclogs", "logs_collect", "generate_seclogs", "mock_seclogs", "installer_test.sh"],
+    "watch_seclogs", "logs_collect", "generate_seclogs", "mock_seclogs", "scripts/dev/installer_test.sh"],
     { cwd: ROOT, encoding: "utf8" }).trim().split("\n").filter(Boolean);
   ok(scripts.length >= 20, `${scripts.length} shipped scripts in the sweep`);
 
@@ -212,7 +212,7 @@ console.log("\n── 3b. EVERY shipped script, not just the two installers ─�
     `no shipped script writes a fixed /tmp path (${offenders.slice(0, 6).join("; ") || "none"}${offenders.length > 6 ? ` +${offenders.length - 6}` : ""})`);
 
   // The credential files specifically: a jar or a pgpass must come from mktemp.
-  const credScripts = ["feature_check.sh", "full-setup.sh", "full_e2e_test.sh", "multi_node_test.sh"];
+  const credScripts = ["scripts/dev/feature_check.sh", "scripts/dev/full-setup.sh", "scripts/dev/full_e2e_test.sh", "scripts/dev/multi_node_test.sh"];
   for (const f of credScripts) {
     const src = readFileSync(join(ROOT, f), "utf8");
     // Split on `;` first: one line used to hold three declarations, so a fixed
@@ -223,7 +223,7 @@ console.log("\n── 3b. EVERY shipped script, not just the two installers ─�
     ok(bad.length === 0, `${f}: every jar/pgpass path comes from mktemp (${bad.map((b) => b[1]).join(", ") || "all do"})`);
   }
   // …and no jar is rm'd mid-run, which would hand the mode back to the umask.
-  const fc = readFileSync(join(ROOT, "feature_check.sh"), "utf8");
+  const fc = readFileSync(join(ROOT, "scripts/dev/feature_check.sh"), "utf8");
   const midRunRm = fc.split("\n").filter((l) => /^\s*rm\s+-f\s+"\$(ADMIN|ALICE|BOB)_JAR"/.test(l) && !/trap/.test(l));
   ok(midRunRm.length === 0,
     `feature_check.sh truncates its jars instead of removing them (${midRunRm.length} bare rm)`);

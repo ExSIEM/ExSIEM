@@ -1,12 +1,12 @@
 /**
  * Rule + Parser Integration Test
  * Tests a random subset of OOB rules against realistic log data.
- * Run: npx ts-node --esm test-rules-and-parsers.ts
- *      OR: npx tsx test-rules-and-parsers.ts
+ * Run: npx ts-node --esm scripts/dev/test-rules-and-parsers.ts
+ *      OR: npx tsx scripts/dev/test-rules-and-parsers.ts
  */
 
-import { parseLogLine } from "./server/logParsers.js";
-import { OUT_OF_BOX_RULES } from "./server/outOfBoxRules.js";
+import { parseLogLine } from "../../server/logParsers.js";
+import { OUT_OF_BOX_RULES } from "../../server/outOfBoxRules.js";
 
 // ── Minimal rule evaluator (mirrors realtimePipeline.ts logic) ───────────────
 

@@ -1,10 +1,10 @@
 /**
  * Exhaustive Windows Security Event Log Parser Test
  * Tests every EventID in WIN_EVENT_MAP against parseWindowsEventLog.
- * Run: DATABASE_URL="postgresql://test:test@localhost:5432/test" npx tsx test-windows-events.ts
+ * Run: DATABASE_URL="postgresql://test:test@localhost:5432/test" npx tsx scripts/dev/test-windows-events.ts
  */
 
-import { parseLogLine } from "./server/logParsers.js";
+import { parseLogLine } from "../../server/logParsers.js";
 
 // ── All EventIDs from WIN_EVENT_MAP with their expected descriptions ──────────
 const WIN_EVENT_MAP: Record<string, { category: string; desc: string; level: string }> = {

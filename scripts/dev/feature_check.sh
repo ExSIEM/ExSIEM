@@ -4,7 +4,7 @@ set -uo pipefail
 
 # Endpoint + credentials are parameterized so this script works against any deployment
 # (not just a seeded localhost:5000). Override via environment:
-#   BASE_URL=https://siem.example:5100 ADMIN_EMAIL=... ADMIN_PASSWORD=... ./feature_check.sh
+#   BASE_URL=https://siem.example:5100 ADMIN_EMAIL=... ADMIN_PASSWORD=... scripts/dev/feature_check.sh
 BASE="${BASE_URL:-http://localhost:5000}"
 ADMIN_EMAIL="${ADMIN_EMAIL:-admin@exsiem.local}"; ADMIN_PASSWORD="${ADMIN_PASSWORD:-Admin1234!}"
 ALICE_EMAIL="${ALICE_EMAIL:-alice@acme.com}";     ALICE_PASSWORD="${ALICE_PASSWORD:-Alice1234!}"

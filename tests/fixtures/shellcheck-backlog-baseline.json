@@ -6,20 +6,20 @@
       "SC2126": 1,
       "SC2012": 1
     },
-    "full-setup.sh": {
-      "SC2001": 2
-    },
-    "full_e2e_test.sh": {
-      "SC2317": 9,
-      "SC2002": 1
-    },
     "install.sh": {
       "SC2015": 8,
       "SC2013": 1,
       "SC2012": 1,
       "SC2016": 1
     },
-    "multi_node_test.sh": {
+    "scripts/dev/full-setup.sh": {
+      "SC2001": 2
+    },
+    "scripts/dev/full_e2e_test.sh": {
+      "SC2317": 9,
+      "SC2002": 1
+    },
+    "scripts/dev/multi_node_test.sh": {
       "SC2015": 1
     },
     "scripts/pg-tune.sh": {

@@ -206,9 +206,9 @@ as not reproducing, with the evidence.
 
 | Document | What it covers |
 |---|---|
-| [V17_SECURITY_DEFECT_SWEEP.md](V17_SECURITY_DEFECT_SWEEP.md) | Six-surface internal sweep (September 2026): LDAP broken in production by an ESM interop trap, SSRF/port-scan test endpoints, ingest DoS bounds and auth-before-body, boot-time master-key strength, atomic MFA backup codes, plus what was reviewed and found clean |
-| [V16_AUDIT_REMEDIATION.md](V16_AUDIT_REMEDIATION.md) | External codebase scan (September 2026): whole-file backup encryption (format 4.0), 16-byte AES-GCM tags everywhere, dependency advisories, proxy/HSTS/lint hardening, native add-on builds |
-| [V15_AUDIT_REMEDIATION.md](V15_AUDIT_REMEDIATION.md) · [V14](V14_AUDIT_REMEDIATION.md) · [V13](V13_AUDIT_REMEDIATION.md) · [V12](V12_AUDIT_TRIAGE.md) · [V11](V11_AUDIT_TRIAGE.md) · [B50](B50_AUDIT_REMEDIATION.md) | Earlier SOC-acceptance and build audits, same method |
+| [V17_SECURITY_DEFECT_SWEEP.md](docs/audits/V17_SECURITY_DEFECT_SWEEP.md) | Six-surface internal sweep (September 2026): LDAP broken in production by an ESM interop trap, SSRF/port-scan test endpoints, ingest DoS bounds and auth-before-body, boot-time master-key strength, atomic MFA backup codes, plus what was reviewed and found clean |
+| [V16_AUDIT_REMEDIATION.md](docs/audits/V16_AUDIT_REMEDIATION.md) | External codebase scan (September 2026): whole-file backup encryption (format 4.0), 16-byte AES-GCM tags everywhere, dependency advisories, proxy/HSTS/lint hardening, native add-on builds |
+| [V15_AUDIT_REMEDIATION.md](docs/audits/V15_AUDIT_REMEDIATION.md) · [V14](docs/audits/V14_AUDIT_REMEDIATION.md) · [V13](docs/audits/V13_AUDIT_REMEDIATION.md) · [V12](docs/audits/V12_AUDIT_TRIAGE.md) · [V11](docs/audits/V11_AUDIT_TRIAGE.md) · [B50](docs/audits/B50_AUDIT_REMEDIATION.md) | Earlier SOC-acceptance and build audits, same method |
 | [CHANGELOG.md](CHANGELOG.md) | Every release, every root cause |
 
 ## Quick Start
