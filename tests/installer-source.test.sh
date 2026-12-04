@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
+# shellcheck disable=SC2015  # `cond && ok … || no …`: ok always returns 0, so no runs only when cond fails.
 # Functional test for the installer's source-resolution + copy logic — the part
 # that broke when the (private) GitHub repo couldn't be cloned and the local
 # source wasn't detected. Sources install.sh (main is guarded, so it won't run)
@@ -47,7 +48,7 @@ SCRIPT_DIR="$SRC"; OLDPWD=""; out="$(cd /tmp && resolve_source_root)"
 # shellcheck disable=SC2034  # read by resolve_source_root, extracted from install.sh above
 # (sourcing install.sh recorded THIS harness's directory as INVOKE_DIR; a piped
 # install started in $SRC records $SRC.)
-SCRIPT_DIR=""; out="$(cd "$SRC" && INVOKE_DIR="$SRC" && resolve_source_root)"
+SCRIPT_DIR=""; out="$(cd "$SRC" && export INVOKE_DIR="$SRC" && resolve_source_root)"
 [[ "$out" == "$(cd "$SRC" && pwd)" ]] && ok "resolve_source_root: finds source via the start directory when SCRIPT_DIR is empty (piped install)" || no "resolve_source_root via the start directory (got '$out')"
 
 # 4. resolve_source_root returns non-zero when no source on ANY candidate path.

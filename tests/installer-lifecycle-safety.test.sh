@@ -1,5 +1,6 @@
 # ExSIEM — release regression test.
-# shellcheck shell=bash disable=SC2034
+# shellcheck shell=bash disable=SC2034,SC2016
+# SC2016: the single-quoted '$…' strings are literal install.sh source the checks grep for, never meant to expand.
 # Behavioural gate for install.sh lifecycle safety (Assessment 110 installation
 # findings). The REAL functions are lifted out of install.sh (brace-matched,
 # byte for byte) and driven with stub commands on PATH and temporary roots —

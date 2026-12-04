@@ -33,16 +33,12 @@
       "SC2015": 2
     },
     "tests/installer-lifecycle-safety.test.sh": {
-      "SC2016": 33,
       "SC1091": 2,
       "SC2317": 3
     },
     "tests/installer-os-detection.test.sh": {
       "SC2181": 5,
       "SC2016": 2
-    },
-    "tests/installer-source.test.sh": {
-      "SC2015": 11
     },
     "tests/installer-timescaledb.test.sh": {
       "SC2016": 3,
