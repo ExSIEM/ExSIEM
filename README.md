@@ -435,7 +435,8 @@ ExSIEM is a **free and open-source** (AGPLv3) Security Information and Event Man
 | **Releases** | 22.04 LTS, 24.04 LTS, 26.04 LTS | 9 and 10 (every point release of each) |
 | **Install command** | `sudo bash install.sh --tls-self-signed` | the same |
 | **Packages** | `apt` | `dnf`, from the distribution's own BaseOS and AppStream — no third-party repository is added |
-| **Node.js 22** | NodeSource's signed apt repository; falls back to Snap, then a checksummed nodejs.org build | the distribution's package (the `nodejs:22` module stream on 9, the default on 10); falls back to the checksummed nodejs.org build |
+| **Node.js 22.20+** | NodeSource's signed apt repository; falls back to Snap, then a checksummed nodejs.org build | the distribution's package (the `nodejs:22` module stream on 9, the default on 10); falls back to the checksummed nodejs.org build |
+| **Post-quantum HTTPS** — whether browser traffic recorded today stays safe from future quantum decryption (hybrid X25519MLKEM768 key exchange; measured on the installer test VMs) | **26.04: yes.** 22.04 and 24.04: no — their OpenSSL 3.0 cannot offer it | **10: yes.** 9: no — OpenSSL 3.5 supports it, but the RHEL 9 system crypto policy does not offer it |
 | **PostgreSQL** | the release's own: 14 on 22.04, 16 on 24.04, 18 on 26.04 | 16 (the `postgresql:16` module stream on 9, the default on 10), cluster in `/var/lib/pgsql/data` |
 | **TimescaleDB** | attempted, optional | not installed |
 | **nginx site** | `/etc/nginx/sites-available/exsiem`, linked in `sites-enabled` | the same file, linked as `/etc/nginx/conf.d/exsiem.conf` |
@@ -444,6 +445,8 @@ ExSIEM is a **free and open-source** (AGPLv3) Security Information and Event Man
 | **Scheduler** | `cron` | `crond` |
 | **Per-agent Windows MSI** | `msitools` is installed for you | needs `msitools` from EPEL, which the installer does not enable; without it the Agents page offers the PowerShell installer |
 | **How the install is checked** | every change to the installer boots Canonical's own cloud images for 22.04, 24.04 and 26.04 with ufw active, and installs, reboots, re-installs, updates and uninstalls on each ([Installer on Ubuntu](.github/workflows/installer-ubuntu.yml)) | every change to the installer boots AlmaLinux 9 and 10 and Rocky Linux 9 and 10 virtual machines with SELinux enforcing and firewalld running, and installs, reboots, re-installs, updates and uninstalls on each ([Installer on RHEL](.github/workflows/installer-rhel.yml)) |
+
+For browser traffic protected against future quantum decryption, choose **Ubuntu 26.04** or **release 10 of the RHEL family**. On every supported system the ExSIEM server's own TLS — the Beats receiver and every outbound connection — is post-quantum already, because Node.js 22.20+ brings its own OpenSSL 3.5. The installer prints which key exchange browsers get; the per-component detail is in [docs/CRYPTOGRAPHY.md](docs/CRYPTOGRAPHY.md).
 
 **What the host needs, on either family**
 

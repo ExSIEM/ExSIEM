@@ -135,7 +135,15 @@ const doc = existsSync(join(ROOT, "docs/CRYPTOGRAPHY.md")) ? read("docs/CRYPTOGR
 for (const term of ["X25519MLKEM768", "FIPS 203", "ML-DSA", "FN-DSA", "22.20", "Ed25519"]) {
   ok(doc.includes(term), `docs/CRYPTOGRAPHY.md covers ${term}`);
 }
-ok(/\]\(docs\/CRYPTOGRAPHY\.md\)/.test(read("README.md")), "README links docs/CRYPTOGRAPHY.md");
+const readme = read("README.md");
+ok(/\]\(docs\/CRYPTOGRAPHY\.md\)/.test(readme), "README links docs/CRYPTOGRAPHY.md");
+// The front door states, per supported system, what browsers get — the measured
+// result docs/CRYPTOGRAPHY.md records, not a promise.
+const pqRow = readme.match(/^\| \*\*Post-quantum HTTPS\*\*[^\n]*$/m)?.[0] ?? "";
+ok(/\*\*26\.04: yes\.\*\* 22\.04 and 24\.04: no/.test(pqRow) && /\*\*10: yes\.\*\* 9: no/.test(pqRow),
+  "README's supported-installations table says which systems give browsers post-quantum HTTPS (26.04, RHEL-family 10) and which do not (22.04, 24.04, RHEL-family 9)");
+ok(/\| Ubuntu 26\.04 LTS \| 3\.5\.5 \| \*\*hybrid\*\*/.test(doc) && /\| Rocky Linux 9, AlmaLinux 9 \| 3\.5\.9 \| classical/.test(doc),
+  "…matching the measured table in docs/CRYPTOGRAPHY.md");
 ok(/Node\.js 22\.20\+/.test(read("GETTING_STARTED.md")), "GETTING_STARTED.md's prerequisite says Node.js 22.20+");
 
 console.log(`\n  Post-quantum key exchange: ${passed} passed, ${failed} failed`);
