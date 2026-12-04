@@ -27,7 +27,7 @@ const ok = (c: boolean, m: string) => { if (c) { passed++; console.log(`  ✓ ${
 
 const ALLOWED = new Set<string>([
   // Documents GitHub and a first-time reader look for at the root.
-  "README.md", "LICENSE", "LICENSING.md", "ULA.md", "SECURITY.md", "CONTRIBUTING.md",
+  "README.md", "LICENSE", "LICENSING.md", "ULA.md", "SECURITY.md", "CONTRIBUTING.md", "CODE_OF_CONDUCT.md",
   "CHANGELOG.md", "CLAUDE.md", "ARCHITECTURE.md", "DEPLOYMENT.md", "GETTING_STARTED.md",
   "BENCHMARKS.md", // the README headline links it as "the receipts"
   "VERSION",       // written by tools/release-notes.mjs
