@@ -455,7 +455,9 @@ sudo apt install -y curl wget git nginx certbot python3-certbot-nginx
 ### Install Node.js 22 LTS (Ubuntu 22.04 / 24.04 / 26.04)
 
 The npm scripts (`npm start`, `npm run dev`, `npm test`) pass `--env-file-if-exists`,
-which Node added in 22.9 — Node 20 exits with "bad option". `install.sh` installs
+which Node added in 22.9 — Node 20 exits with "bad option". ExSIEM requires **22.20+**,
+the first Node 22 on OpenSSL 3.5, whose TLS offers post-quantum key exchange
+([docs/CRYPTOGRAPHY.md](docs/CRYPTOGRAPHY.md)). `install.sh` installs
 Node 22 itself (signed keyring, SHA256-verified tarball fallback); do this by hand
 only for a manual install.
 

@@ -1785,8 +1785,17 @@ _link_node_bin() {  # $1 = target, $2 = link path
 # Node.js 22 from the distribution itself: Red Hat builds, signs and patches it,
 # so no third-party repository is added. RHEL 9 offers 22 as a module stream
 # beside an older default; RHEL 10 ships 22 as the default. Returns non-zero
-# when what was installed is older than 22, and the caller falls through to the
+# when what was installed is older than 22.20, and the caller falls through to the
 # checksummed nodejs.org tarball.
+# True when `node` is 22.20.0 or newer (package.json engines.node).
+_node_at_least_22_20() {
+    local _v _mj _mn
+    _v=$(node --version 2>/dev/null | sed 's/^v//')
+    _mj=${_v%%.*}; _mn=${_v#*.}; _mn=${_mn%%.*}
+    [[ "$_mj" =~ ^[0-9]+$ && "$_mn" =~ ^[0-9]+$ ]] || return 1
+    (( _mj > 22 || (_mj == 22 && _mn >= 20) ))
+}
+
 _install_nodejs_rhel() {
     command -v dnf &>/dev/null || return 1
     if [[ "${OS_MAJOR:-0}" -lt 10 ]]; then
@@ -1795,10 +1804,8 @@ _install_nodejs_rhel() {
             || print_warning "The nodejs:22 module stream is not offered by this host's repositories — trying the default nodejs package."
     fi
     dnf install -y -q nodejs npm || return 1
-    local _mj
-    _mj=$(node --version 2>/dev/null | sed 's/v//' | cut -d. -f1)
-    if [[ "${_mj:-0}" -lt 22 ]]; then
-        print_warning "The distribution's Node.js is $(node --version 2>/dev/null || echo unknown), older than 22 — removing it and using the nodejs.org build instead."
+    if ! _node_at_least_22_20; then
+        print_warning "The distribution's Node.js is $(node --version 2>/dev/null || echo unknown), older than 22.20 (the first Node 22 on OpenSSL 3.5, which offers post-quantum key exchange) — removing it and using the nodejs.org build instead."
         dnf remove -y -q nodejs npm >/dev/null 2>&1 || true
         hash -r 2>/dev/null || true
         return 1
@@ -1826,6 +1833,11 @@ install_nodejs() {
             cand_major=$("$node_candidate" --version 2>/dev/null | sed 's/v//' | cut -d. -f1)
             if [[ "${cand_major:-0}" -ge 22 ]]; then
                 print_success "Found Node.js $("$node_candidate" --version) at $node_candidate — skipping install"
+                # Reused, not replaced: it may be the operator's own (air-gapped, NVM,
+                # an earlier install's /opt/node22). Say what it costs.
+                if ! PATH="$(dirname "$node_candidate"):$PATH" _node_at_least_22_20; then
+                    print_warning "Node.js $("$node_candidate" --version) is older than 22.20 (OpenSSL 3.0): ExSIEM runs, but its own TLS cannot offer post-quantum key exchange. Upgrade Node to 22.20+ — see docs/CRYPTOGRAPHY.md."
+                fi
                 # Ensure the directory is on PATH for this session and for the app
                 local node_dir
                 node_dir=$(dirname "$node_candidate")
@@ -1901,8 +1913,11 @@ install_nodejs() {
         print_warning "Package managers failed — trying direct binary download..."
         # The tarball is .tar.xz; a minimal RHEL image has no xz.
         if is_rhel && ! command -v xz &>/dev/null; then dnf install -y -q xz >/dev/null 2>&1 || true; fi
-        local node_url="https://nodejs.org/dist/v22.12.0/node-v22.12.0-linux-x64.tar.xz"
-        local node_sha256="22982235e1b71fa8850f82edd09cdae7e3f32df1764a9ec298c72d25ef2c164f"
+        # 22.20.0 is the first Node 22 built on OpenSSL 3.5, the first that
+        # negotiates the hybrid post-quantum key exchange (X25519MLKEM768);
+        # docs/CRYPTOGRAPHY.md. The checksum is nodejs.org's SHASUMS256.txt entry.
+        local node_url="https://nodejs.org/dist/v22.23.4/node-v22.23.4-linux-x64.tar.xz"
+        local node_sha256="1805bcd35e6815559bd2eb97db438d3fdb0eb3a5e6a977b7c1badca76337e9ce"
         local node_tar="$EXSIEM_TMPDIR/node22.tar.xz"
         if curl -fsSL --max-time 120 "$node_url" -o "$node_tar" 2>/dev/null; then
             # Verify checksum before extracting
@@ -1915,7 +1930,7 @@ install_nodejs() {
                 local _node22_was_there=false
                 [[ -e /opt/node22 ]] && _node22_was_there=true
                 tar -xJf "$node_tar" -C /opt/ 2>/dev/null && \
-                mv /opt/node-v22.12.0-linux-x64 /opt/node22 2>/dev/null || true
+                mv /opt/node-v22.23.4-linux-x64 /opt/node22 2>/dev/null || true
                 rm -f "$node_tar"
                 # Unpacked by root, the tree takes /opt's SELinux label, not an
                 # executable's; systemd is then refused when it starts the service.
@@ -1947,6 +1962,9 @@ install_nodejs() {
         exit 1
     fi
 
+    if ! _node_at_least_22_20; then
+        print_warning "Node.js $(node --version) is older than 22.20: ExSIEM runs, but its own TLS (Beats receiver, outbound connections) cannot offer post-quantum key exchange. See docs/CRYPTOGRAPHY.md."
+    fi
     print_success "Node.js $(node --version) / npm $(npm --version)"
     if command -v pm2 &>/dev/null; then
         print_success "PM2 already installed"
@@ -5423,11 +5441,29 @@ NGINX
         done
         if [ "$_https_ok" = "true" ]; then
             print_success "Nginx HTTPS verified (port 443 responding)"
+            _report_pq_key_exchange 127.0.0.1 443
         else
             print_warning "Nginx TLS configured but port 443 not responding — check: nginx -t && systemctl status nginx"
         fi
     fi
     print_success "Nginx proxy configured"
+}
+
+# Says whether the HTTPS front door negotiates the hybrid post-quantum key
+# exchange (X25519MLKEM768). nginx sets no ssl_ecdh_curve, so it uses the
+# system OpenSSL's default groups: 3.5 and later put the hybrid first, 3.0
+# (Ubuntu 22.04/24.04) cannot offer it. On the RHEL family the system crypto
+# policy decides. Nothing is changed here — the probe only reports, using the
+# same OpenSSL nginx is linked against. docs/CRYPTOGRAPHY.md.
+_report_pq_key_exchange() {
+    local _host="$1" _port="$2" _ossl
+    command -v openssl &>/dev/null || return 0
+    _ossl=$(openssl version 2>/dev/null | awk '{print $2}')
+    if openssl s_client -connect "${_host}:${_port}" -groups X25519MLKEM768 -brief </dev/null >/dev/null 2>&1; then
+        print_success "HTTPS key exchange: hybrid post-quantum (X25519MLKEM768, OpenSSL ${_ossl:-unknown})"
+    else
+        print_status "HTTPS key exchange: classical only — this host's OpenSSL ${_ossl:-unknown} offers no post-quantum group (3.5 or later does). See docs/CRYPTOGRAPHY.md."
+    fi
 }
 
 # ── Log rotation ───────────────────────────────────────────────────────────────

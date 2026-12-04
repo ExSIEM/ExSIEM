@@ -11,6 +11,7 @@ import "./syslogEarlyIntakeBoot";
 import { startContainmentLeaseSweep, stopContainmentLeaseSweep } from "./containmentDispatch";
 import express, { type Request, Response, NextFunction } from "express";
 import compression from "compression";
+import { describeKeyExchange } from "./lib/postQuantumTls";
 import { guardBodyDecoders } from "./lib/bodyDecoderGuard";
 import { createChildLogger } from "./logger";
 // Egress proxy for every raw fetch() in the process — wrapped once, before any
@@ -1218,6 +1219,8 @@ async function startServer(): Promise<void> {
     // webhooks — so a feed that "never fetched" behind a corporate proxy is
     // diagnosable from the boot line. Credentials are never printed.
     if (wid <= 1 && _role !== "ingest") log(`Egress: ${describeEgress()}`);
+    // Whether this process's own TLS (Beats receiver, outbound) is post-quantum.
+    if (wid <= 1) log(`TLS key exchange: ${describeKeyExchange()}`);
 
     // Say, at boot, what OTHER machines dial. The API binds 0.0.0.0 and always
     // has, so "ExSIEM is only on 127.0.0.1" was never true of the socket — it

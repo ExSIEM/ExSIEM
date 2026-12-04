@@ -656,7 +656,7 @@ The same fourteen steps on both families; where the tool differs, both are named
 
 1. Checks the operating system against the [supported list](#supported-installations) and checks for root. Anything else is refused here, before the host is changed
 2. Installs the base tools it shells out to (`git`, `rsync`, `curl`, `sudo`, `openssl`, `logrotate`, a cron daemon, …) with `apt` or `dnf`, then refreshes and upgrades the system's packages
-3. Installs **Node.js 22** — Ubuntu: NodeSource's signed apt repository, falling back to Snap, then a checksummed nodejs.org build. RHEL family: the distribution's own package, falling back to the same checksummed build
+3. Installs **Node.js 22.20+** — Ubuntu: NodeSource's signed apt repository, falling back to Snap, then a checksummed nodejs.org build. RHEL family: the distribution's own package if it is 22.20 or newer, otherwise the same checksummed build. 22.20 is the first Node 22 on OpenSSL 3.5, the first whose TLS offers post-quantum key exchange ([docs/CRYPTOGRAPHY.md](docs/CRYPTOGRAPHY.md)); after nginx is up the installer also reports whether browsers get it
 4. Installs **PM2** globally for process management
 5. Installs **PostgreSQL** — Ubuntu: the release's own major (14 on 22.04, 16 on 24.04, 18 on 26.04) and attempts **TimescaleDB** for it, non-fatally: a channel or package that is missing is reported by name, and if the library will not load `postgresql.conf` is restored and PostgreSQL restarted. Installing it changes nothing about how logs are stored: converting the log table to a hypertable is opt-in (`ENABLE_TIMESCALEDB_HYPERTABLE=true`), and no policy that drops old events is installed unless `TIMESCALEDB_RETENTION_DAYS` is set ([reference](docs/CONFIGURATION.md)). RHEL family: PostgreSQL 16 from AppStream, a new UTF8 cluster in `/var/lib/pgsql/data` that takes password logins on the loopback, and no TimescaleDB
 6. Creates the PostgreSQL user and database; applies performance tuning to `postgresql.conf` and a restart-on-crash drop-in to PostgreSQL's systemd unit
@@ -1107,7 +1107,7 @@ ExSIEM runs the same AI control plane on-premise, in the cloud, or against **sep
 > sudo -u postgres psql -c "CREATE DATABASE exsiem OWNER exsiem;"
 > # → DATABASE_URL=postgresql://exsiem:exsiem@localhost:5432/exsiem
 > ```
-> You also need **Node.js 22+**. (macOS: `brew install postgresql@16 && brew services start postgresql@16`.)
+> You also need **Node.js 22.20+**. (macOS: `brew install postgresql@16 && brew services start postgresql@16`.)
 
 ```bash
 git clone https://github.com/ExSIEM/ExSIEM.git
@@ -3957,6 +3957,7 @@ index in **[docs/README.md](docs/README.md)**. Quick links:
 | Endpoint agent (XDR) | [docs/AGENT_SPECS.md](docs/AGENT_SPECS.md) · [agent/README.md](agent/README.md) |
 | Threat intel & IOCs | [docs/THREAT_INTELLIGENCE_GUIDE.md](docs/THREAT_INTELLIGENCE_GUIDE.md) |
 | Security & hardening | [SECURITY.md](SECURITY.md) · [docs/SYSTEM_SECURITY_LOCKDOWN_GUIDE.md](docs/SYSTEM_SECURITY_LOCKDOWN_GUIDE.md) |
+| Cryptography & post-quantum readiness — where TLS already uses the hybrid ML-KEM key exchange (traffic recorded today cannot be decrypted later), where it cannot yet (OpenSSL 3.0 hosts such as Ubuntu 24.04), and the signature migration plan | [docs/CRYPTOGRAPHY.md](docs/CRYPTOGRAPHY.md) |
 | External audit records (what reproduced, what did not, and why) | [docs/V67_VALIDATION_RECORD.md](docs/V67_VALIDATION_RECORD.md) · [docs/V66_VALIDATION_RECORD.md](docs/V66_VALIDATION_RECORD.md) · [docs/BUILD62_AUDIT_RECORD.md](docs/BUILD62_AUDIT_RECORD.md) |
 | Contributing | [CONTRIBUTING.md](CONTRIBUTING.md) |
 

@@ -74,7 +74,7 @@ console.log("\n=== 3. GETTING_STARTED's commands match the server ===");
   ok(!/docker exec exsiem curl/.test(gs) && /docker exec exsiem-app wget/.test(gs), "the container health check names exsiem-app and uses wget (the image has no curl)");
   ok(/container_name: exsiem-app/.test(read("docker-compose.yml")), "…and that is the container's name");
   ok(/X-API-Key: <log source API key>/.test(gs) && !/curl -b cookies\.txt -X POST http:\/\/localhost:5000\/api\/logs\/ingest/.test(gs), "the REST ingest example authenticates with an API key, not a browser cookie");
-  ok(/Node\.js 22\.9\+/.test(gs) && !/Node\.js 20\+/.test(gs), "the prerequisite says Node 22.9+ (engines.node, and --env-file-if-exists)");
+  ok(/Node\.js 22\.20\+/.test(gs) && !/Node\.js 20\+/.test(gs), "the prerequisite says Node 22.20+ (engines.node: --env-file-if-exists, and OpenSSL 3.5 for post-quantum TLS)");
   ok(/^# Set DATABASE_URL, SESSION_SECRET and FIELD_ENCRYPTION_KEY/m.test(gs) && !/# Fill in DATABASE_URL and SESSION_SECRET\n/.test(gs), "Option 3 names FIELD_ENCRYPTION_KEY, BACKUP_DIR and PUBLIC_BASE_URL (the exact drift CLAUDE.md cites)");
   ok(!/falls back to SESSION_SECRET/.test(gs), "…and no longer says the key falls back to SESSION_SECRET");
   ok(/Generates random `POSTGRES_PASSWORD`, `CLICKHOUSE_PASSWORD`, `REDIS_PASSWORD`, `SESSION_SECRET` and `FIELD_ENCRYPTION_KEY`/.test(gs) && !/green success box/.test(gs), "the quickstart description lists what the script generates and no longer promises a green box or a health wait");

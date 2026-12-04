@@ -2,7 +2,7 @@
   "name": "exsiem",
   "version": "2.1405.0",
   "engines": {
-    "node": ">=22.9.0",
+    "node": ">=22.20.0",
     "pnpm": ">=10.33.0 <12"
   },
   "description": "ExSIEM — a free and open source multi-tenant SIEM/XDR platform for MSSPs and security operations centers.",

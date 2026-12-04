@@ -3977,6 +3977,9 @@ jobs:
         name: The repository root holds only files whose job is to be there (reports in docs/audits/, hand-run scripts in scripts/dev/)
         run: npx tsx tests/repository-root-stays-tidy.test.ts
       - if: *j5s6
+        name: TLS negotiates the hybrid post-quantum key exchange (X25519MLKEM768) with default options, and nothing pins a list without it
+        run: npx tsx tests/post-quantum-key-exchange.test.ts
+      - if: *j5s6
         name: An offline host's name cannot be enrolled until an admin retires its agent
         run: npx tsx tests/agent-offline-hostname-needs-admin-to-reenrol.test.ts
       - if: *j5s6

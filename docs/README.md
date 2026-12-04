@@ -351,6 +351,7 @@ Every guide that ships with ExSIEM, grouped by task. Links are relative to this
 | [LOG_ROTATION_CONFIGURATION.md](LOG_ROTATION_CONFIGURATION.md) | Log rotation, retention, and disk-management configuration |
 | [../SECURITY.md](../SECURITY.md) | Security policy and vulnerability-reporting process |
 | [SYSTEM_SECURITY_LOCKDOWN_GUIDE.md](SYSTEM_SECURITY_LOCKDOWN_GUIDE.md) | Hardening a production host: OS lockdown, TLS, secrets, firewalling |
+| [CRYPTOGRAPHY.md](CRYPTOGRAPHY.md) | What ExSIEM encrypts and signs with, post-quantum TLS (X25519MLKEM768) status per component, and the ML-DSA signature migration plan |
 
 ### API & SDK
 
