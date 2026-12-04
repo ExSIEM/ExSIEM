@@ -34,6 +34,22 @@ switch it off silently.
 | **Windows agent executable** | **Not yet** | It embeds the Node v22.12.0 runtime (`NODE_DIST_VERSION`, OpenSSL 3.0). Moving it is a separate change: an agent blob built by one Node version segfaults in another, so it needs a run on real Windows. |
 | **The PostgreSQL connection** | Local socket or loopback on a standard install | When remote, it uses libpq's / node-postgres' OpenSSL, under the rules above. |
 
+### Measured
+
+The installer's report on the CI lanes that install on real VMs (ExSIEM/ExSIEM
+commit 17d0aba, Node v22.23.5 on every host):
+
+| Host | System OpenSSL | Browsers get |
+|---|---|---|
+| Ubuntu 26.04 LTS | 3.5.5 | **hybrid** X25519MLKEM768 |
+| Ubuntu 24.04 LTS | 3.0.13 | classical |
+| Ubuntu 22.04 LTS | 3.0.2 | classical |
+| Rocky Linux 10, AlmaLinux 10 | 3.5.9 | **hybrid** X25519MLKEM768 |
+| Rocky Linux 9, AlmaLinux 9 | 3.5.9 | classical: the library supports the group, but the RHEL 9 system crypto policy does not offer it |
+
+On every one of these hosts the ExSIEM server's own TLS is hybrid, because Node
+22.23.5 brings its own OpenSSL 3.5.9.
+
 ### Checking a running install
 
 - **The server's own TLS:** the boot log line `TLS key exchange: …`.

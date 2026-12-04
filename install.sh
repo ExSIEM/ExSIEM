@@ -5461,6 +5461,10 @@ _report_pq_key_exchange() {
     _ossl=$(openssl version 2>/dev/null | awk '{print $2}')
     if openssl s_client -connect "${_host}:${_port}" -groups X25519MLKEM768 -brief </dev/null >/dev/null 2>&1; then
         print_success "HTTPS key exchange: hybrid post-quantum (X25519MLKEM768, OpenSSL ${_ossl:-unknown})"
+    elif [[ "$(printf '%s\n' "3.5" "${_ossl:-0}" | sort -V | head -1)" == "3.5" ]]; then
+        # Measured on Rocky/AlmaLinux 9: OpenSSL 3.5.9, and still classical — the
+        # system crypto policy does not enable the group there (it does on 10).
+        print_status "HTTPS key exchange: classical only — OpenSSL ${_ossl} supports X25519MLKEM768, but this host's configuration does not offer it (on the RHEL family, the system crypto policy decides). See docs/CRYPTOGRAPHY.md."
     else
         print_status "HTTPS key exchange: classical only — this host's OpenSSL ${_ossl:-unknown} offers no post-quantum group (3.5 or later does). See docs/CRYPTOGRAPHY.md."
     fi

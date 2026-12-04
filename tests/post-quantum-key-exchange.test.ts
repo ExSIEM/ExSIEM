@@ -126,6 +126,8 @@ ok(/openssl s_client -connect "\$\{_host\}:\$\{_port\}" -groups X25519MLKEM768/.
   "install.sh probes nginx's HTTPS with the hybrid group only, using the system OpenSSL nginx is linked against");
 ok(/print_success "Nginx HTTPS verified[^\n]*\n\s*_report_pq_key_exchange 127\.0\.0\.1 443/.test(install),
   "…once port 443 is verified, so the install summary says which key exchange browsers get");
+ok(/sort -V[\s\S]{0,400}supports X25519MLKEM768, but this host's configuration does not offer it/.test(reportFn),
+  "…and a classical result on OpenSSL 3.5+ (Rocky/AlmaLinux 9, measured) is put down to the host's configuration, not to the library");
 
 console.log("\n5. the documents");
 ok(existsSync(join(ROOT, "docs/CRYPTOGRAPHY.md")), "docs/CRYPTOGRAPHY.md exists");
