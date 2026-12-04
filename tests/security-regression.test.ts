@@ -6141,17 +6141,17 @@ function goCaseWords(src: string, probe: string): string[] {
   const uiT = read("tests/ui-integration.test.ts");
   ok(/\\\(req\\\.session as any\\\)\\\.\\w\+/.test(uiT),
     "ui-integration auth scanner: must recognize the (req.session as any).X guard form");
-  const tf = read("test-features-integration.ts");
+  const tf = read("scripts/dev/test-features-integration.ts");
   ok(/!emailResult\.success && \/not configured\/i\.test/.test(tf),
     "test-features: disabled-email must assert an honest failure, not a false no-op success");
-  const e2e = read("full_e2e_test.sh");
+  const e2e = read("scripts/dev/full_e2e_test.sh");
   ok(/INGEST\(\) \{/.test(e2e) && /X-API-Key: \$\{INGEST_KEY/.test(e2e),
     "full_e2e: machine ingest must use an API key (X-API-Key), not the browser session");
   ok(/fresh_totp\(\)/.test(e2e) && !/TOTP2=\$\(python3/.test(e2e),
     "full_e2e: each MFA verify must use a fresh TOTP window (no replay of a consumed code)");
 
   // FIND-14: feature_check.sh parameterized (no hardcoded endpoint/creds).
-  const fc = read("feature_check.sh");
+  const fc = read("scripts/dev/feature_check.sh");
   ok(/BASE="\$\{BASE_URL:-http:\/\/localhost:5000\}"/.test(fc) && /ADMIN_EMAIL="\$\{ADMIN_EMAIL:-/.test(fc),
     "feature_check.sh: BASE_URL and credentials must be env-overridable (not hardcoded)");
 }

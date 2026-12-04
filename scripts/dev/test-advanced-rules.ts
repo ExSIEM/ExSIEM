@@ -6,11 +6,11 @@
  *   • benign: optional / no required rules (false-positive check)
  *   • variant: alternate log formats for the same parser
  *
- * Run: DATABASE_URL=... npx tsx test-advanced-rules.ts
+ * Run: DATABASE_URL=... npx tsx scripts/dev/test-advanced-rules.ts
  */
 
-import { parseLogLine } from "./server/logParsers.js";
-import { OUT_OF_BOX_RULES } from "./server/outOfBoxRules.js";
+import { parseLogLine } from "../../server/logParsers.js";
+import { OUT_OF_BOX_RULES } from "../../server/outOfBoxRules.js";
 
 // ── Minimal rule evaluator (shared with other test files) ─────────────────────
 

@@ -132,15 +132,15 @@ console.log("\n── the multi-node modes have a lane of their own ──");
   ok(!/App only \(no database, no Nginx\)/.test(readme), "README no longer says an ingest node has no Nginx (the installer has always given it one)");
 }
 
-console.log("\n── installer_test.sh runs somewhere ──");
+console.log("\n── scripts/dev/installer_test.sh runs somewhere ──");
 {
   // It needs root and runs the real uninstaller, so no CI runner can run it —
   // and it ran nowhere while one of its checks failed. The Ubuntu lane's fresh
   // host runs it before the install.
   const wf = read(".github/workflows/installer-ubuntu.yml");
-  const iTest = wf.indexOf("sudo bash installer_test.sh");
+  const iTest = wf.indexOf("sudo bash scripts/dev/installer_test.sh");
   const iInstall = wf.indexOf("sudo bash install.sh --yes");
-  ok(iTest >= 0 && iTest < iInstall, "the Ubuntu lane runs installer_test.sh on the host BEFORE anything is installed");
+  ok(iTest >= 0 && iTest < iInstall, "the Ubuntu lane runs scripts/dev/installer_test.sh on the host BEFORE anything is installed");
   ok(/grep -aq "ALL \[0-9\]\* CHECKS PASSED" vm\/installer-test\.log/.test(wf), "…and the step fails unless every check passed");
 }
 

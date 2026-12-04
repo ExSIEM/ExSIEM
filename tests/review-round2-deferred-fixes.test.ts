@@ -1,6 +1,6 @@
 /**
  * Round-two fixes for items the September 2026 review deferred
- * (REVIEW_2026-09_FULL_CODEBASE.md, D-03 / D-04 / D-08 / D-09 / D-11 / D-12 / D-13)
+ * (docs/audits/REVIEW_2026-09_FULL_CODEBASE.md, D-03 / D-04 / D-08 / D-09 / D-11 / D-12 / D-13)
  * plus the WebSocket flood reply from round one's client review.
  *
  * Each block names the defect it pins; a block going red means that defect

@@ -9,25 +9,25 @@
  *   5. Integration notification routing — provider dispatch logic
  *   6. Dashboard data aggregation — stats, AI insights, system metrics
  *
- * Run: DATABASE_URL=... npx tsx test-features-integration.ts
+ * Run: DATABASE_URL=... npx tsx scripts/dev/test-features-integration.ts
  */
 
-import { db } from "./server/db.js";
+import { db } from "../../server/db.js";
 import {
   offenses, alerts, correlationRules, offenseArtifacts,
   iocEntries, securityLogs, integrationConnectors, tenants,
-} from "./shared/schema.js";
+} from "../../shared/schema.js";
 import { eq, and, desc, sql, ilike } from "drizzle-orm";
-import { executeExQL } from "./server/exqlEngine.js";
+import { executeExQL } from "../../server/exqlEngine.js";
 import {
   sendSlackNotification, sendDiscordNotification, sendTeamsNotification,
   sendEmailNotification, sendPagerDutyNotification, sendOpsGenieNotification,
   sendJiraNotification, sendServiceNowNotification,
   isAllowedWebhookUrl, sendNotificationToAllIntegrations,
-} from "./server/integrationService.js";
-import { investigate } from "./server/agenticAI.js";
-import { parseLogLine } from "./server/logParsers.js";
-import { OUT_OF_BOX_RULES } from "./server/outOfBoxRules.js";
+} from "../../server/integrationService.js";
+import { investigate } from "../../server/agenticAI.js";
+import { parseLogLine } from "../../server/logParsers.js";
+import { OUT_OF_BOX_RULES } from "../../server/outOfBoxRules.js";
 
 // ── Colour helpers ────────────────────────────────────────────────────────────
 

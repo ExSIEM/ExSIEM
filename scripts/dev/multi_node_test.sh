@@ -2,7 +2,7 @@
 # ExSIEM Multi-Node Cluster Integration Test
 #
 # Proves all 4 deployment modes work together on a single machine:
-#   standalone  → /home/user/ExSIEM-fixed  (port 5000) — already running
+#   standalone  → this clone ($STANDALONE_DIR) (port 5000) — already running
 #   manager     → /opt/exsiem-mgr          (port 5001)
 #   ingest      → /opt/exsiem-ingest       (port 5002)
 #   database    → /opt/exsiem-db           (PostgreSQL only, no app)
@@ -11,13 +11,14 @@
 # (exsiem_cluster_db), separate from the standalone's exsiem_db.
 #
 # Usage:
-#   sudo bash multi_node_test.sh
-#   sudo bash multi_node_test.sh --cleanup
+#   sudo bash scripts/dev/multi_node_test.sh
+#   sudo bash scripts/dev/multi_node_test.sh --cleanup
 #
 set -euo pipefail
 
 # ── Config ────────────────────────────────────────────────────────────────────
-STANDALONE_DIR="/home/user/ExSIEM-fixed"
+# The clone this script sits in (scripts/dev/ → two levels up); override with STANDALONE_DIR=.
+STANDALONE_DIR="${STANDALONE_DIR:-$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)}"
 MGR_DIR="/opt/exsiem-mgr"
 INGEST_DIR="/opt/exsiem-ingest"
 DB_DIR="/opt/exsiem-db"
@@ -435,14 +436,14 @@ EOF
 
     # Test --help
     assert "Installer --help exits cleanly" \
-        bash /home/user/ExSIEM-fixed/install.sh --help
+        bash "$STANDALONE_DIR/install.sh" --help
 
     # Test argument validation
     # Use set +e so that the non-zero exits from install.sh don't kill the test
     set +e
 
     local _rc
-    timeout 30 bash /home/user/ExSIEM-fixed/install.sh --mode badmode >/dev/null 2>&1
+    timeout 30 bash "$STANDALONE_DIR/install.sh" --mode badmode >/dev/null 2>&1
     _rc=$?
     if [[ $_rc -ne 0 ]]; then
         pass "Installer rejects invalid --mode (exit $_rc)"
@@ -450,7 +451,7 @@ EOF
         fail "Installer should reject invalid --mode (returned 0)"
     fi
 
-    timeout 30 bash /home/user/ExSIEM-fixed/install.sh --mode ingest --cluster-key testkey123 >/dev/null 2>&1
+    timeout 30 bash "$STANDALONE_DIR/install.sh" --mode ingest --cluster-key testkey123 >/dev/null 2>&1
     _rc=$?
     if [[ $_rc -ne 0 ]]; then
         pass "Ingest mode requires --manager-ip (exit $_rc)"
@@ -458,7 +459,7 @@ EOF
         fail "Ingest mode should require --manager-ip (returned 0)"
     fi
 
-    timeout 30 bash /home/user/ExSIEM-fixed/install.sh --mode ingest --manager-ip 10.0.0.1 >/dev/null 2>&1
+    timeout 30 bash "$STANDALONE_DIR/install.sh" --mode ingest --manager-ip 10.0.0.1 >/dev/null 2>&1
     _rc=$?
     if [[ $_rc -ne 0 ]]; then
         pass "Ingest mode requires --cluster-key (exit $_rc)"

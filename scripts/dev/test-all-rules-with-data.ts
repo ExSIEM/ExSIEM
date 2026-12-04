@@ -4,10 +4,10 @@
  * Comprehensive coverage test for ALL 1800 out-of-box correlation rules.
  * For each rule, synthetic matching data is generated and the rule is evaluated.
  *
- * Run: DATABASE_URL=postgresql://dummy npx tsx test-all-rules-with-data.ts
+ * Run: DATABASE_URL=postgresql://dummy npx tsx scripts/dev/test-all-rules-with-data.ts
  */
 
-import { OUT_OF_BOX_RULES } from "./server/outOfBoxRules.js";
+import { OUT_OF_BOX_RULES } from "../../server/outOfBoxRules.js";
 
 // ── Rule evaluator (same logic as existing test files) ────────────────────────
 

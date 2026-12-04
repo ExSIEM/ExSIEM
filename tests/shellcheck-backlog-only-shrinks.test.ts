@@ -49,7 +49,7 @@ if (ver.status !== 0 || version !== "0.9.0") {
 }
 
 // The file set CI's ShellCheck step reads; without git (a scratch copy), the baseline's.
-const named = ["install.sh", "uninstall.sh", "watch_seclogs", "logs_collect", "generate_seclogs", "mock_seclogs", "installer_test.sh"];
+const named = ["install.sh", "uninstall.sh", "watch_seclogs", "logs_collect", "generate_seclogs", "mock_seclogs", "scripts/dev/installer_test.sh"];
 const ls = spawnSync("git", ["ls-files", "*.sh", ...named], { cwd: ROOT, encoding: "utf8" });
 const files = (ls.status === 0 && ls.stdout.trim() ? ls.stdout.trim().split("\n") : Object.keys(base.counts))
   .filter((f, i, a) => a.indexOf(f) === i && existsSync(join(ROOT, f))).sort();

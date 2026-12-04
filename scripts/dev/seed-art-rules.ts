@@ -1,6 +1,6 @@
-import { db } from './server/db.js';
-import { tenants, correlationRules } from './shared/schema.js';
-import { seedOutOfBoxRules } from './server/outOfBoxRules.js';
+import { db } from '../../server/db.js';
+import { tenants, correlationRules } from '../../shared/schema.js';
+import { seedOutOfBoxRules } from '../../server/outOfBoxRules.js';
 
 async function main() {
   await db.insert(tenants).values({

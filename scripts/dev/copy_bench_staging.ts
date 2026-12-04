@@ -1,6 +1,6 @@
 /**
  * COPY benchmark comparing indexed main table vs the index-free staging table.
- * Run with: DATABASE_URL=... npx tsx copy_bench_staging.ts
+ * Run with: DATABASE_URL=... npx tsx scripts/dev/copy_bench_staging.ts
  */
 import { Pool } from 'pg';
 import { from as pgCopyFrom } from 'pg-copy-streams';

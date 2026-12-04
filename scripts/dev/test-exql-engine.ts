@@ -1,7 +1,7 @@
 /**
  * ExQL Engine Unit Tests — parseExQL only (no DB needed)
  *
- * Run: DATABASE_URL="postgresql://mock:mock@localhost/mock" npx tsx test-exql-engine.ts
+ * Run: DATABASE_URL="postgresql://mock:mock@localhost/mock" npx tsx scripts/dev/test-exql-engine.ts
  *
  * Tests parseTimeRange + parseExQL directly to verify all syntax forms
  * described in EXQL_SYNTAX_HELP without needing a live database.

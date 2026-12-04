@@ -421,7 +421,8 @@ Every guide that ships with ExSIEM, grouped by task. Links are relative to this
 | Document | What it covers |
 |---|---|
 | [SECURITY_AUDIT.md](SECURITY_AUDIT.md) | Internal security & reliability audit findings and controls |
-| [../AUDIT_REPORT.md](../AUDIT_REPORT.md) | Platform security audit report |
+| [audits/AUDIT_REPORT.md](audits/AUDIT_REPORT.md) | Platform security audit report |
+| [audits/](audits/) | Every audit triage, remediation record and internal review (V11–V17, B50, the September 2026 full-codebase review, the 2.345.0 readiness delta) |
 | [V67_VALIDATION_RECORD.md](V67_VALIDATION_RECORD.md) | External Version 67 verification: live PostgreSQL close-out of the three items that review could not run, and the fix for database-backed gates that exited green on an exercise they skipped |
 | [V66_VALIDATION_RECORD.md](V66_VALIDATION_RECORD.md) | External Version 66 validation: per-finding disposition of all 23 reported test failures — what was fixed, what was a stale test, what did not reproduce |
 | [BUILD62_AUDIT_RECORD.md](BUILD62_AUDIT_RECORD.md) | External Build 62 audit: seven findings, all reproduced, all fixed |

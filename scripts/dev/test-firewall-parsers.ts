@@ -1,11 +1,11 @@
 /**
  * Exhaustive Firewall Log Parser + Rule Integration Test
  * Tests all 51 firewall-vendor parsers against realistic log samples.
- * Run: DATABASE_URL="postgresql://test:test@localhost:5432/test" npx tsx test-firewall-parsers.ts
+ * Run: DATABASE_URL="postgresql://test:test@localhost:5432/test" npx tsx scripts/dev/test-firewall-parsers.ts
  */
 
-import { parseLogLine } from "./server/logParsers.js";
-import { OUT_OF_BOX_RULES } from "./server/outOfBoxRules.js";
+import { parseLogLine } from "../../server/logParsers.js";
+import { OUT_OF_BOX_RULES } from "../../server/outOfBoxRules.js";
 
 // ── Inline rule evaluator (mirrors realtimePipeline.ts) ───────────────────────
 const REDOS_CHECKS = [

@@ -1,7 +1,7 @@
 /**
  * Purple-team coverage FIRES (review round sixteen).
  *
- * Round eight of REVIEW_2026-09_FULL_CODEBASE.md recorded: "`purple-team-coverage`
+ * Round eight of docs/audits/REVIEW_2026-09_FULL_CODEBASE.md recorded: "`purple-team-coverage`
  * reports zero firing rules for its ransomware scenario while 2,376 ransomware
  * rules are seeded, so it is a defect in the coverage simulation rather than a
  * content gap." Running it down found three things, and this gate pins the one

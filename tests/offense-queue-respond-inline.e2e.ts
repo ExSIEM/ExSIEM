@@ -25,6 +25,7 @@ import { chromium } from "playwright-core";
 import { existsSync, readFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
+import { tmpdir } from "node:os";
 
 const [BASE, EMAIL, PASSWORD] = process.argv.slice(2).filter((a) => !a.startsWith("--"));
 if (!BASE || !EMAIL || !PASSWORD) { console.log("usage: npx tsx tests/offense-queue-respond-inline.e2e.ts <base-url> <email> <password>"); process.exit(2); }
@@ -86,7 +87,7 @@ try {
     ok(await panel.getByText(verb, { exact: false }).count() > 0, `…offering ${verb}`);
   }
   await page.locator('[data-testid="offense-kill-chain"]').first().waitFor({ state: "visible", timeout: 20000 }).then(() => ok(true, "…and the offense's kill chain")).catch(() => ok(false, "…and the offense's kill chain (did not render within 20 s)"));
-  await page.screenshot({ path: "/tmp/claude-0/offense-queue-respond.png", fullPage: false }).catch(() => {});
+  await page.screenshot({ path: join(tmpdir(), "offense-queue-respond.png"), fullPage: false }).catch(() => {});
 
   await respond.click();
   await sleep(500);

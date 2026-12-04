@@ -8,15 +8,16 @@
 # Tests every bug that has been fixed in install.sh and uninstall.sh.
 # Run as root on Ubuntu 24.04 LTS or newer.
 #
-# Usage: sudo bash installer_test.sh
+# Usage: sudo bash scripts/dev/installer_test.sh   (from the repository root, or any directory)
 # Exit:  0 = all pass, non-zero = failures found
 set -euo pipefail
 
-# Resolve paths relative to this script so the suite runs from any extracted
+# Resolve paths relative to this script (it lives in scripts/dev/) so the suite runs from any extracted
 # directory (was hardcoded to /home/user/ExSIEM-fixed, which broke CI/portability).
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-INSTALL_SH="${SCRIPT_DIR}/install.sh"
-UNINSTALL_SH="${SCRIPT_DIR}/uninstall.sh"
+REPO_ROOT="$(cd "${SCRIPT_DIR}/../.." && pwd)"
+INSTALL_SH="${REPO_ROOT}/install.sh"
+UNINSTALL_SH="${REPO_ROOT}/uninstall.sh"
 PASS=0
 FAIL=0
 
@@ -385,7 +386,7 @@ fi
 #          installs it, or if install.sh/uninstall.sh gain any functional
 #          (non-comment, non-user-message) virtualbox reference.
 _vbox_install=$(grep -rniE '\b(apt-get|apt|snap|dpkg)\b[^#]*\binstall\b[^#]*(virtualbox|vbox)' \
-    --include='*.sh' --exclude='installer_test.sh' "$SCRIPT_DIR" 2>/dev/null || true)
+    --include='*.sh' --exclude='installer_test.sh' "$REPO_ROOT" 2>/dev/null || true)
 _vbox_code=$(grep -niE 'virtualbox|vboxdrv|vboxhost' "$INSTALL_SH" "$UNINSTALL_SH" 2>/dev/null \
     | grep -vE '^[^:]+:[0-9]+:[[:space:]]*#' \
     | grep -viE '(print_warning|print_error|print_status|print_info|log |echo ")' || true)
