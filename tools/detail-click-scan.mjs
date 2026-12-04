@@ -39,7 +39,7 @@ async function main() {
     return r.ok;
   }, EMAIL, PASSWORD);
   if (!ok) { console.error("LOGIN FAILED"); await browser.close(); process.exit(2); }
-  // The GPL notice (client/src/components/EulaModal.tsx) opens over every page
+  // The free-software notice (client/src/components/EulaModal.tsx) opens over every page
   // until the account has accepted it once, and a scan that never accepts reads
   // every route as "still loading" (every page STALLed on 2026-11-01). Accept it
   // the way a first-time admin does, with the version the client ships.

@@ -2085,7 +2085,7 @@ ROI dollar fields stay `null` until `ROI_ANALYST_HOURLY_USD`, `ROI_HOURS_PER_RES
 
 ### License
 
-ExSIEM is GPLv2 — `edition` is always `"community"` and **no feature is gated on a key**; the license endpoints manage an optional support-access grant.
+ExSIEM is AGPLv3 — `edition` is always `"community"` and **no feature is gated on a key**; the license endpoints manage an optional support-access grant.
 
 ```
 GET    /api/license/status     — current grant (non-admins see only the minimal shape)

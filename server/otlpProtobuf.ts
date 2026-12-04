@@ -6,8 +6,9 @@
  * reach us without an explicit `encoding: json`.
  *
  * This is a small, self-contained protobuf **reader** — no external dependency,
- * no generated code, no vendored .proto (the project is GPL-2.0-only and the
- * upstream opentelemetry-proto is Apache-2.0). Field numbers and wire types are
+ * no generated code, no vendored .proto (written while the project was
+ * GPL-2.0-only, with which the upstream Apache-2.0 opentelemetry-proto was
+ * FSF-incompatible; the project is now AGPL-3.0-only). Field numbers and wire types are
  * taken directly from the OTLP protocol (opentelemetry.proto.{logs,metrics,
  * trace,common,resource}.v1) and are asserted byte-for-byte in the test suite
  * against the official OTel serializer used as a dev-only oracle.

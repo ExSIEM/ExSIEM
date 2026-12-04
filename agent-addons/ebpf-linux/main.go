@@ -12,7 +12,8 @@
 // — for a sandbox — a container without ring-buffer access), it exits non-zero
 // with an honest reason so the agent degrades gracefully to userland polling.
 //
-// GPLv2.
+// AGPL-3.0-only (the embedded eBPF kernel object, bpf/*.c, is GPL-2.0 — see
+// LICENSING.md).
 package main
 
 import (

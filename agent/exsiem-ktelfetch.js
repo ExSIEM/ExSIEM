@@ -26,7 +26,7 @@
  * with no network, no filesystem, and no native binary. Same testability pattern
  * as exsiem-selfupdate.js / exsiem-ktelemetry.js.
  *
- * GPLv2.
+ * AGPL-3.0-only.
  *
  * #StumpIndustriesLLC;)
  */

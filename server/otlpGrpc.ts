@@ -9,8 +9,9 @@
  * ingest lands in the identical gate→write→correlate→AI pipeline as `/v1/logs`.
  *
  * LICENSE-CLEAN, DEPENDENCY-FREE. gRPC is implemented directly on Node's built-in
- * `http2` — **no `@grpc/grpc-js`** (Apache-2.0, FSF-incompatible with this
- * project's GPL-2.0-only license, so nothing Apache-licensed is shipped). The
+ * `http2` — **no `@grpc/grpc-js`**. (Written while the project was GPL-2.0-only,
+ * with which Apache-2.0 is FSF-incompatible. Under AGPL-3.0-only Apache-2.0
+ * would be compatible, but the dependency-free reader stays: it is smaller.) The
  * gRPC wire contract used here is small and stable:
  *   - unary call: HTTP/2 POST to `/<package>.<Service>/Export`, `content-type:
  *     application/grpc(+proto)`, body = one length-prefixed message

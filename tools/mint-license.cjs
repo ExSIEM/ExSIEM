@@ -12,7 +12,7 @@
  *
  * ExSIEM issues exactly ONE kind of key, and it is entirely optional: a
  * short-lived SUPPORT ACCESS grant a customer activates when they want help with
- * their install. It unlocks nothing — the product is GPLv2 and fully functional
+ * their install. It unlocks nothing — the product is AGPLv3 and fully functional
  * with no key, forever. The only paid ExSIEM offering is managed hosting on
  * ExSIEM Cloud, which is metered by that infrastructure, not by this key.
  *

@@ -1,5 +1,5 @@
 /**
- * Regression guard: ExSIEM is GPLv2 free software (LICENSING.md) and core
+ * Regression guard: ExSIEM is AGPLv3 free software (LICENSING.md) and core
  * features are NEVER gated behind a license key. An external audit (Ubuntu 24
  * LTS, 2026-06-26) observed a deployed bundle rendering an "Activate ExSIEM"
  * wall at `/` after login — a stale-bundle regression of exactly this invariant.

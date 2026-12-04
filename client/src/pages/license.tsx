@@ -133,7 +133,7 @@ export default function LicensePage({ embedded = false }: { embedded?: boolean }
           </div>
           <h1 className="text-2xl font-bold">Support Access</h1>
           <p className="text-muted-foreground text-sm">
-            ExSIEM is free and open source (GPLv2) and is <strong>fully
+            ExSIEM is free and open source (AGPLv3) and is <strong>fully
             functional without any key</strong>. Nothing on this page is
             required — it exists only if you want to grant temporary support
             access to your install.

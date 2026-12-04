@@ -1990,7 +1990,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
   });
 
   // Serve the agent runtime files so generated installers (and the README's
-  // download commands) can fetch them. These are public GPLv2 source with NO
+  // download commands) can fetch them. These are public AGPLv3 source with NO
   // secrets — and the endpoints running the installer have no browser session —
   // so this is unauthenticated (rate-limited) by necessity and by design.
   // Whitelisted to the known runtime files; no directory traversal.
@@ -2127,7 +2127,8 @@ export async function registerRoutes(app: Express): Promise<Server> {
   }
 
   // Serve the optional native kernel-telemetry sidecar binaries (add-ons) so
-  // installers / agents can fetch them. These are public GPLv2 build artifacts
+  // installers / agents can fetch them. These are public AGPLv3 build artifacts (the
+  // eBPF kernel object inside the Linux add-on is GPLv2)
   // with NO secrets; whitelisted to the known artifact basenames, no traversal.
   // The agent verifies each binary's sha256 against the signed /api/agents/addons
   // manifest before executing it. The dist directory is populated from the signed

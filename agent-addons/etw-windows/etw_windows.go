@@ -6,7 +6,7 @@
 // eBPF sidecar's output). Requires Administrator — kernel ETW providers need
 // elevation. Read-only observation; no injection, no blocking.
 //
-// GPLv2.
+// AGPL-3.0-only.
 package main
 
 import (

@@ -4173,7 +4173,7 @@ EXSIEM_COLD_MASTER_KEY=${cold_master_key}
 # Set EXSIEM_REGISTRATION_URL to your webhook/CRM endpoint to receive install registrations.
 # Example: https://hooks.zapier.com/hooks/catch/XXXXX/YYYYY/
 EXSIEM_REGISTRATION_URL=
-# OPTIONAL support-access key. ExSIEM is GPLv2 free software: every feature
+# OPTIONAL support-access key. ExSIEM is AGPLv3 free software: every feature
 # works without a key, in production, forever. This only ever holds a
 # short-lived support-access grant. Leave blank.
 EXSIEM_LICENSE_KEY=
@@ -4308,7 +4308,7 @@ CLUSTER_KEY=${CLUSTER_KEY}
 EXSIEM_OFFLINE=${OFFLINE_MODE}
 EXSIEM_INSTALL_ID=${install_id}
 EXSIEM_REGISTRATION_URL=
-# OPTIONAL support-access key. ExSIEM is GPLv2 free software: every feature
+# OPTIONAL support-access key. ExSIEM is AGPLv3 free software: every feature
 # works without a key, in production, forever. This only ever holds a
 # short-lived support-access grant. Leave blank.
 EXSIEM_LICENSE_KEY=
@@ -4417,7 +4417,7 @@ ${_beats_env_block}
 EXSIEM_OFFLINE=${OFFLINE_MODE}
 EXSIEM_INSTALL_ID=${install_id}
 EXSIEM_REGISTRATION_URL=
-# OPTIONAL support-access key. ExSIEM is GPLv2 free software: every feature
+# OPTIONAL support-access key. ExSIEM is AGPLv3 free software: every feature
 # works without a key, in production, forever. This only ever holds a
 # short-lived support-access grant. Leave blank.
 EXSIEM_LICENSE_KEY=
@@ -7763,7 +7763,7 @@ display_summary() {
     echo -e "${BOLD}  License${NC}"
     echo -e "${BOLD}━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━${NC}"
     echo ""
-    echo -e "  ExSIEM is ${BOLD}GPLv2 free software${NC} — every feature is enabled,"
+    echo -e "  ExSIEM is ${BOLD}AGPLv3 free software${NC} — every feature is enabled,"
     echo -e "  in production, with no license key required."
     echo -e "  You never need a key. The only optional key is a short-lived"
     echo -e "  support-access grant, if you ever ask us to look at your install."

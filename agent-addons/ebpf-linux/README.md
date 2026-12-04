@@ -117,4 +117,7 @@ path every other capability uses.
   before it runs. Gated separately; observation ships first. See
   [../../docs/KERNEL_TELEMETRY_SCOPING.md](../../docs/KERNEL_TELEMETRY_SCOPING.md).
 
-GPLv2 (the eBPF programs use GPL-only kernel helpers).
+The Go loader is AGPL-3.0-only, like the rest of ExSIEM. The eBPF kernel
+program (`bpf/*.c`) is GPL-2.0, because it uses GPL-only kernel helpers and the
+kernel refuses those to a program that does not declare a GPL-compatible
+licence — see [LICENSING.md](../../LICENSING.md).

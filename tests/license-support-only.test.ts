@@ -2,7 +2,7 @@
  * ExSIEM issues exactly ONE kind of key — an optional, short-lived SUPPORT
  * ACCESS grant — and the commercial-tier machinery is gone.
  *
- * The product is GPLv2 and fully functional with no key, forever: `licenseGate`
+ * The product is AGPLv3 and fully functional with no key, forever: `licenseGate`
  * is a documented no-op and `App.tsx` has no wall (pinned by
  * `no-license-wall.test.ts`). The only paid ExSIEM offering is managed hosting on
  * ExSIEM Cloud, which is metered by that infrastructure rather than by anything

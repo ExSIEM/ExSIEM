@@ -129,7 +129,7 @@ console.log("\n=== install.sh matches this shape ===");
 
 console.log("\n=== the installer asks for no licence key ===");
 {
-  // ExSIEM is GPLv2 with no feature gating: no install-time key exists to ask
+  // ExSIEM is AGPLv3 with no feature gating: no install-time key exists to ask
   // for, and an installer that appeared to want one would be asking for
   // something no operator can supply.
   const prompts = [...sh.matchAll(/read -rp\s+"([^"]*)"/g)].map((m) => m[1]);

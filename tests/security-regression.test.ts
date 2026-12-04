@@ -3039,7 +3039,7 @@ function ok(cond: any, msg: string) { if (cond) { passed++; } else { failed++; f
   ok(/if \(!status\.valid\) \{[\s\S]{0,400}return res\.json\(\{ message: "Invalid or expired support key", \.\.\.status \}\)/.test(lr) &&
      !/status\(422\)\.json\(\{ message: "Invalid or expired support key"/.test(lr),
     "licenseRoutes.ts: /license/activate must return 200 {valid:false} for a rejected key (not 422), matching the client's data.valid handling");
-  // ExSIEM is GPLv2 and fully functional with no key: the status route must say so
+  // ExSIEM is AGPLv3 and fully functional with no key: the status route must say so
   // rather than implying the deployment is running a purchasable tier.
   ok((lr.match(/edition: "community"/g) || []).length >= 2,
     "licenseRoutes.ts: /license/status must report edition 'community' on BOTH the admin and non-admin branch");
@@ -10040,8 +10040,9 @@ function goCaseWords(src: string, probe: string): string[] {
 {
   // The three OTLP endpoints accept application/x-protobuf (the OTel exporter
   // DEFAULT wire form) in addition to JSON. otlpProtobuf.ts is a dependency-free,
-  // GPL-clean protobuf reader (the upstream opentelemetry-proto is Apache-2.0, which
-  // is FSF-incompatible with this repo's GPL-2.0-only license, so it is NOT vendored).
+  // dependency-free protobuf reader (written while this repo was GPL-2.0-only, with
+  // which the upstream Apache-2.0 opentelemetry-proto is FSF-incompatible, so it was
+  // NOT vendored; the repo is now AGPL-3.0-only).
   // These fixtures were serialized by the OFFICIAL @opentelemetry/otlp-transformer
   // ProtobufSerializer (used as a dev-only oracle, not a runtime/committed dependency)
   // and captured as base64. The decoder must reproduce the same entries the JSON path
@@ -10276,15 +10277,17 @@ function goCaseWords(src: string, probe: string): string[] {
   ok(/export const BRAND_PRODUCT = "ExSIEM"/.test(brand) &&
      /export const BRAND_VENDOR = "Stump Industries, LLC"/.test(brand),
     "shared/brand.ts: product and vendor are declared once, as two separate constants");
-  // The range is read from LICENSE rather than pinned, because LICENSE is where the
-  // owner changes it — 2024-2026 became 2019-2026 in `ea492b85`, which turned this
-  // assertion red on `main` and left the four OTHER surfaces carrying the old range.
-  // What must hold is that they all agree with LICENSE and name the vendor.
-  const notice = read("LICENSE").match(/Copyright \(C\) (\d{4}-\d{4}) Stump Industries, LLC/);
-  ok(notice !== null, "LICENSE carries a Stump Industries copyright notice naming a year range");
-  for (const f of ["README.md", "LICENSING.md", "ULA.md", "client/index.html"]) {
+  // The range is read from LICENSING.md rather than pinned, because that is where
+  // the owner changes it — 2024-2026 became 2019-2026 in `ea492b85`, which turned
+  // this assertion red on `main` and left the four OTHER surfaces carrying the old
+  // range. (It lived in LICENSE until the AGPLv3 relicensing: LICENSE is now the
+  // verbatim licence text and nothing else, and the notice moved to LICENSING.md.)
+  // What must hold is that they all agree with LICENSING.md and name the vendor.
+  const notice = read("LICENSING.md").match(/Copyright \(C\) (\d{4}-\d{4}) Stump Industries, LLC/);
+  ok(notice !== null, "LICENSING.md carries a Stump Industries copyright notice naming a year range");
+  for (const f of ["README.md", "ULA.md", "client/index.html"]) {
     ok(read(f).includes(`Copyright (C) ${notice?.[1]} Stump Industries, LLC`),
-      `${f} carries the same copyright range as LICENSE  [${notice?.[1]}]`);
+      `${f} carries the same copyright range as LICENSING.md  [${notice?.[1]}]`);
   }
   // shared/brand.ts is the FIFTH surface, and it was the one left behind: the
   // four above were aligned with LICENSE in 2.1376.0 while BRAND_COPYRIGHT_SINCE
@@ -10294,7 +10297,7 @@ function goCaseWords(src: string, probe: string): string[] {
   // constant is compared, which is what the UI actually renders.
   const brandMod = await import("@shared/brand");
   ok(brandMod.BRAND_COPYRIGHT_NOTICE === `Copyright (C) ${notice?.[1]} Stump Industries, LLC`,
-    `shared/brand.ts computes the same notice as LICENSE  [${brandMod.BRAND_COPYRIGHT_NOTICE}]`);
+    `shared/brand.ts computes the same notice as LICENSING.md  [${brandMod.BRAND_COPYRIGHT_NOTICE}]`);
 
   const ocsf = stripComments(read("server/ocsf.ts"));
   ok(/product: \{ name: BRAND_PRODUCT, vendor_name: BRAND_VENDOR \}/.test(ocsf),
@@ -10313,22 +10316,22 @@ function goCaseWords(src: string, probe: string): string[] {
   const footer = stripComments(read("client/src/components/BrandFooter.tsx"));
   ok(/brandCopyright\(currentYear\)/.test(footer) && !/© \{currentYear\} ExSIEM/.test(footer),
     "BrandFooter.tsx: the copyright line names the publisher, rendered from the shared helper");
-  // GPLv2 §1 expects a distributed copy to carry an appropriate copyright notice;
+  // The GPL family (AGPLv3 §4) expects a conveyed copy to carry an appropriate copyright notice;
   // the Free Software Notice is the copy the user is actually shown.
   const eula = read("client/src/components/EulaModal.tsx");
   ok(/\$\{brandCopyright\(\)\}\. \$\{BRAND_PRODUCT\} is published by \$\{BRAND_VENDOR\}\./.test(eula),
     "EulaModal.tsx: the Free Software Notice names the copyright holder");
-  // Bumped to 3.0 when the ULA landed. The pin's rule is unchanged and is the
-  // point: a COSMETIC edit must not re-prompt every user, so attribution did not
-  // bump it — but §4 of the notice introduces a second licensing track the
-  // reader was never told about, and that is a change of terms. Re-prompting is
-  // correct here. See tests/licensing-consistency.test.ts §F.
-  ok(/export const EULA_VERSION = "3\.0"/.test(eula),
-    "EULA_VERSION is 3.0 — bumped for the ULA section, which IS a change of terms");
+  // Bumped to 3.0 when the ULA landed, and to 4.0 when ExSIEM was relicensed
+  // GPLv2 → AGPLv3. The pin's rule is unchanged and is the point: a COSMETIC edit
+  // must not re-prompt every user, so attribution did not bump it — but a second
+  // licensing track, or a new licence with a network-use clause, is a change of
+  // terms. Re-prompting is correct there. See tests/licensing-consistency.test.ts §F.
+  ok(/export const EULA_VERSION = "4\.0"/.test(eula),
+    "EULA_VERSION is 4.0 — bumped for the AGPLv3 relicensing, which IS a change of terms");
 
   const pkg = JSON.parse(read("package.json"));
-  ok(pkg.author === "Stump Industries, LLC" && pkg.license === "GPL-2.0-only",
-    "package.json names the publisher as author and the GPLv2 as licence");
+  ok(pkg.author === "Stump Industries, LLC" && pkg.license === "AGPL-3.0-only",
+    "package.json names the publisher as author and the AGPLv3 as licence");
 
   // The house tag rides in the source headers and the UI chrome, and must stay
   // out of the two places where it stops being a joke: fields a customer's SIEM
@@ -10397,7 +10400,7 @@ function goCaseWords(src: string, probe: string): string[] {
     ok(blk.indexOf("npm run build") < blk.indexOf('> "$_stamp_file"'),
       "install.sh: the build stamp is written only AFTER a successful build (an interrupted build must not suppress the next rebuild)");
   }
-  // ExSIEM is GPLv2 with no feature gating, so there is no install-time key to
+  // ExSIEM is AGPLv3 with no feature gating, so there is no install-time key to
   // ask for — and an installer appearing to want one asks for the impossible.
   const prompts = [...ish.matchAll(/read -rp\s+"([^"]*)"/g)].map((m) => m[1]);
   ok(prompts.length > 0 && !prompts.some((p) => /licen[cs]e|activat|product key/i.test(p)),
@@ -10442,7 +10445,7 @@ function goCaseWords(src: string, probe: string): string[] {
 
 // ── 628. A fresh install must require no licence key, anywhere (Round 362) ──
 {
-  // ExSIEM is GPLv2 with no feature gating: the whole first-run path — installer,
+  // ExSIEM is AGPLv3 with no feature gating: the whole first-run path — installer,
   // login, first-admin setup, onboarding, dashboard — is reachable with no key.
   // The pre-existing no-license-wall guard reads App.tsx ALONE, so it could not
   // catch a gate in login/onboarding, a server 402, or the case that actually

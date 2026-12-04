@@ -1,15 +1,17 @@
 /**
  * The licensing story must be the SAME story in every place it is told.
  *
- * ExSIEM now offers two tracks: GPLv2 for everyone, and the optional commercial
- * ULA (ULA.md) carrying MSSP rights, support and a limited warranty. That is a
+ * ExSIEM now offers two tracks: the AGPLv3 for everyone (GPLv2 until the
+ * relicensing), and the optional commercial ULA (ULA.md) carrying MSSP and
+ * network-service rights, support and a limited warranty. That is a
  * dual-licensing offer, and dual licensing is exactly where documentation drifts
  * into something untrue — because the commercially attractive sentence
- * ("multi-tenancy requires a licence") is the one the GPLv2 forbids:
+ * ("multi-tenancy requires a licence") is the one the AGPLv3 forbids:
  *
- *   §0  "The act of running the Program is not restricted."
- *   §6  "You may not impose any further restrictions on the recipients'
- *        exercise of the rights granted herein."
+ *   §2  "This License explicitly affirms your unlimited permission to run the
+ *        unmodified Program."
+ *   §10 "You may not impose any further restrictions on the exercise of the
+ *        rights granted or affirmed under this License."
  *
  * So the ULA's tenant scope is its own PRICING BASIS, not a gate, and every
  * document that mentions it has to say so in the same breath. This gate holds
@@ -75,19 +77,20 @@ function main() {
     ok(ula.includes(heading), `it has a "${heading}" section`);
   }
 
-  // ── B. GPLv2 is still offered, everywhere ─────────────────────────────────
+  // ── B. the AGPLv3 is offered, everywhere ───────────────────────────────────
   // The ULA is an ADDITIONAL offer. If any surface stops saying so, the product
   // has quietly become source-available and the LICENSE file is now a lie.
-  console.log("\n── B. GPLv2 remains the default track on every surface ──");
+  // (tests/license-is-agpl-3.0.test.ts holds LICENSE to the exact AGPLv3 text.)
+  console.log("\n── B. the AGPLv3 remains the default track on every surface ──");
   for (const [name, text] of SURFACES) {
-    ok(/GPLv2|GNU General Public License/.test(text), `${name} still offers the GPLv2`);
+    ok(/AGPLv3|GNU Affero General Public License/.test(text), `${name} offers the AGPLv3`);
   }
-  ok(/GNU GENERAL PUBLIC LICENSE/i.test(license), "LICENSE is still the GPLv2 text");
+  ok(/GNU AFFERO GENERAL PUBLIC LICENSE/.test(license), "LICENSE is the AGPLv3 text");
   ok(/second offer, not a restriction|alternative offer, not a restriction/i.test(flat(licensing + ula)),
      "the docs frame the ULA as an additional offer rather than a restriction");
 
   // ── C. the sentence that would be untrue ──────────────────────────────────
-  // A GPLv2 user may run any number of tenants. No surface may claim otherwise.
+  // An AGPLv3 user may run any number of tenants. No surface may claim otherwise.
   console.log("\n── C. no surface claims multi-tenancy is unavailable without a licence ──");
   const FORBIDDEN: Array<[RegExp, string]> = [
     [/multi-?tenanc?y\s+requires\s+a\s+(?:paid\s+)?licen[cs]e/i, "\"multi-tenancy requires a licence\""],
@@ -102,8 +105,12 @@ function main() {
     }
   }
   // And each says the free track really does include it.
-  ok(/already\s+(?:free|yours)\s+under\s+the\s+GPLv2|ALSO\s*\n?\s*already free under the GPLv2/i.test(flat(readme + licensing + eula)),
-     "the docs state plainly that MSSP / multi-tenant use is already free under the GPLv2");
+  ok(/already\s+(?:free|yours)\s+under\s+the\s+AGPLv3|ALSO\s*\n?\s*already free under the AGPLv3/i.test(flat(readme + licensing + eula)),
+     "the docs state plainly that MSSP / multi-tenant use is already free under the AGPLv3");
+  // …and say what the network clause does and does not reach, where a reader
+  // deciding whether they need the ULA will look.
+  ok(/if you modify/i.test(flat(licensing)) && /unmodified/i.test(flat(licensing)) && /Internal use/.test(licensing),
+     "LICENSING.md explains when §13 applies (modified + network users) and when it does not (unmodified, internal)");
 
   // ── D. tenant scope is never mentioned without "nothing enforces it" ──────
   // This is the pairing that keeps the pricing basis from reading as a gate.
@@ -153,7 +160,7 @@ function main() {
   // ── D3. the inbound grant that makes the ULA offerable at all ─────────────
   //
   // Dual licensing only works if the publisher can license EVERY line on both
-  // tracks. If CONTRIBUTING.md takes contributions GPLv2-only while ULA.md sells
+  // tracks. If CONTRIBUTING.md takes contributions AGPLv3-only while ULA.md sells
   // relief from copyleft, the ULA grants rights in code Stump Industries does
   // not own — and nothing anywhere would say so. That is the classic
   // dual-licensing hole, and it is silent, which is exactly why it needs a gate.
@@ -161,13 +168,20 @@ function main() {
   const contribFlat = flat(contributing);
   ok(/keep (?:the |your )?copyright/i.test(contribFlat),
      "CONTRIBUTING.md still lets contributors keep their copyright");
-  ok(/GPLv2/.test(contribFlat), "…and still licenses contributions to the public under the GPLv2");
+  ok(/AGPLv3|AGPL-3\.0-only/.test(contribFlat), "…and licenses contributions to the public under the AGPLv3");
   ok(/perpetual, worldwide, non-exclusive,\s*royalty-free, irrevocable right/i.test(contribFlat)
      || /perpetual[^.]{0,120}irrevocable right/i.test(contribFlat),
      "…and grants Stump Industries an irrevocable right to license them too");
   ok(/under Stump Industries' commercial terms|including the ULA/i.test(contribFlat),
      "…explicitly covering the commercial terms / the ULA");
   ok(/Signed-off-by/.test(contributing), "…evidenced by a per-commit sign-off");
+  // LICENSING.md carries the grant itself; CONTRIBUTING.md points at it.
+  const licFlat = flat(licensing);
+  ok(/## Contributions/.test(licensing) && /Contributor license grant/i.test(licFlat),
+     "LICENSING.md carries the contributor license grant");
+  ok(/AGPL-3\.0-only/.test(licFlat) && /perpetual[^.]{0,120}irrevocable right/i.test(licFlat) && /including the ExSIEM ULA/i.test(licFlat),
+     "…licensing contributions AGPL-3.0-only to everyone and also under the ULA to Stump Industries");
+  ok(/LICENSING\.md#contributions/.test(contributing), "CONTRIBUTING.md points at that grant");
 
   // The ULA must not claim more than that grant supports.
   ok(/Provenance of the grant/i.test(flat(ula)),
@@ -248,7 +262,7 @@ function main() {
     console.log("\nA licensing model told two different ways is told wrong at least once.");
     process.exit(1);
   }
-  console.log("\n✅ GPLv2 and the ULA are described the same way everywhere, and nothing enforces either.");
+  console.log("\n✅ The AGPLv3 and the ULA are described the same way everywhere, and nothing enforces either.");
 }
 
 main();

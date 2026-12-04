@@ -3,18 +3,22 @@
 **Publisher:** Stump Industries, LLC
 `Copyright (C) 2019-2026 Stump Industries, LLC`
 
-**ULA Version 1.0** · Effective on the Order Form date
+**ULA Version 2.0** · Effective on the Order Form date
+
+*Version 2.0 follows ExSIEM's relicensing from the GNU GPL, version 2 to the GNU
+Affero GPL, version 3. Version 1.0 referred to the GPLv2.*
 
 ---
 
 ## 0. Read this first: you probably do not need this agreement
 
-ExSIEM is, and remains, free software under the **GNU General Public License,
-version 2** ([`LICENSE`](LICENSE)). Every feature works with no key, forever,
-including running ExSIEM for your own organisation and for your clients.
+ExSIEM is, and remains, free software under the **GNU Affero General Public
+License, version 3** (`AGPL-3.0-only`, [`LICENSE`](LICENSE)). Every feature works
+with no key, forever, including running ExSIEM for your own organisation and for
+your clients.
 
-**This ULA is an alternative offer, not a restriction on the GPLv2.** Nothing in
-this document takes away, narrows, or adds conditions to any right the GPLv2
+**This ULA is an alternative offer, not a restriction on the AGPLv3.** Nothing in
+this document takes away, narrows, or adds conditions to any right the AGPLv3
 grants you. If you never sign a ULA, you lose nothing you have today.
 
 **If you run a single tenant — your own organisation — stop here.** You need
@@ -24,11 +28,14 @@ Agreement does not change it.
 
 You would take a ULA for exactly two reasons:
 
-1. **To operate ExSIEM for third parties without the GPLv2's copyleft
-   obligations** — the MSSP grant in §3.
+1. **To run or offer ExSIEM — modified, as a network service for third
+   parties, or embedded in your own offering — without the AGPLv3's copyleft
+   and network-source obligations** — the grant in §3. Under the AGPLv3, a
+   modified version that others use over a network must offer them its complete
+   source (AGPLv3 §13); this Agreement is how you operate one without doing so.
 2. **To buy supported ExSIEM** — a contractual support relationship, with
-   response commitments and a limited warranty, which the GPLv2 explicitly
-   does not provide (GPLv2 §§11–12 disclaim all warranty).
+   response commitments and a limited warranty, which the AGPLv3 explicitly
+   does not provide (AGPLv3 §§15–16 disclaim all warranty).
 
 Everything below applies **only between Stump Industries, LLC and a Licensee who
 has signed an Order Form.** It binds nobody else.
@@ -47,6 +54,7 @@ has signed an Order Form.** It binds nobody else.
 | **Additional Tenant** | Any Tenant beyond the Default Tenant, whether created through the UI, the API, an import, or automation. |
 | **Licensed Tenant Capacity** | The number of Additional Tenants stated on the Order Form. |
 | **MSSP Use** | Operating the Software to deliver security monitoring, detection, or response services to one or more third parties. |
+| **AGPLv3** | The GNU Affero General Public License, version 3, under which Stump Industries, LLC publishes the Software ([`LICENSE`](LICENSE)). |
 | **Deployment** | One installation of the Software under Licensee's control, whether a single node or a cluster. |
 | **Support Access Grant** | The short-lived, signed, audit-logged consent record described in §6.3. |
 | **Order Form** | The commercial document stating Licensed Tenant Capacity, Support Tier, term, and fees. |
@@ -58,31 +66,35 @@ has signed an Order Form.** It binds nobody else.
 The same Software is offered on two tracks. Licensee chooses; the choice is not
 exclusive over time and may be changed at renewal.
 
-### 2.1 The GPLv2 track (free, always available)
+### 2.1 The AGPLv3 track (free, always available)
 
 Available to everyone, including Licensee, with no agreement and no fee. Grants
 the right to run, study, modify and redistribute the Software, **including
 multi-tenant operation and including running it for clients**, subject to the
-GPLv2's own conditions — principally that modified versions Licensee conveys to
-others stay under the GPLv2 with corresponding source made available (GPLv2
-§§1–3), and that the Software carries **no warranty of any kind** (GPLv2
-§§11–12).
+AGPLv3's own conditions — principally that modified versions Licensee conveys to
+others stay under the AGPLv3 with corresponding source made available (AGPLv3
+§§4–6); that a modified version which users interact with remotely over a
+network prominently offers those users its corresponding source (AGPLv3 §13);
+and that the Software carries **no warranty of any kind** (AGPLv3 §§15–16).
+Running the Software **unmodified** — for any purpose and any number of Tenants —
+triggers none of the source obligations.
 
 ### 2.2 The ULA track (this agreement)
 
-Grants the MSSP rights in §3 free of the GPLv2's copyleft conditions, plus the
+Grants the rights in §3 free of the AGPLv3's copyleft and network-source
+conditions, plus the
 Support in §6 and the limited warranty in §8, in exchange for the fees on the
 Order Form and the tenant scope in §4.
 
 **Honest statement of what the ULA does not do.** Because the Software is also
-published under the GPLv2, this Agreement cannot and does not stop anyone —
-including Licensee — from operating any number of Tenants under the GPLv2
+published under the AGPLv3, this Agreement cannot and does not stop anyone —
+including Licensee — from operating any number of Tenants under the AGPLv3
 instead. §4 defines the scope of *this Agreement's* grant and the basis on which
 it is priced. It is not a claim that multi-tenancy is unavailable elsewhere.
 
 ---
 
-## 3. MSSP grant
+## 3. MSSP grant and network-service rights
 
 Subject to payment of the fees and to §4, Stump Industries, LLC grants Licensee a
 non-exclusive, non-transferable, worldwide right, for the term on the Order Form,
@@ -92,24 +104,32 @@ to:
 - **(b)** engage in **MSSP Use** — operate the Software to deliver security
   services to third parties, including hosting Tenants on those parties' behalf;
 - **(c)** modify the Software for Licensee's own operation and deployment, and
-  **retain those modifications privately**, notwithstanding the GPLv2 conditions
-  that would otherwise apply to a conveyed modified work;
-- **(d)** permit Licensee's clients to access the Tenants Licensee operates for
-  them, through the Software's own interfaces.
+  **retain those modifications privately**, notwithstanding the AGPLv3 conditions
+  that would otherwise apply — in particular, **without** offering the
+  Corresponding Source of the modified Software to users who interact with it
+  remotely over a network (AGPLv3 §13);
+- **(d)** permit Licensee's clients and other users to access the Software, and
+  the Tenants Licensee operates for them, through the Software's own interfaces
+  or through Licensee's own interfaces built on it;
+- **(e)** combine or embed the Software with Licensee's own software and
+  services and operate the combined work under (a)–(d), without the AGPLv3
+  requiring Licensee to release the source of the combined work or of
+  Licensee's own software.
 
 **Not granted.** This Agreement does not grant the right to sublicense,
 redistribute, resell, or otherwise convey the Software itself (as distinct from
 services delivered using it), or to remove or alter the attribution and copyright
-notices the Software displays. Redistribution remains available to Licensee under
-the GPLv2 track on the GPLv2's terms.
+notices the Software displays. Conveying copies of the Software remains available
+to Licensee under the AGPLv3 track on the AGPLv3's terms, or under a separate
+written agreement with Stump Industries, LLC.
 
 **3.1 Provenance of the grant.** Stump Industries, LLC grants §3 only in respect
 of the Software as it publishes it, and represents that it holds or has been
 granted the rights necessary to do so. Every contribution to the Software carries
 an inbound grant permitting Stump Industries to license it on both tracks
-(`CONTRIBUTING.md` → *License of contributions*), and as at ULA 1.0 every commit
-in the repository was authored by Stump Industries or an agent acting on its
-behalf.
+(`LICENSING.md` → *Contributions*; `CONTRIBUTING.md` → *License of
+contributions*), and as at ULA 2.0 every commit in the repository was authored by
+Stump Industries or an agent acting on its behalf.
 
 The copyleft relief in §3(c) therefore covers **the Software as published by
 Stump Industries**. It does not, and cannot, extend to third-party components the
@@ -137,7 +157,7 @@ Default Tenant at no additional charge, and covers it **in full**:
 
 An operator running one tenant — their own organisation, at any scale — needs
 nothing from this Agreement at all. They may run the Software indefinitely under
-the GPLv2 track (§2.1), for free, with every feature, and never speak to us.
+the AGPLv3 track (§2.1), for free, with every feature, and never speak to us.
 
 **4.2 Every Additional Tenant requires Licensed Tenant Capacity.** Under this
 Agreement, creating or operating any Tenant beyond the Default Tenant requires
@@ -166,7 +186,7 @@ a third party.
 
 Licensee receives all Updates published during the term, on the same terms as the
 Software. Updates are made available through the same public channels as the
-GPLv2 release; there is no separate "licensed build". Stump Industries, LLC does
+AGPLv3 release; there is no separate "licensed build". Stump Industries, LLC does
 not ship a build that behaves differently because a ULA exists — see §7.
 
 ---
@@ -244,8 +264,8 @@ substantially in accordance with its published documentation. Licensee's
 exclusive remedy for breach of this warranty is, at Stump Industries' option,
 correction of the defect or a refund of fees paid for the affected period.
 
-**This warranty exists only on the ULA track.** The GPLv2 track carries no
-warranty at all (GPLv2 §§11–12), and the Software's in-app notice says so.
+**This warranty exists only on the ULA track.** The AGPLv3 track carries no
+warranty at all (AGPLv3 §§15–16), and the Software's in-app notice says so.
 
 The Software is a security tool. It is **not warranted to detect every threat, to
 be free of false positives or false negatives, or to satisfy any regulatory
@@ -291,14 +311,15 @@ Nothing in this section limits liability that cannot be limited by law.
 Either party may terminate for material breach not cured within 30 days of
 written notice. On expiry or termination:
 
-- the MSSP grant in §3, the Support in §6, and the warranty in §8 end;
-- **Licensee's GPLv2 rights are unaffected and continue.** The Software does not
+- the grant in §3, the Support in §6, and the warranty in §8 end;
+- **Licensee's AGPLv3 rights are unaffected and continue.** The Software does not
   stop working, no data is locked, and no key expires — because none was ever
-  required. Licensee simply returns to the GPLv2 track described in §2.1, with
-  the GPLv2's conditions and its absence of warranty.
+  required. Licensee simply returns to the AGPLv3 track described in §2.1, with
+  the AGPLv3's conditions (including, for a modified version users interact
+  with over a network, the §13 source offer) and its absence of warranty.
 
 There is no exit event to plan for beyond that. It is a property of publishing
-the Software under the GPLv2, and it is intended.
+the Software under the AGPLv3, and it is intended.
 
 ---
 
@@ -311,15 +332,15 @@ provision is unenforceable, the rest stands. Neither party may assign without th
 other's consent, except to a successor in interest.
 
 **Order of precedence.** Where the Order Form and this ULA conflict, the Order
-Form controls. Where this ULA and the GPLv2 appear to conflict as to any copy
-Licensee obtained under the GPLv2, **the GPLv2 controls for that copy** — this
-Agreement adds an alternative offer and never subtracts from GPLv2 rights.
+Form controls. Where this ULA and the AGPLv3 appear to conflict as to any copy
+Licensee obtained under the AGPLv3, **the AGPLv3 controls for that copy** — this
+Agreement adds an alternative offer and never subtracts from AGPLv3 rights.
 
 ---
 
 ## 14. Obtaining a ULA
 
-`legal@stumpindustries.example` · <https://exsiem.example>
+**beta@exsiem.com** · <https://exsiem.com>
 
 Licensing questions, including whether you need this at all, are answered
 without obligation. For most self-hosting operators the answer is no.

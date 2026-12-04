@@ -5,7 +5,7 @@
 // agent degrades to polling. The portable KTEL mapping (ktel.go) still builds and
 // is unit-tested here, and `--synthetic` still works for pipeline self-tests.
 //
-// GPLv2.
+// AGPL-3.0-only.
 package main
 
 import (
