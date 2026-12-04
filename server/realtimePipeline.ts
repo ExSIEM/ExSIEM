@@ -3198,7 +3198,7 @@ async function fetchThresholdCandidates(tenantId: string, start: Date, end: Date
       FROM security_logs
      WHERE tenant_id = ${tenantId}
        AND timestamp >= ${start}
-       AND timestamp <= ${end}
+       AND timestamp < ${end}
        ${groupByClause}
      ORDER BY timestamp DESC
      LIMIT ${THRESHOLD_CANDIDATE_CAP}`);
@@ -3299,7 +3299,12 @@ export async function fireIfThresholdMet(rule: CompiledRule, log: BatchLogEntry)
   // Cap the count window at the trigger event's own time (see the backfill note in
   // the fetch below): for live traffic evtMs ≈ now, so this is a no-op; it only
   // fences off backfill/replay/clock-skew over-counts.
-  const evtEnd = new Date(evtAnchorMs);
+  // The end is EXCLUSIVE and one millisecond on: a JS Date has millisecond
+  // precision, security_logs.timestamp (default NOW()) has microsecond precision,
+  // so a row the database stamped 0.6 ms into the trigger's own millisecond is
+  // not later than the trigger — `<= evtAnchorMs` excluded it and a burst could
+  // fall one short of its own threshold.
+  const evtEnd = new Date(evtAnchorMs + 1);
 
   // ── Accurate window count via in-memory FULL-rule evaluation ────────────────
   // F-001: the old SQL count built a predicate from ONLY the first condition and
