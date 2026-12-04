@@ -5,30 +5,44 @@ directly.
 
 ## Supported Versions
 
-ExSIEM follows semantic versioning. Security fixes are applied to the latest
-minor release line.
+ExSIEM ships continuously from `main`; each release is a new minor version
+(`2.<minor>.<patch>`). Security fixes go into the **latest release** — upgrade
+with `sudo exsiem-update` to receive them. Older releases are not patched.
 
 | Version | Supported |
 |---------|-----------|
-| 2.2.x   | ✅ |
-| < 2.2   | ❌ (upgrade to 2.2.x) |
+| Latest release ([`VERSION`](VERSION)) | ✅ |
+| Any earlier release | ❌ — upgrade to the latest |
 
 ## Reporting a Vulnerability
 
-**Do not open a public GitHub issue for security vulnerabilities.**
+**Do not open a public GitHub issue, discussion or pull request for a
+security vulnerability.**
 
-Email **Josh@exsiem.com* with:
+Report it privately, by either:
+
+- **GitHub** — the **Report a vulnerability** button on this repository's
+  [Security tab](https://github.com/ExSIEM/ExSIEM/security/advisories/new)
+  (preferred: the report, our discussion and the eventual advisory stay in one
+  place); or
+- **Email** — **beta@exsiem.com**.
+
+Please include:
 
 - A description of the vulnerability and its impact
-- Steps to reproduce (PoC if possible)
-- The affected version / commit
+- Steps to reproduce (a proof of concept if possible)
+- The affected version (`VERSION`, or the commit)
 - Any suggested remediation
 
 You will receive an acknowledgement within **72 hours**. We aim to ship a fix
-or a documented mitigation within **30 days** for high/critical issues, and
-will credit reporters in the release notes unless you ask otherwise.
+or a documented mitigation within **30 days** for high and critical issues,
+and will credit reporters in the release notes and the advisory unless you
+ask otherwise.
 
 Please give us a reasonable window to remediate before public disclosure.
+Good-faith research that follows this policy, avoids privacy violations and
+service disruption, and tests only against your own installation is welcome;
+we will not pursue it.
 
 ## Hardening Defaults
 

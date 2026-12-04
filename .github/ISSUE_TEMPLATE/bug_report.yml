@@ -1,0 +1,74 @@
+name: Bug report
+description: Something in ExSIEM does not work as documented.
+labels: ["bug"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Thanks for taking the time to report this. **Security vulnerabilities do not go here** — use the "Report a security vulnerability" link instead.
+        Please remove hostnames, IP addresses, credentials and log content you are not allowed to share before posting.
+  - type: textarea
+    id: what-happened
+    attributes:
+      label: What happened
+      description: What you saw, and what you expected to see instead.
+    validations:
+      required: true
+  - type: textarea
+    id: steps
+    attributes:
+      label: Steps to reproduce
+      description: The smallest sequence that shows the problem. A sample log line helps a lot for parser or detection issues.
+      placeholder: |
+        1. …
+        2. …
+        3. …
+    validations:
+      required: true
+  - type: input
+    id: version
+    attributes:
+      label: ExSIEM version
+      description: From the Update Center, or `cat /opt/exsiem/VERSION`.
+      placeholder: 2.1405.0
+    validations:
+      required: true
+  - type: dropdown
+    id: install
+    attributes:
+      label: How is it installed?
+      options:
+        - install.sh (Ubuntu)
+        - install.sh (RHEL / Rocky / AlmaLinux)
+        - Docker Compose
+        - Helm / Kubernetes
+        - From source (development setup)
+        - Other
+    validations:
+      required: true
+  - type: dropdown
+    id: area
+    attributes:
+      label: Area
+      options:
+        - Installation / update
+        - Log ingestion / parsing
+        - Detection rules / offenses
+        - Search (ExQL)
+        - SOAR / playbooks
+        - Endpoint agent
+        - Multi-tenancy / users / SSO
+        - AI features
+        - UI
+        - Other
+  - type: textarea
+    id: logs
+    attributes:
+      label: Relevant log output
+      description: Server log lines (`/var/log/exsiem/`) or the browser console, with secrets removed.
+      render: shell
+  - type: textarea
+    id: environment
+    attributes:
+      label: Environment
+      description: OS and version, CPU/RAM, PostgreSQL version, single node or cluster, browser if it is a UI issue.

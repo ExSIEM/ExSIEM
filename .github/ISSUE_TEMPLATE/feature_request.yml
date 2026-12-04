@@ -1,0 +1,26 @@
+name: Feature request
+description: Suggest something ExSIEM should do.
+labels: ["enhancement"]
+body:
+  - type: textarea
+    id: problem
+    attributes:
+      label: The problem
+      description: What are you trying to do, and what gets in the way today? A concrete SOC scenario is the most useful thing you can give us.
+    validations:
+      required: true
+  - type: textarea
+    id: proposal
+    attributes:
+      label: What you would like
+      description: How you picture it working. Rough is fine.
+  - type: textarea
+    id: alternatives
+    attributes:
+      label: Workarounds or alternatives
+      description: What you do now, or other approaches you considered.
+  - type: input
+    id: log-source
+    attributes:
+      label: Log source or integration involved (if any)
+      placeholder: e.g. Palo Alto PAN-OS, Microsoft Defender, Okta
