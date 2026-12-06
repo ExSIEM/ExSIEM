@@ -1562,6 +1562,9 @@ jobs:
         name: Windows agent executable (the SEA pipeline is built with this runner's own node AND RUN — installs itself, writes a 0600 config; a bytes-only check cannot see the version mismatch that segfaults on launch)
         run: npx tsx tests/agent-exe-build.test.ts
       - if: *j4s3
+        name: The Windows agent executable is run on Windows as a server builds it (agent-exe-on-windows.yml builds with ensureGenericWindowsExe from nodejs.org and runs it on windows-latest; docs say post-quantum exactly when the pin is 22.20+)
+        run: npx tsx tests/agent-exe-runs-on-windows-as-built.test.ts
+      - if: *j4s3
         name: Remote agent upgrade (a real agent process is commanded to update with active response OFF and must actually do it — the failure mode is an upgrade that reports success and changes nothing)
         run: npx tsx tests/agent-remote-upgrade.test.ts
       - if: *j4s3

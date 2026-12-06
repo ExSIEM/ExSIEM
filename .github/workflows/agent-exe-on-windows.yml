@@ -1,0 +1,123 @@
+name: Agent executable on Windows
+
+# ExSIEMAgent.exe as an ExSIEM server builds it, run on Windows.
+#
+# The server builds the Windows agent itself (server/agentExe.ts): a blob made
+# by the Linux x64 Node of NODE_DIST_VERSION, injected into nodejs.org's win-x64
+# node.exe of the same version. A blob made by one Node version and injected
+# into another injects cleanly and SEGFAULTS at launch (measured: exit 139,
+# v22.12.0 into v22.22.2), so moving NODE_DIST_VERSION was held back until the
+# pair could be run on real Windows.
+#
+# The Windows job in platform-gates.yml builds and runs an exe too, but from
+# the runner's OWN node.exe as both halves: it proves the agent, not the pinned
+# runtime. This job proves the pinned runtime: the Linux job builds the
+# credential-free executable with ensureGenericWindowsExe() — the function a
+# server calls, with real checksum-verified downloads from nodejs.org — and the
+# Windows job runs that exact file and checks the runtime inside it.
+on:
+  workflow_dispatch:
+  pull_request:
+    paths:
+      - server/agentExe.ts
+      - server/agentInstaller.ts
+      - agent/**
+      - .github/workflows/agent-exe-on-windows.yml
+  push:
+    branches: [main]
+    paths:
+      - server/agentExe.ts
+      - server/agentInstaller.ts
+      - agent/**
+      - .github/workflows/agent-exe-on-windows.yml
+
+permissions:
+  contents: read
+
+concurrency:
+  group: agent-exe-on-windows-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build:
+    name: Build ExSIEMAgent.exe the way a server does (Linux)
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    outputs:
+      node_dist_version: ${{ steps.pin.outputs.node }}
+      agent_version: ${{ steps.pin.outputs.agent }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: 22
+          cache: npm
+      - run: npm ci
+      - name: Read the pins from source
+        id: pin
+        run: |
+          set -euo pipefail
+          node=$(sed -n 's/^export const NODE_DIST_VERSION = "\(v[0-9.]*\)";$/\1/p' server/agentInstaller.ts)
+          agent=$(sed -n 's/^export const AGENT_VERSION = "\([0-9.]*\)";$/\1/p' server/agentInstaller.ts)
+          [[ -n "$node" && -n "$agent" ]] || { echo "::error::could not read NODE_DIST_VERSION / AGENT_VERSION from server/agentInstaller.ts"; exit 1; }
+          echo "NODE_DIST_VERSION=$node AGENT_VERSION=$agent"
+          echo "node=$node" >> "$GITHUB_OUTPUT"; echo "agent=$agent" >> "$GITHUB_OUTPUT"
+      - name: ensureGenericWindowsExe() — both halves downloaded from nodejs.org and checksum-verified
+        env:
+          EXSIEM_NODE_DIST_DIR: ${{ runner.temp }}/node-dist
+          FIELD_ENCRYPTION_KEY: '0000000000000000000000000000000000000000000000000000000000000000'
+          SESSION_SECRET: test-session-secret-at-least-32-chars-long
+        run: |
+          set -euo pipefail
+          mkdir -p out
+          npx tsx -e '
+            import("./server/agentExe.ts").then(async (m) => {
+              const p = await m.ensureGenericWindowsExe();
+              require("fs").copyFileSync(p, "out/ExSIEMAgent.exe");
+              console.log("built", p);
+            }).catch((e) => { console.error("BUILD FAILED:", e?.message ?? e); process.exit(1); });'
+          ls -l out "$EXSIEM_NODE_DIST_DIR"
+          # The base must be the pinned win-x64 build, not a stand-in: its zip is in the cache.
+          test -f "$EXSIEM_NODE_DIST_DIR/node-${{ steps.pin.outputs.node }}-win-x64.zip"
+          sha256sum out/ExSIEMAgent.exe | tee out/ExSIEMAgent.exe.sha256
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: agent-exe
+          path: out/
+          retention-days: 7
+
+  run:
+    name: Run it on Windows (${{ needs.build.outputs.node_dist_version }})
+    needs: build
+    runs-on: windows-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: agent-exe
+          path: exe
+      - name: The file is the one the Linux job built
+        shell: pwsh
+        run: |
+          $want = (Get-Content exe/ExSIEMAgent.exe.sha256).Split(' ')[0]
+          $got = (Get-FileHash exe/ExSIEMAgent.exe -Algorithm SHA256).Hash.ToLower()
+          Write-Host "sha256 $got"
+          if ($want -ne $got) { throw "the executable changed between the jobs: built $want, got $got" }
+      - name: It carries the pinned Node runtime
+        shell: pwsh
+        run: |
+          $v = (Get-Item exe/ExSIEMAgent.exe).VersionInfo.ProductVersion
+          $want = "${{ needs.build.outputs.node_dist_version }}".TrimStart('v')
+          Write-Host "embedded Node runtime: $v (pinned: $want)"
+          if ($v -ne $want) { throw "the executable carries Node $v, not the pinned $want" }
+      - name: It launches — a blob/base mismatch segfaults here
+        shell: pwsh
+        run: |
+          $out = & exe/ExSIEMAgent.exe --version 2>&1 | Out-String
+          $code = $LASTEXITCODE
+          Write-Host "exit $code; output: $out"
+          if ($code -ne 0) { throw "ExSIEMAgent.exe --version exited $code (a segfault is -1073741819 / 0xC0000005)" }
+          if ($out.Trim() -ne "${{ needs.build.outputs.agent_version }}") { throw "it printed '$($out.Trim())', not the agent version ${{ needs.build.outputs.agent_version }}" }
+          $help = & exe/ExSIEMAgent.exe --help 2>&1 | Out-String
+          if ($LASTEXITCODE -ne 0 -or $help -notmatch 'ExSIEM Agent installer') { throw "--help failed (exit $LASTEXITCODE): $help" }
+          Write-Host "--version and --help ran"
