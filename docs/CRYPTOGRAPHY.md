@@ -31,7 +31,7 @@ switch it off silently.
 | **nginx** in front of a standard `install.sh` install (what browsers reach) | **Depends on the host's OpenSSL** | nginx uses the system OpenSSL's default groups. OpenSSL **3.5+** offers the hybrid; **Ubuntu 22.04 and 24.04 ship 3.0, which cannot**. On the RHEL family the system crypto policy decides (newer releases include it). The installer probes port 443 after setup and prints which one browsers get. ExSIEM does not pin a list on RHEL, because that would override the administrator's crypto policy. |
 | **Caddy** (`deploy/docker-compose.tls.yml`) | Yes in current Caddy 2 releases | Go's `crypto/tls` enables the hybrid by default from Go 1.24. |
 | **go-processor, kernel-telemetry add-ons** (Go 1.25+) | Yes | Same Go default; ExSIEM sets only `MinVersion`. |
-| **Windows agent executable** | **Not yet** | It embeds the Node v22.12.0 runtime (`NODE_DIST_VERSION`, OpenSSL 3.0). Moving it is a separate change: an agent blob built by one Node version segfaults in another, so it needs a run on real Windows. |
+| **Windows agent executable** | **Yes** | It embeds the Node v22.23.4 runtime (`NODE_DIST_VERSION`, OpenSSL 3.5), the same version `install.sh` installs. Its two halves — a blob built by the server's Linux Node and nodejs.org's win-x64 `node.exe` — must be the same version or it segfaults at launch, so `.github/workflows/agent-exe-on-windows.yml` builds it exactly as a server does and runs it on Windows. |
 | **The PostgreSQL connection** | Local socket or loopback on a standard install | When remote, it uses libpq's / node-postgres' OpenSSL, under the rules above. |
 
 ### Measured
@@ -107,7 +107,8 @@ FN-DSA is worth revisiting only if signature size ever becomes the constraint.
    manifest runs code on every endpoint. It needs ML-DSA in the agent's runtime.
    Node 22's `crypto` does not expose ML-DSA yet: `generateKeyPairSync("ml-dsa-65")`
    is refused on 22.23.5, even with OpenSSL 3.5.9 underneath. So this waits on a
-   Node line that exposes it, together with the Windows agent runtime move above.
+   Node line that exposes it; the Windows agent runtime already follows the pin
+   and is proved on Windows on every change to it.
    Agents verify both signatures once they understand the new one; older agents
    keep verifying Ed25519.
 2. **Licences** — the same hybrid, verified by the server only.
