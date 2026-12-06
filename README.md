@@ -226,7 +226,7 @@ Or as one command — the piped installer finds no source tree, so it clones `ma
 curl -fsSL https://raw.githubusercontent.com/ExSIEM/ExSIEM/main/install.sh | sudo bash -s -- --tls-self-signed
 ```
 
-That exact line is run on a fresh Ubuntu 24.04 and a fresh Rocky Linux 10 virtual machine after every change to the installer, with nothing else on the host, and the server it builds must answer through the firewall ([Installer one-liner](.github/workflows/installer-one-liner.yml)).
+It asks on your terminal which kind of node this is (Enter for a standalone server, or give `--mode`); with no terminal at all, as under cloud-init, it installs a standalone server and says so. That exact line is run on a fresh Ubuntu 24.04 and a fresh Rocky Linux 10 virtual machine after every change to the installer, with nothing else on the host, and the server it builds must answer through the firewall ([Installer one-liner](.github/workflows/installer-one-liner.yml)).
 
 On a freshly booted Ubuntu or Debian server the installer may pause at a package
 step while the system's automatic updates hold the package lock; it waits for

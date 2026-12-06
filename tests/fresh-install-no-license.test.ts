@@ -138,7 +138,7 @@ console.log("\n=== the server gates nothing on licence state ===");
 console.log("\n=== the installer requires no key ===");
 {
   const ish = read("install.sh");
-  const prompts = [...ish.matchAll(/read -rp\s+"([^"]*)"/g)].map((m) => m[1]);
+  const prompts = [...ish.matchAll(/(?:read -rp|_ask(?:_secret)?)\s+"([^"]*)"/g)].map((m) => m[1]);
   ok(prompts.length > 0 && !prompts.some((p) => /licen[cs]e|activat|product key/i.test(p)),
     "no installer prompt asks for a licence or activation key");
   ok(/no license key required/.test(ish), "…and the completion banner says so outright");

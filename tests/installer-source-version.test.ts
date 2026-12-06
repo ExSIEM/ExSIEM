@@ -108,7 +108,7 @@ console.log("\n=== install.sh implements it, and acts on it ===");
     "…and reported as a downgrade, naming both versions");
   ok(/re-run with --pull once the repo is reachable/.test(sh),
     "…with the escape hatch named in the warning itself");
-  ok(/read -rp "  Continue and DOWNGRADE to/.test(sh) && /exit 1/.test(sh.slice(sh.indexOf("Continue and DOWNGRADE"))),
+  ok(/_ask "  Continue and DOWNGRADE to/.test(sh) && /exit 1/.test(sh.slice(sh.indexOf("Continue and DOWNGRADE"))),
     "…and it stops for confirmation, defaulting to abort");
   ok(/\[\[ "\$ASSUME_YES" != "true" \]\]/.test(sh),
     "--yes still proceeds unprompted, so CI/IaC runs do not hang on the question");

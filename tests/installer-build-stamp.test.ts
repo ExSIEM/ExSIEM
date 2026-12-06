@@ -132,7 +132,7 @@ console.log("\n=== the installer asks for no licence key ===");
   // ExSIEM is AGPLv3 with no feature gating: no install-time key exists to ask
   // for, and an installer that appeared to want one would be asking for
   // something no operator can supply.
-  const prompts = [...sh.matchAll(/read -rp\s+"([^"]*)"/g)].map((m) => m[1]);
+  const prompts = [...sh.matchAll(/(?:read -rp|_ask(?:_secret)?)\s+"([^"]*)"/g)].map((m) => m[1]);
   ok(prompts.length > 0, `the installer has interactive prompts to check (${prompts.length})`);
   const licencePrompt = prompts.find((p) => /licen[cs]e|activat|product key/i.test(p));
   ok(!licencePrompt, `no prompt asks for a licence or activation key${licencePrompt ? ` (found: ${licencePrompt})` : ""}`);

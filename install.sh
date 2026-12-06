@@ -1069,6 +1069,16 @@ select_deployment_mode() {
         print_status "Non-interactive mode (--yes): defaulting to standalone"
         return 0
     fi
+    # No terminal to ask on (cloud-init, CI, a pipe with no controlling
+    # terminal): the default, said out loud. Every prompt below goes through
+    # _ask, never a bare `read`: in `curl … | sudo bash` stdin is the pipe, a
+    # bare read hit its EOF, and `set -e` ended the README's one-command install
+    # right here with exit 1 and no message.
+    if ! _can_prompt; then
+        DEPLOY_MODE="standalone"
+        print_status "No terminal to ask on: defaulting to standalone (--mode chooses another)"
+        return 0
+    fi
 
     echo ""
     echo -e "${BOLD}━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━${NC}"
@@ -1082,7 +1092,7 @@ select_deployment_mode() {
     echo ""
 
     local choice
-    read -rp "  Select [1]: " choice
+    _ask "  Select [1]: " choice
     choice="${choice:-1}"
 
     case "$choice" in
@@ -1113,33 +1123,33 @@ select_deployment_mode() {
             [[ -z "$detected_ip" ]] && detected_ip=$(hostname -I 2>/dev/null | awk '{print $1}')
             [[ -z "$detected_ip" ]] && detected_ip="<auto-detect failed>"
 
-            read -rp "  Enter the IP address other nodes should use to reach this Manager [${detected_ip}]: " MANAGER_IP
+            _ask "  Enter the IP address other nodes should use to reach this Manager [${detected_ip}]: " MANAGER_IP
             MANAGER_IP="${MANAGER_IP:-$detected_ip}"
 
             echo ""
             echo "  Database:"
             echo "    1) Local PostgreSQL on this host"
             echo "    2) Remote Database Node"
-            read -rp "  Select [1]: " DB_LOCATION
+            _ask "  Select [1]: " DB_LOCATION
             DB_LOCATION="${DB_LOCATION:-1}"
 
             if [[ "$DB_LOCATION" == "2" ]]; then
-                read -rp "  Enter Database Node IP/hostname: " DB_HOST_REMOTE
+                _ask "  Enter Database Node IP/hostname: " DB_HOST_REMOTE
                 while [[ -z "$DB_HOST_REMOTE" ]]; do
                     print_warning "Database host is required for remote database."
-                    read -rp "  Enter Database Node IP/hostname: " DB_HOST_REMOTE
+                    _ask "  Enter Database Node IP/hostname: " DB_HOST_REMOTE
                 done
-                read -rp "  Enter DB port [5432]: " DB_PORT_REMOTE
+                _ask "  Enter DB port [5432]: " DB_PORT_REMOTE
                 DB_PORT_REMOTE="${DB_PORT_REMOTE:-5432}"
             fi
 
             echo ""
             echo "  AI Endpoints — comma-separated URLs"
             echo "  (e.g. http://192.168.1.5:11434,http://192.168.1.6:11434)"
-            read -rp "  Press Enter to use the built-in mock AI server: " AI_ENDPOINTS
+            _ask "  Press Enter to use the built-in mock AI server: " AI_ENDPOINTS
 
             echo ""
-            read -rp "  List any Ingest Node IPs to pre-authorize (comma-separated, or Enter to skip): " INGEST_NODE_IPS
+            _ask "  List any Ingest Node IPs to pre-authorize (comma-separated, or Enter to skip): " INGEST_NODE_IPS
 
             echo ""
             echo "  Cluster transport security (recommended for multi-node):"
@@ -1147,7 +1157,8 @@ select_deployment_mode() {
             echo "  TLS and mutual certificates. The installer generates a cluster CA and a"
             echo "  manager server certificate; use 'exsiem issue-node-cert' to mint a client"
             echo "  certificate for each ingest node. Plaintext cluster traffic is then refused."
-            read -rp "  Enable TLS + mutual TLS for cluster traffic? [y/N]: " _cluster_tls_ans
+            local _cluster_tls_ans=""
+            _ask "  Enable TLS + mutual TLS for cluster traffic? [y/N]: " _cluster_tls_ans
             case "${_cluster_tls_ans,,}" in
                 y|yes) CLUSTER_TLS="yes" ;;
                 *)     CLUSTER_TLS="" ;;
@@ -1160,26 +1171,26 @@ select_deployment_mode() {
             echo ""
 
             while [[ -z "$MANAGER_IP" ]]; do
-                read -rp "  Enter Manager Node IP address: " MANAGER_IP
+                _ask "  Enter Manager Node IP address: " MANAGER_IP
                 [[ -z "$MANAGER_IP" ]] && print_warning "Manager IP is required."
             done
 
-            read -rp "  Enter Manager port [5000]: " MANAGER_PORT
+            _ask "  Enter Manager port [5000]: " MANAGER_PORT
             MANAGER_PORT="${MANAGER_PORT:-5000}"
 
             local default_node_name
             default_node_name="ingest-$(hostname -s)"
-            read -rp "  Enter a name for this ingest node [${default_node_name}]: " NODE_NAME
+            _ask "  Enter a name for this ingest node [${default_node_name}]: " NODE_NAME
             NODE_NAME="${NODE_NAME:-$default_node_name}"
 
-            read -rp "  Enter Database IP/hostname (or Enter to use Manager IP [${MANAGER_IP}]): " DB_HOST_REMOTE
+            _ask "  Enter Database IP/hostname (or Enter to use Manager IP [${MANAGER_IP}]): " DB_HOST_REMOTE
             DB_HOST_REMOTE="${DB_HOST_REMOTE:-$MANAGER_IP}"
 
-            read -rp "  Enter Database port [5432]: " DB_PORT_REMOTE
+            _ask "  Enter Database port [5432]: " DB_PORT_REMOTE
             DB_PORT_REMOTE="${DB_PORT_REMOTE:-5432}"
 
             while [[ -z "$CLUSTER_KEY" ]]; do
-                read -rp "  Enter the CLUSTER_KEY from the Manager's .env file: " CLUSTER_KEY
+                _ask "  Enter the CLUSTER_KEY from the Manager's .env file: " CLUSTER_KEY
                 [[ -z "$CLUSTER_KEY" ]] && print_warning "CLUSTER_KEY is required."
             done
 
@@ -1189,23 +1200,24 @@ select_deployment_mode() {
             echo "  Generate token), or via POST /api/cluster/enrollment-tokens. Without it"
             echo "  this node registers unbound and its forwarded logs are rejected until"
             echo "  it is enrolled."
-            read -rp "  Enter the enrollment token (or Enter to enroll later): " ENROLLMENT_TOKEN
+            _ask "  Enter the enrollment token (or Enter to enroll later): " ENROLLMENT_TOKEN
 
             echo ""
             echo "  Cluster transport security (EX-003): if the Manager was installed with"
             echo "  TLS enabled, provide the cluster CA and this node's client certificate"
             echo "  (issued on the Manager via 'issue-node-cert.sh'). Traffic then runs over"
             echo "  https with mutual TLS; plaintext is refused."
-            read -rp "  Is the Manager using cluster TLS? [y/N]: " _ingest_tls_ans
+            local _ingest_tls_ans=""
+            _ask "  Is the Manager using cluster TLS? [y/N]: " _ingest_tls_ans
             case "${_ingest_tls_ans,,}" in
                 y|yes)
                     CLUSTER_TLS="yes"
                     while [[ -z "$CLUSTER_CA_SRC" || ! -f "$CLUSTER_CA_SRC" ]]; do
-                        read -rp "  Path to the cluster CA cert (ca.crt): " CLUSTER_CA_SRC
+                        _ask "  Path to the cluster CA cert (ca.crt): " CLUSTER_CA_SRC
                         [[ -f "$CLUSTER_CA_SRC" ]] || print_warning "File not found: $CLUSTER_CA_SRC"
                     done
-                    read -rp "  Path to this node's client cert (<name>.crt): " CLUSTER_NODE_CERT_SRC
-                    read -rp "  Path to this node's client key (<name>.key): " CLUSTER_NODE_KEY_SRC
+                    _ask "  Path to this node's client cert (<name>.crt): " CLUSTER_NODE_CERT_SRC
+                    _ask "  Path to this node's client key (<name>.key): " CLUSTER_NODE_KEY_SRC
                     ;;
                 *) CLUSTER_TLS="" ;;
             esac
@@ -1216,17 +1228,17 @@ select_deployment_mode() {
             echo -e "${BOLD}── Database Node Configuration${NC}"
             echo ""
 
-            read -rp "  Enter IP addresses of Manager and Ingest nodes that need DB access (comma-separated): " ALLOWED_DB_CLIENTS
+            _ask "  Enter IP addresses of Manager and Ingest nodes that need DB access (comma-separated): " ALLOWED_DB_CLIENTS
 
             local default_db_name="$DB_NAME"
-            read -rp "  Enter database name [${default_db_name}]: " db_name_input
+            _ask "  Enter database name [${default_db_name}]: " db_name_input
             if [[ -n "$db_name_input" ]]; then
                 [[ "$db_name_input" =~ ^[a-z_][a-z0-9_]{0,62}$ ]] || { print_error "Database name must be a valid PostgreSQL identifier (a-z, 0-9, _)"; exit 1; }
                 DB_NAME="$db_name_input"
             fi
 
             local default_db_user="$DB_USER"
-            read -rp "  Enter database user [${default_db_user}]: " db_user_input
+            _ask "  Enter database user [${default_db_user}]: " db_user_input
             if [[ -n "$db_user_input" ]]; then
                 [[ "$db_user_input" =~ ^[a-z_][a-z0-9_]{0,62}$ ]] || { print_error "Database user must be a valid PostgreSQL identifier (a-z, 0-9, _)"; exit 1; }
                 DB_USER="$db_user_input"
@@ -3533,7 +3545,7 @@ setup_application() {
                 echo ""
                 if [[ "$ASSUME_YES" != "true" ]]; then
                     local _dg
-                    read -rp "  Continue and DOWNGRADE to ${_src_ver}? [y/N]: " _dg
+                    _ask "  Continue and DOWNGRADE to ${_src_ver}? [y/N]: " _dg
                     [[ "${_dg,,}" == "y" || "${_dg,,}" == "yes" ]] || \
                         { print_error "Aborted. Install from a current source tree."; exit 1; }
                 else
