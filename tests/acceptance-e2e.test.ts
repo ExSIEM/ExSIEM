@@ -123,10 +123,14 @@ async function main() {
 
   await seedBaseline();
   // A real install seeds ~1,800 built-ins; one enabled rule is enough to latch ready.
+  // It must be a rule that COMPILES: one with no conditions is refused by the
+  // compiler, so on a truly empty database the cache stayed at 0 rules and this
+  // item passed only when an earlier step had left compiled rules behind.
   const readyRuleId = randomUUID();
   await db.execute(sql`
     INSERT INTO correlation_rules (id, tenant_id, name, rule_type, conditions, is_enabled)
-    VALUES (${readyRuleId}, ${T}, ${"acceptance-ready-probe"}, ${"pattern_match"}, ${sql`'[]'::jsonb`}, true)`);
+    VALUES (${readyRuleId}, ${T}, ${"acceptance-ready-probe"}, ${"pattern_match"},
+            ${sql`'[{"field":"message","operator":"contains","value":"acceptance-ready-probe"}]'::jsonb`}, true)`);
   const latched = await ensureRulesLoaded(15_000);
   ok(latched === true, "ensureRulesLoaded() returns true once rules present");
   ok(areRulesReady() === true, "areRulesReady() latches true after rules load");
