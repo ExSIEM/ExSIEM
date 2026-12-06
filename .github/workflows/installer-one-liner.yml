@@ -200,7 +200,7 @@ jobs:
         if: steps.served.outputs.skip != 'true'
         run: |
           set -euo pipefail
-          installed=$($SSH 'cat /opt/exsiem/VERSION' | tr -d '[:space:]')
+          installed=$($SSH 'sudo cat /opt/exsiem/VERSION' | tr -d '[:space:]')
           echo "installed VERSION: $installed   main's VERSION: $(tr -d '[:space:]' < VERSION)"
           [[ "$installed" == "$(tr -d '[:space:]' < VERSION)" ]]
           for i in $(seq 1 36); do

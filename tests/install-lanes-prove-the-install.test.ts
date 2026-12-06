@@ -167,7 +167,7 @@ console.log("\n── the README's one-liner runs, as written, on a fresh host o
        "the job fails unless install.sh says it took the no-source-tree path (the message it checks for is install.sh's)");
     ok(/<\/dev\/null 2>&1 \| tee vm\/install\.log/.test(wf), "it runs with no terminal: the one-liner must need none");
     ok(/Validator: \[0-9\]\+ check\\\(s\\\) failed/.test(wf) && /Could not clone/.test(wf), "a skipped step, a failed validator or a failed clone fails the job");
-    ok(/\/opt\/exsiem\/VERSION/.test(wf) && /api\/health/.test(wf) && /8500\/api\/health/.test(wf),
+    ok(/sudo cat \/opt\/exsiem\/VERSION/.test(wf) && /api\/health/.test(wf) && /8500\/api\/health/.test(wf),
        "the installed server is main's release, answers through the firewall, and its app port is closed from outside");
     const fams = (doc?.jobs?.vm?.strategy?.matrix?.include ?? []).map((m: any) => m.family);
     ok(fams.includes("ubuntu") && fams.includes("rhel"), `a host of each family (${fams.join(", ")})`);
