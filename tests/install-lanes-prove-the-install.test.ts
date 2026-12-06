@@ -21,6 +21,9 @@
  *   5. images are checked against the distribution's published checksum, a
  *      missing /dev/kvm fails rather than passes, and no lane is left
  *      listening on a development branch.
+ *   6. the README's one-liner (`curl … | sudo bash`) has its own lane, which
+ *      runs README's line as written on a fresh host of each family, with no
+ *      source tree copied over — the path every other lane skips.
  *
  * Run: npx tsx tests/install-lanes-prove-the-install.test.ts
  */
@@ -142,6 +145,40 @@ console.log("\n── scripts/dev/installer_test.sh runs somewhere ──");
   const iInstall = wf.indexOf("sudo bash install.sh --yes");
   ok(iTest >= 0 && iTest < iInstall, "the Ubuntu lane runs scripts/dev/installer_test.sh on the host BEFORE anything is installed");
   ok(/grep -aq "ALL \[0-9\]\* CHECKS PASSED" vm\/installer-test\.log/.test(wf), "…and the step fails unless every check passed");
+}
+
+console.log("\n── the README's one-liner runs, as written, on a fresh host of each family ──");
+{
+  // Every other lane copies this commit's tree to the host and runs install.sh
+  // from it — which proves the installer, not the command a first-time reader
+  // pastes. The piped path has no source tree and clones main itself.
+  const file = ".github/workflows/installer-one-liner.yml";
+  ok(existsSync(join(ROOT, file)), `${file} exists`);
+  if (existsSync(join(ROOT, file))) {
+    const wf = read(file);
+    const doc: any = loadYaml(wf);
+    const readme = read("README.md");
+    const url = /ONE_LINER_URL: (\S+)/.exec(wf)?.[1] ?? "";
+    ok(url !== "" && readme.includes(`curl -fsSL ${url} | sudo bash`), `the lane's URL is the one README offers (${url || "none"})`);
+    ok(/grep -m1 -F "curl -fsSL \$\{ONE_LINER_URL\} \| sudo bash" README\.md/.test(wf) && /cmd=\$\(cat one-liner\.cmd\)/.test(wf),
+       "…and it runs README's own line, not a copy kept in the workflow");
+    ok(!/git archive|scp |rsync /.test(wf), "no source tree is copied to the host — the install can only come from the pipe");
+    ok(/No local ExSIEM source tree — cloning/.test(wf) && install.includes("No local ExSIEM source tree — cloning"),
+       "the job fails unless install.sh says it took the no-source-tree path (the message it checks for is install.sh's)");
+    ok(/<\/dev\/null 2>&1 \| tee vm\/install\.log/.test(wf), "it runs with no terminal: the one-liner must need none");
+    ok(/Validator: \[0-9\]\+ check\\\(s\\\) failed/.test(wf) && /Could not clone/.test(wf), "a skipped step, a failed validator or a failed clone fails the job");
+    ok(/\/opt\/exsiem\/VERSION/.test(wf) && /api\/health/.test(wf) && /8500\/api\/health/.test(wf),
+       "the installed server is main's release, answers through the firewall, and its app port is closed from outside");
+    const fams = (doc?.jobs?.vm?.strategy?.matrix?.include ?? []).map((m: any) => m.family);
+    ok(fams.includes("ubuntu") && fams.includes("rhel"), `a host of each family (${fams.join(", ")})`);
+    ok(/EXSIEM_EXPECT_SELINUX=enforcing EXSIEM_EXPECT_FIREWALLD=1/.test(wf) && /sudo EXSIEM_EXPECT_UFW=1 bash host-check\.sh installed/.test(wf),
+       "the installed host passes the same host checks as a clone install, firewall required on both families");
+    ok(/refs\/heads\/main/.test(wf) && /github\.sha/.test(wf), "it runs only against the installer GitHub serves for this commit");
+    const on: any = doc.on ?? doc[true as any];
+    ok(readme.includes("(.github/workflows/installer-one-liner.yml)"), "README links the one-liner lane beside the one-liner");
+    ok(JSON.stringify(on?.push?.branches) === '["main"]' && (on?.push?.paths ?? []).includes("install.sh") && "workflow_dispatch" in (on ?? {}) && !("pull_request" in (on ?? {})),
+       "it runs on a push to main that touches the installer and on demand — never on a pull request, whose installer is not on main");
+  }
 }
 
 console.log(`\n  Install lanes: ${passed} passed, ${failed} failed`);
