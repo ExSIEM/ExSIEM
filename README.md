@@ -213,6 +213,22 @@ as not reproducing, with the evidence.
 
 ## Quick Start
 
+**Just want to look around?** On any machine with Docker:
+
+```bash
+git clone https://github.com/ExSIEM/ExSIEM.git && cd ExSIEM
+bash scripts/quickstart.sh try
+```
+
+It builds and starts ExSIEM (the first build takes a few minutes), creates an
+admin account, loads demo data — simulated attacks run through the real parsers,
+correlation rules and offense engine, so the console opens with alerts, offenses
+and cases to explore — and prints the address and password
+([scripts/trial-setup.sh](scripts/trial-setup.sh) is what it does after the
+stack is up). It binds to `127.0.0.1` and is a lab, not a deployment;
+`bash scripts/quickstart.sh destroy` removes it, data included. The whole path
+is run on every change by [Docker trial](.github/workflows/docker-trial.yml).
+
 **Ubuntu 22.04 LTS, 24.04 LTS or 26.04 LTS — or Red Hat Enterprise Linux, Rocky Linux or AlmaLinux 9 or 10** (installs and configures everything, including PostgreSQL, and serves HTTPS from the first boot; [the full supported list](#supported-installations); [what differs on the RHEL family](#install-on-red-hat-enterprise-linux-rocky-linux-and-almalinux)). Install from a clone — you can read what you are about to run as root, and the installer runs from the clone and needs nothing else from GitHub:
 
 ```bash
@@ -251,6 +267,8 @@ root writes into ([details](docs/CONFIGURATION.md#the-installers-scratch-directo
 git clone https://github.com/ExSIEM/ExSIEM.git && cd ExSIEM
 bash scripts/quickstart.sh        # writes .env with fresh secrets, then: docker compose up -d --build
 ```
+
+(`bash scripts/quickstart.sh try` does the same, then creates the admin and loads demo data — see the top of this section.)
 
 The quick-start stack keeps its data: alongside PostgreSQL, ClickHouse and Redis
 it declares `exsiem_backups` and `exsiem_ingest_spool` and points `BACKUP_DIR` and

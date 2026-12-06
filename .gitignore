@@ -81,3 +81,6 @@ node-dist/
 # Output of `npm run coverage` (c8: lcov.info + tmp v8 dumps). Regenerated per run, read by
 # tools/coverage-report.mjs; never source.
 coverage/
+
+# scripts/trial-setup.sh: the trial admin's credentials
+.trial-credentials

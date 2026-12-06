@@ -6681,6 +6681,9 @@ jobs:
         name: 'The README one-liner gets past the deployment-mode question (curl | sudo bash: stdin is the pipe at EOF; a bare read ended the install with exit 1 and no message — run with no terminal, and with a terminal behind the pipe)'
         run: npx tsx tests/piped-install-asks-on-the-terminal.test.ts
       - if: *j23s3
+        name: 'The Docker trial sets itself up (quickstart.sh try: the bootstrap token read from the server output, an admin registered, demo data loaded; nothing done to an install that already has an account — run against a stand-in server; docker-trial.yml runs the real stack)'
+        run: npx tsx tests/docker-trial-sets-itself-up.test.ts
+      - if: *j23s3
         name: 'The root scratch directory never lives under a TMPDIR someone else can change (EXSIEM-109-014: an inherited TMPDIR owned by, or writable by, another account is ignored; every other root temp file is inside the 0700 directory)'
         run: npx tsx tests/root-scratch-ignores-an-untrusted-tmpdir.test.ts
       - if: *j23s3
