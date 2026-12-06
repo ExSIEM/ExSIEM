@@ -47,6 +47,16 @@ commit 17d0aba, Node v22.23.5 on every host):
 | Rocky Linux 10, AlmaLinux 10 | 3.5.9 | **hybrid** X25519MLKEM768 |
 | Rocky Linux 9, AlmaLinux 9 | 3.5.9 | classical: the library supports the group, but the RHEL 9 system crypto policy does not offer it |
 
+What the RHEL family's crypto subpolicies do, measured on the same lane
+(installer-rhel.yml, its last step) by applying each one and probing OpenSSL:
+
+| Host | Policy | Browsers get |
+|---|---|---|
+| Rocky Linux 9.9, AlmaLinux 9.9 | `DEFAULT` | classical |
+| Rocky Linux 9.9, AlmaLinux 9.9 | `DEFAULT:PQ` | **hybrid** X25519MLKEM768 |
+| Rocky Linux 10.3, AlmaLinux 10.3 | `DEFAULT` | **hybrid** X25519MLKEM768 |
+| Rocky Linux 10.3, AlmaLinux 10.3 | `DEFAULT:NO-PQ` | classical |
+
 On every one of these hosts the ExSIEM server's own TLS is hybrid, because Node
 22.23.5 brings its own OpenSSL 3.5.9.
 
@@ -57,6 +67,12 @@ On every one of these hosts the ExSIEM server's own TLS is hybrid, because Node
   `openssl s_client -connect <host>:443 -groups X25519MLKEM768 </dev/null`.
   It completes the handshake only if the hybrid is negotiated. In a browser,
   the security panel shows `X25519MLKEM768` as the key exchange.
+- **Turning the hybrid on for browsers on RHEL 9** (Rocky, AlmaLinux, Red Hat
+  9.x): `sudo update-crypto-policies --set DEFAULT:PQ && sudo systemctl restart nginx`
+  (keep any subpolicies you already use: `FIPS:OSPP` becomes `FIPS:OSPP:PQ`).
+  This changes the crypto policy for the whole host — SSH and every other TLS
+  service included — so the installer prints the command, with your current
+  policy filled in, and leaves the decision to you. Measured above.
 - **Moving an Ubuntu 24.04 host to the hybrid** means an OpenSSL 3.5 nginx. In
   practice that means waiting for, or moving to, a release that ships OpenSSL 3.5
   rather than replacing the system library.

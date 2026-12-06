@@ -24,7 +24,7 @@
  */
 import tls from "node:tls";
 import { execFileSync } from "node:child_process";
-import { readFileSync, existsSync, mkdtempSync, rmSync } from "node:fs";
+import { readFileSync, existsSync, mkdtempSync, rmSync, writeFileSync, mkdirSync, chmodSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -145,6 +145,37 @@ ok(/\*\*26\.04: yes\.\*\* 22\.04 and 24\.04: no/.test(pqRow) && /\*\*10: yes\.\*
 ok(/\| Ubuntu 26\.04 LTS \| 3\.5\.5 \| \*\*hybrid\*\*/.test(doc) && /\| Rocky Linux 9, AlmaLinux 9 \| 3\.5\.9 \| classical/.test(doc),
   "…matching the measured table in docs/CRYPTOGRAPHY.md");
 ok(/Node\.js 22\.20\+/.test(read("GETTING_STARTED.md")), "GETTING_STARTED.md's prerequisite says Node.js 22.20+");
+
+// RHEL 9: the installer names the one command that turns the hybrid on, and
+// never runs it. Measured on Rocky/AlmaLinux 9.9 (installer-rhel.yml, the
+// subpolicy measurement): DEFAULT is classical, DEFAULT:PQ is hybrid.
+{
+  const work = mkdtempSync(join(tmpdir(), "exsiem-pq-hint-"));
+  try {
+    const bin = join(work, "bin"); mkdirSync(bin);
+    const stub = (name: string, body: string) => { writeFileSync(join(bin, name), `#!/bin/sh\n${body}\n`); chmodSync(join(bin, name), 0o755); };
+    const setLog = join(work, "set.log");
+    // OpenSSL 3.5.9 whose handshake with the hybrid fails: the RHEL 9 case.
+    stub("openssl", 'case "$1" in version) echo "OpenSSL 3.5.9 29 Sep 2026";; s_client) exit 1;; esac');
+    stub("update-crypto-policies", `case "$1" in --show) cat "${join(work, "policy")}";; --set) echo "$2" >> "${setLog}";; esac`);
+    const mods = join(work, "modules");
+    const run = (policy: string, withModule: boolean) => {
+      writeFileSync(join(work, "policy"), policy + "\n");
+      rmSync(mods, { recursive: true, force: true }); mkdirSync(mods);
+      if (withModule) writeFileSync(join(mods, "PQ.pmod"), "# stub\n");
+      return execFileSync("bash", ["-c", `source "${join(ROOT, "install.sh")}" >/dev/null 2>&1; set +e; _report_pq_key_exchange 127.0.0.1 1`], {
+        env: { ...process.env, PATH: `${bin}:${process.env.PATH}`, EXSIEM_CRYPTO_POLICY_MODULES: mods }, encoding: "utf8",
+      }).replace(/\x1b\[[0-9;]*m/g, "");
+    };
+    const a = run("DEFAULT", true);
+    ok(/sudo update-crypto-policies --set DEFAULT:PQ && sudo systemctl restart nginx/.test(a) && /whole host, SSH included/.test(a),
+      "RHEL 9 with the PQ subpolicy shipped: the installer prints the exact command and says it changes the whole host");
+    ok(/--set FIPS:OSPP:PQ/.test(run("FIPS:OSPP", true)), "…keeping the administrator's current policy and subpolicies");
+    ok(!/update-crypto-policies --set/.test(run("DEFAULT:PQ", true)), "…and says nothing when PQ is already applied");
+    ok(!/update-crypto-policies --set/.test(run("DEFAULT", false)), "…or when the host ships no PQ subpolicy");
+    ok(!existsSync(setLog), "the installer never changes the crypto policy itself");
+  } finally { rmSync(work, { recursive: true, force: true }); }
+}
 
 console.log(`\n  Post-quantum key exchange: ${passed} passed, ${failed} failed`);
 if (failed) process.exit(1);

@@ -5477,6 +5477,17 @@ _report_pq_key_exchange() {
         # Measured on Rocky/AlmaLinux 9: OpenSSL 3.5.9, and still classical — the
         # system crypto policy does not enable the group there (it does on 10).
         print_status "HTTPS key exchange: classical only — OpenSSL ${_ossl} supports X25519MLKEM768, but this host's configuration does not offer it (on the RHEL family, the system crypto policy decides). See docs/CRYPTOGRAPHY.md."
+        # Measured on Rocky/AlmaLinux 9.9: the policy ships a PQ subpolicy, and
+        # with it applied OpenSSL negotiates the hybrid. It changes TLS and SSH
+        # for the whole host, so it is the administrator's call: say the exact
+        # command, never run it.
+        local _pol _pqmod="${EXSIEM_CRYPTO_POLICY_MODULES:-/usr/share/crypto-policies/policies/modules}/PQ.pmod"
+        if [[ -f "$_pqmod" ]] && command -v update-crypto-policies &>/dev/null; then
+            _pol=$(update-crypto-policies --show 2>/dev/null || true)
+            if [[ -n "$_pol" && ":${_pol}:" != *":PQ:"* ]]; then
+                print_status "  To offer it to browsers: sudo update-crypto-policies --set ${_pol}:PQ && sudo systemctl restart nginx — this changes the crypto policy for the whole host, SSH included."
+            fi
+        fi
     else
         print_status "HTTPS key exchange: classical only — this host's OpenSSL ${_ossl:-unknown} offers no post-quantum group (3.5 or later does). See docs/CRYPTOGRAPHY.md."
     fi

@@ -438,7 +438,7 @@ ExSIEM is a **free and open-source** (AGPLv3) Security Information and Event Man
 | **Install command** | `sudo bash install.sh --tls-self-signed` | the same |
 | **Packages** | `apt` | `dnf`, from the distribution's own BaseOS and AppStream — no third-party repository is added |
 | **Node.js 22.20+** | NodeSource's signed apt repository; falls back to Snap, then a checksummed nodejs.org build | the distribution's package (the `nodejs:22` module stream on 9, the default on 10); falls back to the checksummed nodejs.org build |
-| **Post-quantum HTTPS** — whether browser traffic recorded today stays safe from future quantum decryption (hybrid X25519MLKEM768 key exchange; measured on the installer test VMs) | **26.04: yes.** 22.04 and 24.04: no — their OpenSSL 3.0 cannot offer it | **10: yes.** 9: no — OpenSSL 3.5 supports it, but the RHEL 9 system crypto policy does not offer it |
+| **Post-quantum HTTPS** — whether browser traffic recorded today stays safe from future quantum decryption (hybrid X25519MLKEM768 key exchange; measured on the installer test VMs) | **26.04: yes.** 22.04 and 24.04: no — their OpenSSL 3.0 cannot offer it | **10: yes.** 9: not by default — OpenSSL 3.5 supports it, but the RHEL 9 crypto policy does not offer it; `update-crypto-policies --set DEFAULT:PQ` does, host-wide, and the installer prints that command for you to run |
 | **PostgreSQL** | the release's own: 14 on 22.04, 16 on 24.04, 18 on 26.04 | 16 (the `postgresql:16` module stream on 9, the default on 10), cluster in `/var/lib/pgsql/data` |
 | **TimescaleDB** | attempted, optional | not installed |
 | **nginx site** | `/etc/nginx/sites-available/exsiem`, linked in `sites-enabled` | the same file, linked as `/etc/nginx/conf.d/exsiem.conf` |
