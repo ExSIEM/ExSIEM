@@ -63,10 +63,18 @@ services:
         soft: 262144
         hard: 262144
     healthcheck:
-      test: ["CMD", "wget", "--spider", "-q", "http://localhost:8123/ping"]
+      # The same probe as deploy/docker-compose.yml, for the same reason: the
+      # wget-only form sat "unhealthy" on CI while the server answered, and
+      # the first boot (access management, the exsiem user and database) can
+      # outlast a 50-second window on a small host — and then the app
+      # container aborts with "dependency failed to start". The `default`
+      # user is passwordless and loopback-only (docker/clickhouse/users.xml).
+      # tests/clickhouse-healthcheck-is-the-same-everywhere.test.ts holds this.
+      test: ["CMD-SHELL", "clickhouse-client -q 'SELECT 1' || wget -q --spider http://127.0.0.1:8123/ping"]
       interval: 10s
       timeout: 5s
-      retries: 5
+      retries: 12
+      start_period: 90s
 
   postgres:
     image: postgres:16-alpine
