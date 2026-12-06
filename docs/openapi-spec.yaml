@@ -224,6 +224,8 @@ tags:
   -
     name: log-search
   -
+    name: log-simulator
+  -
     name: log-sources
   -
     name: logs
@@ -17282,6 +17284,88 @@ paths:
         - log-search
       summary: Create log search
       operationId: post_api_log_search
+      responses:
+        200:
+          description: Success
+        400:
+          description: Bad request
+        401:
+          description: Authentication required
+        403:
+          description: Forbidden (insufficient role / tenant)
+        404:
+          description: Not found
+        500:
+          description: Server error
+      requestBody:
+        content:
+          application/json:
+            schema:
+              type: object
+      security:
+        -
+          cookieAuth: []
+        -
+          apiKeyAuth: []
+  /api/log-simulator:
+    get:
+      tags:
+        - log-simulator
+      summary: List log simulators
+      operationId: get_api_log_simulator
+      responses:
+        200:
+          description: Success
+        400:
+          description: Bad request
+        401:
+          description: Authentication required
+        403:
+          description: Forbidden (insufficient role / tenant)
+        404:
+          description: Not found
+        500:
+          description: Server error
+      security:
+        -
+          cookieAuth: []
+        -
+          apiKeyAuth: []
+  /api/log-simulator/start:
+    post:
+      tags:
+        - log-simulator
+      summary: Create start
+      operationId: post_api_log_simulator_start
+      responses:
+        200:
+          description: Success
+        400:
+          description: Bad request
+        401:
+          description: Authentication required
+        403:
+          description: Forbidden (insufficient role / tenant)
+        404:
+          description: Not found
+        500:
+          description: Server error
+      requestBody:
+        content:
+          application/json:
+            schema:
+              type: object
+      security:
+        -
+          cookieAuth: []
+        -
+          apiKeyAuth: []
+  /api/log-simulator/stop:
+    post:
+      tags:
+        - log-simulator
+      summary: Create stop
+      operationId: post_api_log_simulator_stop
       responses:
         200:
           description: Success
