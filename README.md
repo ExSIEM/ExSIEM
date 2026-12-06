@@ -1357,7 +1357,9 @@ After registering, visit **Support** (`/support`) to see your installation ID, s
 
 ### 2. Load demo data (recommended for pilots)
 
-After logging in, seed realistic demo security events:
+After logging in, seed realistic demo security events (for a steady stream, or
+up to a week of history, use **Log Sources → Test logs** (the Log Simulator) instead — see
+[Soak Testing](#soak-testing--generate_seclogs)):
 
 ```bash
 curl -X POST http://localhost:5000/api/demo/seed \
@@ -2252,6 +2254,15 @@ off; the tooltips and rows beside them carry it.
 ---
 
 ## Soak Testing — `generate_seclogs`
+
+**From the browser:** **Log Sources → Test logs** (admins; also at
+`/log-simulator`, and "Log Simulator" in search) runs the same generator — pick the log types and attack campaigns, then either
+stream live for up to seven days or send a number of events spread over the
+**past 1–7 days**, each with its own past timestamp, so dashboards, searches and
+reports have a week of history within minutes. It sends to the server's own
+syslog listener, so everything goes through the real parsers, rules and
+offenses. The logs are real rows that stay until retention removes them: use it
+on a test server or the Docker trial, not one whose data you report on.
 
 `./generate_seclogs` streams realistic, randomly generated security logs into a
 running install over syslog (UDP or TCP) at a controlled rate, for minutes or

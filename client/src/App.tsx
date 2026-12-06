@@ -60,6 +60,7 @@ const MobileDashboard     = lazyWithReload(() => import("@/pages/mobile-dashboar
 const MobileInstall       = lazyWithReload(() => import("@/pages/mobile-install"));
 const MobileApp           = lazyWithReload(() => import("@/pages/mobile-app"));
 const PurpleTeam          = lazyWithReload(() => import("@/pages/purple-team"));
+const LogSimulator        = lazyWithReload(() => import("@/pages/log-simulator"));
 const EdrIntegrations     = lazyWithReload(() => import("@/pages/edr-integrations"));
 const FileWatchSources    = lazyWithReload(() => import("@/pages/file-watch-sources"));
 
@@ -256,6 +257,7 @@ function Router() {
       <Route path="/soc-command-center" component={DashboardsHub} />
       <Route path="/attack-chains" component={InvestigateHub} />
       <Route path="/purple-team" component={PurpleTeam} />
+      <Route path="/log-simulator" component={LogSimulator} />
       <Route path="/threat-hunting" component={HuntingHub} />
       <Route path="/hunt-workbench" component={HuntingHub} />
       <Route path="/notebooks" component={HuntingHub} />

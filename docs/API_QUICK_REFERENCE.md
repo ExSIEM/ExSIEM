@@ -948,6 +948,20 @@ sends it; a broad search no longer waits for every match to be counted.
 
 ---
 
+### Log Simulator (`/api/log-simulator`)
+
+Synthetic logs through the server's own syslog listener (TCP, loopback) — the
+GUI for `./generate_seclogs`. Admin only; `start` also requires being an admin
+of the tenant an unmatched syslog sender is filed in (or a superadmin).
+
+| Method | Path | Description |
+|--------|------|-------------|
+| `GET` | `/api/log-simulator` | Log families, campaigns, limits, the current or last run, and whether you may start one |
+| `POST` | `/api/log-simulator/start` | Start a run: `{"mode":"live","eps":20,"durationSec":3600}` or `{"mode":"backfill","days":7,"events":20000,"campaignCount":40}`; optional `families`, `campaigns`, `iocs`, `iocRate`, `seed`. 409 while one runs |
+| `POST` | `/api/log-simulator/stop` | Stop the current run |
+
+---
+
 ### Alerts & Offenses
 
 #### Alerts (`/api/siem/alerts/...`)

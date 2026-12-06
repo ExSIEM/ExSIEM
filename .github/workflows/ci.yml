@@ -6687,6 +6687,9 @@ jobs:
         name: 'Every compose file that runs ClickHouse probes it the way that works (clickhouse-client first, 127.0.0.1 not localhost, three minutes for a first boot — the old probe failed the first real Docker trial with "container exsiem-clickhouse is unhealthy")'
         run: npx tsx tests/clickhouse-healthcheck-is-the-same-everywhere.test.ts
       - if: *j23s3
+        name: 'The Log Simulator sends what generate_seclogs sends, through the syslog listener (limits held; a past-days run carries past header times across the whole window and never a bare line; the log-type filter holds; live runs one at a time and stop; a missing listener is reported; admin-only, tenant-checked)'
+        run: npx tsx tests/log-simulator-sends-through-syslog.test.ts
+      - if: *j23s3
         name: 'The root scratch directory never lives under a TMPDIR someone else can change (EXSIEM-109-014: an inherited TMPDIR owned by, or writable by, another account is ignored; every other root temp file is inside the 0700 directory)'
         run: npx tsx tests/root-scratch-ignores-an-untrusted-tmpdir.test.ts
       - if: *j23s3

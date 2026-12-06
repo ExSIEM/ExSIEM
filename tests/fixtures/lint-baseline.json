@@ -1,5 +1,5 @@
 {
-  "total": 3314,
+  "total": 3313,
   "byRule": {
     "@typescript-eslint/no-floating-promises": 388,
     "@typescript-eslint/no-misused-promises": 1929,
@@ -12,7 +12,7 @@
     "no-irregular-whitespace": 1,
     "no-loss-of-precision": 1,
     "no-sparse-arrays": 3,
-    "no-unused-vars": 24,
+    "no-unused-vars": 23,
     "no-useless-assignment": 77,
     "no-useless-catch": 2,
     "prefer-const": 54
@@ -420,7 +420,7 @@
     "tools/rule-evidence-overlap-audit.mjs": 3,
     "tools/rule-inventory.mjs": 3,
     "tools/rule-reachability-audit.mjs": 1,
-    "tools/seclog-generator.mjs": 5,
+    "tools/seclog-generator.mjs": 4,
     "tools/support-bundle.mjs": 2,
     "tools/ui-crud-smoke.mjs": 1,
     "tools/verify-api-docs.mjs": 3

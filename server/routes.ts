@@ -227,6 +227,7 @@ import { registerAiModelRoutes, invalidateAiModelsListCache } from './routes/aiM
 import { registerMispConfigRoutes } from './routes/mispConfigs';
 import { registerNetworkAssetRoutes } from './routes/networkAssets';
 import { registerIocRoutes } from './routes/iocs';
+import { registerLogSimulatorRoutes } from './routes/logSimulator';
 import { exqlInFlightCap } from './exqlInFlight';
 import { registerSystemSecurityRoutes } from './routes/systemSecurity';
 import { registerWebhookRoutes } from './routes/webhooks';
@@ -13727,6 +13728,9 @@ Be specific, actionable, and concise. Use security terminology.`;
   // Extracted to server/routes/iocs.ts. Registered HERE, at the exact
   // position the inline block occupied — Express matches in registration order.
   registerIocRoutes(app);
+
+  // Log Simulator: synthetic logs through this server's own syslog listener.
+  registerLogSimulatorRoutes(app);
 
   // ── Fleet health SLA (Wave 8b) ───────────────────────────────────────────
   // Server-side heartbeat SLA + stale/degraded detection. Admin + tenant-scoped.

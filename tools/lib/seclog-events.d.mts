@@ -1,0 +1,18 @@
+// Types for seclog-events.mjs, which the server imports for the Log Simulator.
+export function setClock(fn: (() => Date) | null): void;
+export function now(): Date;
+export function seedRng(seed: number | null | undefined): void;
+export function rnd(): number;
+export function ri(min: number, max: number): number;
+export function pick<T>(arr: readonly T[]): T;
+export function chance(p: number): boolean;
+export const HOSTS: Record<string, string[]>;
+export const ALL_HOSTS: string[];
+export const IOC_POOL: { ip: string[]; domain: string[]; hash: string[]; url: string[] };
+export function buildIocPool(count: number): void;
+export const FAMILIES: ReadonlyArray<{ key: string; weight: number; label: string; description: string; fn: (useIoc: boolean) => string }>;
+export const FAMILY_KEYS: string[];
+export function backgroundEvent(useIoc: boolean, families?: readonly string[]): string;
+export const CAMPAIGNS: ReadonlyArray<[string, () => string[]]>;
+export const CAMPAIGN_INFO: Record<string, { label: string; description: string }>;
+export function envelope(line: string, at: Date, fallbackHost?: string): string;

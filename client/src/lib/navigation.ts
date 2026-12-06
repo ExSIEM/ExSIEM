@@ -41,7 +41,7 @@ import {
   SlidersHorizontal, ShieldHalf, Telescope, BarChart3, Waypoints, ShieldAlert,
   Route as RouteIcon, Terminal, UserSearch, FileBox, Calculator, Handshake,
   FileSearch, Bookmark, FileStack, Table2, Laptop, BellRing, BookOpen,
-  LifeBuoy, DownloadCloud, Smartphone, ShieldCheck, Rocket, ListChecks, FileText } from "lucide-react";
+  LifeBuoy, DownloadCloud, Smartphone, ShieldCheck, Rocket, ListChecks, FileText, FlaskConical } from "lucide-react";
 import type { Role } from "@/hooks/useRole";
 
 export interface NavItem {
@@ -533,6 +533,11 @@ export const NAV_SECTIONS: NavSection[] = [
           "log source", "syslog", "collector", "connector", "ingest", "feed", "onboard source",
           "windows event", "firewall", "cloudtrail", "o365", "add source", "parser", "bindplane",
         ],
+      },
+      {
+        icon: FlaskConical, label: "Log Simulator", href: "/log-simulator", minRole: "admin", requires: "admin", hidden: true,
+        description: "Send synthetic logs through the real pipeline — live, or days of history",
+        keywords: ["test", "test logs", "simulate", "simulator", "generate logs", "synthetic", "fake logs", "demo", "backfill", "soak", "generate_seclogs"],
       },
       {
         icon: FileStack, label: "Log Management", href: "/log-management", requires: "admin",
