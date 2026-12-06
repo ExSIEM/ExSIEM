@@ -78,7 +78,8 @@ export function registerCertificateRoutes(app: Express): void {
   app.get("/api/certificates/internal-ca.crt", apiLimiter, isAuthenticated, requireSuperAdmin, asyncHandler(async (_req: any, res) => {
     try {
       const ca = await getInternalCa();
-      if (!ca) return res.status(404).json({ error: "No internal CA has been created" });
+      // 409, not 404: the route exists; the deployment has no CA yet.
+      if (!ca) return res.status(409).json({ error: "No internal CA has been created yet — create it first" });
       res.setHeader("Content-Type", "application/x-x509-ca-cert");
       res.setHeader("Content-Disposition", 'attachment; filename="exsiem-internal-ca.crt"');
       res.send(ca.certPem);

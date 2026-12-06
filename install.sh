@@ -112,11 +112,12 @@ readonly EXSIEM_BASE_TOOLS=(
                          # the Agents page hands Windows users a ready installer
                          # (server/agentMsi.ts); without it the page falls back
                          # to the PowerShell script and says so
-    "osslsigncode:osslsigncode" # Authenticode-signs the Windows installers with the
-                         # certificate set in System → Certificates
-                         # (server/certificates.ts); without it signing is off
-                         # and the screen says why
 )
+# Not in the list above, on purpose: osslsigncode. It only signs Windows
+# installers once a certificate is set in System → Certificates, so it is
+# installed when this host can get it (_optional_osslsigncode) and never a
+# reason to refuse an install — an --offline host without it installs exactly
+# as before, and the Certificates screen says signing is unavailable and why.
 
 # The list above is written in Ubuntu's names. On the RHEL family three entries
 # differ, and one is not a prerequisite there:
@@ -128,8 +129,6 @@ readonly EXSIEM_BASE_TOOLS=(
 #             a configured repository offers it and reported when none does,
 #             never a reason to refuse the install. Without it the Agents page
 #             hands Windows users the PowerShell script and says so.
-#   osslsigncode  the same: EPEL, installed when offered, reported when not.
-#             Without it System → Certificates cannot sign installers and says so.
 # Prints "command:package" for this host's family, or nothing for an entry that
 # does not apply to it.
 _base_tool_for_os() {  # $1 = "command:package" as listed above
@@ -138,7 +137,7 @@ _base_tool_for_os() {  # $1 = "command:package" as listed above
         case "$cmd" in
             cron)     cmd=crond; pkg=cronie ;;
             ss)       pkg=iproute ;;
-            fuser|msibuild|osslsigncode) return 0 ;;
+            fuser|msibuild) return 0 ;;
         esac
     fi
     printf '%s:%s\n' "$cmd" "$pkg"
@@ -968,7 +967,9 @@ preflight_checks() {
     fi
     if is_rhel && [[ "$NETWORK_OFFLINE" != "true" ]]; then
         _rhel_optional_msitools
-        _rhel_optional_osslsigncode
+    fi
+    if [[ "$NETWORK_OFFLINE" != "true" ]]; then
+        _optional_osslsigncode
     fi
 
     # Port collision check. If something else is already bound on $APP_PORT
@@ -1630,17 +1631,22 @@ _rhel_optional_msitools() {
     echo "     To get the MSI: enable EPEL, 'dnf install msitools', then restart the exsiem service."
 }
 
-# osslsigncode signs the Windows installers (System → Certificates). Same
-# shape as msitools above: EPEL on this family, never a reason to stop.
-_rhel_optional_osslsigncode() {
+# osslsigncode signs the Windows installers (System → Certificates). Optional
+# on every family: installed when a repository this host already uses offers
+# it (Ubuntu universe; EPEL on the RHEL family), reported when not, never a
+# reason to stop. Online only — the offline preflight does not ask for it.
+_optional_osslsigncode() {
     command -v osslsigncode &>/dev/null && return 0
-    command -v dnf &>/dev/null || return 0
-    if dnf install -y -q osslsigncode >/dev/null 2>&1 && command -v osslsigncode &>/dev/null; then
+    if command -v apt-get &>/dev/null; then
+        DEBIAN_FRONTEND=noninteractive apt-get "${APT_LOCK_WAIT[@]}" install -y -qq osslsigncode >/dev/null 2>&1 || true
+    elif command -v dnf &>/dev/null; then
+        dnf install -y -q osslsigncode >/dev/null 2>&1 || true
+    fi
+    if command -v osslsigncode &>/dev/null; then
         print_success "osslsigncode installed (signs the Windows agent installers)"
         return 0
     fi
-    print_warning "osslsigncode is not available from this host's repositories (it is in EPEL, which is not enabled here)."
-    echo "     Windows installers are served unsigned until it is: enable EPEL, 'dnf install osslsigncode', then restart the exsiem service."
+    print_warning "osslsigncode is not available from this host's repositories — Windows installers are served unsigned until it is installed (Ubuntu: universe; RHEL family: EPEL)."
 }
 
 # Refresh the package index and apply updates on the RHEL family. The same two

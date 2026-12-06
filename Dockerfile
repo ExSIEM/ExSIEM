@@ -12,9 +12,10 @@ WORKDIR /app
 # script for Windows, and says so. The MSI itself is fetched at deploy time by
 # tools/fetch-agent-msi.sh into EXSIEM_AGENT_DIST_DIR (mount a volume there).
 # git: the configuration backup to Git (Backup & Recovery) shells out to it.
-# openssl + osslsigncode: System → Certificates issues certificates and signs
-# the Windows agent installers with them (server/certificates.ts).
-RUN apk add --no-cache dumb-init msitools git openssl osslsigncode
+# openssl: System → Certificates issues certificates with it. osslsigncode
+# (which signs the Windows installers) is NOT installed: Alpine has no package
+# for it, so on this image the screen reports signing as unavailable.
+RUN apk add --no-cache dumb-init msitools git openssl
 COPY package*.json ./
 RUN npm ci --production=true --ignore-scripts
 COPY --from=builder /app/dist ./dist

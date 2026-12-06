@@ -595,7 +595,7 @@ export const NAV_SECTIONS: NavSection[] = [
         keywords: ["update", "upgrade", "version", "release", "patch release", "changelog", "download"],
       },
       {
-        icon: Lock, label: "Certificates", href: "/certificates", minRole: "superadmin", requires: "admin", hidden: true,
+        icon: Lock, label: "Certificates", href: "/certificates", minRole: "superadmin", requires: "superadmin", hidden: true,
         description: "HTTPS certificate, internal CA, and signing the Windows agent installers",
         keywords: ["certificate", "tls", "ssl", "https", "csr", "code signing", "authenticode", "pfx", "msi signing", "ca"],
       },

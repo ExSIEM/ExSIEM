@@ -34,9 +34,10 @@ FROM node:22-alpine AS production
 
 RUN addgroup -g 1001 -S exsiem && adduser -S exsiem -u 1001 -G exsiem
 # git: the configuration backup to Git (Backup & Recovery) shells out to it.
-# openssl + osslsigncode: System → Certificates issues certificates and signs
-# the Windows agent installers with them (server/certificates.ts).
-RUN apk add --no-cache curl tini postgresql-client git openssl osslsigncode && rm -rf /var/cache/apk/*
+# openssl: System → Certificates issues certificates with it. osslsigncode
+# (which signs the Windows installers) is NOT installed: Alpine has no package
+# for it, so on this image the screen reports signing as unavailable.
+RUN apk add --no-cache curl tini postgresql-client git openssl && rm -rf /var/cache/apk/*
 
 WORKDIR /app
 

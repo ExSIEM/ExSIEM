@@ -91,6 +91,15 @@ try {
     ok(/(license|secret|password|token|api[_-]?key|private)/i.test(k), `system_settings row "${k}" is one GET /api/system/settings redacts`);
   }
 
+  console.log("\n── Signing is optional: it never stops an install ──");
+  const installSh = readFileSync(join(ROOT, "install.sh"), "utf8");
+  const baseTools = installSh.slice(installSh.indexOf("readonly EXSIEM_BASE_TOOLS=("), installSh.indexOf("\n)\n", installSh.indexOf("readonly EXSIEM_BASE_TOOLS=(")));
+  ok(baseTools.length > 0 && !/^\s*"osslsigncode:/m.test(baseTools),
+    "osslsigncode is not a REQUIRED base tool — an --offline host without it must still install (the offline preflight refuses on any missing base tool)");
+  ok(/if \[\[ "\$NETWORK_OFFLINE" != "true" \]\]; then\s*\n\s*_optional_osslsigncode/.test(installSh),
+    "online installs try to install it, best-effort");
+  ok(/_optional_osslsigncode\(\) \{[\s\S]*?\|\| true[\s\S]*?print_warning/.test(installSh), "…and a host whose repositories lack it is warned, not stopped");
+
   console.log("\n── Names ──");
   ok(JSON.stringify(C.normaliseHostNames([" SIEM.Example.test ", "10.0.0.5", "siem.example.test", "[fd00::1]"])) === JSON.stringify(["siem.example.test", "10.0.0.5", "fd00::1"]),
     "hostnames are trimmed, lower-cased and de-duplicated; IPv4 and IPv6 accepted");
