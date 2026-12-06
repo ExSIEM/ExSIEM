@@ -1,7 +1,7 @@
 {
-  "total": 3313,
+  "total": 3311,
   "byRule": {
-    "@typescript-eslint/no-floating-promises": 388,
+    "@typescript-eslint/no-floating-promises": 386,
     "@typescript-eslint/no-misused-promises": 1929,
     "@typescript-eslint/no-unused-vars": 824,
     "eqeqeq": 3,
@@ -129,7 +129,7 @@
     "client/src/pages/supply-chain.tsx": 13,
     "client/src/pages/support.tsx": 2,
     "client/src/pages/suppression-rules.tsx": 3,
-    "client/src/pages/system-health.tsx": 8,
+    "client/src/pages/system-health.tsx": 6,
     "client/src/pages/tenants.tsx": 11,
     "client/src/pages/threat-hunting.tsx": 27,
     "client/src/pages/threat-intel.tsx": 13,

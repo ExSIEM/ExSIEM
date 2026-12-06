@@ -595,6 +595,11 @@ export const NAV_SECTIONS: NavSection[] = [
         keywords: ["update", "upgrade", "version", "release", "patch release", "changelog", "download"],
       },
       {
+        icon: Lock, label: "Certificates", href: "/certificates", minRole: "superadmin", requires: "admin", hidden: true,
+        description: "HTTPS certificate, internal CA, and signing the Windows agent installers",
+        keywords: ["certificate", "tls", "ssl", "https", "csr", "code signing", "authenticode", "pfx", "msi signing", "ca"],
+      },
+      {
         icon: BellRing, label: "Notifications & Integrations", href: "/notifications", requires: "admin",
         description: "Where alerts go: email, Slack, webhooks, push",
         keywords: ["notification", "email", "slack", "teams", "webhook", "pagerduty", "push", "smtp", "alerting channel"],
@@ -978,6 +983,7 @@ const TAB_HOME: Record<string, string> = {
   "storage-settings": "/retention-settings",
   "ueba": "/investigate",
   "update-center": "/system-health",
+  "certificates": "/system-health",
   "vulnerability-overview": "/vulnerabilities",
   "zero-trust": "/compliance",
 };

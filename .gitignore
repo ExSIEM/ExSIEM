@@ -84,3 +84,7 @@ coverage/
 
 # scripts/trial-setup.sh: the trial admin's credentials
 .trial-credentials
+
+# Staged HTTPS certificate + private key written by server/tlsCert.ts installCert()
+# (process.cwd()/tls-staging) — never commit it.
+tls-staging/

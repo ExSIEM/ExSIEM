@@ -240,8 +240,9 @@ accented or non-Latin text matches it in any case; System Health warns about an
 older install whose database is not ([moving it](DEPLOYMENT.md#database-encoding)).
 
 `--tls-self-signed` generates a certificate so the first admin's password never
-crosses the network in clear; replace it later from **System Health → TLS
-Certificate**, or pass `--tls-cert`/`--tls-key` with your own. The installer will
+crosses the network in clear; replace it later from **System → Certificates**
+(paste your own, have your CA sign a request generated there, or issue one from
+ExSIEM's internal CA), or pass `--tls-cert`/`--tls-key` with your own. The installer will
 not run a standalone or manager install without a transport choice — plain HTTP
 exists only as `--allow-plaintext`, for a lab. Its own scratch files go in a
 private directory under `/tmp`, or under a `TMPDIR` only root can change: a
@@ -596,12 +597,12 @@ sudo bash install.sh [OPTIONS]
 | `--manager-port <port>` | `5000` | Manager node port (for `ingest` mode) |
 | `--node-name <name>` | `ingest-<hostname>` | Ingest node name shown in cluster view |
 | `--cluster-key <key>` | — | Shared cluster secret from manager's `.env` (required for `ingest` mode) |
-| `--tls-self-signed` | `false` | Generate a 10-year self-signed cert + key into `/etc/exsiem/tls/` and serve HTTPS from the first boot (the recommended default; the interactive prompt's option 1). It names **every** address and hostname this box answers on — so administering it from another computer, by IP or by name, raises no certificate-name error and an agent pointed at any of them still verifies. Replace it later from **System Health → TLS Certificate**. Agents refuse it until pinned (`SERVER_FINGERPRINT=<sha256>`, printed in the summary) or trusted. |
+| `--tls-self-signed` | `false` | Generate a 10-year self-signed cert + key into `/etc/exsiem/tls/` and serve HTTPS from the first boot (the recommended default; the interactive prompt's option 1). It names **every** address and hostname this box answers on — so administering it from another computer, by IP or by name, raises no certificate-name error and an agent pointed at any of them still verifies. Replace it later from **System → Certificates**. Agents refuse it until pinned (`SERVER_FINGERPRINT=<sha256>`, printed in the summary) or trusted. |
 | `--tls-cert <path>` | — | PEM-encoded X.509 server cert (full chain). Enables HTTPS on port 443 via nginx. |
 | `--tls-key <path>` | — | PEM-encoded private key paired with `--tls-cert`. |
 | `--allow-plaintext` | `false` | **Lab only.** Serve plain HTTP: logins, session cookies, API keys and every log record cross the network unencrypted. Every address the installer prints is labelled `PLAINTEXT — lab only`, and `ufw` opens only port 80. |
 | `--tls-server-name <host>` | `_` | ServerName for the HTTPS vhost (also a SAN of the self-signed cert). |
-| `--enable-cert-ui` | `false` | Install a scoped sudoers helper so admins can replace the TLS cert from the **System Health** page in one click (no SSH / nginx editing). See [System Health & Maintenance Alerts](#system-health--maintenance-alerts). |
+| `--enable-cert-ui` | `false` | Install a scoped sudoers helper so admins can replace the TLS cert from **System → Certificates** in one click (no SSH / nginx editing). See [Certificates](#certificates--https-an-internal-ca-and-signed-windows-installers). |
 | `--yes`, `-y` | `false` | Non-interactive: accept defaults / use `--mode` without prompting (CI/IaC). |
 
 **A standalone or manager install must choose exactly one of `--tls-self-signed`, `--tls-cert`+`--tls-key` or `--allow-plaintext`.** With none of them the installer asks on a terminal and refuses everywhere else — a pipe, CI, `--yes` — *before* it changes anything on the host, naming the three. It used to default to plain HTTP: `COOKIE_SECURE=false`, an HTTP-only nginx site, `Nginx Full` opened in `ufw`, and `http://<ip>` printed as the address to use. Ingest and database nodes have no web front door and take no transport flag.
@@ -2587,8 +2588,10 @@ Your ExSIEM server builds it, on demand, from the official Windows `node.exe`
 build). That is the whole supply chain: no Windows machine, no `msitools`, no
 GitHub Release, nothing to pre-cache. **The first download takes about 15
 seconds** while the base runtime is fetched; later ones take about 12. The file
-is ~80 MB because the Node runtime travels inside it, and it ships **unsigned** —
-Authenticode-sign it with your own certificate if your fleet requires that.
+is ~80 MB because the Node runtime travels inside it. It is **unsigned until you
+give the server a code-signing certificate** in **System → Certificates** —
+your own PFX, or one issued by ExSIEM's internal CA — and from then on every
+Windows installer it hands out is Authenticode-signed with it ([Certificates](#certificates--https-an-internal-ca-and-signed-windows-installers)).
 
 **It proves it can reach ExSIEM before it changes anything.** The installer calls
 `/api/health` on your server and then makes an **authenticated** call with this
@@ -2959,6 +2962,10 @@ refused.
 > authenticate its publisher, and a `.sha256` from the same release proves
 > integrity, not origin. Push and pull-request builds still run unsigned and say
 > so in the job summary; that lane exists to prove the `.wxs` compiles.
+> **Or let the server sign.** With a code-signing certificate in
+> **System → Certificates**, the server signs the generic MSI and every
+> per-agent MSI (which baking otherwise leaves unsigned) itself — no CI secret
+> needed ([Certificates](#certificates--https-an-internal-ca-and-signed-windows-installers)).
 > On the server, `EXSIEM_MSI_EXPECTED_SIGNER=<certificate CN>` makes
 > `tools/fetch-agent-msi.sh` refuse any package not signed by that CN, and it is
 > **required** for a locally supplied `--from` package.
@@ -3924,16 +3931,57 @@ through to the success view, an empty box beside a Copy button that silently
 does nothing on no report text. It now reads `isError`/`error` too and shows
 the failure plainly, with the query's own message and a Retry.
 
-### Easy TLS certificate replacement
+### Certificates — HTTPS, an internal CA, and signed Windows installers
 
-Replacing the server certificate is normally an SSH-and-edit-nginx ordeal. On the System Health **TLS Certificate** card you:
+**System → Certificates** (superadmins) holds every certificate the deployment
+needs, on one screen, and can make all of them itself so it works before you
+buy anything:
 
-1. See the current cert — subject, SANs, issuer, expiry, days-left.
-2. Paste the new PEM certificate (full chain) and private key.
-3. **Validate** — instant feedback: confirms the private key matches the cert and surfaces subject/SANs/expiry; warns on expired / self-signed / soon-to-expire.
-4. **Install** — writes the validated pair to the nginx cert paths (`/etc/exsiem/tls/server.{crt,key}`, overridable via `SSL_CERT_PATH` / `SSL_KEY_PATH`), backs up the old files, and reloads nginx.
+- **Internal CA.** One click creates a certificate authority on the server. Download
+  its certificate and push it once to your endpoints — Group Policy (Trusted Root
+  Certification Authorities), Intune (Trusted certificate profile), or
+  `Import-Certificate -FilePath .\exsiem-internal-ca.crt -CertStoreLocation Cert:\LocalMachine\Root`
+  on one machine. Everything it issues is then trusted there.
+- **HTTPS certificate** — three ways in: **issue one from the internal CA** for
+  the names the server is reached by; **have your own CA sign it** (the server
+  generates the key and a signing request, the key never leaves it, and you paste
+  back only the certificate); or **paste a certificate and key**. Each is
+  validated (key matches, names, expiry) and installed into nginx, which reloads.
+- **Windows installer signing** — **issue a code-signing certificate from the
+  internal CA**, or **upload your own** (`.pfx`/`.p12`, legacy Windows exports
+  included). From then on the server Authenticode-signs every Windows installer it
+  hands out with `osslsigncode`: each agent's MSI and `.exe`, the generic MSI for
+  Group Policy and Intune, and the `.exe` agents upgrade themselves with. The
+  per-agent MSI had no way to be signed before — baking its URL and key into it
+  breaks any signature it carried.
 
-Because the service runs as a non-root user, install either applies directly (when permitted) or returns **one copy-paste command** to finish as root. Run the installer with **`--enable-cert-ui`** to drop a tightly-scoped sudoers helper (one fixed, root-owned command — no wildcards) so the **Install** button becomes a true one-click action.
+Why it matters, and the limits, plainly:
+
+- **Changing the HTTPS root cuts off installed agents.** An agent trusts the root
+  of the chain it was installed against, and has no way to learn a new one. Moving
+  from the installer's self-signed certificate to any other root means reinstalling
+  those agents, so the screen asks before it does that. Once on the internal CA,
+  renewals from it change nothing on the endpoints.
+- **A private CA is trusted only where you deployed it.** On those machines
+  Windows names your publisher instead of "Unknown publisher"; SmartScreen
+  reputation is a separate thing a private CA does not earn.
+- **Signing fails closed.** With a certificate configured and `osslsigncode`
+  missing or broken, a download is refused with the reason, never served unsigned.
+  `install.sh` and both Docker images install `osslsigncode`; RHEL-family hosts get
+  it from EPEL when enabled.
+- **Timestamps are optional.** Without `EXSIEM_CODE_SIGNING_TIMESTAMP_URL`,
+  signatures stop validating when the signing certificate expires; with it, signing
+  needs that server reachable ([reference](docs/CONFIGURATION.md#certificates-and-installer-signing)).
+- **The keys stay on the server, encrypted** with `FIELD_ENCRYPTION_KEY`, and no
+  route returns one. Whoever controls the server could sign software your endpoints
+  trust — as they already could through the agent update channel.
+
+The service runs as a non-root user, so installing an HTTPS certificate either
+applies directly (when permitted) or returns **one copy-paste command** to finish as
+root. Run the installer with **`--enable-cert-ui`** to drop a tightly-scoped sudoers
+helper (one fixed, root-owned command — no wildcards) so **Install** is one click.
+The certificate paths are `/etc/exsiem/tls/server.{crt,key}`, overridable via
+`SSL_CERT_PATH` / `SSL_KEY_PATH`.
 
 ### Support bundle — `./logs_collect`
 

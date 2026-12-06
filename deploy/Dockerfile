@@ -34,7 +34,9 @@ FROM node:22-alpine AS production
 
 RUN addgroup -g 1001 -S exsiem && adduser -S exsiem -u 1001 -G exsiem
 # git: the configuration backup to Git (Backup & Recovery) shells out to it.
-RUN apk add --no-cache curl tini postgresql-client git && rm -rf /var/cache/apk/*
+# openssl + osslsigncode: System → Certificates issues certificates and signs
+# the Windows agent installers with them (server/certificates.ts).
+RUN apk add --no-cache curl tini postgresql-client git openssl osslsigncode && rm -rf /var/cache/apk/*
 
 WORKDIR /app
 

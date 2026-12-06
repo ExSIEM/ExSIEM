@@ -200,9 +200,10 @@ does not. Check the fingerprint the installer printed before you accept it.
 
 **Replace it with a real certificate when you have one.** Three ways, any time:
 
-- **System Health → TLS Certificate** in the UI — paste the new certificate and
-  key. One click if the installer ran with `--enable-cert-ui`; otherwise the
-  page hands you a single root command to run.
+- **System → Certificates** in the UI — paste the new certificate and key, have
+  your CA sign a request generated there, or issue one from ExSIEM's internal
+  CA. One click if the installer ran with `--enable-cert-ui`; otherwise the page
+  hands you a single root command to run.
 - **Re-run the installer** with `--tls-cert <fullchain.pem> --tls-key <privkey.pem>`.
   Re-running is safe: it preserves the database and `.env`.
 - **Let's Encrypt**, once DNS points at this host: `certbot --nginx -d <fqdn>`

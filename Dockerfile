@@ -12,7 +12,9 @@ WORKDIR /app
 # script for Windows, and says so. The MSI itself is fetched at deploy time by
 # tools/fetch-agent-msi.sh into EXSIEM_AGENT_DIST_DIR (mount a volume there).
 # git: the configuration backup to Git (Backup & Recovery) shells out to it.
-RUN apk add --no-cache dumb-init msitools git
+# openssl + osslsigncode: System → Certificates issues certificates and signs
+# the Windows agent installers with them (server/certificates.ts).
+RUN apk add --no-cache dumb-init msitools git openssl osslsigncode
 COPY package*.json ./
 RUN npm ci --production=true --ignore-scripts
 COPY --from=builder /app/dist ./dist

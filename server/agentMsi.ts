@@ -37,9 +37,10 @@
  * WHAT THIS DOES NOT DO
  * =====================
  * Baking modifies the file, so a baked MSI is unsigned by construction even if
- * the generic one was Authenticode-signed. The GENERIC MSI (served unmodified at
- * /downloads/agent/ExSIEMAgent.msi for GPO/Intune/SCCM with properties on the
- * command line) is the one to sign. Stated in the UI and the docs, not hidden.
+ * the generic one was Authenticode-signed. It is signed AFTERWARDS, on its way
+ * out of the download route, when the deployment has a code-signing
+ * certificate (System → Certificates, server/certificates.ts); without one it is
+ * served unsigned, and the UI and the docs say so.
  *
  * FAIL HONESTLY
  * =============

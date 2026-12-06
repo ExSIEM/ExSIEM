@@ -1,6 +1,6 @@
 # ExSIEM API Reference
 
-> Version 2.1405.0 · 1277 endpoints · generated from the live route table.
+> Version 2.1405.0 · 1287 endpoints · generated from the live route table.
 
 > Two kinds of endpoint are deliberately absent, because a walk of the router stack cannot see them. The `/api/detection-coverage/*` routes are reached through a closure that forwards to their router (server/routes.ts mounts them that way on purpose, so the router's blanket `isAuthenticated` does not gate all of `/api`), and nothing can enumerate a router held inside a closure. `/api/login`, `/api/callback` and `/api/logout` exist only when OIDC SSO is configured, so they are absent from a default install's table. Said here rather than left for a reader to discover.
 
@@ -57,6 +57,7 @@ Auth: session cookie (`POST /api/auth/login`) or `X-API-Key` header. All endpoin
 - [calculated-roi-metrics](#calculated-roi-metrics) (1)
 - [cases](#cases) (26)
 - [causality](#causality) (2)
+- [certificates](#certificates) (10)
 - [chart](#chart) (1)
 - [clickhouse](#clickhouse) (3)
 - [cloudtrail-collectors](#cloudtrail-collectors) (8)
@@ -652,6 +653,21 @@ Auth: session cookie (`POST /api/auth/login`) or `X-API-Key` header. All endpoin
 |--------|------|-------------|
 | `POST` | `/api/causality/analyze` | Create analyze |
 | `POST` | `/api/causality/offense/:offenseId` | Create offense |
+
+## certificates
+
+| Method | Path | Description |
+|--------|------|-------------|
+| `GET` | `/api/certificates` | List certificates |
+| `DELETE` | `/api/certificates/code-signing` | Delete code signing |
+| `POST` | `/api/certificates/code-signing/issue` | Issue issue |
+| `POST` | `/api/certificates/code-signing/upload` | Upload upload |
+| `DELETE` | `/api/certificates/https/csr` | Delete csr |
+| `POST` | `/api/certificates/https/csr` | Csr csr |
+| `POST` | `/api/certificates/https/install` | Install install |
+| `POST` | `/api/certificates/https/issue` | Issue issue |
+| `POST` | `/api/certificates/internal-ca` | Create internal ca |
+| `GET` | `/api/certificates/internal-ca.crt` | List internal ca.crts |
 
 ## chart
 

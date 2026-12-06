@@ -287,6 +287,7 @@ function Router() {
       <Route path="/branding" component={TenantsHub} />
       <Route path="/update-center" component={SystemHub} />
       <Route path="/license" component={SystemHub} />
+      <Route path="/certificates" component={SystemHub} />
       <Route path="/detection-content" component={DetectionsHub} />
       <Route component={NotFound} />
     </Switch>

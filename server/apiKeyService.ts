@@ -413,7 +413,7 @@ const WRITE_PATH_RULES: Array<{ prefixes: string[]; scopes: string[] }> = [
   // (rewriting user roles), inject branding CSS or rewrite the session policy.
   { prefixes: ["/api/webhooks", "/api/notification-channels", "/api/ldap", "/api/auth/saml",
                "/api/sso-configs", "/api/sso", "/api/sso-config", "/api/storage", "/api/siem/storage-backends",
-               "/api/retention-policies", "/api/ip-access-rules", "/api/system",
+               "/api/retention-policies", "/api/ip-access-rules", "/api/system", "/api/certificates",
                "/api/system-settings", "/api/system-security", "/api/system-status",
                "/api/admin", "/api/license", "/api/branding", "/api/themes",
                "/api/clickhouse", "/api/timescaledb", "/api/backup", "/api/maintenance-alerts",
@@ -802,7 +802,7 @@ const READ_SENSITIVE_PATH_RULES: Array<{ prefixes: string[]; scopes: string[] }>
   // exactly "/api/sso-configs" — sat outside the rule written to cover SSO.
   { prefixes: ["/api/webhooks", "/api/notification-channels", "/api/ldap", "/api/auth/saml",
                "/api/sso-configs", "/api/storage", "/api/siem/storage-backends",
-               "/api/retention-policies", "/api/ip-access-rules", "/api/system",
+               "/api/retention-policies", "/api/ip-access-rules", "/api/system", "/api/certificates",
                "/api/system-settings", "/api/system-security", "/api/system-status",
                "/api/admin", "/api/license", "/api/branding", "/api/themes",
                "/api/clickhouse", "/api/timescaledb", "/api/backup", "/api/maintenance-alerts",

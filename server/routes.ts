@@ -228,6 +228,9 @@ import { registerMispConfigRoutes } from './routes/mispConfigs';
 import { registerNetworkAssetRoutes } from './routes/networkAssets';
 import { registerIocRoutes } from './routes/iocs';
 import { registerLogSimulatorRoutes } from './routes/logSimulator';
+import { registerCertificateRoutes } from './routes/certificates';
+import { asyncHandler } from './lib/asyncHandler';
+import { SIGNABLE_CONTENT_TYPES, signServedInstaller, signedCopyOf } from './certificates';
 import { exqlInFlightCap } from './exqlInFlight';
 import { registerSystemSecurityRoutes } from './routes/systemSecurity';
 import { registerWebhookRoutes } from './routes/webhooks';
@@ -288,7 +291,7 @@ import { annotateRejectedRules, assembleLogPipelineBlock, validatePipelineRule }
 import { resolveAgentConfig, effectiveConfigUpdatedAt, isLiveQueryEnabled, signAgentConfig } from './agentConfig';
 import { assembleAgentVulnerabilityStatus } from "./agentHubStatus";
 import { buildAgentVersionManifest, buildAgentSeaManifest } from './agentVersion';
-import { genericExeIfReady as seaExeIfReady, ensureGenericWindowsExe } from './agentExe';
+import { genericExeIfReady as seaExeIfReady, ensureGenericWindowsExe, exeCacheDir } from './agentExe';
 import { buildAgentAddonsManifest, ADDON_DOWNLOADABLES } from './agentAddons';
 import { assembleDetectionRuleBlock, validateDetectionRule, VALID_SEVERITIES as AGENT_DETECTION_SEVERITIES } from './predetect';
 import { subscribeLiveLogs, liveSubscriberCount, withSseSessionCheck, sessionUserId, platformSseAuth, revalidatingSseTick } from './liveLogBus';
@@ -318,7 +321,7 @@ import { getIpReputation, batchIpReputation, lookupGeo } from './ipReputationEng
 import { enrichIndicator, getEnrichment, getEnrichmentStats } from './iocEnrichmentService';
 import { computeIpBaseline, detectNetworkAnomalies, getTopActiveIps, getIpActivitySummary } from './networkBaseline';
 import { soarActions, soarPlaybookSteps as soarPlaybookStepsTable } from '@shared/schema';
-import { resolve as pathResolve, dirname as pathDirname, sep as pathSep } from 'path';
+import { resolve as pathResolve, dirname as pathDirname, sep as pathSep, join as pathJoin } from 'path';
 import { existsSync, readFileSync, statSync, openSync, readSync, closeSync, createWriteStream, mkdirSync, renameSync, rmSync } from 'fs';
 import { generateInstaller, INSTALLER_OS_LIST, AGENT_VERSION, INSTALLED_JS, RUNTIME_POLICIES, NODE_DIST_VERSION, MsiUnavailableError, type InstallerOs, type RuntimeFile } from './agentInstaller';
 import { findGenericMsi, windowsMsiCapability, genericMsiFilename, MSI_CONTENT_TYPE, MSI_DOWNLOAD_FILENAME } from './agentMsi';
@@ -2022,20 +2025,36 @@ export async function registerRoutes(app: Express): Promise<Server> {
       // the literal is never captured by :file(*). Cached on the server by
       // tools/fetch-agent-msi.sh; a real 404 (never the SPA page) when absent,
       // so the fetch script's magic-number check and a curl -f both see it.
-      app.get(['/downloads/agent/ExSIEMAgent.msi', `/downloads/agent/${genericMsiFilename()}`], apiLimiter, (_req, res) => {
+      //
+      // With a code-signing certificate configured (System → Certificates) the
+      // file served is a copy re-signed with it, cached per package and per
+      // certificate — and the .sha256 below describes THAT copy, so a rollout
+      // that checks the hash before deploying checks the bytes it received.
+      app.get(['/downloads/agent/ExSIEMAgent.msi', `/downloads/agent/${genericMsiFilename()}`], apiLimiter, asyncHandler(async (_req, res) => {
         const msi = findGenericMsi();
         if (!msi) return res.status(404).json({ message: windowsMsiCapability().reason });
+        let served: string;
+        try { served = await signedCopyOf(msi, pathJoin(exeCacheDir(), 'signed'), 'msi'); }
+        catch (e: any) { return res.status(e?.status ?? 503).json({ message: String(e?.message ?? e) }); }
         res.setHeader('Content-Type', MSI_CONTENT_TYPE);
         res.setHeader('Content-Disposition', `attachment; filename="${MSI_DOWNLOAD_FILENAME}"`);
-        res.sendFile(msi);
-      });
-      app.get(`/downloads/agent/${genericMsiFilename()}.sha256`, apiLimiter, (_req, res) => {
+        res.setHeader('X-ExSIEM-Authenticode', served === msi ? 'as-published' : 'signed');
+        res.sendFile(served);
+      }));
+      app.get(`/downloads/agent/${genericMsiFilename()}.sha256`, apiLimiter, asyncHandler(async (_req, res) => {
         const msi = findGenericMsi();
-        const sums = msi ? `${msi}.sha256` : null;
-        if (!sums || !existsSync(sums)) return res.status(404).json({ message: 'Not found' });
+        if (!msi) return res.status(404).json({ message: 'Not found' });
+        let served: string;
+        try { served = await signedCopyOf(msi, pathJoin(exeCacheDir(), 'signed'), 'msi'); }
+        catch (e: any) { return res.status(e?.status ?? 503).json({ message: String(e?.message ?? e) }); }
         res.setHeader('Content-Type', 'text/plain; charset=utf-8');
-        res.sendFile(sums);
-      });
+        if (served === msi) {
+          const sums = `${msi}.sha256`;
+          if (!existsSync(sums)) return res.status(404).json({ message: 'Not found' });
+          return res.sendFile(sums);
+        }
+        res.send(`${createHash('sha256').update(readFileSync(served)).digest('hex')}  ${genericMsiFilename()}\n`);
+      }));
       // The credential-free Windows executable. Two jobs, one file:
       //   • what a running .exe agent downloads to upgrade ITSELF (the SEA
       //     manifest names it, and the agent verifies its sha256 first);
@@ -6792,6 +6811,16 @@ function maskForwarderIds<T extends Record<string, any> | null | undefined>(tena
         }
       }
 
+      // Authenticode-signed with the deployment's certificate when one is set
+      // (System → Certificates). Signing that fails is a 503 naming why — never
+      // an unsigned file handed to an operator who configured signing.
+      try {
+        const out = await signServedInstaller(installer);
+        installer = out;
+        if (SIGNABLE_CONTENT_TYPES[installer.contentType]) res.setHeader("X-ExSIEM-Authenticode", out.signed ? "signed" : "unsigned");
+      } catch (e: any) {
+        return res.status(e?.status ?? 503).json({ message: String(e?.message ?? e) });
+      }
       res.setHeader("Content-Type", installer.contentType);
       res.setHeader("Content-Disposition", `attachment; filename="${installer.filename.replace(/[\r\n"\\]/g, "_")}"`);
       res.setHeader("Cache-Control", "no-store");
@@ -13731,6 +13760,7 @@ Be specific, actionable, and concise. Use security terminology.`;
 
   // Log Simulator: synthetic logs through this server's own syslog listener.
   registerLogSimulatorRoutes(app);
+  registerCertificateRoutes(app);
 
   // ── Fleet health SLA (Wave 8b) ───────────────────────────────────────────
   // Server-side heartbeat SLA + stale/degraded detection. Admin + tenant-scoped.
@@ -13978,6 +14008,13 @@ Be specific, actionable, and concise. Use security terminology.`;
           return res.status(503).json({ message: `Could not build ExSIEMAgent.exe on this server: ${reason}` });
         }
         installer = { filename: EXE_DOWNLOAD_FILENAME, contentType: EXE_CONTENT_TYPE, body };
+        try {
+          const out = await signServedInstaller(installer);
+          installer = out;
+          res.setHeader("X-ExSIEM-Authenticode", out.signed ? "signed" : "unsigned");
+        } catch (e: any) {
+          return res.status(e?.status ?? 503).json({ message: String(e?.message ?? e) });
+        }
         res.setHeader("Content-Type", installer.contentType);
         res.setHeader("Content-Disposition", `attachment; filename="${installer.filename}"`);
         res.setHeader("Cache-Control", "no-store");
@@ -14010,6 +14047,16 @@ Be specific, actionable, and concise. Use security terminology.`;
         }
       }
 
+      // Authenticode-signed with the deployment's certificate when one is set
+      // (System → Certificates). Signing that fails is a 503 naming why — never
+      // an unsigned file handed to an operator who configured signing.
+      try {
+        const out = await signServedInstaller(installer);
+        installer = out;
+        if (SIGNABLE_CONTENT_TYPES[installer.contentType]) res.setHeader("X-ExSIEM-Authenticode", out.signed ? "signed" : "unsigned");
+      } catch (e: any) {
+        return res.status(e?.status ?? 503).json({ message: String(e?.message ?? e) });
+      }
       res.setHeader("Content-Type", installer.contentType);
       res.setHeader("Content-Disposition", `attachment; filename="${installer.filename.replace(/[\r\n"\\]/g, "_")}"`);
       res.setHeader("Cache-Control", "no-store");

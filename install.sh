@@ -112,6 +112,10 @@ readonly EXSIEM_BASE_TOOLS=(
                          # the Agents page hands Windows users a ready installer
                          # (server/agentMsi.ts); without it the page falls back
                          # to the PowerShell script and says so
+    "osslsigncode:osslsigncode" # Authenticode-signs the Windows installers with the
+                         # certificate set in System → Certificates
+                         # (server/certificates.ts); without it signing is off
+                         # and the screen says why
 )
 
 # The list above is written in Ubuntu's names. On the RHEL family three entries
@@ -124,6 +128,8 @@ readonly EXSIEM_BASE_TOOLS=(
 #             a configured repository offers it and reported when none does,
 #             never a reason to refuse the install. Without it the Agents page
 #             hands Windows users the PowerShell script and says so.
+#   osslsigncode  the same: EPEL, installed when offered, reported when not.
+#             Without it System → Certificates cannot sign installers and says so.
 # Prints "command:package" for this host's family, or nothing for an entry that
 # does not apply to it.
 _base_tool_for_os() {  # $1 = "command:package" as listed above
@@ -132,7 +138,7 @@ _base_tool_for_os() {  # $1 = "command:package" as listed above
         case "$cmd" in
             cron)     cmd=crond; pkg=cronie ;;
             ss)       pkg=iproute ;;
-            fuser|msibuild) return 0 ;;
+            fuser|msibuild|osslsigncode) return 0 ;;
         esac
     fi
     printf '%s:%s\n' "$cmd" "$pkg"
@@ -251,8 +257,8 @@ ENABLE_BEATS=false      # --enable-beats: a NEW .env gets BEATS_ENABLED=true. Of
                         # 5044 listener accepts ANY sender until a token, client CA or
                         # source match is set. An upgrade keeps the .env's own value.
 ENABLE_CERT_UI=false    # --enable-cert-ui installs a scoped sudoers helper so
-                        # admins can replace the TLS cert from the System Health
-                        # UI in one click (no SSH / nginx editing).
+                        # admins can replace the TLS cert from System → Certificates
+                        # in one click (no SSH / nginx editing).
 TLS_SELF_SIGNED=false   # --tls-self-signed mints a 10-year self-signed cert + key
                         # under /etc/exsiem/tls and continues through the exact
                         # --tls-cert/--tls-key path.
@@ -378,7 +384,7 @@ parse_args() {
                 echo "  --tls-self-signed         Generate a 10-year self-signed cert + key in"
                 echo "                            /etc/exsiem/tls and serve HTTPS from the first"
                 echo "                            boot (recommended default). Replace it later from"
-                echo "                            System Health -> TLS Certificate, or re-run with"
+                echo "                            System -> Certificates, or re-run with"
                 echo "                            --tls-cert/--tls-key. Agents must pin or trust it."
                 echo "  --tls-cert <path>         Path to PEM-encoded X.509 server cert (full chain)"
                 echo "  --tls-key  <path>         Path to PEM-encoded private key (with --tls-cert)"
@@ -387,7 +393,7 @@ parse_args() {
                 echo "                            unencrypted. Never on a shared network."
                 echo "  --tls-server-name <host>  ServerName for the HTTPS vhost (default: _)"
                 echo "  --enable-cert-ui          Allow admins to replace the TLS cert from the"
-                echo "                            System Health UI in one click (scoped root helper)"
+                echo "                            System -> Certificates in one click (scoped root helper)"
                 echo "  Without one of the three, the installer asks on a terminal and refuses"
                 echo "  everywhere else (a pipe, --yes, CI) before changing anything on the host."
                 echo "  With TLS, nginx listens on 443, redirects HTTP -> HTTPS, and the app sets"
@@ -962,6 +968,7 @@ preflight_checks() {
     fi
     if is_rhel && [[ "$NETWORK_OFFLINE" != "true" ]]; then
         _rhel_optional_msitools
+        _rhel_optional_osslsigncode
     fi
 
     # Port collision check. If something else is already bound on $APP_PORT
@@ -1344,7 +1351,7 @@ _prompt_transport_policy() {
     echo -e "${BOLD}━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━${NC}"
     echo ""
     echo "  1) HTTPS, self-signed certificate — generated now (recommended). Browsers"
-    echo "     warn until it is replaced from System Health -> TLS Certificate; agents"
+    echo "     warn until it is replaced from System -> Certificates; agents"
     echo "     pin its fingerprint (the summary prints it)."
     echo "  2) HTTPS, my own certificate      — you have a PEM cert (full chain) + key"
     echo "  3) Plain HTTP — LAB ONLY          — logins, session cookies, API keys and"
@@ -1621,6 +1628,19 @@ _rhel_optional_msitools() {
     print_warning "msitools is not available from this host's repositories (it is in EPEL, which is not enabled here)."
     echo "     The Agents page will hand Windows users the PowerShell installer instead of a ready-made MSI."
     echo "     To get the MSI: enable EPEL, 'dnf install msitools', then restart the exsiem service."
+}
+
+# osslsigncode signs the Windows installers (System → Certificates). Same
+# shape as msitools above: EPEL on this family, never a reason to stop.
+_rhel_optional_osslsigncode() {
+    command -v osslsigncode &>/dev/null && return 0
+    command -v dnf &>/dev/null || return 0
+    if dnf install -y -q osslsigncode >/dev/null 2>&1 && command -v osslsigncode &>/dev/null; then
+        print_success "osslsigncode installed (signs the Windows agent installers)"
+        return 0
+    fi
+    print_warning "osslsigncode is not available from this host's repositories (it is in EPEL, which is not enabled here)."
+    echo "     Windows installers are served unsigned until it is: enable EPEL, 'dnf install osslsigncode', then restart the exsiem service."
 }
 
 # Refresh the package index and apply updates on the RHEL family. The same two
@@ -5066,7 +5086,7 @@ INITD
 # Installs a fixed, root-owned helper that applies a cert+key the app staged in
 # $INSTALL_DIR/tls-staging and reloads nginx, plus a tightly-scoped sudoers entry
 # letting the service user run ONLY that one command (no wildcards). This is what
-# turns the System Health "Install" button into a true one-click action instead
+# turns the System → Certificates "Install" button into a true one-click action instead
 # of a copy-paste command.
 setup_cert_ui() {
     [[ "$ENABLE_CERT_UI" == "true" ]] || return 0
@@ -5144,7 +5164,7 @@ Type=oneshot
 ExecStart=/bin/bash -c 'S="${INSTALL_DIR}/tls-staging"; D="/var/lib/exsiem-cert-helper"; rm -f "\$S/apply.request"; if /usr/local/sbin/exsiem-apply-cert >"\$D/apply.log" 2>&1; then echo OK >"\$D/apply.result"; else echo "ERR \$?" >"\$D/apply.result"; fi; chown root:${SERVICE_USER} "\$D/apply.result" "\$D/apply.log"; chmod 0640 "\$D/apply.result" "\$D/apply.log"'
 EOF
     if _has_systemd && systemctl daemon-reload && systemctl enable --now exsiem-apply-cert.path >/dev/null 2>&1; then
-        print_success "Cert UI enabled — replace TLS certs from System Health in one click."
+        print_success "Cert UI enabled — replace TLS certs from System → Certificates in one click."
     else
         rm -f /etc/systemd/system/exsiem-apply-cert.path /etc/systemd/system/exsiem-apply-cert.service
         print_warning "sudoers validation failed — cert UI disabled (UI install will fall back to a copy-paste command)."
@@ -6371,6 +6391,28 @@ elif ! command -v msibuild >/dev/null 2>&1; then
         log "msitools installed"
     else
         warn "msitools could not be installed — Windows downloads use the PowerShell installer until: apt-get install msitools"
+    fi
+fi
+
+# osslsigncode signs the Windows installers once a certificate is set in
+# System → Certificates. Added to the base tools after many servers were
+# installed, so an upgrade repairs it the same way as msitools above.
+# Best-effort: an update must never fail over it.
+if [[ "$_STRICT_OFFLINE" == true ]]; then
+    command -v osslsigncode >/dev/null 2>&1 || log "Strict offline: osslsigncode is not installed and apt is not used offline."
+elif ! command -v osslsigncode >/dev/null 2>&1; then
+    log "Installing osslsigncode (signs the Windows agent installers)..."
+    if ! command -v apt-get >/dev/null 2>&1; then
+        if command -v dnf >/dev/null 2>&1 && dnf install -y -q osslsigncode >/dev/null 2>&1; then
+            log "osslsigncode installed"
+        else
+            warn "osslsigncode is not available from this host's repositories — Windows installers stay unsigned until EPEL is enabled and: dnf install osslsigncode"
+        fi
+    elif DEBIAN_FRONTEND=noninteractive apt-get "${APT_LOCK_WAIT[@]}" install -y -qq osslsigncode >/dev/null 2>&1 \
+       || { apt-get "${APT_LOCK_WAIT[@]}" update -qq >/dev/null 2>&1; DEBIAN_FRONTEND=noninteractive apt-get "${APT_LOCK_WAIT[@]}" install -y -qq osslsigncode >/dev/null 2>&1; }; then
+        log "osslsigncode installed"
+    else
+        warn "osslsigncode could not be installed — Windows installers stay unsigned until: apt-get install osslsigncode"
     fi
 fi
 
@@ -7878,7 +7920,7 @@ display_summary() {
             ;;
         self-signed)
             echo "  4. HTTPS is on with a SELF-SIGNED certificate (/etc/exsiem/tls/server.crt)."
-            echo "     Browsers warn until you replace it: System Health → TLS Certificate (paste the"
+            echo "     Browsers warn until you replace it: System → Certificates (paste the"
             echo "     new cert + key; one click with --enable-cert-ui, otherwise it hands you a single"
             echo "     root command), or re-run install.sh with --tls-cert/--tls-key. Once DNS points"
             echo "     here, 'certbot --nginx -d <fqdn>' works on this nginx site too."
@@ -7891,7 +7933,7 @@ display_summary() {
             ;;
         *)
             echo "  4. HTTPS is on with your certificate (/etc/exsiem/tls/server.crt). Replace it"
-            echo "     from System Health → TLS Certificate, or re-run with --tls-cert/--tls-key."
+            echo "     from System → Certificates, or re-run with --tls-cert/--tls-key."
             ;;
     esac
     echo ""
@@ -7953,7 +7995,7 @@ display_summary() {
         else
         echo "  Enable firewall:     ufw allow 22/tcp && ufw allow 'Nginx Full' && ufw allow 5514 && ufw enable"
         fi
-        [[ "$TRANSPORT_MODE" == "self-signed" ]] && echo "  Self-signed cert:    replace it from System Health → TLS Certificate; pin it on agents until then (step 4)"
+        [[ "$TRANSPORT_MODE" == "self-signed" ]] && echo "  Self-signed cert:    replace it from System → Certificates; pin it on agents until then (step 4)"
     fi
     if [[ "$DEPLOY_MODE" == "manager" ]]; then
         if is_rhel; then
