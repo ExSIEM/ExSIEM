@@ -585,6 +585,9 @@ const LITERAL_PATH_RE = /^\/[A-Za-z0-9._~%\-\/]*$/;
 // decoys like "/api-docs" (segment "api-docs", not "api") are still allowed.
 const RESERVED_HONEYPOT_ROOTS = new Set([
   "api", "downloads", "assets", "ws", "health", "healthz", "metrics", "socket.io",
+  // ACME HTTP-01 answers (server/routes/certificates.ts): a decoy here would
+  // answer Let's Encrypt in their place and every renewal would fail.
+  ".well-known",
 ]);
 
 // First-path-segments owned by the SPA client router (client/src/App.tsx). The

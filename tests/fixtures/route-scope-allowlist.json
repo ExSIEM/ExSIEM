@@ -1168,5 +1168,23 @@
     "file": "server/routes/certificates.ts",
     "scope": "no-tenant-isolation",
     "reason": "platform-wide operator surface: the deployment's HTTPS certificate, internal CA and installer-signing certificate, not tenant rows (superadmin only, like /api/system/tls-certificate)"
+  },
+  {
+    "route": "POST /api/certificates/https/acme",
+    "file": "server/routes/certificates.ts",
+    "scope": "no-tenant-isolation",
+    "reason": "platform-wide operator surface: the deployment's HTTPS certificate, internal CA and installer-signing certificate, not tenant rows (superadmin only, like /api/system/tls-certificate)"
+  },
+  {
+    "route": "DELETE /api/certificates/https/acme",
+    "file": "server/routes/certificates.ts",
+    "scope": "no-tenant-isolation",
+    "reason": "platform-wide operator surface: the deployment's HTTPS certificate, internal CA and installer-signing certificate, not tenant rows (superadmin only, like /api/system/tls-certificate)"
+  },
+  {
+    "route": "GET /.well-known/acme-challenge/:token",
+    "file": "server/routes/certificates.ts",
+    "scope": "unauthenticated",
+    "reason": "the ACME certificate authority (Let's Encrypt) fetches it to validate HTTP-01 — it cannot sign in. Answers only a token this server published for an open order, with its key authorization (public by design, RFC 8555 §8.3); 404 otherwise. Holds no tenant data"
   }
 ]

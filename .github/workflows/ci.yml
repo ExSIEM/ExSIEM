@@ -1887,6 +1887,20 @@ jobs:
       - if: *j4s4
         name: 'Certificates warn before they expire (the TLS probe reads the certificate nginx serves when SSL_CERT_PATH is unset; the internal CA warns 90 days out, code signing 30, expired is critical; an unreadable row is unknown, not absent)'
         run: npx tsx tests/certificates-warn-before-they-expire.test.ts
+      - id: pebble
+        if: *j4s4
+        uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
+        with:
+          go-version-file: go-processor/go.mod
+          cache: false
+      - if: ${{ !cancelled() && steps.pebble.outcome == 'success' }}
+        name: Build Pebble (Let's Encrypt's test CA) for the ACME gate
+        run: go install github.com/letsencrypt/pebble/v2/cmd/pebble@v2.8.0 github.com/letsencrypt/pebble/v2/cmd/pebble-challtestsrv@v2.8.0
+      - if: ${{ !cancelled() && steps.pebble.outcome == 'success' }}
+        name: "Let's Encrypt from System → Certificates (real orders against Pebble: HTTP-01 answered by the app, nonce rejections retried, DNS names only, terms agreed, a private-root change confirmed before ordering; renewal only of the certificate it issued while served, never ordered when it cannot be installed, backing off 1/2/4 days)"
+        env:
+          EXSIEM_REQUIRE_PEBBLE: "1"
+        run: PEBBLE_BIN="$(go env GOPATH)/bin" npx tsx tests/certificates-lets-encrypt.test.ts
       # After the msitools/wixl step above (its MSI half builds fixture packages);
       # PowerShell (pwsh) is preinstalled on the hosted Ubuntu image and runs the
       # PowerShell installer's certificate callback. Builds and RUNS the real

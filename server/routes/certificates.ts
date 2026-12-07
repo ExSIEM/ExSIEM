@@ -13,11 +13,12 @@ import { requireSuperAdmin } from "../rbac";
 import { SecurityEvents, apiLimiter, auditLog } from "../security";
 import { createChildLogger } from "../logger";
 import { asyncHandler } from "../lib/asyncHandler";
-import { getInstalledCert, installCert, resolveCertPaths, validateCertKey } from "../tlsCert";
+import { canInstallAutomatically, getInstalledCert, installCert, resolveCertPaths, validateCertKey } from "../tlsCert";
 import {
-  CertificateError, certificatesStatus, createHttpsCsr, createInternalCa, discardPendingCsr, getInternalCa,
-  issueCodeSigningFromCa, issueHttpsFromCa, pendingKeyFor, removeCodeSigning, rootChangeWarning,
-  startSigningIdentityRefresh, uploadCodeSigningPfx,
+  CertificateError, acmeKeyAuthorization, acmeStatus, certificatesStatus, createHttpsCsr, createInternalCa, discardPendingCsr,
+  getInternalCa, issueCodeSigningFromCa, issueHttpsFromAcme, issueHttpsFromCa, pendingKeyFor, recordAcmeInstalled,
+  removeCodeSigning, renewAcmeIfDue, rootChangeWarning, rootChangeWarningForPublic, startSigningIdentityRefresh, stopAcme,
+  uploadCodeSigningPfx,
 } from "../certificates";
 
 const routeLog = createChildLogger("routes:certificates");
@@ -54,13 +55,55 @@ async function installHttps(req: any, res: any, certPem: string, keyPem: string,
   return result.written;
 }
 
+/**
+ * Renew a Let's Encrypt certificate a third of the way before it expires.
+ * Checked every six hours (and shortly after start); a certificate installed
+ * any other way is left alone (certificates.renewAcmeIfDue).
+ */
+let _renewTimer: NodeJS.Timeout | null = null;
+function startAcmeRenewal(): void {
+  if (_renewTimer) return;
+  const tick = async () => {
+    try {
+      const outcome = await renewAcmeIfDue(await currentCertPem(), {
+        canInstall: canInstallAutomatically,
+        install: async (certPem, keyPem) => {
+          const r = await installCert(certPem, keyPem);
+          const problem = [...r.errors, r.manualCommand ? `run once as root: ${r.manualCommand}` : ""].filter(Boolean).join(" ");
+          return { written: r.written, problem };
+        },
+      });
+      if (outcome === "renewed") auditLog(SecurityEvents.CONFIGURATION_CHANGE, { action: "tls_certificate_renewed", how: "acme" });
+    } catch (e: any) {
+      routeLog.warn(`HTTPS renewal check failed: ${e?.message ?? String(e)}`);
+    }
+  };
+  setTimeout(() => void tick(), 2 * 60_000).unref();
+  _renewTimer = setInterval(() => void tick(), 6 * 60 * 60_000);
+  _renewTimer.unref();
+}
+
 export function registerCertificateRoutes(app: Express): void {
   startSigningIdentityRefresh();
+  startAcmeRenewal();
+
+  // ── ACME HTTP-01 challenge answers ─────────────────────────────────────────
+  // Unauthenticated by necessity: the certificate authority fetches it. It
+  // answers only a token this server published while an order is open, with
+  // that token's key authorization (token + account-key thumbprint — public by
+  // design, RFC 8555 §8.3), and 404 for anything else.
+  app.get("/.well-known/acme-challenge/:token", apiLimiter, asyncHandler(async (req: any, res) => {
+    try {
+      const answer = await acmeKeyAuthorization(String(req.params.token ?? ""));
+      if (!answer) return res.status(404).type("text/plain").send("not found");
+      res.type("text/plain").send(answer);
+    } catch (e) { fail(res, "Answering the certificate authority", e); }
+  }));
 
   app.get("/api/certificates", apiLimiter, isAuthenticated, requireSuperAdmin, asyncHandler(async (req: any, res) => {
     try {
-      const [status, https] = await Promise.all([certificatesStatus(req.hostname), getInstalledCert()]);
-      res.json({ ...status, https });
+      const [status, https, acme] = await Promise.all([certificatesStatus(req.hostname), getInstalledCert(), Promise.all([currentCertPem(), canInstallAutomatically()]).then(([pem, can]) => acmeStatus(pem, can))]);
+      res.json({ ...status, https, acme });
     } catch (e) { fail(res, "Reading certificates", e); }
   }));
 
@@ -92,6 +135,32 @@ export function registerCertificateRoutes(app: Express): void {
       const r = await issueHttpsFromCa(req.body?.hostnames);
       await installHttps(req, res, r.certPem, r.keyPem, "internal-ca");
     } catch (e) { fail(res, "Issuing the HTTPS certificate", e); }
+  }));
+
+  // A publicly trusted certificate from Let's Encrypt (or another ACME CA),
+  // renewed automatically while it is the one being served.
+  app.post("/api/certificates/https/acme", apiLimiter, isAuthenticated, requireSuperAdmin, asyncHandler(async (req: any, res) => {
+    try {
+      // Asked before ordering: the CA is not asked for a certificate the
+      // operator then declines to install.
+      const warning = rootChangeWarningForPublic(await currentCertPem());
+      if (warning && req.body?.confirmRootChange !== true) return res.json({ needsConfirmation: true, warning });
+      const r = await issueHttpsFromAcme({
+        hostnames: req.body?.hostnames, email: req.body?.email, directory: req.body?.directory,
+        directoryUrl: req.body?.directoryUrl, agreeTos: req.body?.agreeTos,
+      });
+      auditLog(SecurityEvents.CONFIGURATION_CHANGE, { action: "tls_certificate_issued", how: "acme", names: r.summary.names, issuer: r.summary.issuer }, req);
+      await recordAcmeInstalled(r.certPem);
+      await installHttps(req, res, r.certPem, r.keyPem, "acme");
+    } catch (e) { fail(res, "Getting a certificate from the certificate authority", e); }
+  }));
+
+  app.delete("/api/certificates/https/acme", apiLimiter, isAuthenticated, requireSuperAdmin, asyncHandler(async (req: any, res) => {
+    try {
+      await stopAcme();
+      auditLog(SecurityEvents.CONFIGURATION_CHANGE, { action: "tls_acme_stopped" }, req);
+      res.json({ success: true });
+    } catch (e) { fail(res, "Stopping renewal", e); }
   }));
 
   app.post("/api/certificates/https/csr", apiLimiter, isAuthenticated, requireSuperAdmin, asyncHandler(async (req: any, res) => {

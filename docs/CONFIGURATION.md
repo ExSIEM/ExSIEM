@@ -3009,6 +3009,12 @@ server; the certificates themselves are set on the screen and stored in
 `system_settings`, encrypted with `FIELD_ENCRYPTION_KEY` (rows named
 `certificates_private_*`, which `GET /api/system/settings` redacts).
 
+The **Let's Encrypt** option (ACME, `server/acme.ts`) reaches the certificate
+authority through `HTTPS_PROXY` when one is set, and is refused while
+`EXSIEM_OFFLINE=true`. Renewals install themselves only where `install.sh
+--enable-cert-ui` set up the root-owned install helper (or the service can write
+`SSL_CERT_PATH`/`SSL_KEY_PATH`); elsewhere nothing is ordered and the screen says why.
+
 | Variable | Default | What it does |
 |---|---|---|
 | `EXSIEM_CODE_SIGNING_TIMESTAMP_URL` | _(unset)_ | An RFC 3161 timestamp server (for example your CA's, or a commercial one) that `osslsigncode` asks to countersign each installer signature. **Unset:** a signature stops validating when the signing certificate expires — the internal CA's code-signing certificate lasts 3 years, so installers signed in its last weeks have weeks left. **Set:** signatures stay valid after expiry, and signing needs that server reachable (through `HTTPS_PROXY` when one is set) — when it is not, the download is refused with the reason rather than served unsigned. `http://` or `https://` only. |

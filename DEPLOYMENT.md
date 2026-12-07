@@ -629,6 +629,9 @@ sudo systemctl reload nginx
 ## Step 6: SSL Certificate Setup
 
 ### Install SSL Certificate with Let's Encrypt
+Easiest: **System → Certificates → Let's Encrypt** in the console — it asks Let's
+Encrypt, installs the certificate into nginx and renews it. Or with certbot, which
+manages the certificate outside ExSIEM:
 ```bash
 sudo certbot --nginx -d yourdomain.com -d www.yourdomain.com
 ```

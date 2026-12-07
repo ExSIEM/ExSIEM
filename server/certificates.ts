@@ -66,6 +66,7 @@ import { join } from "path";
 import { isIP } from "net";
 import { promisify } from "util";
 import { createChildLogger } from "./logger";
+import { AcmeError, LETS_ENCRYPT_DIRECTORY, LETS_ENCRYPT_STAGING_DIRECTORY, newAccountKeyPem, obtainCertificate } from "./acme";
 
 const pexecFile = promisify(execFile);
 const log = createChildLogger("certificates");
@@ -74,6 +75,8 @@ export const CERT_SETTING_KEYS = {
   ca: "certificates_private_internal_ca",
   signing: "certificates_private_code_signing",
   csr: "certificates_private_https_csr",
+  acme: "certificates_private_acme",
+  acmeChallenges: "certificates_private_acme_challenges",
 } as const;
 type SettingKey = (typeof CERT_SETTING_KEYS)[keyof typeof CERT_SETTING_KEYS];
 
@@ -387,6 +390,29 @@ export async function pendingKeyFor(certPem: string): Promise<string | null> {
  * against (or pins a self-signed leaf). If the new chain does not end in the
  * same root, every such agent refuses the server until it is reinstalled.
  */
+function rootChangeText(curRoot: X509Certificate): string {
+  return "Agents installed against the current certificate trust its root (" + curRoot.subject.replace(/\n/g, ", ") +
+    "). The new certificate does not chain to it, so those agents will refuse the server until they are reinstalled from the Agents page. " +
+    "Agents installed after this change trust the new root — and if it is the internal CA, later renewals from that CA need nothing on the endpoints.";
+}
+
+/**
+ * The same question, asked BEFORE ordering a publicly trusted certificate:
+ * a public chain never ends in the private root agents may hold, so the
+ * answer is known without the certificate — and the operator decides before
+ * a certificate authority is asked for one.
+ */
+export function rootChangeWarningForPublic(currentPem: string | null): string | null {
+  if (!currentPem) return null;
+  try {
+    const cur = splitPem(currentPem).map((p) => new X509Certificate(p));
+    const curRoot = cur[cur.length - 1];
+    return curRoot && curRoot.subject === curRoot.issuer ? rootChangeText(curRoot) : null;
+  } catch {
+    return null;
+  }
+}
+
 export function rootChangeWarning(currentPem: string | null, newPem: string): string | null {
   if (!currentPem) return null;
   try {
@@ -402,11 +428,247 @@ export function rootChangeWarning(currentPem: string | null, newPem: string): st
     const sameRoot = next.some((c) => c.fingerprint256 === curRoot.fingerprint256)
       || next.some((c) => c.checkIssued(curRoot) && c.verify(curRoot.publicKey));
     if (sameRoot) return null;
-    return "Agents installed against the current certificate trust its root (" + curRoot.subject.replace(/\n/g, ", ") +
-      "). The new certificate does not chain to it, so those agents will refuse the server until they are reinstalled from the Agents page. " +
-      "Agents installed after this change trust the new root — and if it is the internal CA, later renewals from that CA need nothing on the endpoints.";
+    return rootChangeText(curRoot);
   } catch {
     return null;
+  }
+}
+
+// ── HTTPS from Let's Encrypt (or another ACME CA) ────────────────────────────
+
+interface StoredAcme {
+  directoryUrl: string;
+  email: string;
+  names: string[];
+  accountKeyPem: string;
+  accountUrl?: string;
+  /** Leaf SHA-256 of the certificate this last INSTALLED. Renewal touches the
+   *  served certificate only while it is still that one: installing any other
+   *  certificate here (internal CA, CSR, paste) hands HTTPS back to it. */
+  certSha256?: string;
+  issuedAt?: string;
+  lastAttemptAt?: string;
+  lastError?: string;
+  /** Renewal attempts that failed in a row — spaces the next one out. */
+  failures?: number;
+}
+
+const ACME_PRESETS: Record<string, string> = {
+  letsencrypt: LETS_ENCRYPT_DIRECTORY,
+  "letsencrypt-staging": LETS_ENCRYPT_STAGING_DIRECTORY,
+};
+const EMAIL = /^[^\s@<>()",;:]+@[^\s@<>()",;:]+\.[^\s@<>()",;:]+$/;
+const ACME_TOKEN = /^[A-Za-z0-9_-]{16,128}$/;
+
+/** The directory for a preset name, or a custom https:// URL. */
+export function acmeDirectoryUrl(directory: unknown, customUrl?: unknown): string {
+  const preset = typeof directory === "string" ? directory : "letsencrypt";
+  if (preset !== "custom") {
+    const url = ACME_PRESETS[preset];
+    if (!url) throw new CertificateError(`Unknown certificate authority "${preset.slice(0, 40)}"`);
+    return url;
+  }
+  let u: URL;
+  try { u = new URL(String(customUrl ?? "")); } catch { throw new CertificateError("The ACME directory must be a URL"); }
+  if (u.protocol !== "https:") throw new CertificateError("The ACME directory must be an https:// URL");
+  return u.toString();
+}
+
+/** Names Let's Encrypt can validate over HTTP-01: DNS names, no wildcards, no IPs. */
+export function normaliseAcmeNames(input: unknown): string[] {
+  const names = normaliseHostNames(input);
+  for (const n of names) {
+    if (isIP(n)) throw new CertificateError(`${n} is an IP address — a public certificate is issued for DNS names; remove it, or use the internal CA`);
+    if (n.startsWith("*.")) throw new CertificateError(`${n} is a wildcard — that needs DNS validation, which ExSIEM does not do; name each host`);
+  }
+  return names;
+}
+
+// Challenge answers: in this process for the common case, and in the database
+// so whichever node the CA's request lands on can answer it.
+const _acmeAnswers = new Map<string, string>();
+async function setChallenge(token: string, keyAuthorization: string | null): Promise<void> {
+  if (keyAuthorization === null) _acmeAnswers.delete(token); else _acmeAnswers.set(token, keyAuthorization);
+  const all = (await readSetting<Record<string, string>>(CERT_SETTING_KEYS.acmeChallenges)) ?? {};
+  if (keyAuthorization === null) delete all[token]; else all[token] = keyAuthorization;
+  await writeSetting(CERT_SETTING_KEYS.acmeChallenges, Object.keys(all).length ? all : null);
+}
+
+/** The answer to GET /.well-known/acme-challenge/<token>, or null. */
+export async function acmeKeyAuthorization(token: string): Promise<string | null> {
+  if (!ACME_TOKEN.test(token)) return null;
+  const local = _acmeAnswers.get(token);
+  if (local) return local;
+  const all = await readSetting<Record<string, string>>(CERT_SETTING_KEYS.acmeChallenges);
+  return all?.[token] ?? null;
+}
+
+async function acmeKeyAndCsr(names: string[]): Promise<{ keyPem: string; csrDer: Buffer }> {
+  return withWorkDir(async (dir) => {
+    await openssl(["req", "-new", "-newkey", "rsa:2048", "-nodes", "-keyout", "k.pem", "-outform", "DER", "-out", "r.der",
+      "-subj", `/CN=${subjectPart(names[0], "exsiem")}`, "-addext", `subjectAltName=${sanExtension(names)}`], dir);
+    return { keyPem: await fs.readFile(join(dir, "k.pem"), "utf8"), csrDer: await fs.readFile(join(dir, "r.der")) };
+  });
+}
+
+let _acmeBusy = false;
+
+async function orderFromAcme(cfg: StoredAcme): Promise<{ certPem: string; keyPem: string; accountUrl: string }> {
+  if (process.env.EXSIEM_OFFLINE === "true") {
+    throw new CertificateError("This server is offline (EXSIEM_OFFLINE=true), so it cannot reach a certificate authority — use the internal CA", 409);
+  }
+  if (_acmeBusy) throw new CertificateError("A certificate is already being requested — wait for it to finish", 409);
+  _acmeBusy = true;
+  try {
+    const { keyPem, csrDer } = await acmeKeyAndCsr(cfg.names);
+    const r = await obtainCertificate({
+      directoryUrl: cfg.directoryUrl, accountKeyPem: cfg.accountKeyPem, email: cfg.email || undefined, names: cfg.names, csrDer,
+      publish: (t, k) => setChallenge(t, k), unpublish: (t) => setChallenge(t, null),
+    });
+    return { certPem: r.chainPem, keyPem, accountUrl: r.accountUrl };
+  } catch (e: any) {
+    if (e instanceof CertificateError) throw e;
+    if (e instanceof AcmeError) throw new CertificateError(`The certificate authority refused: ${e.message}`, 502);
+    throw e;
+  } finally {
+    _acmeBusy = false;
+  }
+}
+
+/**
+ * Get a certificate from an ACME CA for `hostnames`. Not installed here — the
+ * route installs it the way every HTTPS option is installed, then calls
+ * recordAcmeInstalled. The account key is kept (encrypted) and reused.
+ */
+export async function issueHttpsFromAcme(input: {
+  hostnames: unknown; email?: unknown; directory?: unknown; directoryUrl?: unknown; agreeTos?: unknown;
+}): Promise<{ certPem: string; keyPem: string; summary: CertSummary }> {
+  if (input.agreeTos !== true) throw new CertificateError("Agree to the certificate authority's terms of service first");
+  const names = normaliseAcmeNames(input.hostnames);
+  const email = typeof input.email === "string" ? input.email.trim() : "";
+  if (email && !EMAIL.test(email)) throw new CertificateError(`"${email.slice(0, 80)}" is not an email address`);
+  const directoryUrl = acmeDirectoryUrl(input.directory, input.directoryUrl);
+  const prior = await readSetting<StoredAcme>(CERT_SETTING_KEYS.acme);
+  const reuse = prior && prior.directoryUrl === directoryUrl;
+  const cfg: StoredAcme = {
+    ...(reuse ? prior : {}),
+    directoryUrl, email, names,
+    accountKeyPem: reuse ? prior!.accountKeyPem : newAccountKeyPem(),
+    lastAttemptAt: new Date().toISOString(),
+  };
+  try {
+    const r = await orderFromAcme(cfg);
+    await writeSetting(CERT_SETTING_KEYS.acme, { ...cfg, accountUrl: r.accountUrl, lastError: undefined } satisfies StoredAcme);
+    return { certPem: r.certPem, keyPem: r.keyPem, summary: summarise(r.certPem) };
+  } catch (e: any) {
+    // Keep the account key even on failure: a retry reuses the account.
+    await writeSetting(CERT_SETTING_KEYS.acme, { ...cfg, lastError: e?.message ?? String(e) } satisfies StoredAcme);
+    throw e;
+  }
+}
+
+/** The certificate just issued: once it is the one being served (installed
+ *  now, or by the root command the screen shows), it is renewed. */
+export async function recordAcmeInstalled(certPem: string): Promise<void> {
+  const cfg = await readSetting<StoredAcme>(CERT_SETTING_KEYS.acme);
+  if (!cfg) return;
+  await writeSetting(CERT_SETTING_KEYS.acme, {
+    ...cfg, certSha256: summarise(splitPem(certPem)[0] ?? certPem).sha256, issuedAt: new Date().toISOString(), lastError: undefined, failures: undefined,
+  } satisfies StoredAcme);
+}
+
+/** Stop renewing. The installed certificate stays until it expires or is replaced. */
+export async function stopAcme(): Promise<void> {
+  await writeSetting(CERT_SETTING_KEYS.acme, null);
+}
+
+/** Renew when less than a third of the certificate's life is left (30 days of Let's Encrypt's 90). */
+export function acmeRenewAt(leaf: { validFrom: string; validTo: string }): Date {
+  const from = new Date(leaf.validFrom).getTime();
+  const to = new Date(leaf.validTo).getTime();
+  return new Date(to - Math.max((to - from) / 3, 86_400_000));
+}
+
+/** Is the certificate being served the one ACME last installed? */
+function servedByAcme(cfg: StoredAcme, servedPem: string | null): X509Certificate | null {
+  if (!servedPem || !cfg.certSha256) return null;
+  try {
+    const leaf = new X509Certificate(splitPem(servedPem)[0] ?? servedPem);
+    return leaf.fingerprint256.replace(/:/g, "").toLowerCase() === cfg.certSha256 ? leaf : null;
+  } catch { return null; }
+}
+
+export async function acmeStatus(servedPem: string | null, canInstall: boolean) {
+  const cfg = await readSetting<StoredAcme>(CERT_SETTING_KEYS.acme);
+  if (!cfg) return { configured: false as const };
+  const leaf = servedByAcme(cfg, servedPem);
+  return {
+    configured: true as const,
+    directoryUrl: cfg.directoryUrl,
+    staging: cfg.directoryUrl === LETS_ENCRYPT_STAGING_DIRECTORY,
+    email: cfg.email,
+    names: cfg.names,
+    issuedAt: cfg.issuedAt ?? null,
+    lastAttemptAt: cfg.lastAttemptAt ?? null,
+    lastError: cfg.lastError ?? null,
+    /** False once another certificate replaced it — nothing is renewed then. */
+    renewing: Boolean(leaf),
+    renewsAt: leaf ? acmeRenewAt(leaf).toISOString() : null,
+    /** Whether a renewal can go live without a person — see ACME_CANNOT_INSTALL. */
+    installsAutomatically: canInstall,
+  };
+}
+
+export const ACME_CANNOT_INSTALL =
+  "Due for renewal, but this server cannot install a certificate by itself, so none was ordered. Run install.sh once with --enable-cert-ui (as root) and renewals install themselves; until then, renew from System → Certificates and run the command it shows.";
+
+export function acmeBackoffMs(failures: number): number {
+  return Math.min(2 ** Math.max(failures - 1, 0), 4) * 86_400_000;
+}
+
+export type AcmeRenewal = "not-configured" | "not-served" | "not-due" | "renewed" | "failed";
+
+/**
+ * Renew the served certificate if ACME installed it and a third of its life is
+ * left. `install` writes it the way the routes do and says whether it landed.
+ */
+export async function renewAcmeIfDue(
+  servedPem: string | null,
+  installer: {
+    /** Asked before ordering: a certificate that cannot be installed is not ordered. */
+    canInstall(): Promise<boolean>;
+    install(certPem: string, keyPem: string): Promise<{ written: boolean; problem?: string }>;
+  },
+  now = new Date(),
+): Promise<AcmeRenewal> {
+  const cfg = await readSetting<StoredAcme>(CERT_SETTING_KEYS.acme);
+  if (!cfg) return "not-configured";
+  const leaf = servedByAcme(cfg, servedPem);
+  if (!leaf) return "not-served";
+  if (now < acmeRenewAt(leaf)) return "not-due";
+  // After a failure, wait 1, 2, then 4 days. A renewal that cannot be
+  // installed would otherwise be ordered again every few hours, and Let's
+  // Encrypt allows five certificates for the same names a week.
+  if (cfg.failures && cfg.lastAttemptAt && now.getTime() - new Date(cfg.lastAttemptAt).getTime() < acmeBackoffMs(cfg.failures)) return "not-due";
+  const attempt = { ...cfg, lastAttemptAt: now.toISOString() };
+  try {
+    if (!(await installer.canInstall())) {
+      throw new CertificateError(ACME_CANNOT_INSTALL);
+    }
+    const r = await orderFromAcme(attempt);
+    const done = await installer.install(r.certPem, r.keyPem);
+    if (!done.written) throw new CertificateError(`Renewed, but the certificate could not be installed: ${done.problem ?? "unknown reason"}`);
+    await writeSetting(CERT_SETTING_KEYS.acme, {
+      ...attempt, accountUrl: r.accountUrl, certSha256: summarise(splitPem(r.certPem)[0]).sha256,
+      issuedAt: now.toISOString(), lastError: undefined, failures: undefined,
+    } satisfies StoredAcme);
+    log.info(`HTTPS certificate renewed from ${new URL(cfg.directoryUrl).host} for ${cfg.names.join(", ")}`);
+    return "renewed";
+  } catch (e: any) {
+    const msg = e?.message ?? String(e);
+    await writeSetting(CERT_SETTING_KEYS.acme, { ...attempt, lastError: msg, failures: (cfg.failures ?? 0) + 1 } satisfies StoredAcme).catch(() => { /* reported below */ });
+    log.warn(`HTTPS certificate renewal failed (will retry): ${msg}`);
+    return "failed";
   }
 }
 

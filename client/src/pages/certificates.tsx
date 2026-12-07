@@ -6,7 +6,7 @@
  */
 import { useEffect, useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { BadgeCheck, Download, FileKey2, KeyRound, Landmark, Lock, ShieldAlert, Trash2, Upload } from "lucide-react";
+import { BadgeCheck, Download, FileKey2, Globe, KeyRound, Landmark, Lock, RefreshCw, ShieldAlert, Trash2, Upload } from "lucide-react";
 import { RoleGuard } from "@/components/RoleGuard";
 import SIEMNavigation from "@/components/SIEMNavigation";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
@@ -35,6 +35,11 @@ interface Status {
   codeSigning: ({ configured: true; source: "internal-ca" | "uploaded" } & Summary & SigningState) | ({ configured: false } & SigningState);
   suggestedHostnames: string[];
   https: { configured: boolean; path: string; info?: { subject: string; issuer: string; validTo: string; daysLeft: number; sans: string[]; selfSigned: boolean }; error?: string };
+  acme: { configured: false } | {
+    configured: true; directoryUrl: string; staging: boolean; email: string; names: string[];
+    issuedAt: string | null; lastAttemptAt: string | null; lastError: string | null; renewing: boolean; renewsAt: string | null;
+    installsAutomatically: boolean;
+  };
 }
 interface SigningState { active: boolean; reason?: string; timestampUrl: string | null }
 interface InstallResult {
@@ -110,6 +115,18 @@ export default function CertificatesPage({ embedded = false }: { embedded?: bool
       else if (r.manualCommand) toast({ title: "One step left", description: "Run the command shown, once, as root." });
       void refresh();
     },
+    onError: fail,
+  });
+  const [acmeEmail, setAcmeEmail] = useState("");
+  const [acmeDirectory, setAcmeDirectory] = useState<"letsencrypt" | "letsencrypt-staging" | "custom">("letsencrypt");
+  const [acmeUrl, setAcmeUrl] = useState("");
+  const [acmeAgree, setAcmeAgree] = useState(false);
+  useEffect(() => {
+    if (data?.acme.configured && !acmeEmail) setAcmeEmail(data.acme.email);
+  }, [data, acmeEmail]);
+  const stopAcme = useMutation({
+    mutationFn: () => apiJson("/api/certificates/https/acme", "DELETE"),
+    onSuccess: () => { toast({ title: "Automatic renewal stopped", description: "The certificate stays until it expires or is replaced." }); void refresh(); },
     onError: fail,
   });
   const csr = useMutation({
@@ -246,6 +263,7 @@ export default function CertificatesPage({ embedded = false }: { embedded?: bool
               <Tabs defaultValue="internal">
                 <TabsList className="flex-wrap h-auto">
                   <TabsTrigger value="internal">Issue from internal CA</TabsTrigger>
+                  <TabsTrigger value="acme">Let's Encrypt</TabsTrigger>
                   <TabsTrigger value="csr">Your CA signs it</TabsTrigger>
                   <TabsTrigger value="paste">Paste certificate and key</TabsTrigger>
                 </TabsList>
@@ -261,6 +279,80 @@ export default function CertificatesPage({ embedded = false }: { embedded?: bool
                     {install.isPending ? "Installing…" : "Issue and install"}
                   </Button>
                   {!ca?.present && <p className="text-xs text-muted-foreground">Create the internal CA first.</p>}
+                </TabsContent>
+
+                <TabsContent value="acme" className="space-y-3 pt-2">
+                  <p className="text-sm text-muted-foreground">
+                    A certificate every browser and agent already trusts, free, renewed automatically about 30 days before
+                    it expires. Let's Encrypt checks that each name above points at this server by fetching
+                    <span className="font-mono"> http://&lt;name&gt;/.well-known/acme-challenge/…</span> — so the names must be in
+                    public DNS and port 80 reachable from the internet. Not for IP addresses, wildcards or internal-only names:
+                    use the internal CA for those.
+                  </p>
+                  <div className="grid gap-3 sm:grid-cols-2">
+                    <div className="space-y-1">
+                      <Label htmlFor="acme-email">Email for expiry notices (optional)</Label>
+                      <Input id="acme-email" type="email" value={acmeEmail} onChange={(e) => setAcmeEmail(e.target.value)} placeholder="ops@example.com" data-testid="input-acme-email" />
+                    </div>
+                    <div className="space-y-1">
+                      <Label htmlFor="acme-ca">Certificate authority</Label>
+                      <select id="acme-ca" value={acmeDirectory} onChange={(e) => setAcmeDirectory(e.target.value as typeof acmeDirectory)}
+                        className="flex h-9 w-full rounded-md border border-input bg-background px-3 py-1 text-sm" data-testid="select-acme-ca">
+                        <option value="letsencrypt">Let's Encrypt</option>
+                        <option value="letsencrypt-staging">Let's Encrypt staging (untrusted test certificates)</option>
+                        <option value="custom">Another ACME CA…</option>
+                      </select>
+                    </div>
+                  </div>
+                  {acmeDirectory === "custom" && (
+                    <div className="space-y-1">
+                      <Label htmlFor="acme-url">ACME directory URL</Label>
+                      <Input id="acme-url" value={acmeUrl} onChange={(e) => setAcmeUrl(e.target.value)} placeholder="https://ca.example.com/acme/directory" className="font-mono text-xs" />
+                      <p className="text-xs text-muted-foreground">
+                        One that needs no external account binding. If its root is not publicly trusted, agents will not trust it
+                        either — for a private CA use "Your CA signs it".
+                      </p>
+                    </div>
+                  )}
+                  {acmeDirectory === "letsencrypt-staging" && (
+                    <p className="text-xs text-amber-700 dark:text-amber-300">
+                      Staging certificates are trusted by nothing — browsers warn and agents refuse them. Use it to check DNS and
+                      port 80, then issue from Let's Encrypt.
+                    </p>
+                  )}
+                  <label className="flex items-start gap-2 text-sm">
+                    <input type="checkbox" checked={acmeAgree} onChange={(e) => setAcmeAgree(e.target.checked)} className="mt-1" data-testid="checkbox-acme-agree" />
+                    <span>
+                      I agree to the certificate authority's terms of service
+                      {acmeDirectory !== "custom" && <> (<a className="underline" href="https://letsencrypt.org/repository/" target="_blank" rel="noreferrer">Let's Encrypt</a>)</>}.
+                    </span>
+                  </label>
+                  <Button disabled={install.isPending || !acmeAgree || names(hosts).length === 0 || (acmeDirectory === "custom" && !acmeUrl.trim()) || !data?.tools.openssl}
+                    onClick={() => install.mutate({ url: "/api/certificates/https/acme", body: {
+                      hostnames: names(hosts), email: acmeEmail.trim() || undefined, directory: acmeDirectory,
+                      directoryUrl: acmeDirectory === "custom" ? acmeUrl.trim() : undefined, agreeTos: true,
+                    } })}
+                    data-testid="button-acme-issue">
+                    {install.isPending ? "Asking the certificate authority…" : "Get certificate and install"}
+                  </Button>
+                  {data?.acme.configured && (
+                    <div className="rounded-md bg-muted p-3 text-xs space-y-1" data-testid="acme-status">
+                      <div className="font-medium text-sm flex items-center gap-2"><RefreshCw className="h-4 w-4" />
+                        {data.acme.renewing ? "Renewing automatically" : "Not renewing — the certificate being served was not issued here"}
+                      </div>
+                      <div><Globe className="h-3 w-3 inline mr-1" />{new URL(data.acme.directoryUrl).host}{data.acme.staging ? " (staging)" : ""} — {data.acme.names.join(", ")}</div>
+                      {data.acme.issuedAt && <div>Last issued {formatDate(data.acme.issuedAt)}</div>}
+                      {data.acme.renewsAt && <div>Next renewal from {formatDate(data.acme.renewsAt)}</div>}
+                      {data.acme.renewing && !data.acme.installsAutomatically && (
+                        <div className="text-amber-700 dark:text-amber-300">
+                          This server cannot install a certificate by itself, so renewals will wait for you. Run once, as root:{" "}
+                          <span className="font-mono">sudo bash install.sh --enable-cert-ui</span> (from your ExSIEM clone) — then they install themselves.
+                        </div>
+                      )}
+                      {data.acme.lastError && <div className="text-red-700 dark:text-red-300">Last attempt failed{data.acme.lastAttemptAt ? ` (${formatDate(data.acme.lastAttemptAt)})` : ""}: {data.acme.lastError}</div>}
+                      <Button size="sm" variant="ghost" className="text-red-600 px-0 h-auto" disabled={stopAcme.isPending} onClick={() => stopAcme.mutate()}>Stop renewing</Button>
+                    </div>
+                  )}
                 </TabsContent>
 
                 <TabsContent value="csr" className="space-y-2 pt-2">

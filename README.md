@@ -3942,11 +3942,13 @@ buy anything:
   Certification Authorities), Intune (Trusted certificate profile), or
   `Import-Certificate -FilePath .\exsiem-internal-ca.crt -CertStoreLocation Cert:\LocalMachine\Root`
   on one machine. Everything it issues is then trusted there.
-- **HTTPS certificate** — three ways in: **issue one from the internal CA** for
-  the names the server is reached by; **have your own CA sign it** (the server
-  generates the key and a signing request, the key never leaves it, and you paste
-  back only the certificate); or **paste a certificate and key**. Each is
-  validated (key matches, names, expiry) and installed into nginx, which reloads.
+- **HTTPS certificate** — four ways in: **issue one from the internal CA** for
+  the names the server is reached by; **get one from Let's Encrypt**, trusted by
+  every browser and agent and renewed automatically; **have your own CA sign it**
+  (the server generates the key and a signing request, the key never leaves it,
+  and you paste back only the certificate); or **paste a certificate and key**.
+  Each is validated (key matches, names, expiry) and installed into nginx, which
+  reloads.
 - **Windows installer signing** — **issue a code-signing certificate from the
   internal CA**, or **upload your own** (`.pfx`/`.p12`, legacy Windows exports
   included). From then on the server Authenticode-signs every Windows installer it
@@ -3965,6 +3967,16 @@ Why it matters, and the limits, plainly:
 - **A private CA is trusted only where you deployed it.** On those machines
   Windows names your publisher instead of "Unknown publisher"; SmartScreen
   reputation is a separate thing a private CA does not earn.
+- **Let's Encrypt needs public DNS and port 80.** It checks each name by fetching
+  `http://<name>/.well-known/acme-challenge/…`, which the server answers itself
+  (nginx's existing redirect to HTTPS is followed), so the names must resolve to
+  this server and port 80 be reachable from the internet. No IP addresses,
+  wildcards or internal-only names — use the internal CA for those. It renews a
+  third of the way before expiry, but only installs a renewal itself after
+  `sudo bash install.sh --enable-cert-ui` has been run once; until then the screen
+  says a renewal is waiting and nothing is ordered. The Docker TLS overlay already
+  gets Let's Encrypt certificates from Caddy (`EXSIEM_TLS_MODE=<email>`), so this
+  option is for `install.sh` servers.
 - **Expiry is watched.** System Health warns before any of the three lapses:
   the HTTPS certificate 14 days out, the code-signing certificate 30, and the
   internal CA 90 (replacing it means redeploying trust). An expired one is
