@@ -450,6 +450,15 @@ export async function refreshSigningIdentity(): Promise<SigningIdentity | null> 
   try { return await _refresh; } finally { _refresh = null; }
 }
 
+/** The stored code-signing certificate, or null when none is set. Unlike
+ *  refreshSigningIdentity — which keeps signing with what it had — this throws
+ *  when the row cannot be read, so the expiry check reports "cannot tell"
+ *  instead of "no certificate". */
+export async function getCodeSigningSummary(): Promise<{ source: StoredSigning["source"]; summary: CertSummary } | null> {
+  const s = await readSetting<StoredSigning>(CERT_SETTING_KEYS.signing);
+  return s ? { source: s.source, summary: summarise(s.certPem) } : null;
+}
+
 /** What is loaded now, without waiting. */
 export function currentSigningIdentity(): SigningIdentity | null {
   return _identity?.value ?? null;

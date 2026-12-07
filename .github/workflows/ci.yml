@@ -1884,6 +1884,9 @@ jobs:
       - if: *j4s4
         name: 'System → Certificates signs the Windows installers (every download route passes through the signer; an internal-CA or uploaded PFX certificate verifies against its own CA and no other, on a baked MSI too; configured-but-unable refuses rather than serving unsigned; keys encrypted at rest, never in a response; a change of HTTPS root is announced)'
         run: npx tsx tests/certificates-sign-the-agent-installers.test.ts
+      - if: *j4s4
+        name: 'Certificates warn before they expire (the TLS probe reads the certificate nginx serves when SSL_CERT_PATH is unset; the internal CA warns 90 days out, code signing 30, expired is critical; an unreadable row is unknown, not absent)'
+        run: npx tsx tests/certificates-warn-before-they-expire.test.ts
       # After the msitools/wixl step above (its MSI half builds fixture packages);
       # PowerShell (pwsh) is preinstalled on the hosted Ubuntu image and runs the
       # PowerShell installer's certificate callback. Builds and RUNS the real

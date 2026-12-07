@@ -101,6 +101,14 @@ export class LiveServer {
     const r = await fetch(`${this.base}${path}`, { method, headers, body: body !== undefined ? JSON.stringify(body) : undefined, redirect: "manual" });
     const text = await r.text();
     let json: any = null; try { json = JSON.parse(text); } catch { /* not json */ }
+    // A 5xx is never what a check here expects, and without this a CI failure
+    // reads only "500 Internal Server Error": the reply body and the server's
+    // own log were captured and then thrown away (db-simulation, b5898f8).
+    if (r.status >= 500) {
+      await new Promise((res) => setTimeout(res, 200)); // let the server's error line arrive
+      console.log(`     [srv] ${method} ${path} → ${r.status}: ${text.slice(0, 500)}`);
+      console.log(`     [srv] last server output:\n${this.log.slice(-30).join("").replace(/^/gm, "       ")}`);
+    }
     return { status: r.status, json, text };
   }
 

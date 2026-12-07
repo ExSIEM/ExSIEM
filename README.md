@@ -3965,6 +3965,10 @@ Why it matters, and the limits, plainly:
 - **A private CA is trusted only where you deployed it.** On those machines
   Windows names your publisher instead of "Unknown publisher"; SmartScreen
   reputation is a separate thing a private CA does not earn.
+- **Expiry is watched.** System Health warns before any of the three lapses:
+  the HTTPS certificate 14 days out, the code-signing certificate 30, and the
+  internal CA 90 (replacing it means redeploying trust). An expired one is
+  critical, and every warning names System → Certificates as the place to renew.
 - **Signing fails closed.** With a certificate configured and `osslsigncode`
   missing or broken, a download is refused with the reason, never served unsigned.
   `install.sh` installs `osslsigncode` when the host's repositories offer it
