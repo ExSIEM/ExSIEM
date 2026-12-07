@@ -100,6 +100,25 @@ try {
     "online installs try to install it, best-effort");
   ok(/_optional_osslsigncode\(\) \{[\s\S]*?\|\| true[\s\S]*?print_warning/.test(installSh), "…and a host whose repositories lack it is warned, not stopped");
 
+  console.log("\n── The Docker images build osslsigncode from source, pinned ──");
+  const pins = new Set<string>();
+  for (const f of ["Dockerfile", "deploy/Dockerfile"]) {
+    const df = readFileSync(join(ROOT, f), "utf8");
+    const stage = /^FROM \S+ AS osslsigncode\n([\s\S]*?)\nFROM /m.exec(df);
+    ok(stage, `${f}: has an osslsigncode build stage (Alpine packages none)`);
+    const body = stage?.[1] ?? "";
+    const version = /^ARG OSSLSIGNCODE_VERSION=(\S+)$/m.exec(body)?.[1];
+    const sha = /^ARG OSSLSIGNCODE_SHA256=([0-9a-f]{64})$/m.exec(body)?.[1];
+    ok(version && sha, `${f}: the tarball is pinned by version and SHA-256`);
+    ok(/sha256sum -c -/.test(body) && /\$\{OSSLSIGNCODE_SHA256\}/.test(body), `${f}: the build checks the tarball against that SHA-256 before compiling it`);
+    pins.add(`${version}@${sha}`);
+    const prod = df.slice(df.search(/^FROM \S+ AS production$/m));
+    ok(/^COPY --from=osslsigncode \/usr\/local\/bin\/osslsigncode \/usr\/local\/bin\/osslsigncode$/m.test(prod),
+      `${f}: the production image carries the binary`);
+    ok(/^RUN osslsigncode --version$/m.test(prod), `${f}: …and the build fails if it cannot run there (a missing shared library)`);
+  }
+  ok(pins.size === 1, `both Dockerfiles pin the same osslsigncode (${[...pins].join(" vs ")})`);
+
   console.log("\n── Names ──");
   ok(JSON.stringify(C.normaliseHostNames([" SIEM.Example.test ", "10.0.0.5", "siem.example.test", "[fd00::1]"])) === JSON.stringify(["siem.example.test", "10.0.0.5", "fd00::1"]),
     "hostnames are trimmed, lower-cased and de-duplicated; IPv4 and IPv6 accepted");

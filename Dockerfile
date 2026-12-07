@@ -1,3 +1,24 @@
+# ── osslsigncode, built from source ───────────────────────────────────────────
+# Signs the Windows agent installers with the certificate set in System →
+# Certificates (server/certificates.ts). Alpine Linux packages no osslsigncode,
+# so it is compiled here from the upstream release tarball on every image build
+# — nothing to do per ExSIEM release. Pinned: a new version is a deliberate
+# change of OSSLSIGNCODE_VERSION *and* its SHA-256 (sha256sum the tarball from
+# github.com/mtrojnar/osslsigncode/releases), identical in Dockerfile and
+# deploy/Dockerfile — tests/certificates-sign-the-agent-installers.test.ts holds
+# the two together. A tarball that does not match the checksum fails the build.
+FROM node:22-alpine@sha256:4e5e4d771c83a7427bf92fa7706b43a3bb0e0374ff2583319a4af2e46e05e694 AS osslsigncode
+ARG OSSLSIGNCODE_VERSION=2.11
+ARG OSSLSIGNCODE_SHA256=3fea107e9e32a17fc0bb8af35805f5f4fcb1cc16416a61cd7ca5a14223473849
+RUN apk add --no-cache build-base cmake openssl-dev zlib-dev curl \
+ && curl -fsSL -o /tmp/osslsigncode.tar.gz \
+      "https://github.com/mtrojnar/osslsigncode/releases/download/${OSSLSIGNCODE_VERSION}/osslsigncode-${OSSLSIGNCODE_VERSION}.tar.gz" \
+ && echo "${OSSLSIGNCODE_SHA256}  /tmp/osslsigncode.tar.gz" | sha256sum -c - \
+ && mkdir /tmp/src && tar -xzf /tmp/osslsigncode.tar.gz -C /tmp/src --strip-components=1 \
+ && cmake -S /tmp/src -B /tmp/build -DCMAKE_BUILD_TYPE=Release -DCMAKE_INSTALL_PREFIX=/usr/local \
+ && cmake --build /tmp/build -j"$(nproc)" \
+ && cmake --install /tmp/build --strip
+
 FROM node:22-alpine AS builder
 WORKDIR /app
 COPY package*.json ./
@@ -12,10 +33,14 @@ WORKDIR /app
 # script for Windows, and says so. The MSI itself is fetched at deploy time by
 # tools/fetch-agent-msi.sh into EXSIEM_AGENT_DIST_DIR (mount a volume there).
 # git: the configuration backup to Git (Backup & Recovery) shells out to it.
-# openssl: System → Certificates issues certificates with it. osslsigncode
-# (which signs the Windows installers) is NOT installed: Alpine has no package
-# for it, so on this image the screen reports signing as unavailable.
-RUN apk add --no-cache dumb-init msitools git openssl
+# openssl + zlib: System → Certificates issues certificates with openssl, and
+# osslsigncode (below) links both.
+RUN apk add --no-cache dumb-init msitools git openssl zlib
+# osslsigncode from the stage above. It links only OpenSSL and zlib (2.11
+# timestamps through OpenSSL's own HTTP client, not libcurl); running it here
+# fails the build if the binary does not load.
+COPY --from=osslsigncode /usr/local/bin/osslsigncode /usr/local/bin/osslsigncode
+RUN osslsigncode --version
 COPY package*.json ./
 RUN npm ci --production=true --ignore-scripts
 COPY --from=builder /app/dist ./dist

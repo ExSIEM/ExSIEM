@@ -3969,8 +3969,9 @@ Why it matters, and the limits, plainly:
   missing or broken, a download is refused with the reason, never served unsigned.
   `install.sh` installs `osslsigncode` when the host's repositories offer it
   (Ubuntu universe, EPEL on the RHEL family) and never stops an install over it.
-  The Docker images do not have it — Alpine Linux packages no `osslsigncode` — so
-  there, and on any host without it, signing is unavailable and the screen says why.
+  The Docker images build it from source (Alpine Linux packages none), pinned to a
+  checksum-verified release, so they always have it. On a host without it, signing
+  is unavailable and the screen says why.
 - **Timestamps are optional.** Without `EXSIEM_CODE_SIGNING_TIMESTAMP_URL`,
   signatures stop validating when the signing certificate expires; with it, signing
   needs that server reachable ([reference](docs/CONFIGURATION.md#certificates-and-installer-signing)).
