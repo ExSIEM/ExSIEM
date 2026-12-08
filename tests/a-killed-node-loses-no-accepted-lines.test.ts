@@ -36,7 +36,7 @@
  *      (needs dist/index.js — `npm run build` — and the database)
  */
 import { spawn, type ChildProcess } from "node:child_process";
-import { existsSync, mkdtempSync, readdirSync, rmSync, statSync } from "node:fs";
+import { existsSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync } from "node:fs";
 import { createConnection } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -99,6 +99,23 @@ function bytesUnder(d: string): number {
   if (!existsSync(d)) return 0;
   let n = 0;
   for (const e of readdirSync(d, { withFileTypes: true })) { const f = join(d, e.name); n += e.isDirectory() ? bytesUnder(f) : statSync(f).size; }
+  return n;
+}
+/**
+ * How many of this marker's lines the journal under a directory holds. A kill
+ * is a claim about lines the node ACCEPTED: one whose bytes are still in the
+ * socket was never accepted, and a byte threshold let CI kill with 152 of 200
+ * journaled (18,434 bytes against 24,290 for all of them), then report the 48
+ * the node never read as lost.
+ */
+function journaledLines(d: string, marker: string): number {
+  if (!existsSync(d)) return 0;
+  let n = 0;
+  for (const e of readdirSync(d, { withFileTypes: true })) {
+    const f = join(d, e.name);
+    if (e.isDirectory()) { n += journaledLines(f, marker); continue; }
+    n += readFileSync(f, "latin1").split(`${marker} worker finished batch `).length - 1;
+  }
   return n;
 }
 const waitStored = async (marker: string, want: number, ms = 90_000) => { await until(async () => (await stored(marker)) >= want, ms, 1000); return stored(marker); };
@@ -185,8 +202,8 @@ try {
     ok((await until(() => healthy(PORT), 120_000)) >= 0, "a node that holds accepted lines for 20 s is up");
     ok(await pastTheHold(`kill-${run}-accept-probe`), "…and past its start-up hold (a probe line sent first has been stored)");
     const sent = await send(SYSLOG, m, N);
-    const journaled = await until(() => bytesUnder(join(spool, "syslog-journal")) > N * 60, 15_000, 200);
-    ok(sent === N && journaled >= 0, `${N} lines are accepted and journaled, unparsed  [journal ${bytesUnder(join(spool, "syslog-journal"))} bytes]`);
+    const journaled = await until(() => journaledLines(join(spool, "syslog-journal"), m) >= N, 15_000, 200);
+    ok(sent === N && journaled >= 0, `${N} lines are accepted and journaled, unparsed  [${journaledLines(join(spool, "syslog-journal"), m)} in the journal, ${bytesUnder(join(spool, "syslog-journal"))} bytes]`);
     killNode(node); await gone(node);
     ok((await stored(m)) === 0, "the node is SIGKILLed with none of them stored");
     const again = boot(PORT, spool);
@@ -279,8 +296,8 @@ try {
     const node = boot(PORT, spool, env);
     ok((await until(() => healthy(PORT), 120_000)) >= 0, "a fast-lane node with INGEST_JOURNAL=on is up");
     const sent = await send(SYSLOG, m, N);
-    const journaled = await until(() => bytesUnder(join(spool, "syslog-journal")) > N * 60, 15_000, 200);
-    ok(sent === N && journaled >= 0, `${N} lines are accepted and journaled  [journal ${bytesUnder(join(spool, "syslog-journal"))} bytes]`);
+    const journaled = await until(() => journaledLines(join(spool, "syslog-journal"), m) >= N, 15_000, 200);
+    ok(sent === N && journaled >= 0, `${N} lines are accepted and journaled  [${journaledLines(join(spool, "syslog-journal"), m)} in the journal, ${bytesUnder(join(spool, "syslog-journal"))} bytes]`);
     killNode(node); await gone(node);
     const again = boot(PORT, spool, { SYSLOG_FAST_LANE: "true", INGEST_JOURNAL: "on" });
     ok((await until(() => healthy(PORT), 120_000)) >= 0, "a new fast-lane node starts on the same spool directory");
