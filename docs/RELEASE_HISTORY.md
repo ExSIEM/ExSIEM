@@ -4,6 +4,8 @@ Every release banner that has left the front page of [README.md](../README.md), 
 
 Written by `tools/release-notes.mjs`. Never by hand.
 
+> **2.1401.0** — **The CASB told you a file was shared externally and not with whom.** `user.target.name` — the account acted upon — was written by the Windows pair alone, on 46 of 1,277 records. An Office 365 `MemberAdded` dropped the outside contractor added to a Teams channel; a MVISION CASB `AnomalousShare` dropped `outside@evil.test`, the address the file went to. Five cloud parsers now lift the target their own schema declares, each gated on the vendor's own type marker, because bare `target` holds a person on 2 of 16 real records.
+
 > **v2.904.0 — Parser field keying.** 46 parsers printed a field into the message and set no typed column, so every threshold, groupBy and uniqueField rule keyed on it was blind. Worked from the ledger's THIN list against each vendor's own schema; 1993 → 2039 RICH.
 
 > **v2.906.0 — RICH is a floor, not a clean bill of health.** The ledger only ever inspected THIN parsers for dropped fields, so a parser that set one field and dropped four was graded RICH and never looked at again. Extending the check to every parser surfaced 80 previously invisible findings; 10 of the worst are fixed, taking it to 72.

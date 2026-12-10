@@ -3,6 +3,96 @@
 All notable changes to ExSIEM will be documented in this file.
 
 
+## [2.1406.0] - 2026-12-10
+
+### Locked out? `exsiem-reset-password`
+
+The first customer to ask could reach the sign-in page but had no active session, no
+enrolled passkey and no other admin to reset the password, and ExSIEM had no supported way
+back in. Now:
+
+```bash
+sudo exsiem-reset-password --list              # accounts, roles, and which are locked
+sudo exsiem-reset-password admin@example.com   # asks for the new password twice, no echo
+docker compose exec exsiem exsiem-reset-password admin@example.com   # Docker
+```
+
+- Sets the password through the app's own rules (`validatePasswordStrength`) and bcrypt cost,
+  clears the failed-attempt counter and lockout, signs that account out of every session, and
+  writes a high-severity `password_reset` security audit event.
+- Changes nothing else: no role, MFA or active flag, no other account, no restart. Log
+  ingestion is not touched.
+- Refuses, changing nothing: a weak or breached password, an account that signs in through
+  SSO (it never gives one a local password), an unknown email.
+- Built into `dist/exsiem-reset-password.js`. `install.sh` writes the root-only command,
+  `exsiem-update` adds it to servers installed before it, RHEL gets its `/usr/bin` link for
+  sudo, `uninstall.sh` removes it, and both Docker images carry it.
+- `--password-stdin` for automation; a pasted "password⏎password⏎" answers both prompts.
+- Steps in DEPLOYMENT.md ("Locked out of an admin account"), GETTING_STARTED.md and README.
+- Gate: `tests/exsiem-reset-password.test.ts` (37 checks, live, including a real
+  pseudo-terminal), shown red with five defects reintroduced.
+
+### System → Certificates
+
+- One tab for every certificate ExSIEM uses: create an **internal CA**; issue the HTTPS
+  certificate from it, have your own CA sign a request, or paste a certificate and key; and
+  sign the **Windows agent installers** with a code-signing certificate from the internal CA
+  or an uploaded PFX. Keys are encrypted at rest and never returned by the API.
+- **Let's Encrypt** (ACME, RFC 8555, HTTP-01): enter an email, agree to the terms, and the
+  server obtains, installs and renews the certificate (renewal at a third of its life left,
+  backing off 1, 2 then 4 days after a failure). It renews only the certificate it issued
+  while it is the one served, and never orders one it cannot install — the page says to run
+  `sudo bash install.sh --enable-cert-ui` when that is the case. Staging and custom ACME
+  directories are offered; IP addresses and wildcards are refused. Moving agents off a
+  private root is confirmed before ordering.
+- **Expiry warnings**: a maintenance check, "Internal CA and installer signing", warns at 90
+  days for the internal CA and 30 for code signing, and is critical once expired. The TLS
+  probe now reads the certificate nginx serves when `SSL_CERT_PATH` is unset.
+- Installer signing never blocks an install or an image build. The Docker images build
+  `osslsigncode` 2.11 from source, pinned and checksum-verified.
+- Gates: the certificates gate (85 checks), `certificates-warn-before-they-expire` (14) and
+  `certificates-lets-encrypt` (48, real orders against Pebble in CI).
+
+### Trying it and testing it
+
+- **Docker trial**: `bash scripts/quickstart.sh try` starts the stack, registers an admin,
+  loads the demo data and opens on a populated console. The ClickHouse health check it
+  exposed is fixed.
+- **Log Simulator**: Log Sources → **Test logs** (admin) sends firewall, Linux, Windows, web,
+  DNS, EDR and VPN/cloud logs, with optional attack campaigns, live or as up to a week of
+  history.
+- The README's `curl … | sudo bash` one-liner no longer exits at the deployment-mode menu,
+  and CI now runs it on fresh Ubuntu and Rocky hosts.
+
+### Post-quantum TLS
+
+- Node 22.20+ is required, so every endpoint offers the hybrid X25519MLKEM768 key exchange
+  wherever its OpenSSL does. The Windows agent runtime moves to Node v22.23.4 (OpenSSL 3.5),
+  run on Windows in CI as a server builds it.
+- The post-quantum report says what each endpoint negotiates. On RHEL 9 it names the crypto
+  subpolicy that turns it on, which the installer does not apply for you.
+
+### Licence and repository
+
+- ExSIEM is relicensed from GPL-2.0-only to **AGPL-3.0-only**; the ULA is kept.
+- Community files for the public repository: code of conduct, issue forms, and a
+  SECURITY.md that says what is supported and where to report. Internal reports moved from
+  the root to `docs/audits/`, and hand-run scripts to `scripts/dev/`.
+
+### Fixes
+
+- A threshold rule counts rows stamped within the trigger's own millisecond, so a burst no
+  longer falls one short of its threshold.
+- Acceptance item 1 seeds a rule that compiles, so it passes on an empty database.
+- SLA metrics build `bySeverity` without request-keyed writes.
+- CI: the killed-node ingest test waits until every line is accepted before the kill, and
+  the RHEL helper-link check reads the helpers `install.sh` writes instead of a copied list.
+
+**Not exercised before release:** the real Let's Encrypt (it needs public DNS and port 80),
+an nginx reload after a certificate change, signed installers run on Windows, a Docker build
+outside CI, and `exsiem-reset-password` on a real install.sh server, a Docker install, or a
+build from before 23 November.
+
 ## [2.1405.0] - 2026-11-05
 
 ### Assessment 110 — round three
