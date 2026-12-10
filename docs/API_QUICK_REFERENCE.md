@@ -948,6 +948,44 @@ sends it; a broad search no longer waits for every match to be counted.
 
 ---
 
+### Log Simulator (`/api/log-simulator`)
+
+Synthetic logs through the server's own syslog listener (TCP, loopback) — the
+GUI for `./generate_seclogs`. Admin only; `start` also requires being an admin
+of the tenant an unmatched syslog sender is filed in (or a superadmin).
+
+| Method | Path | Description |
+|--------|------|-------------|
+| `GET` | `/api/log-simulator` | Log families, campaigns, limits, the current or last run, and whether you may start one |
+| `POST` | `/api/log-simulator/start` | Start a run: `{"mode":"live","eps":20,"durationSec":3600}` or `{"mode":"backfill","days":7,"events":20000,"campaignCount":40}`; optional `families`, `campaigns`, `iocs`, `iocRate`, `seed`. 409 while one runs |
+| `POST` | `/api/log-simulator/stop` | Stop the current run |
+
+---
+
+### Certificates (`/api/certificates`)
+
+System → Certificates: the internal CA, the HTTPS certificate, and the
+certificate Windows installers are signed with. Superadmin only; no route
+returns a private key. See [CONFIGURATION.md → Certificates and installer signing](CONFIGURATION.md#certificates-and-installer-signing).
+
+| Method | Path | Description |
+|--------|------|-------------|
+| `GET` | `/api/certificates` | The internal CA, the installed HTTPS certificate, any pending signing request, the code-signing certificate and whether signing is active, and suggested hostnames |
+| `POST` | `/api/certificates/internal-ca` | Create the internal CA: `{"organisation":"Acme"}`; 409 when one exists unless `"replace":true` |
+| `GET` | `/api/certificates/internal-ca.crt` | Download the CA certificate (PEM) for Group Policy, Intune or `Import-Certificate` |
+| `POST` | `/api/certificates/https/issue` | Issue an HTTPS certificate from the internal CA for `{"hostnames":[…]}` and install it |
+| `POST` | `/api/certificates/https/csr` | Generate a key and signing request for `{"hostnames":[…]}`; the key stays on the server |
+| `DELETE` | `/api/certificates/https/csr` | Discard the pending signing request and its key |
+| `POST` | `/api/certificates/https/acme` | Get a publicly trusted certificate from Let's Encrypt (or another ACME CA) and install it: `{"hostnames":[…], "agreeTos":true, "email":…, "directory":"letsencrypt"\|"letsencrypt-staging"\|"custom", "directoryUrl":…}`. DNS names only. Renewed automatically while it is the certificate being served. From a self-signed certificate it answers `{"needsConfirmation":true,…}` before anything is ordered |
+| `DELETE` | `/api/certificates/https/acme` | Stop renewing; the installed certificate stays until it expires or is replaced |
+| `GET` | `/.well-known/acme-challenge/:token` | **Unauthenticated** — the HTTP-01 answer the certificate authority fetches while an order is open; 404 otherwise |
+| `POST` | `/api/certificates/https/install` | Install `{"cert":…, "key":…}` — `key` may be omitted for a certificate signed from the pending request. A change of root answers `{"needsConfirmation":true,"warning":…}` until resent with `"confirmRootChange":true` |
+| `POST` | `/api/certificates/code-signing/issue` | Issue a code-signing certificate from the internal CA and start signing installers |
+| `POST` | `/api/certificates/code-signing/upload` | Use your own: `{"pfxBase64":…, "password":…}` |
+| `DELETE` | `/api/certificates/code-signing` | Stop signing installers |
+
+---
+
 ### Alerts & Offenses
 
 #### Alerts (`/api/siem/alerts/...`)

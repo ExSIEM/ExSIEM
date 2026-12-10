@@ -1108,5 +1108,83 @@
     "file": "server/scimRoutes.ts",
     "scope": "no-tenant-isolation",
     "reason": "deployment-wide: switches the install's one /scim/v2 surface on or off (server/directorySettings.ts); superadmin only, pinned in tests/process-wide-routes-superadmin-only.test.ts"
+  },
+  {
+    "route": "GET /api/certificates",
+    "file": "server/routes/certificates.ts",
+    "scope": "no-tenant-isolation",
+    "reason": "platform-wide operator surface: the deployment's HTTPS certificate, internal CA and installer-signing certificate, not tenant rows (superadmin only, like /api/system/tls-certificate)"
+  },
+  {
+    "route": "POST /api/certificates/internal-ca",
+    "file": "server/routes/certificates.ts",
+    "scope": "no-tenant-isolation",
+    "reason": "platform-wide operator surface: the deployment's HTTPS certificate, internal CA and installer-signing certificate, not tenant rows (superadmin only, like /api/system/tls-certificate)"
+  },
+  {
+    "route": "GET /api/certificates/internal-ca.crt",
+    "file": "server/routes/certificates.ts",
+    "scope": "no-tenant-isolation",
+    "reason": "platform-wide operator surface: the deployment's HTTPS certificate, internal CA and installer-signing certificate, not tenant rows (superadmin only, like /api/system/tls-certificate)"
+  },
+  {
+    "route": "POST /api/certificates/https/issue",
+    "file": "server/routes/certificates.ts",
+    "scope": "no-tenant-isolation",
+    "reason": "platform-wide operator surface: the deployment's HTTPS certificate, internal CA and installer-signing certificate, not tenant rows (superadmin only, like /api/system/tls-certificate)"
+  },
+  {
+    "route": "POST /api/certificates/https/csr",
+    "file": "server/routes/certificates.ts",
+    "scope": "no-tenant-isolation",
+    "reason": "platform-wide operator surface: the deployment's HTTPS certificate, internal CA and installer-signing certificate, not tenant rows (superadmin only, like /api/system/tls-certificate)"
+  },
+  {
+    "route": "DELETE /api/certificates/https/csr",
+    "file": "server/routes/certificates.ts",
+    "scope": "no-tenant-isolation",
+    "reason": "platform-wide operator surface: the deployment's HTTPS certificate, internal CA and installer-signing certificate, not tenant rows (superadmin only, like /api/system/tls-certificate)"
+  },
+  {
+    "route": "POST /api/certificates/https/install",
+    "file": "server/routes/certificates.ts",
+    "scope": "no-tenant-isolation",
+    "reason": "platform-wide operator surface: the deployment's HTTPS certificate, internal CA and installer-signing certificate, not tenant rows (superadmin only, like /api/system/tls-certificate)"
+  },
+  {
+    "route": "POST /api/certificates/code-signing/issue",
+    "file": "server/routes/certificates.ts",
+    "scope": "no-tenant-isolation",
+    "reason": "platform-wide operator surface: the deployment's HTTPS certificate, internal CA and installer-signing certificate, not tenant rows (superadmin only, like /api/system/tls-certificate)"
+  },
+  {
+    "route": "POST /api/certificates/code-signing/upload",
+    "file": "server/routes/certificates.ts",
+    "scope": "no-tenant-isolation",
+    "reason": "platform-wide operator surface: the deployment's HTTPS certificate, internal CA and installer-signing certificate, not tenant rows (superadmin only, like /api/system/tls-certificate)"
+  },
+  {
+    "route": "DELETE /api/certificates/code-signing",
+    "file": "server/routes/certificates.ts",
+    "scope": "no-tenant-isolation",
+    "reason": "platform-wide operator surface: the deployment's HTTPS certificate, internal CA and installer-signing certificate, not tenant rows (superadmin only, like /api/system/tls-certificate)"
+  },
+  {
+    "route": "POST /api/certificates/https/acme",
+    "file": "server/routes/certificates.ts",
+    "scope": "no-tenant-isolation",
+    "reason": "platform-wide operator surface: the deployment's HTTPS certificate, internal CA and installer-signing certificate, not tenant rows (superadmin only, like /api/system/tls-certificate)"
+  },
+  {
+    "route": "DELETE /api/certificates/https/acme",
+    "file": "server/routes/certificates.ts",
+    "scope": "no-tenant-isolation",
+    "reason": "platform-wide operator surface: the deployment's HTTPS certificate, internal CA and installer-signing certificate, not tenant rows (superadmin only, like /api/system/tls-certificate)"
+  },
+  {
+    "route": "GET /.well-known/acme-challenge/:token",
+    "file": "server/routes/certificates.ts",
+    "scope": "unauthenticated",
+    "reason": "the ACME certificate authority (Let's Encrypt) fetches it to validate HTTP-01 — it cannot sign in. Answers only a token this server published for an open order, with its key authorization (public by design, RFC 8555 §8.3); 404 otherwise. Holds no tenant data"
   }
 ]

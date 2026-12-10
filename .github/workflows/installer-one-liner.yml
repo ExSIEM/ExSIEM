@@ -1,0 +1,247 @@
+name: Installer one-liner
+
+# The one-command install the README offers, run exactly as a reader would run it:
+#
+#   curl -fsSL https://raw.githubusercontent.com/ExSIEM/ExSIEM/main/install.sh | sudo bash -s -- --tls-self-signed
+#
+# The other installer lanes copy this commit's tree to the host and run
+# install.sh from it. That proves the installer, not the front door: the piped
+# path has no source tree, takes its own text from a pipe, clones main from
+# GitHub into a root-owned directory and installs from that clone. Each of those
+# is a place a first-time user's install can break while every clone-based lane
+# stays green. So this boots a fresh host, runs the command above with nothing
+# else on the host, and checks that the server it built answers through the
+# firewall and is the release on main.
+#
+# What it tests is what GitHub serves from main, so it runs after a push to main
+# (once raw.githubusercontent.com serves that push's install.sh), weekly, and on
+# demand — never on a pull request, whose installer is not on main yet.
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths:
+      - install.sh
+      - uninstall.sh
+      - scripts/pg-tune.sh
+      - .github/workflows/installer-one-liner.yml
+  schedule:
+    - cron: "29 7 * * 4"
+
+permissions:
+  contents: read
+
+concurrency:
+  group: installer-one-liner-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  vm:
+    name: ${{ matrix.name }} (VM, the README's one-liner)
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: Ubuntu 24.04 LTS
+            family: ubuntu
+            image: https://cloud-images.ubuntu.com/noble/current/noble-server-cloudimg-amd64.img
+            checksum: https://cloud-images.ubuntu.com/noble/current/SHA256SUMS
+          - name: Rocky Linux 10
+            family: rhel
+            image: https://dl.rockylinux.org/pub/rocky/10/images/x86_64/Rocky-10-GenericCloud-Base.latest.x86_64.qcow2
+            checksum: https://dl.rockylinux.org/pub/rocky/10/images/x86_64/Rocky-10-GenericCloud-Base.latest.x86_64.qcow2.CHECKSUM
+    env:
+      SSH: ssh -q -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null -o ConnectTimeout=10 -o ServerAliveInterval=30 -i vm/key -p 2222 ci@127.0.0.1
+      ONE_LINER_URL: https://raw.githubusercontent.com/ExSIEM/ExSIEM/main/install.sh
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      # The command under test is the README's, not a copy kept here: if the
+      # README's one-liner changes, this lane runs the new one or fails saying
+      # it cannot find it.
+      - name: The README still offers this one-liner
+        run: |
+          set -euo pipefail
+          line=$(grep -m1 -F "curl -fsSL ${ONE_LINER_URL} | sudo bash" README.md || true)
+          echo "README: ${line:-<not found>}"
+          [[ -n "$line" ]] || { echo "::error::README.md no longer offers 'curl -fsSL ${ONE_LINER_URL} | sudo bash …' — update this lane with it"; exit 1; }
+          printf '%s\n' "$line" > one-liner.cmd
+
+      # raw.githubusercontent.com caches for a few minutes, and main may have
+      # moved on since this run was queued. Run only against this commit's
+      # installer; a later push has its own run.
+      - name: GitHub serves this commit's installer from main
+        id: served
+        run: |
+          set -euo pipefail
+          want=$(sha256sum install.sh | awk '{print $1}')
+          for i in $(seq 1 30); do
+            head=$(git ls-remote https://github.com/${{ github.repository }}.git refs/heads/main | awk '{print $1}')
+            if [[ "$head" != "${{ github.sha }}" ]]; then
+              echo "main is now $head, not ${{ github.sha }} — its own run tests it"
+              echo "skip=true" >> "$GITHUB_OUTPUT"; exit 0
+            fi
+            got=$(curl -fsSL -H 'Cache-Control: no-cache' "$ONE_LINER_URL?run=${{ github.run_id }}-$i" | sha256sum | awk '{print $1}' || true)
+            if [[ "$got" == "$want" ]]; then echo "served after ~$((i*20))s"; echo "skip=false" >> "$GITHUB_OUTPUT"; exit 0; fi
+            sleep 20
+          done
+          echo "::error::after 10 minutes raw.githubusercontent.com still does not serve this commit's install.sh"
+          exit 1
+
+      - name: The runner can run a virtual machine
+        if: steps.served.outputs.skip != 'true'
+        run: |
+          set -euo pipefail
+          if [[ ! -e /dev/kvm ]]; then
+            echo "::error::This runner has no /dev/kvm. Without hardware virtualisation the one-liner cannot be run on a real host here, and this job does not pretend it was."
+            exit 1
+          fi
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules >/dev/null
+          sudo udevadm control --reload-rules && sudo udevadm trigger --name-match=kvm
+          sudo rm -rf /usr/share/dotnet /opt/ghc /usr/local/lib/android /opt/hostedtoolcache/CodeQL /usr/local/share/boost || true
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq --no-install-recommends qemu-system-x86 qemu-utils cloud-image-utils >/dev/null
+
+      - name: Fetch the ${{ matrix.name }} cloud image and check it against the distribution's checksum
+        if: steps.served.outputs.skip != 'true'
+        run: |
+          set -euo pipefail
+          mkdir -p vm && cd vm
+          file=$(basename "${{ matrix.image }}")
+          curl -sSfL --retry 3 -o "$file" "${{ matrix.image }}"
+          curl -sSfL --retry 3 -o CHECKSUM "${{ matrix.checksum }}"
+          actual=$(sha256sum "$file" | awk '{print $1}')
+          # Both layouts in use: "<hash>  <file>" and "SHA256 (<file>) = <hash>".
+          expected=$(grep -F "$file" CHECKSUM | grep -oE '\b[0-9a-f]{64}\b' | head -n1 || true)
+          echo "image: $file  sha256: $actual  expected: ${expected:-<not listed>}"
+          [[ -n "$expected" && "$actual" == "$expected" ]] || { echo "::error::the image does not match the published checksum"; exit 1; }
+          mv "$file" disk.qcow2
+          qemu-img resize disk.qcow2 40G >/dev/null
+
+      - name: Boot it
+        if: steps.served.outputs.skip != 'true'
+        run: |
+          set -euo pipefail
+          cd vm
+          ssh-keygen -q -t ed25519 -N '' -f key
+          cat > user-data <<EOF
+          #cloud-config
+          users:
+            - name: ci
+              sudo: ALL=(ALL) NOPASSWD:ALL
+              shell: /bin/bash
+              ssh_authorized_keys:
+                - $(cat key.pub)
+          ssh_pwauth: false
+          EOF
+          printf 'instance-id: exsiem-one-liner-%s\nlocal-hostname: exsiem-one-liner\n' "${{ github.run_id }}" > meta-data
+          cloud-localds seed.img user-data meta-data
+          total=$(free -m | awk '/^Mem:/{print $2}')
+          mem=5120; (( total > 12000 )) && mem=8192
+          qemu-system-x86_64 -machine accel=kvm -cpu host -smp "$(nproc)" -m "$mem" \
+            -drive file=disk.qcow2,if=virtio,format=qcow2,discard=unmap,detect-zeroes=unmap -drive file=seed.img,if=virtio,format=raw \
+            -nic user,model=virtio-net-pci,hostfwd=tcp:127.0.0.1:2222-:22,hostfwd=tcp:127.0.0.1:8443-:443,hostfwd=tcp:127.0.0.1:8080-:80,hostfwd=tcp:127.0.0.1:8500-:5000 \
+            -display none -serial file:serial.log -daemonize -pidfile qemu.pid
+          cd ..
+          for i in $(seq 1 90); do
+            if $SSH true 2>/dev/null; then echo "ssh is up after ~$((i*5))s"; break; fi
+            sleep 5
+          done
+          $SSH 'cat /etc/os-release | sed -n 1,4p; free -m | sed -n 2p'
+
+      # A fresh host as a reader would have it: swap (a cloud image has none),
+      # its distribution's firewall on, and on the RHEL family SELinux enforcing.
+      # No ExSIEM files of any kind.
+      - name: The host is a fresh ${{ matrix.name }} with its firewall on
+        if: steps.served.outputs.skip != 'true'
+        run: |
+          set -euo pipefail
+          $SSH 'sudo dd if=/dev/zero of=/swapfile bs=1M count=4096 status=none && sudo chmod 600 /swapfile && sudo mkswap /swapfile >/dev/null && sudo swapon /swapfile'
+          if [[ "${{ matrix.family }}" == ubuntu ]]; then
+            $SSH 'sudo cloud-init status --wait >/dev/null 2>&1 || true
+                  command -v ufw >/dev/null || { sudo apt-get update -qq && sudo apt-get install -y -qq ufw >/dev/null; }
+                  sudo ufw allow 22/tcp >/dev/null && sudo ufw --force enable >/dev/null
+                  sudo ufw status | grep -q "Status: active"'
+          else
+            $SSH 'sudo cloud-init status --wait >/dev/null 2>&1 || true
+                  sudo dnf -y -q install firewalld >/dev/null
+                  sudo systemctl enable --now firewalld >/dev/null 2>&1
+                  echo "SELinux: $(getenforce)"
+                  [[ "$(getenforce)" == Enforcing ]] && sudo firewall-cmd --state >/dev/null'
+          fi
+          $SSH 'test ! -e exsiem && test ! -e /opt/exsiem && ! ls ~ | grep -qi exsiem' || { echo "::error::the host is not fresh"; exit 1; }
+
+      - name: Run the README's one-liner, from the home directory, with no source tree
+        if: steps.served.outputs.skip != 'true'
+        run: |
+          set -o pipefail
+          cmd=$(cat one-liner.cmd)
+          echo "running: $cmd"
+          # No terminal: what a cloud-init script or a pasted command over a
+          # non-interactive SSH session gets. The one-liner must need none.
+          $SSH "cd ~ && $cmd" </dev/null 2>&1 | tee vm/install.log
+
+      - name: The installer cloned main and skipped nothing
+        if: steps.served.outputs.skip != 'true'
+        run: |
+          set -euo pipefail
+          plain() { sed 's/\x1b\[[0-9;]*m//g' vm/install.log; }
+          plain | grep -aF "No local ExSIEM source tree — cloning" || { echo "::error::the piped install did not take the no-source-tree path"; exit 1; }
+          echo "=== every warning the install printed ==="
+          plain | grep -a 'WARN\]' | sort | uniq -c || true
+          if plain | grep -aE 'Not staging|skipping PostgreSQL tuning|pg-tune.sh encountered a non-fatal error|health check timed out|Validator: [0-9]+ check\(s\) failed|Could not clone'; then
+            echo "::error::the one-liner skipped or failed a step it is supposed to complete (lines above)"
+            exit 1
+          fi
+
+      - name: The installed server is this release, and answers from outside through the firewall
+        if: steps.served.outputs.skip != 'true'
+        run: |
+          set -euo pipefail
+          installed=$($SSH 'sudo cat /opt/exsiem/VERSION' | tr -d '[:space:]')
+          echo "installed VERSION: $installed   main's VERSION: $(tr -d '[:space:]' < VERSION)"
+          [[ "$installed" == "$(tr -d '[:space:]' < VERSION)" ]]
+          for i in $(seq 1 36); do
+            code=$(curl -ks -o health.json -w '%{http_code}' --max-time 10 https://127.0.0.1:8443/api/health || true)
+            [[ "$code" == 200 ]] && break; sleep 5
+          done
+          echo "https /api/health from the runner: $code — $(head -c 200 health.json 2>/dev/null)"
+          [[ "$code" == "200" ]]
+          code=$(curl -s -o /dev/null -w '%{http_code}' --max-time 20 http://127.0.0.1:8080/ || true)
+          echo "http / from the runner: $code"; [[ "$code" == "301" ]]
+          code=$(curl -s -o /dev/null -w '%{http_code}' --max-time 8 http://127.0.0.1:8500/api/health || true)
+          echo "app port from the runner: ${code:-none}"; [[ "$code" == "000" ]]
+
+      - name: The installed host passes the same checks as a clone install
+        if: steps.served.outputs.skip != 'true'
+        run: |
+          set -euo pipefail
+          # Only the checking script is copied over; the install itself came
+          # from the pipe above.
+          if [[ "${{ matrix.family }}" == ubuntu ]]; then
+            $SSH 'cat > host-check.sh' < tests/ubuntu-installed-host.test.sh
+            $SSH 'sudo EXSIEM_EXPECT_UFW=1 bash host-check.sh installed'
+          else
+            $SSH 'cat > host-check.sh' < tests/rhel-installed-host.test.sh
+            $SSH 'sudo EXSIEM_EXPECT_SELINUX=enforcing EXSIEM_EXPECT_FIREWALLD=1 bash host-check.sh installed'
+          fi
+
+      - name: Collect the logs
+        if: always() && steps.served.outputs.skip != 'true'
+        run: |
+          $SSH 'sudo journalctl -u exsiem --no-pager -n 300' > vm/exsiem-journal.log 2>&1 || true
+          $SSH 'sudo bash /opt/exsiem/tools/validate-install.sh 2>&1 | tail -n 60' > vm/validate.log 2>&1 || true
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: always() && steps.served.outputs.skip != 'true'
+        with:
+          name: installer-one-liner-${{ matrix.family }}
+          path: |
+            vm/install.log
+            vm/serial.log
+            vm/exsiem-journal.log
+            vm/validate.log
+          if-no-files-found: ignore
+          retention-days: 14

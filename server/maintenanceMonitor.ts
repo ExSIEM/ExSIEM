@@ -27,6 +27,9 @@ import { sendNotificationToAllIntegrations } from "./integrationService";
 import { sendMaintenanceAlertEmail } from "./emailService";
 import { getBackupHistory } from "./backupService";
 import { getActiveLicense } from "./licenseService";
+import { resolveCertPaths } from "./tlsCert";
+import { getCodeSigningSummary, getInternalCa, summarise } from "./certificates";
+import { existsSync } from "fs";
 
 const log = createChildLogger("maintenance");
 
@@ -370,7 +373,12 @@ const PROBES: Probe[] = [
     key: "certificate",
     label: "TLS certificate",
     run: async () => {
-      const certPath = process.env.SSL_CERT_PATH;
+      // SSL_CERT_PATH when set; otherwise the default path nginx serves and
+      // System → Certificates writes (tlsCert.resolveCertPaths). install.sh never
+      // sets SSL_CERT_PATH, so reading only the variable left the certificate a
+      // default install actually serves unwatched: "disabled" until it expired.
+      const defaultPath = resolveCertPaths().certPath;
+      const certPath = process.env.SSL_CERT_PATH || (existsSync(defaultPath) ? defaultPath : undefined);
       if (!certPath)
         // "TLS terminated externally" is an assumption, not a measurement — this
         // probe cannot see a reverse proxy, and on a local first-run install
@@ -381,7 +389,7 @@ const PROBES: Probe[] = [
         // is genuinely non-alerting (terminating upstream is a legitimate
         // topology), so it is "not configured", which is neither a fault nor a
         // green tile.
-        return { status: "disabled", title: "TLS certificate", message: "SSL_CERT_PATH is not set — this process is not terminating TLS. If it is terminated upstream, verify it there; this check cannot.", details: { configured: false } };
+        return { status: "disabled", title: "TLS certificate", message: `SSL_CERT_PATH is not set and there is no certificate at ${defaultPath} — this process is not terminating TLS. If it is terminated upstream, verify it there; this check cannot.`, details: { configured: false } };
       try {
         const fsp = await import("fs");
         const cryptoMod = await import("crypto");
@@ -407,6 +415,48 @@ const PROBES: Probe[] = [
         return { status: "warning", title: "TLS certificate unreadable",
                  message: `Could not read certificate at ${certPath}: ${e?.message ?? String(e)}`,
                  details: { path: certPath } };
+      }
+    },
+  },
+  // ── The internal CA and the code-signing certificate (System → Certificates) ──
+  // Both have fixed lifetimes (10 and 3 years) and nothing renews them on its
+  // own. The CA warns 90 days out: replacing it means redeploying trust to every
+  // machine. The code-signing certificate warns 30 days out: re-issuing it is
+  // one click, but installers signed after it expires are rejected by Windows.
+  {
+    key: "signing_certificates",
+    label: "Internal CA and installer signing",
+    run: async () => {
+      try {
+        const [ca, signing] = await Promise.all([getInternalCa(), getCodeSigningSummary()]);
+        if (!ca && !signing)
+          return { status: "disabled", title: "Internal CA and installer signing", message: "No internal CA or code-signing certificate on this server (System → Certificates).", details: { configured: false } };
+        type Verdict = { status: Status; text: string };
+        const judge = (what: string, daysLeft: number, notAfter: string, warnDays: number, expired: string): Verdict => {
+          const on = new Date(notAfter).toLocaleDateString();
+          if (daysLeft < 0) return { status: "critical", text: `${what} expired on ${on} — ${expired}` };
+          if (daysLeft <= warnDays) return { status: "warning", text: `${what} expires in ${daysLeft} day(s) (${on})` };
+          return { status: "ok", text: `${what} is valid, ${daysLeft} days left` };
+        };
+        const verdicts: Verdict[] = [];
+        const details: Record<string, any> = {};
+        if (ca) {
+          const c = summarise(ca.certPem);
+          details.internalCa = { notAfter: c.notAfter, daysLeft: c.daysLeft };
+          verdicts.push(judge("The internal CA", c.daysLeft, c.notAfter, 90, "certificates it issued no longer validate"));
+        }
+        if (signing) {
+          const c = signing.summary;
+          details.codeSigning = { source: signing.source, notAfter: c.notAfter, daysLeft: c.daysLeft };
+          verdicts.push(judge("The code-signing certificate", c.daysLeft, c.notAfter, 30, "Windows rejects installers signed with it"));
+        }
+        const rank: Record<string, number> = { ok: 0, warning: 1, critical: 2 };
+        const worst = verdicts.reduce((a, v) => (rank[v.status] > rank[a.status] ? v : a)).status;
+        const message = verdicts.map((v) => v.text).join("; ") + (worst === "ok" ? "" : ". Renew in System → Certificates.");
+        const title = worst === "critical" ? "Certificate expired" : worst === "warning" ? "Certificate expiring" : "Internal CA and installer signing";
+        return { status: worst, title, message, details };
+      } catch (e: any) {
+        return { status: "unknown", title: "Certificate check failed", message: `Cannot tell whether the internal CA or code-signing certificate is valid — probe error: ${e?.message ?? String(e)}`, details: {} };
       }
     },
   },

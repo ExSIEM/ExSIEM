@@ -200,13 +200,18 @@ does not. Check the fingerprint the installer printed before you accept it.
 
 **Replace it with a real certificate when you have one.** Three ways, any time:
 
-- **System Health → TLS Certificate** in the UI — paste the new certificate and
-  key. One click if the installer ran with `--enable-cert-ui`; otherwise the
-  page hands you a single root command to run.
+- **System → Certificates** in the UI — paste the new certificate and key, have
+  your CA sign a request generated there, or issue one from ExSIEM's internal
+  CA. One click if the installer ran with `--enable-cert-ui`; otherwise the page
+  hands you a single root command to run.
 - **Re-run the installer** with `--tls-cert <fullchain.pem> --tls-key <privkey.pem>`.
   Re-running is safe: it preserves the database and `.env`.
-- **Let's Encrypt**, once DNS points at this host: `certbot --nginx -d <fqdn>`
-  works on the nginx site the installer wrote.
+- **Let's Encrypt**, once DNS points at this host and port 80 is reachable:
+  **System → Certificates → Let's Encrypt** gets a trusted certificate and renews
+  it a third of the way before expiry (renewals install themselves with
+  `--enable-cert-ui`). `certbot --nginx -d <fqdn>` also works on the nginx site the
+  installer wrote, but moves the certificate to `/etc/letsencrypt`, outside what
+  that screen manages, renews and watches.
 
 **Endpoint agents verify the server certificate and will refuse a self-signed
 one** until you either pin it (`SERVER_FINGERPRINT=<sha256>` in the agent's
@@ -361,6 +366,10 @@ sudo nginx -t && sudo systemctl reload nginx
 ```
 
 ### 7. TLS with Let's Encrypt
+
+Easiest: **System → Certificates → Let's Encrypt** — it asks Let's Encrypt, installs
+the certificate into nginx and renews it (see the README's Certificates section).
+Or with certbot, which manages the certificate outside ExSIEM:
 
 ```bash
 sudo apt-get install -y certbot python3-certbot-nginx

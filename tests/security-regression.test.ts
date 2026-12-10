@@ -10402,7 +10402,7 @@ function goCaseWords(src: string, probe: string): string[] {
   }
   // ExSIEM is AGPLv3 with no feature gating, so there is no install-time key to
   // ask for — and an installer appearing to want one asks for the impossible.
-  const prompts = [...ish.matchAll(/read -rp\s+"([^"]*)"/g)].map((m) => m[1]);
+  const prompts = [...ish.matchAll(/(?:read -rp|_ask(?:_secret)?)\s+"([^"]*)"/g)].map((m) => m[1]);
   ok(prompts.length > 0 && !prompts.some((p) => /licen[cs]e|activat|product key/i.test(p)),
     "install.sh: no interactive prompt asks for a licence or activation key");
 }
@@ -10430,7 +10430,7 @@ function goCaseWords(src: string, probe: string): string[] {
     "install.sh: a detected downgrade self-corrects by fetching latest — except under --offline");
   ok(/if \[\[ "\$\(version_cmp "\$_new_ver" "\$_src_ver"\)" == "newer" \]\]/.test(ish),
     "install.sh: …and only switches to the fetched tree when it is genuinely newer");
-  ok(/read -rp "  Continue and DOWNGRADE to/.test(ish) && /\[\[ "\$ASSUME_YES" != "true" \]\]/.test(ish),
+  ok(/_ask "  Continue and DOWNGRADE to/.test(ish) && /\[\[ "\$ASSUME_YES" != "true" \]\]/.test(ish),
     "install.sh: …and stops for confirmation, while --yes still runs unattended");
   ok(/--pull\)\s+FORCE_PULL=true/.test(ish) &&
      /if \[\[ "\$FORCE_PULL" == "true" && -n "\$src_root" \]\]; then[\s\S]{0,220}src_root=""/.test(ish),

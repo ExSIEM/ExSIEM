@@ -160,8 +160,18 @@ async function main(): Promise<void> {
     try {
       delete process.env.SSL_CERT_PATH;
       const r = await cert.run();
-      ok(r.status === "disabled", `unset SSL_CERT_PATH → "${r.status}" (was "ok", which is what made the tile green)`);
-      ok(!mod.isVerified(r.status), "…so it is not counted as a verified capability");
+      // Unset, the probe falls back to the default path System → Certificates
+      // writes (tests/certificates-warn-before-they-expire.test.ts). Only with
+      // nothing there is this process terminating no TLS.
+      const { resolveCertPaths } = await import("../server/tlsCert");
+      const { existsSync } = await import("node:fs");
+      if (!existsSync(resolveCertPaths().certPath)) {
+        ok(r.status === "disabled", `unset SSL_CERT_PATH, nothing at the default path → "${r.status}" (was "ok", which is what made the tile green)`);
+        ok(!mod.isVerified(r.status), "…so it is not counted as a verified capability");
+      } else {
+        ok(r.status !== "disabled" && r.details?.path === resolveCertPaths().certPath,
+          `unset SSL_CERT_PATH with a certificate at the default path → that certificate is judged  [${r.status}]`);
+      }
 
       process.env.SSL_CERT_PATH = join(ROOT, "no", "such", "certificate.pem");
       const missing = await cert.run();

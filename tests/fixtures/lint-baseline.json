@@ -1,7 +1,7 @@
 {
-  "total": 3314,
+  "total": 3311,
   "byRule": {
-    "@typescript-eslint/no-floating-promises": 388,
+    "@typescript-eslint/no-floating-promises": 386,
     "@typescript-eslint/no-misused-promises": 1929,
     "@typescript-eslint/no-unused-vars": 824,
     "eqeqeq": 3,
@@ -12,7 +12,7 @@
     "no-irregular-whitespace": 1,
     "no-loss-of-precision": 1,
     "no-sparse-arrays": 3,
-    "no-unused-vars": 24,
+    "no-unused-vars": 23,
     "no-useless-assignment": 77,
     "no-useless-catch": 2,
     "prefer-const": 54
@@ -129,7 +129,7 @@
     "client/src/pages/supply-chain.tsx": 13,
     "client/src/pages/support.tsx": 2,
     "client/src/pages/suppression-rules.tsx": 3,
-    "client/src/pages/system-health.tsx": 8,
+    "client/src/pages/system-health.tsx": 6,
     "client/src/pages/tenants.tsx": 11,
     "client/src/pages/threat-hunting.tsx": 27,
     "client/src/pages/threat-intel.tsx": 13,
@@ -420,7 +420,7 @@
     "tools/rule-evidence-overlap-audit.mjs": 3,
     "tools/rule-inventory.mjs": 3,
     "tools/rule-reachability-audit.mjs": 1,
-    "tools/seclog-generator.mjs": 5,
+    "tools/seclog-generator.mjs": 4,
     "tools/support-bundle.mjs": 2,
     "tools/ui-crud-smoke.mjs": 1,
     "tools/verify-api-docs.mjs": 3

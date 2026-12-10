@@ -385,8 +385,13 @@ exit 0
     // "command not found" on the first real host: sudo's secure_path there has
     // no /usr/local/bin.
     const linkFn = ifn("_rhel_link_helpers_for_sudo");
-    ok(/for h in exsiem-update exsiem-rollback exsiem-recovery; do/.test(linkFn) && /link="\/usr\/bin\/\$h"/.test(linkFn),
-      "every helper command is linked into /usr/bin there, where sudo looks");
+    // Read off what install.sh actually writes into the helper directory, not a
+    // copy of the list: a new helper (exsiem-reset-password) must be linked too.
+    const written = [...new Set([...install.matchAll(/"\$\{HELPER_BIN_DIR\}\/(exsiem-[a-z-]+)"/g)].map((m) => m[1]))];
+    const linked = (/for h in ([^;]+); do/.exec(linkFn)?.[1] ?? "").trim().split(/\s+/);
+    const unlinked = written.filter((h) => !linked.includes(h));
+    ok(written.length >= 4 && unlinked.length === 0 && /link="\/usr\/bin\/\$h"/.test(linkFn),
+      `every helper command is linked into /usr/bin there, where sudo looks  [${written.join(", ")}${unlinked.length ? `; not linked: ${unlinked.join(", ")}` : ""}]`);
     ok(/if \[\[ -e "\$link" \|\| -L "\$link" \]\]; then\n\s+print_warning[^\n]*\n\s+continue/.test(linkFn),
       "…never over a file of that name that is not ExSIEM's — it is left, and the full path is given");
     const mainFn = install.slice(install.lastIndexOf("\nmain() {"));

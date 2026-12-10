@@ -6,6 +6,9 @@
 # via docker compose. Idempotent: re-running reuses your existing .env.
 #
 #   bash scripts/quickstart.sh            # up
+#   bash scripts/quickstart.sh try        # up, then create an admin and load demo
+#                                         # data (scripts/trial-setup.sh) — a
+#                                         # populated console with one command
 #   bash scripts/quickstart.sh down       # stop (data kept)
 #   bash scripts/quickstart.sh destroy    # stop and DELETE all data volumes
 set -euo pipefail
@@ -20,11 +23,13 @@ if ! docker compose version >/dev/null 2>&1; then
   exit 1
 fi
 
+TRY=0
 case "${1:-up}" in
   down)    exec docker compose down ;;
   destroy) exec docker compose down -v ;;
   up)      ;;
-  *) echo "usage: bash scripts/quickstart.sh [up|down|destroy]" >&2; exit 2 ;;
+  try)     TRY=1 ;;
+  *) echo "usage: bash scripts/quickstart.sh [up|try|down|destroy]" >&2; exit 2 ;;
 esac
 
 if [ ! -f .env ]; then
@@ -83,6 +88,11 @@ docker compose config -q
 
 echo "── building and starting the stack (first build takes a few minutes) ──"
 docker compose up -d --build
+
+if [ "$TRY" = 1 ]; then
+  echo
+  exec bash scripts/trial-setup.sh
+fi
 
 echo
 echo "ExSIEM is starting. Watch it come up with:  docker compose logs -f exsiem"

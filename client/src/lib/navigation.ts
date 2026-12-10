@@ -41,7 +41,7 @@ import {
   SlidersHorizontal, ShieldHalf, Telescope, BarChart3, Waypoints, ShieldAlert,
   Route as RouteIcon, Terminal, UserSearch, FileBox, Calculator, Handshake,
   FileSearch, Bookmark, FileStack, Table2, Laptop, BellRing, BookOpen,
-  LifeBuoy, DownloadCloud, Smartphone, ShieldCheck, Rocket, ListChecks, FileText } from "lucide-react";
+  LifeBuoy, DownloadCloud, Smartphone, ShieldCheck, Rocket, ListChecks, FileText, FlaskConical } from "lucide-react";
 import type { Role } from "@/hooks/useRole";
 
 export interface NavItem {
@@ -535,6 +535,11 @@ export const NAV_SECTIONS: NavSection[] = [
         ],
       },
       {
+        icon: FlaskConical, label: "Log Simulator", href: "/log-simulator", minRole: "admin", requires: "admin", hidden: true,
+        description: "Send synthetic logs through the real pipeline — live, or days of history",
+        keywords: ["test", "test logs", "simulate", "simulator", "generate logs", "synthetic", "fake logs", "demo", "backfill", "soak", "generate_seclogs"],
+      },
+      {
         icon: FileStack, label: "Log Management", href: "/log-management", requires: "admin",
         description: "Indexes, archives and log lifecycle",
         keywords: ["index", "archive", "lifecycle", "rollover", "storage", "cold", "hot", "prune"],
@@ -588,6 +593,11 @@ export const NAV_SECTIONS: NavSection[] = [
         // "patch release", not bare "patch": someone typing "patch" is almost
         // always thinking about vulnerability remediation, not a platform build.
         keywords: ["update", "upgrade", "version", "release", "patch release", "changelog", "download"],
+      },
+      {
+        icon: Lock, label: "Certificates", href: "/certificates", minRole: "superadmin", requires: "superadmin", hidden: true,
+        description: "HTTPS certificate, internal CA, and signing the Windows agent installers",
+        keywords: ["certificate", "tls", "ssl", "https", "csr", "code signing", "authenticode", "pfx", "msi signing", "ca"],
       },
       {
         icon: BellRing, label: "Notifications & Integrations", href: "/notifications", requires: "admin",
@@ -973,6 +983,7 @@ const TAB_HOME: Record<string, string> = {
   "storage-settings": "/retention-settings",
   "ueba": "/investigate",
   "update-center": "/system-health",
+  "certificates": "/system-health",
   "vulnerability-overview": "/vulnerabilities",
   "zero-trust": "/compliance",
 };

@@ -3,7 +3,7 @@
 openapi: 3.0.3
 info:
   title: ExSIEM API
-  version: 2.1405.0
+  version: 2.1406.0
   description: "Complete REST API for the ExSIEM SIEM platform. Every endpoint the server serves is listed here (generated from the live route table via GET /api/meta/routes). All responses are JSON; the API is rate-limited, audited, and tenant-isolated. Search answers carry a reliability receipt: POST /api/logs/ai-search may answer a query that matched nothing directly with evidence-store rows, and marks that with reliability=\"fallback\", hotStoreFallback=true and fallbackReason (\"query-rewrite\" or \"indexing-lag\"); an aggregate query keeps its executed result and carries the control in aggregateFallbackEvidence instead. A consumer needing strict predicate semantics must read reliability !== \"direct\" as zero direct matches and present the rows as evidence, never as field-filter hits."
   license:
     name: AGPL-3.0-only
@@ -87,6 +87,8 @@ tags:
     name: cases
   -
     name: causality
+  -
+    name: certificates
   -
     name: chart
   -
@@ -223,6 +225,8 @@ tags:
     name: log-pipeline-rules
   -
     name: log-search
+  -
+    name: log-simulator
   -
     name: log-sources
   -
@@ -7991,6 +7995,327 @@ paths:
           application/json:
             schema:
               type: object
+      security:
+        -
+          cookieAuth: []
+        -
+          apiKeyAuth: []
+  /api/certificates:
+    get:
+      tags:
+        - certificates
+      summary: List certificates
+      operationId: get_api_certificates
+      responses:
+        200:
+          description: Success
+        400:
+          description: Bad request
+        401:
+          description: Authentication required
+        403:
+          description: Forbidden (insufficient role / tenant)
+        404:
+          description: Not found
+        500:
+          description: Server error
+      security:
+        -
+          cookieAuth: []
+        -
+          apiKeyAuth: []
+  /api/certificates/code-signing:
+    delete:
+      tags:
+        - certificates
+      summary: Delete code signing
+      operationId: delete_api_certificates_code_signing
+      responses:
+        200:
+          description: Success
+        400:
+          description: Bad request
+        401:
+          description: Authentication required
+        403:
+          description: Forbidden (insufficient role / tenant)
+        404:
+          description: Not found
+        500:
+          description: Server error
+      security:
+        -
+          cookieAuth: []
+        -
+          apiKeyAuth: []
+  /api/certificates/code-signing/issue:
+    post:
+      tags:
+        - certificates
+      summary: Issue issue
+      operationId: post_api_certificates_code_signing_issue
+      responses:
+        200:
+          description: Success
+        400:
+          description: Bad request
+        401:
+          description: Authentication required
+        403:
+          description: Forbidden (insufficient role / tenant)
+        404:
+          description: Not found
+        500:
+          description: Server error
+      requestBody:
+        content:
+          application/json:
+            schema:
+              type: object
+      security:
+        -
+          cookieAuth: []
+        -
+          apiKeyAuth: []
+  /api/certificates/code-signing/upload:
+    post:
+      tags:
+        - certificates
+      summary: Upload upload
+      operationId: post_api_certificates_code_signing_upload
+      responses:
+        200:
+          description: Success
+        400:
+          description: Bad request
+        401:
+          description: Authentication required
+        403:
+          description: Forbidden (insufficient role / tenant)
+        404:
+          description: Not found
+        500:
+          description: Server error
+      requestBody:
+        content:
+          application/json:
+            schema:
+              type: object
+      security:
+        -
+          cookieAuth: []
+        -
+          apiKeyAuth: []
+  /api/certificates/https/acme:
+    delete:
+      tags:
+        - certificates
+      summary: Delete acme
+      operationId: delete_api_certificates_https_acme
+      responses:
+        200:
+          description: Success
+        400:
+          description: Bad request
+        401:
+          description: Authentication required
+        403:
+          description: Forbidden (insufficient role / tenant)
+        404:
+          description: Not found
+        500:
+          description: Server error
+      security:
+        -
+          cookieAuth: []
+        -
+          apiKeyAuth: []
+    post:
+      tags:
+        - certificates
+      summary: Acme acme
+      operationId: post_api_certificates_https_acme
+      responses:
+        200:
+          description: Success
+        400:
+          description: Bad request
+        401:
+          description: Authentication required
+        403:
+          description: Forbidden (insufficient role / tenant)
+        404:
+          description: Not found
+        500:
+          description: Server error
+      requestBody:
+        content:
+          application/json:
+            schema:
+              type: object
+      security:
+        -
+          cookieAuth: []
+        -
+          apiKeyAuth: []
+  /api/certificates/https/csr:
+    delete:
+      tags:
+        - certificates
+      summary: Delete csr
+      operationId: delete_api_certificates_https_csr
+      responses:
+        200:
+          description: Success
+        400:
+          description: Bad request
+        401:
+          description: Authentication required
+        403:
+          description: Forbidden (insufficient role / tenant)
+        404:
+          description: Not found
+        500:
+          description: Server error
+      security:
+        -
+          cookieAuth: []
+        -
+          apiKeyAuth: []
+    post:
+      tags:
+        - certificates
+      summary: Csr csr
+      operationId: post_api_certificates_https_csr
+      responses:
+        200:
+          description: Success
+        400:
+          description: Bad request
+        401:
+          description: Authentication required
+        403:
+          description: Forbidden (insufficient role / tenant)
+        404:
+          description: Not found
+        500:
+          description: Server error
+      requestBody:
+        content:
+          application/json:
+            schema:
+              type: object
+      security:
+        -
+          cookieAuth: []
+        -
+          apiKeyAuth: []
+  /api/certificates/https/install:
+    post:
+      tags:
+        - certificates
+      summary: Install install
+      operationId: post_api_certificates_https_install
+      responses:
+        200:
+          description: Success
+        400:
+          description: Bad request
+        401:
+          description: Authentication required
+        403:
+          description: Forbidden (insufficient role / tenant)
+        404:
+          description: Not found
+        500:
+          description: Server error
+      requestBody:
+        content:
+          application/json:
+            schema:
+              type: object
+      security:
+        -
+          cookieAuth: []
+        -
+          apiKeyAuth: []
+  /api/certificates/https/issue:
+    post:
+      tags:
+        - certificates
+      summary: Issue issue
+      operationId: post_api_certificates_https_issue
+      responses:
+        200:
+          description: Success
+        400:
+          description: Bad request
+        401:
+          description: Authentication required
+        403:
+          description: Forbidden (insufficient role / tenant)
+        404:
+          description: Not found
+        500:
+          description: Server error
+      requestBody:
+        content:
+          application/json:
+            schema:
+              type: object
+      security:
+        -
+          cookieAuth: []
+        -
+          apiKeyAuth: []
+  /api/certificates/internal-ca:
+    post:
+      tags:
+        - certificates
+      summary: Create internal ca
+      operationId: post_api_certificates_internal_ca
+      responses:
+        200:
+          description: Success
+        400:
+          description: Bad request
+        401:
+          description: Authentication required
+        403:
+          description: Forbidden (insufficient role / tenant)
+        404:
+          description: Not found
+        500:
+          description: Server error
+      requestBody:
+        content:
+          application/json:
+            schema:
+              type: object
+      security:
+        -
+          cookieAuth: []
+        -
+          apiKeyAuth: []
+  /api/certificates/internal-ca.crt:
+    get:
+      tags:
+        - certificates
+      summary: List internal ca.crts
+      operationId: get_api_certificates_internal_ca_crt
+      responses:
+        200:
+          description: Success
+        400:
+          description: Bad request
+        401:
+          description: Authentication required
+        403:
+          description: Forbidden (insufficient role / tenant)
+        404:
+          description: Not found
+        500:
+          description: Server error
       security:
         -
           cookieAuth: []
@@ -17282,6 +17607,88 @@ paths:
         - log-search
       summary: Create log search
       operationId: post_api_log_search
+      responses:
+        200:
+          description: Success
+        400:
+          description: Bad request
+        401:
+          description: Authentication required
+        403:
+          description: Forbidden (insufficient role / tenant)
+        404:
+          description: Not found
+        500:
+          description: Server error
+      requestBody:
+        content:
+          application/json:
+            schema:
+              type: object
+      security:
+        -
+          cookieAuth: []
+        -
+          apiKeyAuth: []
+  /api/log-simulator:
+    get:
+      tags:
+        - log-simulator
+      summary: List log simulators
+      operationId: get_api_log_simulator
+      responses:
+        200:
+          description: Success
+        400:
+          description: Bad request
+        401:
+          description: Authentication required
+        403:
+          description: Forbidden (insufficient role / tenant)
+        404:
+          description: Not found
+        500:
+          description: Server error
+      security:
+        -
+          cookieAuth: []
+        -
+          apiKeyAuth: []
+  /api/log-simulator/start:
+    post:
+      tags:
+        - log-simulator
+      summary: Create start
+      operationId: post_api_log_simulator_start
+      responses:
+        200:
+          description: Success
+        400:
+          description: Bad request
+        401:
+          description: Authentication required
+        403:
+          description: Forbidden (insufficient role / tenant)
+        404:
+          description: Not found
+        500:
+          description: Server error
+      requestBody:
+        content:
+          application/json:
+            schema:
+              type: object
+      security:
+        -
+          cookieAuth: []
+        -
+          apiKeyAuth: []
+  /api/log-simulator/stop:
+    post:
+      tags:
+        - log-simulator
+      summary: Create stop
+      operationId: post_api_log_simulator_stop
       responses:
         200:
           description: Success

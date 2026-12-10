@@ -123,10 +123,14 @@ async function main() {
 
   await seedBaseline();
   // A real install seeds ~1,800 built-ins; one enabled rule is enough to latch ready.
+  // It must be a rule that COMPILES: one with no conditions is refused by the
+  // compiler, so on a truly empty database the cache stayed at 0 rules and this
+  // item passed only when an earlier step had left compiled rules behind.
   const readyRuleId = randomUUID();
   await db.execute(sql`
     INSERT INTO correlation_rules (id, tenant_id, name, rule_type, conditions, is_enabled)
-    VALUES (${readyRuleId}, ${T}, ${"acceptance-ready-probe"}, ${"pattern_match"}, ${sql`'[]'::jsonb`}, true)`);
+    VALUES (${readyRuleId}, ${T}, ${"acceptance-ready-probe"}, ${"pattern_match"},
+            ${sql`'[{"field":"message","operator":"contains","value":"acceptance-ready-probe"}]'::jsonb`}, true)`);
   const latched = await ensureRulesLoaded(15_000);
   ok(latched === true, "ensureRulesLoaded() returns true once rules present");
   ok(areRulesReady() === true, "areRulesReady() latches true after rules load");
@@ -213,6 +217,42 @@ async function main() {
   const bfMap: any = await db.execute(sql`SELECT count(*) n FROM log_offense_mapping WHERE offense_id = ${bfo?.id}`);
   ok(Number((bfMap.rows ?? bfMap)[0]?.n) === 6, `offense maps all 6 contributing logs as evidence (got ${(bfMap.rows ?? bfMap)[0]?.n})`);
   ok(Number(bfo?.log_count) === 6, `offense log_count reflects all 6 events (got ${bfo?.log_count})`);
+
+  // ── Item 2c: rows the database stamped inside the trigger's own millisecond ──
+  // security_logs.timestamp defaults to NOW(), which has microsecond precision; a
+  // JS Date has millisecond precision. A row stamped 600µs into the trigger's
+  // millisecond is not "after" the trigger — but `timestamp <= trigger` excluded it,
+  // so a burst could miss its own threshold (seen in CI as Item 2b failing at random
+  // when the last insert and the trigger shared a millisecond).
+  console.log("\n── Item 2c: the window's end includes the trigger's whole millisecond ──");
+  const msIp = "203.0.113.89";
+  const anchor = new Date(Math.floor(Date.now() / 1000) * 1000 + 123); // exact ms
+  const msLogIds: string[] = [];
+  for (let i = 0; i < 3; i++) {
+    const id = randomUUID();
+    msLogIds.push(id);
+    await db.execute(sql`
+      INSERT INTO security_logs (id, tenant_id, source, level, category, message, source_ip, "user", timestamp)
+      VALUES (${id}, ${T}, ${"host-acc-2"}, ${"warn"}, ${"auth"},
+              ${"Failed password for invalid user root from " + msIp + " port 600" + i + " ssh2"},
+              ${msIp}, ${"root"}, ${anchor.toISOString()}::timestamp + interval '600 microseconds')`);
+  }
+  const msRule = mkCompiled({
+    id: randomUUID(), name: "SSH Brute Force (sub-ms)", severity: "high",
+    conditions: [{ field: "message", operator: "contains", value: "failed password" }],
+    threshold: 3, groupByField: "sourceIp",
+  });
+  await db.execute(sql`
+    INSERT INTO correlation_rules (id, tenant_id, name, rule_type, conditions, is_enabled)
+    VALUES (${msRule.id}, ${T}, ${msRule.name}, ${"threshold"}, ${sql`'{}'::jsonb`}, true)`);
+  await fireIfThresholdMet(msRule, { id: msLogIds[2], tenantId: T, source: "host-acc-2",
+    message: "Failed password for invalid user root from " + msIp + " port 6002 ssh2",
+    sourceIp: msIp, level: "warn", category: "auth", timestamp: anchor } as any);
+  const msAlert: any = await db.execute(sql`
+    SELECT source_log_ids FROM alerts WHERE tenant_id = ${T} AND correlation_rule_id = ${msRule.id} LIMIT 1`);
+  const msa = (msAlert.rows ?? msAlert)[0];
+  ok(Array.isArray(msa?.source_log_ids) && msa.source_log_ids.length === 3,
+     `rows stamped 600µs into the trigger's millisecond count toward its threshold (got ${msa?.source_log_ids?.length})`);
 
   // ══ ITEM 3: direct vs agent syslog — forensic-field + detection parity ══════
   console.log("\n── Item 3: direct vs agent syslog parity ──");

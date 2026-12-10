@@ -27,8 +27,9 @@
  * seems corrupted!". A corrupt signature is worse than none, so the certificate
  * table is removed first (it is the last thing in the file, so this is a
  * truncate plus zeroing the directory entry) and the result is cleanly unsigned.
- * Signing with the deploying organisation's certificate remains the operator's
- * step, exactly as for the MSI.
+ * When the deployment has a code-signing certificate (System → Certificates,
+ * server/certificates.ts) the built file is then signed with it here; without
+ * one it is served cleanly unsigned.
  */
 import { execFileSync } from "child_process";
 import { createRequire } from "module";
@@ -39,6 +40,7 @@ import { tmpdir } from "os";
 import { dirname, join, resolve } from "path";
 import { NODE_DIST_VERSION, AGENT_VERSION, RUNTIME_JS, BOOTSTRAP_JS, installerSigningKey } from "./agentInstaller";
 import type { ServerTrust } from "./lib/serverTrustAnchor";
+import { currentSigningIdentity, signInstaller } from "./certificates";
 
 // The server bundle is ESM, so `require.resolve` is not in scope. This resolves
 // against THIS file, which is what makes the lookup find the ExSIEM install's
@@ -355,7 +357,12 @@ export function agentSourceFingerprint(): string {
 }
 
 export function genericExeFilename(): string {
-  return `ExSIEMAgent-${AGENT_VERSION}-${agentSourceFingerprint()}.exe`;
+  // The signing certificate is part of the name for the same reason the source
+  // is: the bytes differ by it. Configuring, replacing or removing it builds a
+  // new file — and the manifest's sha256 then describes the signed bytes, so
+  // .exe agents upgrade once onto the signed build instead of failing a hash.
+  const signer = currentSigningIdentity();
+  return `ExSIEMAgent-${AGENT_VERSION}-${agentSourceFingerprint()}${signer ? `-s${signer.id}` : ""}.exe`;
 }
 
 export function genericExePath(): string {
@@ -391,13 +398,16 @@ export async function ensureGenericWindowsExe(): Promise<string> {
   genericBuild = (async () => {
     const tooling = exeToolingAvailable();
     if (!tooling.ok) throw new Error(tooling.reason);
+    const dest = genericExePath();
     const [base, builderNode] = await Promise.all([ensureWindowsNodeBase(), ensureBlobBuilderNode()]);
-    const buf = buildSeaExecutable({
+    const built = buildSeaExecutable({
       base, builderNode,
       baked: { agentVersion: AGENT_VERSION },   // no URL, no credential
       outName: EXE_DOWNLOAD_FILENAME,
     });
-    const dest = genericExePath();
+    // Signed with the deployment's certificate when one is configured (System
+    // → Certificates); `dest` was named for that certificate before the build.
+    const buf = (await signInstaller(built, "exe")).body;
     mkdirSync(dirname(dest), { recursive: true });
     const tmp = `${dest}.${process.pid}.part`;
     writeFileSync(tmp, buf);

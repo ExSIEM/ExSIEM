@@ -298,6 +298,45 @@ jobs:
           $SSH 'cd exsiem && sudo bash uninstall.sh --force --no-interactive' 2>&1 | tee vm/uninstall.log
           $SSH 'sudo EXSIEM_EXPECT_SELINUX=enforcing EXSIEM_EXPECT_FIREWALLD=1 bash exsiem/tests/rhel-installed-host.test.sh uninstalled'
 
+      # MEASUREMENT, not a gate. On release 9 the library supports X25519MLKEM768
+      # but the DEFAULT crypto policy does not offer it, so browsers get a
+      # classical key exchange (docs/CRYPTOGRAPHY.md, "Measured"). Before the
+      # installer offers to change a system-wide policy, this records what each
+      # post-quantum subpolicy the host actually ships would do: apply it, see
+      # whether OpenSSL then negotiates the hybrid, put DEFAULT back. Last, after
+      # the uninstall, so it can touch nothing the steps above check.
+      - name: Post-quantum crypto subpolicies on this host (measurement)
+        if: always()
+        continue-on-error: true
+        timeout-minutes: 5
+        run: |
+          $SSH 'bash -s' <<'EOF' | tee vm/pq-policy.log
+          set -u
+          echo "release: $(sed -n "s/^PRETTY_NAME=//p" /etc/os-release)  openssl: $(openssl version)  policy: $(update-crypto-policies --show)"
+          mods=$(ls /usr/share/crypto-policies/policies/modules/ 2>/dev/null | sed -n "s/\.pmod$//p" | tr "\n" " ")
+          echo "subpolicies shipped: ${mods:-none}"
+          d=$(mktemp -d)
+          openssl req -x509 -newkey ec -pkeyopt ec_paramgen_curve:P-256 -nodes -days 1 -subj /CN=pq-probe -keyout "$d/k" -out "$d/c" 2>/dev/null
+          probe() {
+            openssl s_server -quiet -accept 4433 -cert "$d/c" -key "$d/k" -www >/dev/null 2>&1 & local pid=$!
+            sleep 1
+            if echo | timeout 10 openssl s_client -connect 127.0.0.1:4433 -groups X25519MLKEM768 -brief >/dev/null 2>&1; then echo hybrid; else echo classical; fi
+            kill $pid 2>/dev/null; wait $pid 2>/dev/null
+          }
+          echo "  DEFAULT: $(probe)"
+          for m in $mods; do
+            case "$m" in *PQ*|*MLKEM*|*KYBER*) ;; *) continue ;; esac
+            if sudo update-crypto-policies --set "DEFAULT:$m" >/dev/null 2>&1; then
+              echo "  DEFAULT:$m: $(probe)"
+            else
+              echo "  DEFAULT:$m: could not be applied"
+            fi
+            sudo update-crypto-policies --set DEFAULT >/dev/null 2>&1
+          done
+          echo "restored: $(update-crypto-policies --show)"
+          EOF
+          { echo "### ${{ matrix.name }}: post-quantum crypto subpolicies"; echo '```'; cat vm/pq-policy.log; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
+
       - name: Why it failed
         if: failure()
         run: |

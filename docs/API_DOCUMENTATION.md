@@ -1,6 +1,6 @@
 # ExSIEM API Reference
 
-> Version 2.1405.0 · 1274 endpoints · generated from the live route table.
+> Version 2.1406.0 · 1289 endpoints · generated from the live route table.
 
 > Two kinds of endpoint are deliberately absent, because a walk of the router stack cannot see them. The `/api/detection-coverage/*` routes are reached through a closure that forwards to their router (server/routes.ts mounts them that way on purpose, so the router's blanket `isAuthenticated` does not gate all of `/api`), and nothing can enumerate a router held inside a closure. `/api/login`, `/api/callback` and `/api/logout` exist only when OIDC SSO is configured, so they are absent from a default install's table. Said here rather than left for a reader to discover.
 
@@ -57,6 +57,7 @@ Auth: session cookie (`POST /api/auth/login`) or `X-API-Key` header. All endpoin
 - [calculated-roi-metrics](#calculated-roi-metrics) (1)
 - [cases](#cases) (26)
 - [causality](#causality) (2)
+- [certificates](#certificates) (10)
 - [chart](#chart) (1)
 - [clickhouse](#clickhouse) (3)
 - [cloudtrail-collectors](#cloudtrail-collectors) (8)
@@ -125,6 +126,7 @@ Auth: session cookie (`POST /api/auth/login`) or `X-API-Key` header. All endpoin
 - [liveness](#liveness) (1)
 - [log-pipeline-rules](#log-pipeline-rules) (4)
 - [log-search](#log-search) (1)
+- [log-simulator](#log-simulator) (3)
 - [log-sources](#log-sources) (4)
 - [logs](#logs) (25)
 - [maintenance-alerts](#maintenance-alerts) (6)
@@ -651,6 +653,23 @@ Auth: session cookie (`POST /api/auth/login`) or `X-API-Key` header. All endpoin
 |--------|------|-------------|
 | `POST` | `/api/causality/analyze` | Create analyze |
 | `POST` | `/api/causality/offense/:offenseId` | Create offense |
+
+## certificates
+
+| Method | Path | Description |
+|--------|------|-------------|
+| `GET` | `/api/certificates` | List certificates |
+| `DELETE` | `/api/certificates/code-signing` | Delete code signing |
+| `POST` | `/api/certificates/code-signing/issue` | Issue issue |
+| `POST` | `/api/certificates/code-signing/upload` | Upload upload |
+| `DELETE` | `/api/certificates/https/acme` | Delete acme |
+| `POST` | `/api/certificates/https/acme` | Acme acme |
+| `DELETE` | `/api/certificates/https/csr` | Delete csr |
+| `POST` | `/api/certificates/https/csr` | Csr csr |
+| `POST` | `/api/certificates/https/install` | Install install |
+| `POST` | `/api/certificates/https/issue` | Issue issue |
+| `POST` | `/api/certificates/internal-ca` | Create internal ca |
+| `GET` | `/api/certificates/internal-ca.crt` | List internal ca.crts |
 
 ## chart
 
@@ -1315,6 +1334,14 @@ Auth: session cookie (`POST /api/auth/login`) or `X-API-Key` header. All endpoin
 | Method | Path | Description |
 |--------|------|-------------|
 | `POST` | `/api/log-search` | Create log search |
+
+## log-simulator
+
+| Method | Path | Description |
+|--------|------|-------------|
+| `GET` | `/api/log-simulator` | List log simulators |
+| `POST` | `/api/log-simulator/start` | Create start |
+| `POST` | `/api/log-simulator/stop` | Create stop |
 
 ## log-sources
 

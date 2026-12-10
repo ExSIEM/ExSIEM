@@ -1,13 +1,10 @@
-import { useState } from "react";
+import { Link } from "wouter";
 import { RoleGuard } from "@/components/RoleGuard";
 import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
 import { Card, CardContent, CardHeader, CardTitle, CardDescription } from "@/components/ui/card";
 import { Button } from "@/components/ui/button";
 import { Badge } from "@/components/ui/badge";
 import { Switch } from "@/components/ui/switch";
-import { Textarea } from "@/components/ui/textarea";
-import { Label } from "@/components/ui/label";
-import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogDescription, DialogFooter } from "@/components/ui/dialog";
 import { useToast } from "@/hooks/use-toast";
 import { apiJson } from "@/lib/queryClient";
 import SIEMNavigation from "@/components/SIEMNavigation";
@@ -96,29 +93,6 @@ export default function SystemHealthPage({ embedded = false }: { embedded?: bool
   // than a cached opinion — but not one worth repeating on a timer.
   const { data: reach, isFetching: reachFetching, refetch: refetchReach } =
     useQuery<ReachabilityReport>({ queryKey: ["/api/system/reachability"], staleTime: 60_000 });
-
-  const [certOpen, setCertOpen] = useState(false);
-  const [certText, setCertText] = useState("");
-  const [keyText, setKeyText] = useState("");
-  const [validateRes, setValidateRes] = useState<any>(null);
-  const [installRes, setInstallRes] = useState<any>(null);
-
-  const validateCertMutation = useMutation({
-    mutationFn: async () => apiJson<any>("/api/system/tls-certificate/validate", "POST", { cert: certText, key: keyText }),
-    onSuccess: (r) => setValidateRes(r),
-    onError: (e: any) => toast({ title: "Error", description: e?.message || "Validation failed", variant: "destructive" }),
-  });
-  const installCertMutation = useMutation({
-    mutationFn: async () => apiJson<any>("/api/system/tls-certificate/install", "POST", { cert: certText, key: keyText }),
-    onSuccess: (r: any) => {
-      setInstallRes(r);
-      queryClient.invalidateQueries({ queryKey: ["/api/system/tls-certificate"] });
-      queryClient.invalidateQueries({ queryKey: ["/api/maintenance-alerts"] });
-      if (r.written && r.reloaded) toast({ title: "Certificate installed", description: "nginx reloaded — the new certificate is live." });
-      else if (r.written) toast({ title: "Certificate written", description: "Reload nginx to apply (see command)." });
-    },
-    onError: (e: any) => toast({ title: "Error", description: e?.message || "Install failed", variant: "destructive" }),
-  });
 
   const alerts = alertsData?.alerts ?? [];
   const openAlerts = alerts.filter((a) => !a.resolved_at);
@@ -424,7 +398,7 @@ export default function SystemHealthPage({ embedded = false }: { embedded?: bool
           <Card>
             <CardHeader>
               <CardTitle className="text-lg flex items-center gap-2"><Lock className="h-5 w-5" /> TLS Certificate</CardTitle>
-              <CardDescription>Paste a new certificate + key — we validate the pair and install it (no SSH, no editing nginx).</CardDescription>
+              <CardDescription>Replace it, issue one from the internal CA, or create a signing request in System → Certificates.</CardDescription>
             </CardHeader>
             <CardContent className="space-y-3">
               {tlsCert?.configured && tlsCert.info ? (
@@ -440,8 +414,8 @@ export default function SystemHealthPage({ embedded = false }: { embedded?: bool
               ) : (
                 <p className="text-sm text-muted-foreground">{tlsCert?.error || "No certificate installed."} <span className="text-xs">({tlsCert?.path})</span></p>
               )}
-              <Button variant="outline" onClick={() => { setCertOpen(true); setValidateRes(null); setInstallRes(null); }} data-testid="button-update-cert">
-                <Upload className="h-4 w-4 mr-2" /> Update certificate
+              <Button variant="outline" asChild data-testid="button-update-cert">
+                <Link href="/certificates"><Upload className="h-4 w-4 mr-2" /> Manage certificates</Link>
               </Button>
             </CardContent>
           </Card>
@@ -505,70 +479,6 @@ export default function SystemHealthPage({ embedded = false }: { embedded?: bool
           )}
         </div>
 
-        {/* Update certificate dialog */}
-        <Dialog open={certOpen} onOpenChange={setCertOpen}>
-          <DialogContent className="max-w-2xl max-h-[90vh] overflow-y-auto">
-            <DialogHeader>
-              <DialogTitle>Update TLS Certificate</DialogTitle>
-              <DialogDescription>
-                Paste your PEM certificate (include the full chain) and private key. We verify the key matches the
-                cert, then install it and reload nginx.
-              </DialogDescription>
-            </DialogHeader>
-            <div className="space-y-3">
-              <div className="space-y-1">
-                <Label>Certificate (PEM — full chain)</Label>
-                <Textarea rows={6} value={certText} onChange={(e) => setCertText(e.target.value)} placeholder="-----BEGIN CERTIFICATE-----" className="font-mono text-xs" data-testid="textarea-cert" />
-              </div>
-              <div className="space-y-1">
-                <Label>Private key (PEM)</Label>
-                <Textarea rows={5} value={keyText} onChange={(e) => setKeyText(e.target.value)} placeholder="-----BEGIN PRIVATE KEY-----" className="font-mono text-xs" data-testid="textarea-key" />
-              </div>
-
-              {validateRes && (
-                <div className={`rounded-md border p-3 text-sm ${validateRes.valid ? "border-green-300 bg-green-50 dark:bg-green-900/20" : "border-red-300 bg-red-50 dark:bg-red-900/20"}`}>
-                  {validateRes.valid ? (
-                    <div className="flex items-center gap-2 text-green-700 dark:text-green-300 font-medium"><CheckCircle2 className="h-4 w-4" /> Valid — the key matches the certificate</div>
-                  ) : (
-                    <div className="text-red-700 dark:text-red-300 font-medium">Not valid</div>
-                  )}
-                  {validateRes.info && (
-                    <div className="mt-2 text-xs space-y-0.5 text-gray-700 dark:text-gray-300">
-                      <div>Subject: {validateRes.info.subject}</div>
-                      <div>Issuer: {validateRes.info.issuer}</div>
-                      <div>Expires: {formatDate(validateRes.info.validTo)} ({validateRes.info.daysLeft} days)</div>
-                      {validateRes.info.sans?.length > 0 && <div>SANs: {validateRes.info.sans.join(", ")}</div>}
-                    </div>
-                  )}
-                  {validateRes.errors?.map((er: string, i: number) => <div key={i} className="text-red-700 dark:text-red-300 text-xs mt-1">• {er}</div>)}
-                  {validateRes.warnings?.map((w: string, i: number) => <div key={i} className="text-amber-700 dark:text-amber-300 text-xs mt-1">⚠ {w}</div>)}
-                </div>
-              )}
-
-              {installRes && (
-                <div className="rounded-md border border-gray-300 dark:border-gray-700 p-3 text-sm space-y-1">
-                  <div>{installRes.written ? `✅ Written to ${installRes.certPath}` : "⚠ Not written directly"}</div>
-                  <div>{installRes.reloaded ? "✅ nginx reloaded — certificate is live" : "nginx not reloaded yet"}</div>
-                  {installRes.errors?.map((er: string, i: number) => <div key={i} className="text-red-700 dark:text-red-300 text-xs">• {er}</div>)}
-                  {installRes.manualCommand && (
-                    <div className="mt-2">
-                      <div className="text-xs text-muted-foreground mb-1">Run this once as root to finish:</div>
-                      <pre className="text-xs bg-muted p-2 rounded overflow-x-auto whitespace-pre-wrap" data-testid="text-manual-command">{installRes.manualCommand}</pre>
-                    </div>
-                  )}
-                </div>
-              )}
-            </div>
-            <DialogFooter>
-              <Button variant="outline" onClick={() => validateCertMutation.mutate()} disabled={!certText.trim() || !keyText.trim() || validateCertMutation.isPending} data-testid="button-validate-cert">
-                {validateCertMutation.isPending ? "Validating…" : "Validate"}
-              </Button>
-              <Button onClick={() => installCertMutation.mutate()} disabled={!validateRes?.valid || installCertMutation.isPending} data-testid="button-install-cert">
-                {installCertMutation.isPending ? "Installing…" : "Install"}
-              </Button>
-            </DialogFooter>
-          </DialogContent>
-        </Dialog>
       </div>
     </RoleGuard>
   );

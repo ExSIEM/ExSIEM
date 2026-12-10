@@ -113,6 +113,11 @@ readonly EXSIEM_BASE_TOOLS=(
                          # (server/agentMsi.ts); without it the page falls back
                          # to the PowerShell script and says so
 )
+# Not in the list above, on purpose: osslsigncode. It only signs Windows
+# installers once a certificate is set in System → Certificates, so it is
+# installed when this host can get it (_optional_osslsigncode) and never a
+# reason to refuse an install — an --offline host without it installs exactly
+# as before, and the Certificates screen says signing is unavailable and why.
 
 # The list above is written in Ubuntu's names. On the RHEL family three entries
 # differ, and one is not a prerequisite there:
@@ -251,8 +256,8 @@ ENABLE_BEATS=false      # --enable-beats: a NEW .env gets BEATS_ENABLED=true. Of
                         # 5044 listener accepts ANY sender until a token, client CA or
                         # source match is set. An upgrade keeps the .env's own value.
 ENABLE_CERT_UI=false    # --enable-cert-ui installs a scoped sudoers helper so
-                        # admins can replace the TLS cert from the System Health
-                        # UI in one click (no SSH / nginx editing).
+                        # admins can replace the TLS cert from System → Certificates
+                        # in one click (no SSH / nginx editing).
 TLS_SELF_SIGNED=false   # --tls-self-signed mints a 10-year self-signed cert + key
                         # under /etc/exsiem/tls and continues through the exact
                         # --tls-cert/--tls-key path.
@@ -378,7 +383,7 @@ parse_args() {
                 echo "  --tls-self-signed         Generate a 10-year self-signed cert + key in"
                 echo "                            /etc/exsiem/tls and serve HTTPS from the first"
                 echo "                            boot (recommended default). Replace it later from"
-                echo "                            System Health -> TLS Certificate, or re-run with"
+                echo "                            System -> Certificates, or re-run with"
                 echo "                            --tls-cert/--tls-key. Agents must pin or trust it."
                 echo "  --tls-cert <path>         Path to PEM-encoded X.509 server cert (full chain)"
                 echo "  --tls-key  <path>         Path to PEM-encoded private key (with --tls-cert)"
@@ -387,7 +392,7 @@ parse_args() {
                 echo "                            unencrypted. Never on a shared network."
                 echo "  --tls-server-name <host>  ServerName for the HTTPS vhost (default: _)"
                 echo "  --enable-cert-ui          Allow admins to replace the TLS cert from the"
-                echo "                            System Health UI in one click (scoped root helper)"
+                echo "                            System -> Certificates in one click (scoped root helper)"
                 echo "  Without one of the three, the installer asks on a terminal and refuses"
                 echo "  everywhere else (a pipe, --yes, CI) before changing anything on the host."
                 echo "  With TLS, nginx listens on 443, redirects HTTP -> HTTPS, and the app sets"
@@ -963,6 +968,9 @@ preflight_checks() {
     if is_rhel && [[ "$NETWORK_OFFLINE" != "true" ]]; then
         _rhel_optional_msitools
     fi
+    if [[ "$NETWORK_OFFLINE" != "true" ]]; then
+        _optional_osslsigncode
+    fi
 
     # Port collision check. If something else is already bound on $APP_PORT
     # (commonly: another node app, podman/docker, or a leftover exsiem from
@@ -1069,6 +1077,16 @@ select_deployment_mode() {
         print_status "Non-interactive mode (--yes): defaulting to standalone"
         return 0
     fi
+    # No terminal to ask on (cloud-init, CI, a pipe with no controlling
+    # terminal): the default, said out loud. Every prompt below goes through
+    # _ask, never a bare `read`: in `curl … | sudo bash` stdin is the pipe, a
+    # bare read hit its EOF, and `set -e` ended the README's one-command install
+    # right here with exit 1 and no message.
+    if ! _can_prompt; then
+        DEPLOY_MODE="standalone"
+        print_status "No terminal to ask on: defaulting to standalone (--mode chooses another)"
+        return 0
+    fi
 
     echo ""
     echo -e "${BOLD}━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━${NC}"
@@ -1082,7 +1100,7 @@ select_deployment_mode() {
     echo ""
 
     local choice
-    read -rp "  Select [1]: " choice
+    _ask "  Select [1]: " choice
     choice="${choice:-1}"
 
     case "$choice" in
@@ -1113,33 +1131,33 @@ select_deployment_mode() {
             [[ -z "$detected_ip" ]] && detected_ip=$(hostname -I 2>/dev/null | awk '{print $1}')
             [[ -z "$detected_ip" ]] && detected_ip="<auto-detect failed>"
 
-            read -rp "  Enter the IP address other nodes should use to reach this Manager [${detected_ip}]: " MANAGER_IP
+            _ask "  Enter the IP address other nodes should use to reach this Manager [${detected_ip}]: " MANAGER_IP
             MANAGER_IP="${MANAGER_IP:-$detected_ip}"
 
             echo ""
             echo "  Database:"
             echo "    1) Local PostgreSQL on this host"
             echo "    2) Remote Database Node"
-            read -rp "  Select [1]: " DB_LOCATION
+            _ask "  Select [1]: " DB_LOCATION
             DB_LOCATION="${DB_LOCATION:-1}"
 
             if [[ "$DB_LOCATION" == "2" ]]; then
-                read -rp "  Enter Database Node IP/hostname: " DB_HOST_REMOTE
+                _ask "  Enter Database Node IP/hostname: " DB_HOST_REMOTE
                 while [[ -z "$DB_HOST_REMOTE" ]]; do
                     print_warning "Database host is required for remote database."
-                    read -rp "  Enter Database Node IP/hostname: " DB_HOST_REMOTE
+                    _ask "  Enter Database Node IP/hostname: " DB_HOST_REMOTE
                 done
-                read -rp "  Enter DB port [5432]: " DB_PORT_REMOTE
+                _ask "  Enter DB port [5432]: " DB_PORT_REMOTE
                 DB_PORT_REMOTE="${DB_PORT_REMOTE:-5432}"
             fi
 
             echo ""
             echo "  AI Endpoints — comma-separated URLs"
             echo "  (e.g. http://192.168.1.5:11434,http://192.168.1.6:11434)"
-            read -rp "  Press Enter to use the built-in mock AI server: " AI_ENDPOINTS
+            _ask "  Press Enter to use the built-in mock AI server: " AI_ENDPOINTS
 
             echo ""
-            read -rp "  List any Ingest Node IPs to pre-authorize (comma-separated, or Enter to skip): " INGEST_NODE_IPS
+            _ask "  List any Ingest Node IPs to pre-authorize (comma-separated, or Enter to skip): " INGEST_NODE_IPS
 
             echo ""
             echo "  Cluster transport security (recommended for multi-node):"
@@ -1147,7 +1165,8 @@ select_deployment_mode() {
             echo "  TLS and mutual certificates. The installer generates a cluster CA and a"
             echo "  manager server certificate; use 'exsiem issue-node-cert' to mint a client"
             echo "  certificate for each ingest node. Plaintext cluster traffic is then refused."
-            read -rp "  Enable TLS + mutual TLS for cluster traffic? [y/N]: " _cluster_tls_ans
+            local _cluster_tls_ans=""
+            _ask "  Enable TLS + mutual TLS for cluster traffic? [y/N]: " _cluster_tls_ans
             case "${_cluster_tls_ans,,}" in
                 y|yes) CLUSTER_TLS="yes" ;;
                 *)     CLUSTER_TLS="" ;;
@@ -1160,26 +1179,26 @@ select_deployment_mode() {
             echo ""
 
             while [[ -z "$MANAGER_IP" ]]; do
-                read -rp "  Enter Manager Node IP address: " MANAGER_IP
+                _ask "  Enter Manager Node IP address: " MANAGER_IP
                 [[ -z "$MANAGER_IP" ]] && print_warning "Manager IP is required."
             done
 
-            read -rp "  Enter Manager port [5000]: " MANAGER_PORT
+            _ask "  Enter Manager port [5000]: " MANAGER_PORT
             MANAGER_PORT="${MANAGER_PORT:-5000}"
 
             local default_node_name
             default_node_name="ingest-$(hostname -s)"
-            read -rp "  Enter a name for this ingest node [${default_node_name}]: " NODE_NAME
+            _ask "  Enter a name for this ingest node [${default_node_name}]: " NODE_NAME
             NODE_NAME="${NODE_NAME:-$default_node_name}"
 
-            read -rp "  Enter Database IP/hostname (or Enter to use Manager IP [${MANAGER_IP}]): " DB_HOST_REMOTE
+            _ask "  Enter Database IP/hostname (or Enter to use Manager IP [${MANAGER_IP}]): " DB_HOST_REMOTE
             DB_HOST_REMOTE="${DB_HOST_REMOTE:-$MANAGER_IP}"
 
-            read -rp "  Enter Database port [5432]: " DB_PORT_REMOTE
+            _ask "  Enter Database port [5432]: " DB_PORT_REMOTE
             DB_PORT_REMOTE="${DB_PORT_REMOTE:-5432}"
 
             while [[ -z "$CLUSTER_KEY" ]]; do
-                read -rp "  Enter the CLUSTER_KEY from the Manager's .env file: " CLUSTER_KEY
+                _ask "  Enter the CLUSTER_KEY from the Manager's .env file: " CLUSTER_KEY
                 [[ -z "$CLUSTER_KEY" ]] && print_warning "CLUSTER_KEY is required."
             done
 
@@ -1189,23 +1208,24 @@ select_deployment_mode() {
             echo "  Generate token), or via POST /api/cluster/enrollment-tokens. Without it"
             echo "  this node registers unbound and its forwarded logs are rejected until"
             echo "  it is enrolled."
-            read -rp "  Enter the enrollment token (or Enter to enroll later): " ENROLLMENT_TOKEN
+            _ask "  Enter the enrollment token (or Enter to enroll later): " ENROLLMENT_TOKEN
 
             echo ""
             echo "  Cluster transport security (EX-003): if the Manager was installed with"
             echo "  TLS enabled, provide the cluster CA and this node's client certificate"
             echo "  (issued on the Manager via 'issue-node-cert.sh'). Traffic then runs over"
             echo "  https with mutual TLS; plaintext is refused."
-            read -rp "  Is the Manager using cluster TLS? [y/N]: " _ingest_tls_ans
+            local _ingest_tls_ans=""
+            _ask "  Is the Manager using cluster TLS? [y/N]: " _ingest_tls_ans
             case "${_ingest_tls_ans,,}" in
                 y|yes)
                     CLUSTER_TLS="yes"
                     while [[ -z "$CLUSTER_CA_SRC" || ! -f "$CLUSTER_CA_SRC" ]]; do
-                        read -rp "  Path to the cluster CA cert (ca.crt): " CLUSTER_CA_SRC
+                        _ask "  Path to the cluster CA cert (ca.crt): " CLUSTER_CA_SRC
                         [[ -f "$CLUSTER_CA_SRC" ]] || print_warning "File not found: $CLUSTER_CA_SRC"
                     done
-                    read -rp "  Path to this node's client cert (<name>.crt): " CLUSTER_NODE_CERT_SRC
-                    read -rp "  Path to this node's client key (<name>.key): " CLUSTER_NODE_KEY_SRC
+                    _ask "  Path to this node's client cert (<name>.crt): " CLUSTER_NODE_CERT_SRC
+                    _ask "  Path to this node's client key (<name>.key): " CLUSTER_NODE_KEY_SRC
                     ;;
                 *) CLUSTER_TLS="" ;;
             esac
@@ -1216,17 +1236,17 @@ select_deployment_mode() {
             echo -e "${BOLD}── Database Node Configuration${NC}"
             echo ""
 
-            read -rp "  Enter IP addresses of Manager and Ingest nodes that need DB access (comma-separated): " ALLOWED_DB_CLIENTS
+            _ask "  Enter IP addresses of Manager and Ingest nodes that need DB access (comma-separated): " ALLOWED_DB_CLIENTS
 
             local default_db_name="$DB_NAME"
-            read -rp "  Enter database name [${default_db_name}]: " db_name_input
+            _ask "  Enter database name [${default_db_name}]: " db_name_input
             if [[ -n "$db_name_input" ]]; then
                 [[ "$db_name_input" =~ ^[a-z_][a-z0-9_]{0,62}$ ]] || { print_error "Database name must be a valid PostgreSQL identifier (a-z, 0-9, _)"; exit 1; }
                 DB_NAME="$db_name_input"
             fi
 
             local default_db_user="$DB_USER"
-            read -rp "  Enter database user [${default_db_user}]: " db_user_input
+            _ask "  Enter database user [${default_db_user}]: " db_user_input
             if [[ -n "$db_user_input" ]]; then
                 [[ "$db_user_input" =~ ^[a-z_][a-z0-9_]{0,62}$ ]] || { print_error "Database user must be a valid PostgreSQL identifier (a-z, 0-9, _)"; exit 1; }
                 DB_USER="$db_user_input"
@@ -1332,7 +1352,7 @@ _prompt_transport_policy() {
     echo -e "${BOLD}━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━${NC}"
     echo ""
     echo "  1) HTTPS, self-signed certificate — generated now (recommended). Browsers"
-    echo "     warn until it is replaced from System Health -> TLS Certificate; agents"
+    echo "     warn until it is replaced from System -> Certificates; agents"
     echo "     pin its fingerprint (the summary prints it)."
     echo "  2) HTTPS, my own certificate      — you have a PEM cert (full chain) + key"
     echo "  3) Plain HTTP — LAB ONLY          — logins, session cookies, API keys and"
@@ -1611,6 +1631,24 @@ _rhel_optional_msitools() {
     echo "     To get the MSI: enable EPEL, 'dnf install msitools', then restart the exsiem service."
 }
 
+# osslsigncode signs the Windows installers (System → Certificates). Optional
+# on every family: installed when a repository this host already uses offers
+# it (Ubuntu universe; EPEL on the RHEL family), reported when not, never a
+# reason to stop. Online only — the offline preflight does not ask for it.
+_optional_osslsigncode() {
+    command -v osslsigncode &>/dev/null && return 0
+    if command -v apt-get &>/dev/null; then
+        DEBIAN_FRONTEND=noninteractive apt-get "${APT_LOCK_WAIT[@]}" install -y -qq osslsigncode >/dev/null 2>&1 || true
+    elif command -v dnf &>/dev/null; then
+        dnf install -y -q osslsigncode >/dev/null 2>&1 || true
+    fi
+    if command -v osslsigncode &>/dev/null; then
+        print_success "osslsigncode installed (signs the Windows agent installers)"
+        return 0
+    fi
+    print_warning "osslsigncode is not available from this host's repositories — Windows installers are served unsigned until it is installed (Ubuntu: universe; RHEL family: EPEL)."
+}
+
 # Refresh the package index and apply updates on the RHEL family. The same two
 # rules as the apt path: a refresh that fails is fatal unless the operator said
 # the cached index is good, and "up to date" is only printed when both steps
@@ -1785,8 +1823,17 @@ _link_node_bin() {  # $1 = target, $2 = link path
 # Node.js 22 from the distribution itself: Red Hat builds, signs and patches it,
 # so no third-party repository is added. RHEL 9 offers 22 as a module stream
 # beside an older default; RHEL 10 ships 22 as the default. Returns non-zero
-# when what was installed is older than 22, and the caller falls through to the
+# when what was installed is older than 22.20, and the caller falls through to the
 # checksummed nodejs.org tarball.
+# True when `node` is 22.20.0 or newer (package.json engines.node).
+_node_at_least_22_20() {
+    local _v _mj _mn
+    _v=$(node --version 2>/dev/null | sed 's/^v//')
+    _mj=${_v%%.*}; _mn=${_v#*.}; _mn=${_mn%%.*}
+    [[ "$_mj" =~ ^[0-9]+$ && "$_mn" =~ ^[0-9]+$ ]] || return 1
+    (( _mj > 22 || (_mj == 22 && _mn >= 20) ))
+}
+
 _install_nodejs_rhel() {
     command -v dnf &>/dev/null || return 1
     if [[ "${OS_MAJOR:-0}" -lt 10 ]]; then
@@ -1795,10 +1842,8 @@ _install_nodejs_rhel() {
             || print_warning "The nodejs:22 module stream is not offered by this host's repositories — trying the default nodejs package."
     fi
     dnf install -y -q nodejs npm || return 1
-    local _mj
-    _mj=$(node --version 2>/dev/null | sed 's/v//' | cut -d. -f1)
-    if [[ "${_mj:-0}" -lt 22 ]]; then
-        print_warning "The distribution's Node.js is $(node --version 2>/dev/null || echo unknown), older than 22 — removing it and using the nodejs.org build instead."
+    if ! _node_at_least_22_20; then
+        print_warning "The distribution's Node.js is $(node --version 2>/dev/null || echo unknown), older than 22.20 (the first Node 22 on OpenSSL 3.5, which offers post-quantum key exchange) — removing it and using the nodejs.org build instead."
         dnf remove -y -q nodejs npm >/dev/null 2>&1 || true
         hash -r 2>/dev/null || true
         return 1
@@ -1826,6 +1871,11 @@ install_nodejs() {
             cand_major=$("$node_candidate" --version 2>/dev/null | sed 's/v//' | cut -d. -f1)
             if [[ "${cand_major:-0}" -ge 22 ]]; then
                 print_success "Found Node.js $("$node_candidate" --version) at $node_candidate — skipping install"
+                # Reused, not replaced: it may be the operator's own (air-gapped, NVM,
+                # an earlier install's /opt/node22). Say what it costs.
+                if ! PATH="$(dirname "$node_candidate"):$PATH" _node_at_least_22_20; then
+                    print_warning "Node.js $("$node_candidate" --version) is older than 22.20 (OpenSSL 3.0): ExSIEM runs, but its own TLS cannot offer post-quantum key exchange. Upgrade Node to 22.20+ — see docs/CRYPTOGRAPHY.md."
+                fi
                 # Ensure the directory is on PATH for this session and for the app
                 local node_dir
                 node_dir=$(dirname "$node_candidate")
@@ -1901,8 +1951,11 @@ install_nodejs() {
         print_warning "Package managers failed — trying direct binary download..."
         # The tarball is .tar.xz; a minimal RHEL image has no xz.
         if is_rhel && ! command -v xz &>/dev/null; then dnf install -y -q xz >/dev/null 2>&1 || true; fi
-        local node_url="https://nodejs.org/dist/v22.12.0/node-v22.12.0-linux-x64.tar.xz"
-        local node_sha256="22982235e1b71fa8850f82edd09cdae7e3f32df1764a9ec298c72d25ef2c164f"
+        # 22.20.0 is the first Node 22 built on OpenSSL 3.5, the first that
+        # negotiates the hybrid post-quantum key exchange (X25519MLKEM768);
+        # docs/CRYPTOGRAPHY.md. The checksum is nodejs.org's SHASUMS256.txt entry.
+        local node_url="https://nodejs.org/dist/v22.23.4/node-v22.23.4-linux-x64.tar.xz"
+        local node_sha256="1805bcd35e6815559bd2eb97db438d3fdb0eb3a5e6a977b7c1badca76337e9ce"
         local node_tar="$EXSIEM_TMPDIR/node22.tar.xz"
         if curl -fsSL --max-time 120 "$node_url" -o "$node_tar" 2>/dev/null; then
             # Verify checksum before extracting
@@ -1915,7 +1968,7 @@ install_nodejs() {
                 local _node22_was_there=false
                 [[ -e /opt/node22 ]] && _node22_was_there=true
                 tar -xJf "$node_tar" -C /opt/ 2>/dev/null && \
-                mv /opt/node-v22.12.0-linux-x64 /opt/node22 2>/dev/null || true
+                mv /opt/node-v22.23.4-linux-x64 /opt/node22 2>/dev/null || true
                 rm -f "$node_tar"
                 # Unpacked by root, the tree takes /opt's SELinux label, not an
                 # executable's; systemd is then refused when it starts the service.
@@ -1947,6 +2000,9 @@ install_nodejs() {
         exit 1
     fi
 
+    if ! _node_at_least_22_20; then
+        print_warning "Node.js $(node --version) is older than 22.20: ExSIEM runs, but its own TLS (Beats receiver, outbound connections) cannot offer post-quantum key exchange. See docs/CRYPTOGRAPHY.md."
+    fi
     print_success "Node.js $(node --version) / npm $(npm --version)"
     if command -v pm2 &>/dev/null; then
         print_success "PM2 already installed"
@@ -2675,7 +2731,7 @@ _rhel_link_helpers_for_sudo() {
     is_rhel || return 0
     [[ "$HELPER_BIN_DIR" == /usr/local/bin ]] || return 0
     local h target link
-    for h in exsiem-update exsiem-rollback exsiem-recovery; do
+    for h in exsiem-update exsiem-rollback exsiem-recovery exsiem-reset-password; do
         target="${HELPER_BIN_DIR}/$h"; link="/usr/bin/$h"
         [[ -x "$target" ]] || continue
         if [[ -L "$link" && "$(readlink -- "$link")" == "$target" ]]; then continue; fi
@@ -2710,7 +2766,7 @@ _selinux_relabel_install() {
         /etc/systemd/system/exsiem.service /etc/systemd/system/exsiem-mock-ai.service \
         /etc/systemd/system/exsiem-update.path /etc/systemd/system/exsiem-update.service \
         /etc/systemd/system/exsiem-apply-cert.path /etc/systemd/system/exsiem-apply-cert.service \
-        /usr/local/bin/exsiem-update /usr/local/bin/exsiem-rollback /usr/local/sbin/exsiem-apply-cert \
+        /usr/local/bin/exsiem-update /usr/local/bin/exsiem-rollback /usr/local/bin/exsiem-reset-password /usr/local/sbin/exsiem-apply-cert \
         /etc/cron.d/exsiem-backup /etc/cron.hourly/exsiem-logrotate /etc/logrotate.d/exsiem \
         /etc/sysctl.d/99-exsiem.conf /etc/sudoers.d/exsiem-cert "$NGINX_AVAILABLE" "$NGINX_ENABLED"
 }
@@ -3515,7 +3571,7 @@ setup_application() {
                 echo ""
                 if [[ "$ASSUME_YES" != "true" ]]; then
                     local _dg
-                    read -rp "  Continue and DOWNGRADE to ${_src_ver}? [y/N]: " _dg
+                    _ask "  Continue and DOWNGRADE to ${_src_ver}? [y/N]: " _dg
                     [[ "${_dg,,}" == "y" || "${_dg,,}" == "yes" ]] || \
                         { print_error "Aborted. Install from a current source tree."; exit 1; }
                 else
@@ -5036,7 +5092,7 @@ INITD
 # Installs a fixed, root-owned helper that applies a cert+key the app staged in
 # $INSTALL_DIR/tls-staging and reloads nginx, plus a tightly-scoped sudoers entry
 # letting the service user run ONLY that one command (no wildcards). This is what
-# turns the System Health "Install" button into a true one-click action instead
+# turns the System → Certificates "Install" button into a true one-click action instead
 # of a copy-paste command.
 setup_cert_ui() {
     [[ "$ENABLE_CERT_UI" == "true" ]] || return 0
@@ -5114,7 +5170,7 @@ Type=oneshot
 ExecStart=/bin/bash -c 'S="${INSTALL_DIR}/tls-staging"; D="/var/lib/exsiem-cert-helper"; rm -f "\$S/apply.request"; if /usr/local/sbin/exsiem-apply-cert >"\$D/apply.log" 2>&1; then echo OK >"\$D/apply.result"; else echo "ERR \$?" >"\$D/apply.result"; fi; chown root:${SERVICE_USER} "\$D/apply.result" "\$D/apply.log"; chmod 0640 "\$D/apply.result" "\$D/apply.log"'
 EOF
     if _has_systemd && systemctl daemon-reload && systemctl enable --now exsiem-apply-cert.path >/dev/null 2>&1; then
-        print_success "Cert UI enabled — replace TLS certs from System Health in one click."
+        print_success "Cert UI enabled — replace TLS certs from System → Certificates in one click."
     else
         rm -f /etc/systemd/system/exsiem-apply-cert.path /etc/systemd/system/exsiem-apply-cert.service
         print_warning "sudoers validation failed — cert UI disabled (UI install will fall back to a copy-paste command)."
@@ -5423,11 +5479,44 @@ NGINX
         done
         if [ "$_https_ok" = "true" ]; then
             print_success "Nginx HTTPS verified (port 443 responding)"
+            _report_pq_key_exchange 127.0.0.1 443
         else
             print_warning "Nginx TLS configured but port 443 not responding — check: nginx -t && systemctl status nginx"
         fi
     fi
     print_success "Nginx proxy configured"
+}
+
+# Says whether the HTTPS front door negotiates the hybrid post-quantum key
+# exchange (X25519MLKEM768). nginx sets no ssl_ecdh_curve, so it uses the
+# system OpenSSL's default groups: 3.5 and later put the hybrid first, 3.0
+# (Ubuntu 22.04/24.04) cannot offer it. On the RHEL family the system crypto
+# policy decides. Nothing is changed here — the probe only reports, using the
+# same OpenSSL nginx is linked against. docs/CRYPTOGRAPHY.md.
+_report_pq_key_exchange() {
+    local _host="$1" _port="$2" _ossl
+    command -v openssl &>/dev/null || return 0
+    _ossl=$(openssl version 2>/dev/null | awk '{print $2}')
+    if openssl s_client -connect "${_host}:${_port}" -groups X25519MLKEM768 -brief </dev/null >/dev/null 2>&1; then
+        print_success "HTTPS key exchange: hybrid post-quantum (X25519MLKEM768, OpenSSL ${_ossl:-unknown})"
+    elif [[ "$(printf '%s\n' "3.5" "${_ossl:-0}" | sort -V | head -1)" == "3.5" ]]; then
+        # Measured on Rocky/AlmaLinux 9: OpenSSL 3.5.9, and still classical — the
+        # system crypto policy does not enable the group there (it does on 10).
+        print_status "HTTPS key exchange: classical only — OpenSSL ${_ossl} supports X25519MLKEM768, but this host's configuration does not offer it (on the RHEL family, the system crypto policy decides). See docs/CRYPTOGRAPHY.md."
+        # Measured on Rocky/AlmaLinux 9.9: the policy ships a PQ subpolicy, and
+        # with it applied OpenSSL negotiates the hybrid. It changes TLS and SSH
+        # for the whole host, so it is the administrator's call: say the exact
+        # command, never run it.
+        local _pol _pqmod="${EXSIEM_CRYPTO_POLICY_MODULES:-/usr/share/crypto-policies/policies/modules}/PQ.pmod"
+        if [[ -f "$_pqmod" ]] && command -v update-crypto-policies &>/dev/null; then
+            _pol=$(update-crypto-policies --show 2>/dev/null || true)
+            if [[ -n "$_pol" && ":${_pol}:" != *":PQ:"* ]]; then
+                print_status "  To offer it to browsers: sudo update-crypto-policies --set ${_pol}:PQ && sudo systemctl restart nginx — this changes the crypto policy for the whole host, SSH included."
+            fi
+        fi
+    else
+        print_status "HTTPS key exchange: classical only — this host's OpenSSL ${_ossl:-unknown} offers no post-quantum group (3.5 or later does). See docs/CRYPTOGRAPHY.md."
+    fi
 }
 
 # ── Log rotation ───────────────────────────────────────────────────────────────
@@ -6311,6 +6400,28 @@ elif ! command -v msibuild >/dev/null 2>&1; then
     fi
 fi
 
+# osslsigncode signs the Windows installers once a certificate is set in
+# System → Certificates. Added to the base tools after many servers were
+# installed, so an upgrade repairs it the same way as msitools above.
+# Best-effort: an update must never fail over it.
+if [[ "$_STRICT_OFFLINE" == true ]]; then
+    command -v osslsigncode >/dev/null 2>&1 || log "Strict offline: osslsigncode is not installed and apt is not used offline."
+elif ! command -v osslsigncode >/dev/null 2>&1; then
+    log "Installing osslsigncode (signs the Windows agent installers)..."
+    if ! command -v apt-get >/dev/null 2>&1; then
+        if command -v dnf >/dev/null 2>&1 && dnf install -y -q osslsigncode >/dev/null 2>&1; then
+            log "osslsigncode installed"
+        else
+            warn "osslsigncode is not available from this host's repositories — Windows installers stay unsigned until EPEL is enabled and: dnf install osslsigncode"
+        fi
+    elif DEBIAN_FRONTEND=noninteractive apt-get "${APT_LOCK_WAIT[@]}" install -y -qq osslsigncode >/dev/null 2>&1 \
+       || { apt-get "${APT_LOCK_WAIT[@]}" update -qq >/dev/null 2>&1; DEBIAN_FRONTEND=noninteractive apt-get "${APT_LOCK_WAIT[@]}" install -y -qq osslsigncode >/dev/null 2>&1; }; then
+        log "osslsigncode installed"
+    else
+        warn "osslsigncode could not be installed — Windows installers stay unsigned until: apt-get install osslsigncode"
+    fi
+fi
+
 # Refresh the cached Windows agent MSI: the update may have moved AGENT_VERSION,
 # and the Agents page serves the package for the version in the running source.
 # Best-effort — never fails an update; the page reports the state either way.
@@ -6794,9 +6905,47 @@ ROLLBACKEOF
     mv -f "$_upd" "${HELPER_BIN_DIR}/exsiem-update"
     mv -f "$_rb"  "${HELPER_BIN_DIR}/exsiem-rollback"
     # Generated here so exsiem-update, which re-runs this function from the new
-    # source, refreshes exsiem-recovery with the other two.
+    # source, refreshes exsiem-recovery with the other two — and so a server
+    # installed before exsiem-reset-password existed gets it on its next update.
     create_recovery_script
-    print_success "Update, rollback and recovery scripts created"
+    create_reset_password_command
+    # The /usr/bin links RHEL's sudo needs, for a helper an update just added too
+    # (the update's refresh calls this function, not the installer's main).
+    _rhel_link_helpers_for_sudo
+    print_success "Update, rollback, recovery and password-reset commands created"
+}
+
+# ── exsiem-reset-password: back into a locked-out local account ────────────────
+# For an operator who can reach the sign-in page but cannot sign in, with no
+# passkey and no other admin to reset the password from Users. The work is in
+# server/resetPasswordCli.ts, built into dist/exsiem-reset-password.js; this is
+# the root-only command in front of it. Root, because the install's .env (and
+# with it DATABASE_URL) is readable by root and the service user only.
+create_reset_password_command() {
+    mkdir -p "$HELPER_BIN_DIR"
+    local _rp="${HELPER_BIN_DIR}/.exsiem-reset-password.$$"
+    cat > "$_rp" <<RESETEOF
+#!/bin/bash
+# ExSIEM — reset one local account's password: 'exsiem-reset-password --help', DEPLOYMENT.md.
+# Written by install.sh (create_reset_password_command); exsiem-update keeps it current.
+set -euo pipefail
+if [[ \$EUID -ne 0 ]]; then echo "Run as root: sudo exsiem-reset-password <email>" >&2; exit 1; fi
+INSTALL_DIR="${INSTALL_DIR}"
+CLI="\$INSTALL_DIR/dist/exsiem-reset-password.js"
+if [[ ! -f "\$CLI" ]]; then
+    echo "\$CLI is missing: this server's build predates the command. Update first (no sign-in needed): sudo exsiem-update" >&2
+    exit 1
+fi
+NODE=""
+for _c in "\$(command -v node 2>/dev/null || true)" /opt/node22/bin/node /usr/local/bin/node /usr/bin/node; do
+    if [[ -n "\$_c" && -x "\$_c" ]]; then NODE="\$_c"; break; fi
+done
+[[ -n "\$NODE" ]] || { echo "Node.js was not found; it is the runtime ExSIEM itself runs on." >&2; exit 1; }
+cd "\$INSTALL_DIR"
+EXSIEM_INSTALL_DIR="\$INSTALL_DIR" exec "\$NODE" "\$CLI" "\$@"
+RESETEOF
+    chmod 0755 "$_rp"
+    mv -f "$_rp" "${HELPER_BIN_DIR}/exsiem-reset-password"
 }
 
 # ── exsiem-recovery: whole-deployment backup and restore (OPS-20) ──────────────
@@ -7815,10 +7964,12 @@ display_summary() {
             ;;
         self-signed)
             echo "  4. HTTPS is on with a SELF-SIGNED certificate (/etc/exsiem/tls/server.crt)."
-            echo "     Browsers warn until you replace it: System Health → TLS Certificate (paste the"
+            echo "     Browsers warn until you replace it: System → Certificates (paste the"
             echo "     new cert + key; one click with --enable-cert-ui, otherwise it hands you a single"
             echo "     root command), or re-run install.sh with --tls-cert/--tls-key. Once DNS points"
-            echo "     here, 'certbot --nginx -d <fqdn>' works on this nginx site too."
+            echo "     here and port 80 is reachable, System → Certificates → Let's Encrypt gets a"
+            echo "     trusted certificate and renews it (certbot --nginx -d <fqdn> also works, but"
+            echo "     moves the certificate out of what that screen manages)."
             echo "     Endpoint agents verify the server certificate and will REFUSE this one until"
             echo "     you either pin it — SERVER_FINGERPRINT=<sha256 below> in each agent's environment"
             echo "     (serverFingerprint in its config) — install server.crt in the endpoint's trust"
@@ -7828,7 +7979,7 @@ display_summary() {
             ;;
         *)
             echo "  4. HTTPS is on with your certificate (/etc/exsiem/tls/server.crt). Replace it"
-            echo "     from System Health → TLS Certificate, or re-run with --tls-cert/--tls-key."
+            echo "     from System → Certificates, or re-run with --tls-cert/--tls-key."
             ;;
     esac
     echo ""
@@ -7890,7 +8041,7 @@ display_summary() {
         else
         echo "  Enable firewall:     ufw allow 22/tcp && ufw allow 'Nginx Full' && ufw allow 5514 && ufw enable"
         fi
-        [[ "$TRANSPORT_MODE" == "self-signed" ]] && echo "  Self-signed cert:    replace it from System Health → TLS Certificate; pin it on agents until then (step 4)"
+        [[ "$TRANSPORT_MODE" == "self-signed" ]] && echo "  Self-signed cert:    replace it from System → Certificates; pin it on agents until then (step 4)"
     fi
     if [[ "$DEPLOY_MODE" == "manager" ]]; then
         if is_rhel; then

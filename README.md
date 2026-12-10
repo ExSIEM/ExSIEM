@@ -9,7 +9,7 @@
 > longer accepted** — the license system was refactored to Ed25519-signed
 > tokens (`EXS2-…`) and no hardcoded support key exists in the code any more.)
 
-**Version 2.1405.0** | Free & Open Source | Enterprise-Grade Security | **3,499 Log Parsers · 1,143 Detection Rules · 42 Endpoint Agent Rules · 52 SOAR Playbooks** | **[Benchmarks](BENCHMARKS.md)**
+**Version 2.1406.0** | Free & Open Source | Enterprise-Grade Security | **3,499 Log Parsers · 1,143 Detection Rules · 42 Endpoint Agent Rules · 52 SOAR Playbooks** | **[Benchmarks](BENCHMARKS.md)**
 
 > **The ExSIEM beta is open to everyone.** Install it straight from this repository
 > ([Quick Start](#quick-start)); no sign-up, invitation or key. To join the beta
@@ -222,6 +222,10 @@ as not reproducing, with the evidence.
 
 ## Quick Start
 
+**Just want to look around?** From a clone on any machine with Docker,
+`bash scripts/quickstart.sh try` opens a populated console in one command —
+[the Docker trial](#just-want-to-look-around-the-docker-trial), below.
+
 **Ubuntu 22.04 LTS, 24.04 LTS or 26.04 LTS — or Red Hat Enterprise Linux, Rocky Linux or AlmaLinux 9 or 10** (installs and configures everything, including PostgreSQL, and serves HTTPS from the first boot; [the full supported list](#supported-installations); [what differs on the RHEL family](#install-on-red-hat-enterprise-linux-rocky-linux-and-almalinux)). Install from a clone — you can read what you are about to run as root, and the installer runs from the clone and needs nothing else from GitHub:
 
 ```bash
@@ -235,6 +239,8 @@ Or as one command — the piped installer finds no source tree, so it clones `ma
 curl -fsSL https://raw.githubusercontent.com/ExSIEM/ExSIEM/main/install.sh | sudo bash -s -- --tls-self-signed
 ```
 
+It asks on your terminal which kind of node this is (Enter for a standalone server, or give `--mode`); with no terminal at all, as under cloud-init, it installs a standalone server and says so. That exact line is run on a fresh Ubuntu 24.04 and a fresh Rocky Linux 10 virtual machine after every change to the installer, with nothing else on the host, and the server it builds must answer through the firewall ([Installer one-liner](.github/workflows/installer-one-liner.yml)).
+
 On a freshly booted Ubuntu or Debian server the installer may pause at a package
 step while the system's automatic updates hold the package lock; it waits for
 them rather than failing ([details](GETTING_STARTED.md#the-installer-pauses-at-a-package-step-on-a-fresh-server)).
@@ -243,8 +249,9 @@ accented or non-Latin text matches it in any case; System Health warns about an
 older install whose database is not ([moving it](DEPLOYMENT.md#database-encoding)).
 
 `--tls-self-signed` generates a certificate so the first admin's password never
-crosses the network in clear; replace it later from **System Health → TLS
-Certificate**, or pass `--tls-cert`/`--tls-key` with your own. The installer will
+crosses the network in clear; replace it later from **System → Certificates**
+(paste your own, have your CA sign a request generated there, or issue one from
+ExSIEM's internal CA), or pass `--tls-cert`/`--tls-key` with your own. The installer will
 not run a standalone or manager install without a transport choice — plain HTTP
 exists only as `--allow-plaintext`, for a lab. Its own scratch files go in a
 private directory under `/tmp`, or under a `TMPDIR` only root can change: a
@@ -252,12 +259,32 @@ private directory under `/tmp`, or under a `TMPDIR` only root can change: a
 it is ignored, with a warning, because that account could swap the directory
 root writes into ([details](docs/CONFIGURATION.md#the-installers-scratch-directory-and-tmpdir)).
 
+#### Just want to look around? The Docker trial
+
+On any machine with Docker:
+
+```bash
+git clone https://github.com/ExSIEM/ExSIEM.git && cd ExSIEM
+bash scripts/quickstart.sh try
+```
+
+It builds and starts ExSIEM (the first build takes a few minutes), creates an
+admin account, loads demo data — simulated attacks run through the real parsers,
+correlation rules and offense engine, so the console opens with alerts, offenses
+and cases to explore — and prints the address and password
+([scripts/trial-setup.sh](scripts/trial-setup.sh) is what it does after the
+stack is up). It binds to `127.0.0.1` and is a lab, not a deployment;
+`bash scripts/quickstart.sh destroy` removes it, data included. The whole path
+is run on every change by [Docker trial](.github/workflows/docker-trial.yml).
+
 **Docker Compose** (any host with Docker — generates secrets for you):
 
 ```bash
 git clone https://github.com/ExSIEM/ExSIEM.git && cd ExSIEM
 bash scripts/quickstart.sh        # writes .env with fresh secrets, then: docker compose up -d --build
 ```
+
+(`bash scripts/quickstart.sh try` does the same, then creates the admin and loads demo data — the Docker trial above.)
 
 The quick-start stack keeps its data: alongside PostgreSQL, ClickHouse and Redis
 it declares `exsiem_backups` and `exsiem_ingest_spool` and points `BACKUP_DIR` and
@@ -392,7 +419,9 @@ figures transfer to your hardware, which to measure first) ·
 
 ---
 
-> **Latest (2.1405.0)** — **Round three: everything still fixable here, fixed — and the gates that had stopped giving verdicts give them again.** Two tenant-admin boundaries closed: a local storage path must sit inside the tenant's own storage area (checked when saved and on every use), and routes that act on deployment-wide state — log cleanup and integrity, maintenance checks, GeoIP, installing an AI model into the shared Ollama, LDAP sync — are superadmin-only. A new `exsiem-recovery` backs up and restores a whole deployment (database, cold archive, keys, cluster TLS), encrypted and manifest-checked, verifying a staging copy before it replaces anything. Semgrep's 287 sites are triaged in `docs/SEMGREP_TRIAGE.md`; four ReDoS paths, raw bidi characters and a dev-server crash on a refused path are fixed. The dependency graph is down to one unpatchable Low (vite 6.4.5, puppeteer 25). launchd and Windows-task agents adopt the rollback bootstrap, and the MSI's task argument is quoted. The lint and comment-only gates finish again — and the lint gate's first verdict caught 13 findings the 2.1403.0/2.1404.0 work had added, now cleared.
+> **Latest (2.1406.0)** — **Back into a locked-out admin account, and certificates handled in one place.** New `sudo exsiem-reset-password <email>` (Docker: `docker compose exec exsiem exsiem-reset-password <email>`) resets one local account's password from the server's shell when nobody can sign in: the app's own password rules, lockout cleared, old sessions signed out, an audit event written, nothing restarted, log ingestion untouched; `exsiem-update` adds it to existing servers. **System → Certificates** creates an internal CA, issues or installs the HTTPS certificate — including a free **Let's Encrypt** certificate renewed automatically — and signs the Windows agent installers, and a new maintenance check warns 90 days before the internal CA expires and 30 before the signing certificate does. Also in this release: a **Log Simulator** tab that sends test logs from the browser, a one-command Docker trial (`bash scripts/quickstart.sh try`) that opens on a populated console, post-quantum TLS (X25519MLKEM768) across the server and the Windows agent, the README's one-line installer fixed and now tested on fresh Ubuntu and Rocky hosts, and ExSIEM relicensed to AGPL-3.0-only.
+
+> **2.1405.0** — **Round three: everything still fixable here, fixed — and the gates that had stopped giving verdicts give them again.** Two tenant-admin boundaries closed: a local storage path must sit inside the tenant's own storage area (checked when saved and on every use), and routes that act on deployment-wide state — log cleanup and integrity, maintenance checks, GeoIP, installing an AI model into the shared Ollama, LDAP sync — are superadmin-only. A new `exsiem-recovery` backs up and restores a whole deployment (database, cold archive, keys, cluster TLS), encrypted and manifest-checked, verifying a staging copy before it replaces anything. Semgrep's 287 sites are triaged in `docs/SEMGREP_TRIAGE.md`; four ReDoS paths, raw bidi characters and a dev-server crash on a refused path are fixed. The dependency graph is down to one unpatchable Low (vite 6.4.5, puppeteer 25). launchd and Windows-task agents adopt the rollback bootstrap, and the MSI's task argument is quoted. The lint and comment-only gates finish again — and the lint gate's first verdict caught 13 findings the 2.1403.0/2.1404.0 work had added, now cleared.
 
 > **2.1404.0** — **Assessment 110, round two: the partials closed where they could be, and ten long-failing tests explained.** PostgreSQL now reads a path through an array of objects exactly as the in-memory evaluator does (Q12); every tier breaks timestamp ties by one id order and an ordered cold read stops early only when no unread file can still rank (Q-R01, Q15). SOAR `kill_process` is containment and `agent_query` a governed read, both carrying their approver and honouring cancellation; a playbook that refused containment but allowed external calls could previously kill processes. eBPF setuid events report the kernel's verdict from `sys_exit` (verified on a live 6.18 kernel). Installed Linux systemd agents adopt the rollback bootstrap after a confirmed upgrade, and the single-file exe boots through it. npm and pnpm now resolve identical direct versions (53 → 0). Backups carry checkpoint signatures and exact audit timestamps so a restored trail verifies honestly. A new opt-in `tools/kafka-raise-replication.ts` raises replication on existing topics. DET-26 does not reproduce as reported: a batch secret read is logged per secret. Six of the ten long-failing tests were host-timezone harness faults; the server already pins UTC, and `bootTimezone` is again its first import.
 
@@ -426,8 +455,6 @@ figures transfer to your hardware, which to measure first) ·
 > parser defaulted the tool to CodeQL and discarded `secret_type` — the one field that
 > says what leaked.
 
-> **2.1401.0** — **The CASB told you a file was shared externally and not with whom.** `user.target.name` — the account acted upon — was written by the Windows pair alone, on 46 of 1,277 records. An Office 365 `MemberAdded` dropped the outside contractor added to a Teams channel; a MVISION CASB `AnomalousShare` dropped `outside@evil.test`, the address the file went to. Five cloud parsers now lift the target their own schema declares, each gated on the vendor's own type marker, because bare `target` holds a person on 2 of 16 real records.
-
 <!-- release-history-pointer -->
 Earlier releases: **[docs/RELEASE_HISTORY.md](docs/RELEASE_HISTORY.md)** holds every earlier release banner, most recent first, and **[CHANGELOG.md](CHANGELOG.md)** the full notes.
 
@@ -444,7 +471,8 @@ ExSIEM is a **free and open-source** (AGPLv3) Security Information and Event Man
 | **Releases** | 22.04 LTS, 24.04 LTS, 26.04 LTS | 9 and 10 (every point release of each) |
 | **Install command** | `sudo bash install.sh --tls-self-signed` | the same |
 | **Packages** | `apt` | `dnf`, from the distribution's own BaseOS and AppStream — no third-party repository is added |
-| **Node.js 22** | NodeSource's signed apt repository; falls back to Snap, then a checksummed nodejs.org build | the distribution's package (the `nodejs:22` module stream on 9, the default on 10); falls back to the checksummed nodejs.org build |
+| **Node.js 22.20+** | NodeSource's signed apt repository; falls back to Snap, then a checksummed nodejs.org build | the distribution's package (the `nodejs:22` module stream on 9, the default on 10); falls back to the checksummed nodejs.org build |
+| **Post-quantum HTTPS** — whether browser traffic recorded today stays safe from future quantum decryption (hybrid X25519MLKEM768 key exchange; measured on the installer test VMs) | **26.04: yes.** 22.04 and 24.04: no — their OpenSSL 3.0 cannot offer it | **10: yes.** 9: not by default — OpenSSL 3.5 supports it, but the RHEL 9 crypto policy does not offer it; `update-crypto-policies --set DEFAULT:PQ` does, host-wide, and the installer prints that command for you to run |
 | **PostgreSQL** | the release's own: 14 on 22.04, 16 on 24.04, 18 on 26.04 | 16 (the `postgresql:16` module stream on 9, the default on 10), cluster in `/var/lib/pgsql/data` |
 | **TimescaleDB** | attempted, optional | not installed |
 | **nginx site** | `/etc/nginx/sites-available/exsiem`, linked in `sites-enabled` | the same file, linked as `/etc/nginx/conf.d/exsiem.conf` |
@@ -453,6 +481,8 @@ ExSIEM is a **free and open-source** (AGPLv3) Security Information and Event Man
 | **Scheduler** | `cron` | `crond` |
 | **Per-agent Windows MSI** | `msitools` is installed for you | needs `msitools` from EPEL, which the installer does not enable; without it the Agents page offers the PowerShell installer |
 | **How the install is checked** | every change to the installer boots Canonical's own cloud images for 22.04, 24.04 and 26.04 with ufw active, and installs, reboots, re-installs, updates and uninstalls on each ([Installer on Ubuntu](.github/workflows/installer-ubuntu.yml)) | every change to the installer boots AlmaLinux 9 and 10 and Rocky Linux 9 and 10 virtual machines with SELinux enforcing and firewalld running, and installs, reboots, re-installs, updates and uninstalls on each ([Installer on RHEL](.github/workflows/installer-rhel.yml)) |
+
+For browser traffic protected against future quantum decryption, choose **Ubuntu 26.04** or **release 10 of the RHEL family**. On every supported system the ExSIEM server's own TLS — the Beats receiver and every outbound connection — is post-quantum already, because Node.js 22.20+ brings its own OpenSSL 3.5. The installer prints which key exchange browsers get; the per-component detail is in [docs/CRYPTOGRAPHY.md](docs/CRYPTOGRAPHY.md).
 
 **What the host needs, on either family**
 
@@ -576,12 +606,12 @@ sudo bash install.sh [OPTIONS]
 | `--manager-port <port>` | `5000` | Manager node port (for `ingest` mode) |
 | `--node-name <name>` | `ingest-<hostname>` | Ingest node name shown in cluster view |
 | `--cluster-key <key>` | — | Shared cluster secret from manager's `.env` (required for `ingest` mode) |
-| `--tls-self-signed` | `false` | Generate a 10-year self-signed cert + key into `/etc/exsiem/tls/` and serve HTTPS from the first boot (the recommended default; the interactive prompt's option 1). It names **every** address and hostname this box answers on — so administering it from another computer, by IP or by name, raises no certificate-name error and an agent pointed at any of them still verifies. Replace it later from **System Health → TLS Certificate**. Agents refuse it until pinned (`SERVER_FINGERPRINT=<sha256>`, printed in the summary) or trusted. |
+| `--tls-self-signed` | `false` | Generate a 10-year self-signed cert + key into `/etc/exsiem/tls/` and serve HTTPS from the first boot (the recommended default; the interactive prompt's option 1). It names **every** address and hostname this box answers on — so administering it from another computer, by IP or by name, raises no certificate-name error and an agent pointed at any of them still verifies. Replace it later from **System → Certificates**. Agents refuse it until pinned (`SERVER_FINGERPRINT=<sha256>`, printed in the summary) or trusted. |
 | `--tls-cert <path>` | — | PEM-encoded X.509 server cert (full chain). Enables HTTPS on port 443 via nginx. |
 | `--tls-key <path>` | — | PEM-encoded private key paired with `--tls-cert`. |
 | `--allow-plaintext` | `false` | **Lab only.** Serve plain HTTP: logins, session cookies, API keys and every log record cross the network unencrypted. Every address the installer prints is labelled `PLAINTEXT — lab only`, and `ufw` opens only port 80. |
 | `--tls-server-name <host>` | `_` | ServerName for the HTTPS vhost (also a SAN of the self-signed cert). |
-| `--enable-cert-ui` | `false` | Install a scoped sudoers helper so admins can replace the TLS cert from the **System Health** page in one click (no SSH / nginx editing). See [System Health & Maintenance Alerts](#system-health--maintenance-alerts). |
+| `--enable-cert-ui` | `false` | Install a scoped sudoers helper so admins can replace the TLS cert from **System → Certificates** in one click (no SSH / nginx editing). See [Certificates](#certificates--https-an-internal-ca-and-signed-windows-installers). |
 | `--yes`, `-y` | `false` | Non-interactive: accept defaults / use `--mode` without prompting (CI/IaC). |
 
 **A standalone or manager install must choose exactly one of `--tls-self-signed`, `--tls-cert`+`--tls-key` or `--allow-plaintext`.** With none of them the installer asks on a terminal and refuses everywhere else — a pipe, CI, `--yes` — *before* it changes anything on the host, naming the three. It used to default to plain HTTP: `COOKIE_SECURE=false`, an HTTP-only nginx site, `Nginx Full` opened in `ufw`, and `http://<ip>` printed as the address to use. Ingest and database nodes have no web front door and take no transport flag.
@@ -665,7 +695,7 @@ The same fourteen steps on both families; where the tool differs, both are named
 
 1. Checks the operating system against the [supported list](#supported-installations) and checks for root. Anything else is refused here, before the host is changed
 2. Installs the base tools it shells out to (`git`, `rsync`, `curl`, `sudo`, `openssl`, `logrotate`, a cron daemon, …) with `apt` or `dnf`, then refreshes and upgrades the system's packages
-3. Installs **Node.js 22** — Ubuntu: NodeSource's signed apt repository, falling back to Snap, then a checksummed nodejs.org build. RHEL family: the distribution's own package, falling back to the same checksummed build
+3. Installs **Node.js 22.20+** — Ubuntu: NodeSource's signed apt repository, falling back to Snap, then a checksummed nodejs.org build. RHEL family: the distribution's own package if it is 22.20 or newer, otherwise the same checksummed build. 22.20 is the first Node 22 on OpenSSL 3.5, the first whose TLS offers post-quantum key exchange ([docs/CRYPTOGRAPHY.md](docs/CRYPTOGRAPHY.md)); after nginx is up the installer also reports whether browsers get it
 4. Installs **PM2** globally for process management
 5. Installs **PostgreSQL** — Ubuntu: the release's own major (14 on 22.04, 16 on 24.04, 18 on 26.04) and attempts **TimescaleDB** for it, non-fatally: a channel or package that is missing is reported by name, and if the library will not load `postgresql.conf` is restored and PostgreSQL restarted. Installing it changes nothing about how logs are stored: converting the log table to a hypertable is opt-in (`ENABLE_TIMESCALEDB_HYPERTABLE=true`), and no policy that drops old events is installed unless `TIMESCALEDB_RETENTION_DAYS` is set ([reference](docs/CONFIGURATION.md)). RHEL family: PostgreSQL 16 from AppStream, a new UTF8 cluster in `/var/lib/pgsql/data` that takes password logins on the loopback, and no TimescaleDB
 6. Creates the PostgreSQL user and database; applies performance tuning to `postgresql.conf` and a restart-on-crash drop-in to PostgreSQL's systemd unit
@@ -1116,7 +1146,7 @@ ExSIEM runs the same AI control plane on-premise, in the cloud, or against **sep
 > sudo -u postgres psql -c "CREATE DATABASE exsiem OWNER exsiem;"
 > # → DATABASE_URL=postgresql://exsiem:exsiem@localhost:5432/exsiem
 > ```
-> You also need **Node.js 22+**. (macOS: `brew install postgresql@16 && brew services start postgresql@16`.)
+> You also need **Node.js 22.20+**. (macOS: `brew install postgresql@16 && brew services start postgresql@16`.)
 
 ```bash
 git clone https://github.com/ExSIEM/ExSIEM.git
@@ -1333,11 +1363,23 @@ Registration is followed by a **three-step setup wizard**: who this install is f
 
 Finishing the wizard means your organisation profile is recorded — **it does not mean the platform is monitoring anything.** The wizard ingests no log, sends no alert and contacts no AI model, so it cannot certify any of them; the four things that turn an installed platform into an operating one are a log source that has actually delivered events, an alert channel that has passed a send test, an AI model that has answered its probe, and a completed backup. Each is verified on its own page (`/log-sources`, `/notifications`, `/ai-models`, `/backup-dashboard`), and **System Health** (`/system-health`) reports what has been verified rather than what has been configured — an install that has never received an event is reported as such, not as green.
 
+**Locked out later?** If you forget the password or lock the account, and no
+other admin can reset it, run `sudo exsiem-reset-password <email>` on the
+server, or `docker compose exec exsiem exsiem-reset-password <email>` for
+Docker. It sets a new password through the app's own rules, clears the
+lockout and signs the old sessions out. Nothing restarts and log ingestion
+carries on. The full steps are in
+[DEPLOYMENT.md](DEPLOYMENT.md#locked-out-of-an-admin-account-exsiem-reset-password).
+Enrolling a passkey and giving a second person an admin account means you
+should never need it.
+
 After registering, visit **Support** (`/support`) to see your installation ID, support tier, and optionally register the installation with your company name for priority support contact.
 
 ### 2. Load demo data (recommended for pilots)
 
-After logging in, seed realistic demo security events:
+After logging in, seed realistic demo security events (for a steady stream, or
+up to a week of history, use **Log Sources → Test logs** (the Log Simulator) instead — see
+[Soak Testing](#soak-testing--generate_seclogs)):
 
 ```bash
 curl -X POST http://localhost:5000/api/demo/seed \
@@ -2233,6 +2275,15 @@ off; the tooltips and rows beside them carry it.
 
 ## Soak Testing — `generate_seclogs`
 
+**From the browser:** **Log Sources → Test logs** (admins; also at
+`/log-simulator`, and "Log Simulator" in search) runs the same generator — pick the log types and attack campaigns, then either
+stream live for up to seven days or send a number of events spread over the
+**past 1–7 days**, each with its own past timestamp, so dashboards, searches and
+reports have a week of history within minutes. It sends to the server's own
+syslog listener, so everything goes through the real parsers, rules and
+offenses. The logs are real rows that stay until retention removes them: use it
+on a test server or the Docker trial, not one whose data you report on.
+
 `./generate_seclogs` streams realistic, randomly generated security logs into a
 running install over syslog (UDP or TCP) at a controlled rate, for minutes or
 for days. It exists for **long-run soak tests**: proving ingestion, correlation,
@@ -2556,8 +2607,10 @@ Your ExSIEM server builds it, on demand, from the official Windows `node.exe`
 build). That is the whole supply chain: no Windows machine, no `msitools`, no
 GitHub Release, nothing to pre-cache. **The first download takes about 15
 seconds** while the base runtime is fetched; later ones take about 12. The file
-is ~80 MB because the Node runtime travels inside it, and it ships **unsigned** —
-Authenticode-sign it with your own certificate if your fleet requires that.
+is ~80 MB because the Node runtime travels inside it. It is **unsigned until you
+give the server a code-signing certificate** in **System → Certificates** —
+your own PFX, or one issued by ExSIEM's internal CA — and from then on every
+Windows installer it hands out is Authenticode-signed with it ([Certificates](#certificates--https-an-internal-ca-and-signed-windows-installers)).
 
 **It proves it can reach ExSIEM before it changes anything.** The installer calls
 `/api/health` on your server and then makes an **authenticated** call with this
@@ -2928,6 +2981,10 @@ refused.
 > authenticate its publisher, and a `.sha256` from the same release proves
 > integrity, not origin. Push and pull-request builds still run unsigned and say
 > so in the job summary; that lane exists to prove the `.wxs` compiles.
+> **Or let the server sign.** With a code-signing certificate in
+> **System → Certificates**, the server signs the generic MSI and every
+> per-agent MSI (which baking otherwise leaves unsigned) itself — no CI secret
+> needed ([Certificates](#certificates--https-an-internal-ca-and-signed-windows-installers)).
 > On the server, `EXSIEM_MSI_EXPECTED_SIGNER=<certificate CN>` makes
 > `tools/fetch-agent-msi.sh` refuse any package not signed by that CN, and it is
 > **required** for a locally supplied `--from` package.
@@ -3893,16 +3950,76 @@ through to the success view, an empty box beside a Copy button that silently
 does nothing on no report text. It now reads `isError`/`error` too and shows
 the failure plainly, with the query's own message and a Retry.
 
-### Easy TLS certificate replacement
+### Certificates — HTTPS, an internal CA, and signed Windows installers
 
-Replacing the server certificate is normally an SSH-and-edit-nginx ordeal. On the System Health **TLS Certificate** card you:
+**System → Certificates** (superadmins) holds every certificate the deployment
+needs, on one screen, and can make all of them itself so it works before you
+buy anything:
 
-1. See the current cert — subject, SANs, issuer, expiry, days-left.
-2. Paste the new PEM certificate (full chain) and private key.
-3. **Validate** — instant feedback: confirms the private key matches the cert and surfaces subject/SANs/expiry; warns on expired / self-signed / soon-to-expire.
-4. **Install** — writes the validated pair to the nginx cert paths (`/etc/exsiem/tls/server.{crt,key}`, overridable via `SSL_CERT_PATH` / `SSL_KEY_PATH`), backs up the old files, and reloads nginx.
+- **Internal CA.** One click creates a certificate authority on the server. Download
+  its certificate and push it once to your endpoints — Group Policy (Trusted Root
+  Certification Authorities), Intune (Trusted certificate profile), or
+  `Import-Certificate -FilePath .\exsiem-internal-ca.crt -CertStoreLocation Cert:\LocalMachine\Root`
+  on one machine. Everything it issues is then trusted there.
+- **HTTPS certificate** — four ways in: **issue one from the internal CA** for
+  the names the server is reached by; **get one from Let's Encrypt**, trusted by
+  every browser and agent and renewed automatically; **have your own CA sign it**
+  (the server generates the key and a signing request, the key never leaves it,
+  and you paste back only the certificate); or **paste a certificate and key**.
+  Each is validated (key matches, names, expiry) and installed into nginx, which
+  reloads.
+- **Windows installer signing** — **issue a code-signing certificate from the
+  internal CA**, or **upload your own** (`.pfx`/`.p12`, legacy Windows exports
+  included). From then on the server Authenticode-signs every Windows installer it
+  hands out with `osslsigncode`: each agent's MSI and `.exe`, the generic MSI for
+  Group Policy and Intune, and the `.exe` agents upgrade themselves with. The
+  per-agent MSI had no way to be signed before — baking its URL and key into it
+  breaks any signature it carried.
 
-Because the service runs as a non-root user, install either applies directly (when permitted) or returns **one copy-paste command** to finish as root. Run the installer with **`--enable-cert-ui`** to drop a tightly-scoped sudoers helper (one fixed, root-owned command — no wildcards) so the **Install** button becomes a true one-click action.
+Why it matters, and the limits, plainly:
+
+- **Changing the HTTPS root cuts off installed agents.** An agent trusts the root
+  of the chain it was installed against, and has no way to learn a new one. Moving
+  from the installer's self-signed certificate to any other root means reinstalling
+  those agents, so the screen asks before it does that. Once on the internal CA,
+  renewals from it change nothing on the endpoints.
+- **A private CA is trusted only where you deployed it.** On those machines
+  Windows names your publisher instead of "Unknown publisher"; SmartScreen
+  reputation is a separate thing a private CA does not earn.
+- **Let's Encrypt needs public DNS and port 80.** It checks each name by fetching
+  `http://<name>/.well-known/acme-challenge/…`, which the server answers itself
+  (nginx's existing redirect to HTTPS is followed), so the names must resolve to
+  this server and port 80 be reachable from the internet. No IP addresses,
+  wildcards or internal-only names — use the internal CA for those. It renews a
+  third of the way before expiry, but only installs a renewal itself after
+  `sudo bash install.sh --enable-cert-ui` has been run once; until then the screen
+  says a renewal is waiting and nothing is ordered. The Docker TLS overlay already
+  gets Let's Encrypt certificates from Caddy (`EXSIEM_TLS_MODE=<email>`), so this
+  option is for `install.sh` servers.
+- **Expiry is watched.** System Health warns before any of the three lapses:
+  the HTTPS certificate 14 days out, the code-signing certificate 30, and the
+  internal CA 90 (replacing it means redeploying trust). An expired one is
+  critical, and every warning names System → Certificates as the place to renew.
+- **Signing fails closed.** With a certificate configured and `osslsigncode`
+  missing or broken, a download is refused with the reason, never served unsigned.
+  `install.sh` installs `osslsigncode` when the host's repositories offer it
+  (Ubuntu universe, EPEL on the RHEL family) and never stops an install over it.
+  The Docker images build it from source (Alpine Linux packages none), pinned to a
+  checksum-verified release, so they always have it. On a host without it, signing
+  is unavailable and the screen says why.
+- **Timestamps are optional.** Without `EXSIEM_CODE_SIGNING_TIMESTAMP_URL`,
+  signatures stop validating when the signing certificate expires; with it, signing
+  needs that server reachable ([reference](docs/CONFIGURATION.md#certificates-and-installer-signing)).
+- **The keys stay on the server, encrypted** with `FIELD_ENCRYPTION_KEY`, and no
+  route returns one. Whoever controls the server could sign software your endpoints
+  trust — as they already could through the agent update channel.
+
+The service runs as a non-root user, so installing an HTTPS certificate either
+applies directly (when permitted) or returns **one copy-paste command** to finish as
+root. Run the installer with **`--enable-cert-ui`** to drop a tightly-scoped sudoers
+helper (one fixed, root-owned command — no wildcards) so **Install** is one click.
+The certificate paths are `/etc/exsiem/tls/server.{crt,key}`, overridable via
+`SSL_CERT_PATH` / `SSL_KEY_PATH`.
 
 ### Support bundle — `./logs_collect`
 
@@ -3966,6 +4083,7 @@ index in **[docs/README.md](docs/README.md)**. Quick links:
 | Endpoint agent (XDR) | [docs/AGENT_SPECS.md](docs/AGENT_SPECS.md) · [agent/README.md](agent/README.md) |
 | Threat intel & IOCs | [docs/THREAT_INTELLIGENCE_GUIDE.md](docs/THREAT_INTELLIGENCE_GUIDE.md) |
 | Security & hardening | [SECURITY.md](SECURITY.md) · [docs/SYSTEM_SECURITY_LOCKDOWN_GUIDE.md](docs/SYSTEM_SECURITY_LOCKDOWN_GUIDE.md) |
+| Cryptography & post-quantum readiness — where TLS already uses the hybrid ML-KEM key exchange (traffic recorded today cannot be decrypted later), where it cannot yet (OpenSSL 3.0 hosts such as Ubuntu 24.04), and the signature migration plan | [docs/CRYPTOGRAPHY.md](docs/CRYPTOGRAPHY.md) |
 | External audit records (what reproduced, what did not, and why) | [docs/V67_VALIDATION_RECORD.md](docs/V67_VALIDATION_RECORD.md) · [docs/V66_VALIDATION_RECORD.md](docs/V66_VALIDATION_RECORD.md) · [docs/BUILD62_AUDIT_RECORD.md](docs/BUILD62_AUDIT_RECORD.md) |
 | Contributing | [CONTRIBUTING.md](CONTRIBUTING.md) |
 

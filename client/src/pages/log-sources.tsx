@@ -2,10 +2,12 @@ import { ContentPackDialog } from "@/components/ContentPackDialog";
 import { Share2 } from "lucide-react";
 import { TenantPicker } from "@/components/TenantPicker";
 import { IngestLedgerCard, SourceClocksCard } from "@/components/AssuranceCards";
-import { useState, useEffect, useCallback } from "react";
+import { useState, useEffect, useCallback, lazy, Suspense } from "react";
 import { AddSourceGuide, SourceStatusCard } from "@/components/logsources/GetLogsIn";
 import { useLocation, useSearch } from "wouter";
 import { RoleGuard } from "@/components/RoleGuard";
+// The Test logs tab is the Log Simulator screen itself, loaded when opened.
+const LogSimulatorTab = lazy(() => import("@/pages/log-simulator").then((m) => ({ default: m.LogSimulatorTab })));
 import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
 import { Button } from "@/components/ui/button";
@@ -465,7 +467,7 @@ export default function LogSources() {
   // status and the setup checklist land on the tab they mean.
   const [, navigateTab] = useLocation();
   const tabParam = new URLSearchParams(useSearch()).get("tab");
-  const LOG_SOURCE_TABS = ["sources", "add", "platform-api", "forwarders", "custom-parsers", "parse-health", "gate"];
+  const LOG_SOURCE_TABS = ["sources", "add", "platform-api", "forwarders", "custom-parsers", "parse-health", "gate", "test-logs"];
   const activeTab = tabParam && LOG_SOURCE_TABS.includes(tabParam) ? tabParam : "sources";
   const setActiveTab = (tab: string) => navigateTab(tab === "sources" ? "/log-sources" : `/log-sources?tab=${tab}`, { replace: true });
   // Set only when a rotation succeeded server-side but the clipboard copy did
@@ -1148,7 +1150,16 @@ export default function LogSources() {
               <TabsTrigger value="custom-parsers">Custom Parsers</TabsTrigger>
               <TabsTrigger value="parse-health">Parse Health</TabsTrigger>
               <TabsTrigger value="gate" data-testid="tab-gate">Stored &amp; Dropped</TabsTrigger>
+              {isAdmin && <TabsTrigger value="test-logs" data-testid="tab-test-logs">Test logs</TabsTrigger>}
             </TabsList>
+
+            {isAdmin && (
+              <TabsContent value="test-logs" className="space-y-4">
+                <Suspense fallback={<Loader2 className="h-5 w-5 animate-spin" />}>
+                  <LogSimulatorTab />
+                </Suspense>
+              </TabsContent>
+            )}
 
             <TabsContent value="add" className="space-y-4">
               <AddSourceGuide />

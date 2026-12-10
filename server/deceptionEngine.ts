@@ -585,6 +585,9 @@ const LITERAL_PATH_RE = /^\/[A-Za-z0-9._~%\-\/]*$/;
 // decoys like "/api-docs" (segment "api-docs", not "api") are still allowed.
 const RESERVED_HONEYPOT_ROOTS = new Set([
   "api", "downloads", "assets", "ws", "health", "healthz", "metrics", "socket.io",
+  // ACME HTTP-01 answers (server/routes/certificates.ts): a decoy here would
+  // answer Let's Encrypt in their place and every renewal would fail.
+  ".well-known",
 ]);
 
 // First-path-segments owned by the SPA client router (client/src/App.tsx). The
@@ -600,12 +603,12 @@ const SPA_CLIENT_ROOTS = new Set([
   "access", "agent-detection-rules", "agent-groups", "agent-hub", "agent-identity", "agents", "ai-analyst", "ai-harness", "ai-models", "ai-settings",
   "ai-task-assignments", "api-documentation", "api-keys", "artifacts", "assets", "attack-chains",
   "attack-path", "backup-dashboard", "billing", "branding", "breach-calculator", "cases",
-  "cluster-management", "community-intel", "compliance", "correlation-rules", "custom-dashboards", "dark-web-monitoring",
+  "certificates", "cluster-management", "community-intel", "compliance", "correlation-rules", "custom-dashboards", "dark-web-monitoring",
   "dashboard", "dashboards", "data-export", "data-fields", "deception", "detection-content", "detection-rules", "detections",
   "edr-integrations",
   "entity-profiling", "executive-dashboard", "exql", "federated-search", "file-watch-sources", "fleet-dashboard", "fleet-health",
   "fleet-query", "help", "hunt-workbench", "integrations", "investigate", "ioc-enrichment", "ioc-management", "ip-access-rules",
-  "license", "live-logs", "log-management", "log-pipeline-rules", "log-search", "log-sources",
+  "license", "live-logs", "log-management", "log-pipeline-rules", "log-search", "log-simulator", "log-sources",
   "mfa-setup", "mitre-coverage", "mobile", "mobile-app", "mobile-install", "network-baseline",
   "network-flow", "network-hierarchy", "notebooks", "notifications", "observability", "offenses", "onboarding",
   "operations", "purple-team", "queue", "reference-sets", "retention-settings", "roi-dashboard", "roles", "saved-searches",

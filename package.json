@@ -1,8 +1,8 @@
 {
   "name": "exsiem",
-  "version": "2.1405.0",
+  "version": "2.1406.0",
   "engines": {
-    "node": ">=22.9.0",
+    "node": ">=22.20.0",
     "pnpm": ">=10.33.0 <12"
   },
   "description": "ExSIEM — a free and open source multi-tenant SIEM/XDR platform for MSSPs and security operations centers.",
@@ -61,7 +61,7 @@
     "verify:audit-late": "node --env-file-if-exists=.env --import tsx tests/audit-seal-late-arrival.test.ts",
     "verify:ingest-node": "node --env-file-if-exists=.env --import tsx tests/ingest-node-live-acceptance.test.ts",
     "prebuild": "node --env-file-if-exists=.env tools/fetch-world-atlas.cjs",
-    "build": "node --max-old-space-size=2048 node_modules/vite/bin/vite.js build && esbuild server/index.ts --platform=node --packages=external --bundle --format=esm --outdir=dist && esbuild server/syslogWorker.ts --platform=node --packages=external --bundle --format=esm --outfile=dist/syslogWorker.js && esbuild server/syslogEarlyPreload.ts --platform=node --bundle --format=esm --outfile=dist/syslog-early.js && cp server/parquetWorker.cjs dist/parquetWorker.cjs",
+    "build": "node --max-old-space-size=2048 node_modules/vite/bin/vite.js build && esbuild server/index.ts --platform=node --packages=external --bundle --format=esm --outdir=dist && esbuild server/syslogWorker.ts --platform=node --packages=external --bundle --format=esm --outfile=dist/syslogWorker.js && esbuild server/syslogEarlyPreload.ts --platform=node --bundle --format=esm --outfile=dist/syslog-early.js && esbuild server/resetPasswordCli.ts --platform=node --packages=external --bundle --format=esm --outfile=dist/exsiem-reset-password.js && cp server/parquetWorker.cjs dist/parquetWorker.cjs",
     "start": "NODE_ENV=production node --env-file-if-exists=.env --import ./dist/syslog-early.js dist/index.js",
     "check": "node --max-old-space-size=4096 node_modules/typescript/bin/tsc",
     "lint": "node tools/lint-ratchet.mjs --changed",

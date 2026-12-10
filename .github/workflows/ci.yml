@@ -1562,6 +1562,9 @@ jobs:
         name: Windows agent executable (the SEA pipeline is built with this runner's own node AND RUN — installs itself, writes a 0600 config; a bytes-only check cannot see the version mismatch that segfaults on launch)
         run: npx tsx tests/agent-exe-build.test.ts
       - if: *j4s3
+        name: The Windows agent executable is run on Windows as a server builds it (agent-exe-on-windows.yml builds with ensureGenericWindowsExe from nodejs.org and runs it on windows-latest; docs say post-quantum exactly when the pin is 22.20+)
+        run: npx tsx tests/agent-exe-runs-on-windows-as-built.test.ts
+      - if: *j4s3
         name: Remote agent upgrade (a real agent process is commanded to update with active response OFF and must actually do it — the failure mode is an upgrade that reports success and changes nothing)
         run: npx tsx tests/agent-remote-upgrade.test.ts
       - if: *j4s3
@@ -1873,11 +1876,17 @@ jobs:
         run: npx tsx tests/every-agent-installer-says-what-it-is-doing.test.ts
       - id: setup4
         if: *j4s3
-        name: Install msitools + wixl (the MSI bake gate builds a fixture package and edits its Property table)
-        run: sudo apt-get update -qq && sudo apt-get install -y msitools wixl -qq
+        name: Install msitools + wixl + osslsigncode (the MSI gates build a fixture package, edit its Property table and Authenticode-sign it)
+        run: sudo apt-get update -qq && sudo apt-get install -y msitools wixl osslsigncode -qq
       - if: &j4s4 ${{ !cancelled() && steps.setup4.outcome == 'success' }}
         name: Windows MSI property baking (per-agent and fleet bakes, re-bake replaces, IDT injection refused, source never modified)
         run: npx tsx tests/agent-msi-bake.test.ts
+      - if: *j4s4
+        name: 'System → Certificates signs the Windows installers (every download route passes through the signer; an internal-CA or uploaded PFX certificate verifies against its own CA and no other, on a baked MSI too; configured-but-unable refuses rather than serving unsigned; keys encrypted at rest, never in a response; a change of HTTPS root is announced)'
+        run: npx tsx tests/certificates-sign-the-agent-installers.test.ts
+      - if: *j4s4
+        name: 'Certificates warn before they expire (the TLS probe reads the certificate nginx serves when SSL_CERT_PATH is unset; the internal CA warns 90 days out, code signing 30, expired is critical; an unreadable row is unknown, not absent)'
+        run: npx tsx tests/certificates-warn-before-they-expire.test.ts
       # After the msitools/wixl step above (its MSI half builds fixture packages);
       # PowerShell (pwsh) is preinstalled on the hosted Ubuntu image and runs the
       # PowerShell installer's certificate callback. Builds and RUNS the real
@@ -3312,7 +3321,23 @@ jobs:
   # ── Full install simulation against a real PostgreSQL ──────────────────────
   # Uses the runner's preinstalled PostgreSQL instead of a Docker Hub service
   # container: CI run #1 failed on registry-1.docker.io pull timeouts before a
-  # single test step ran. The runner image ships postgres; no registry needed.
+  # single test step ran. The runner image ships postgres; no registry needed.      # Last in the job: a Go set-up that fails can only skip the ACME gate.
+      - id: setup5
+        if: *j4s4
+        uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
+        with:
+          go-version-file: go-processor/go.mod
+          cache: false
+      - id: setup6
+        if: ${{ !cancelled() && steps.setup5.outcome == 'success' }}
+        name: Build Pebble (Let's Encrypt's test CA) for the ACME gate
+        run: go install github.com/letsencrypt/pebble/v2/cmd/pebble@v2.8.0 github.com/letsencrypt/pebble/v2/cmd/pebble-challtestsrv@v2.8.0
+      - if: ${{ !cancelled() && steps.setup6.outcome == 'success' }}
+        name: "Let's Encrypt from System → Certificates (real orders against Pebble: HTTP-01 answered by the app, nonce rejections retried, DNS names only, terms agreed, a private-root change confirmed before ordering; renewal only of the certificate it issued while served, never ordered when it cannot be installed, backing off 1/2/4 days)"
+        env:
+          EXSIEM_REQUIRE_PEBBLE: "1"
+        run: PEBBLE_BIN="$(go env GOPATH)/bin" npx tsx tests/certificates-lets-encrypt.test.ts
+
   db-simulation:
     runs-on: ubuntu-latest
     # Room for the full fifty-step suite now that it actually executes end to
@@ -3350,6 +3375,16 @@ jobs:
           fi
           sudo systemctl start postgresql || sudo pg_ctlcluster "$(ls /etc/postgresql | head -1)" main start
           for i in $(seq 1 15); do sudo -u postgres pg_isready -q && break; sleep 2; done
+          # Every shipped configuration raises max_connections (install.sh 400,
+          # docker-compose.yml 400, deploy/ 200); PostgreSQL's stock 100 is the
+          # one this job ran on. A full server booting beside the suite's own
+          # pools used it up: "remaining connection slots are reserved for roles
+          # with the SUPERUSER attribute" from the session store, a 500 on
+          # sign-in (run 21b0277, platform-actions-need-an-interactive-session).
+          sudo -u postgres psql -qc "ALTER SYSTEM SET max_connections = 400"
+          sudo systemctl restart postgresql || sudo pg_ctlcluster "$(ls /etc/postgresql | head -1)" main restart
+          for i in $(seq 1 15); do sudo -u postgres pg_isready -q && break; sleep 2; done
+          test "$(sudo -u postgres psql -tAc 'SHOW max_connections')" = 400
           sudo -u postgres psql -v ON_ERROR_STOP=1 \
             -c "CREATE ROLE exsiem_ci LOGIN PASSWORD 'exsiem_ci_pw';" \
             -c "CREATE DATABASE exsiem_ci OWNER exsiem_ci;" \
@@ -3902,6 +3937,9 @@ jobs:
         name: Api key cannot manage login factors
         run: npx tsx tests/api-key-cannot-manage-login-factors.test.ts
       - if: *j5s6
+        name: 'exsiem-reset-password gets a locked-out admin back in (built into dist, installed by install.sh and exsiem-update, in both Docker images; live: the app''s own password rules and cost, lockout cleared, old sessions signed out, audit event; refuses a weak password, an SSO-only account and an unknown email; the prompt asks twice on a real terminal, never echoes, keeps a pasted second line)'
+        run: npx tsx tests/exsiem-reset-password.test.ts
+      - if: *j5s6
         name: Api key cannot subscribe to push
         run: npx tsx tests/api-key-cannot-subscribe-to-push.test.ts
       - if: *j5s6
@@ -3976,6 +4014,9 @@ jobs:
       - if: *j5s6
         name: The repository root holds only files whose job is to be there (reports in docs/audits/, hand-run scripts in scripts/dev/)
         run: npx tsx tests/repository-root-stays-tidy.test.ts
+      - if: *j5s6
+        name: TLS negotiates the hybrid post-quantum key exchange (X25519MLKEM768) with default options, and nothing pins a list without it
+        run: npx tsx tests/post-quantum-key-exchange.test.ts
       - if: *j5s6
         name: An offline host's name cannot be enrolled until an admin retires its agent
         run: npx tsx tests/agent-offline-hostname-needs-admin-to-reenrol.test.ts
@@ -6671,6 +6712,18 @@ jobs:
       - if: *j23s3
         name: 'No root-written scratch file sits at a predictable path (EXSIEM-108-002: a planted /tmp/drizzle-push.log failed the install; a zero `grep -c` was "0\n0"; PM2 printed its usage banner into the uninstall log)'
         run: npx tsx tests/root-writes-no-predictable-temp-file.test.ts
+      - if: *j23s3
+        name: 'The README one-liner gets past the deployment-mode question (curl | sudo bash: stdin is the pipe at EOF; a bare read ended the install with exit 1 and no message — run with no terminal, and with a terminal behind the pipe)'
+        run: npx tsx tests/piped-install-asks-on-the-terminal.test.ts
+      - if: *j23s3
+        name: 'The Docker trial sets itself up (quickstart.sh try: the bootstrap token read from the server output, an admin registered, demo data loaded; nothing done to an install that already has an account — run against a stand-in server; docker-trial.yml runs the real stack)'
+        run: npx tsx tests/docker-trial-sets-itself-up.test.ts
+      - if: *j23s3
+        name: 'Every compose file that runs ClickHouse probes it the way that works (clickhouse-client first, 127.0.0.1 not localhost, three minutes for a first boot — the old probe failed the first real Docker trial with "container exsiem-clickhouse is unhealthy")'
+        run: npx tsx tests/clickhouse-healthcheck-is-the-same-everywhere.test.ts
+      - if: *j23s3
+        name: 'The Log Simulator sends what generate_seclogs sends, through the syslog listener (limits held; a past-days run carries past header times across the whole window and never a bare line; the log-type filter holds; live runs one at a time and stop; a missing listener is reported; admin-only, tenant-checked)'
+        run: npx tsx tests/log-simulator-sends-through-syslog.test.ts
       - if: *j23s3
         name: 'The root scratch directory never lives under a TMPDIR someone else can change (EXSIEM-109-014: an inherited TMPDIR owned by, or writable by, another account is ignored; every other root temp file is inside the 0700 directory)'
         run: npx tsx tests/root-scratch-ignores-an-untrusted-tmpdir.test.ts

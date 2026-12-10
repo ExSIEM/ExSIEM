@@ -101,6 +101,27 @@ export class LiveServer {
     const r = await fetch(`${this.base}${path}`, { method, headers, body: body !== undefined ? JSON.stringify(body) : undefined, redirect: "manual" });
     const text = await r.text();
     let json: any = null; try { json = JSON.parse(text); } catch { /* not json */ }
+    // A 5xx is never what a check here expects, and without this a CI failure
+    // reads only "500 Internal Server Error": the reply body and the server's
+    // own log were captured and then thrown away (db-simulation, b5898f8).
+    if (r.status >= 500) {
+      await new Promise((res) => setTimeout(res, 200)); // let the server's error line arrive
+      console.log(`     [srv] ${method} ${path} → ${r.status}: ${text.slice(0, 500)}`);
+      console.log(`     [srv] last server output:\n${this.log.slice(-30).join("").replace(/^/gm, "       ")}`);
+      // The first diagnosed one was the database out of connections ("remaining
+      // connection slots are reserved…", 21b0277). Say how many are in use and
+      // by whom, over the connection this harness already holds.
+      try {
+        const max = (await this.client.query("SHOW max_connections")).rows[0]?.max_connections;
+        const act = await this.client.query(
+          `SELECT usename, coalesce(state, backend_type) AS state, count(*)::int AS n
+             FROM pg_stat_activity GROUP BY 1, 2 ORDER BY 3 DESC LIMIT 12`);
+        const used = act.rows.reduce((t: number, r: any) => t + r.n, 0);
+        console.log(`     [srv] database connections: ${used} of max_connections ${max} — ${act.rows.map((r: any) => `${r.n} ${r.usename ?? "-"}/${r.state}`).join(", ")}`);
+      } catch (e: any) {
+        console.log(`     [srv] database connections: could not read pg_stat_activity (${e?.message ?? e})`);
+      }
+    }
     return { status: r.status, json, text };
   }
 

@@ -191,7 +191,7 @@ try {
     const network = t.out.split("\n").filter((l) => /http:\/\//.test(l) && !/127\.0\.0\.1|localhost/.test(l));
     ok(network.length === 0, `TLS: no network http:// address anywhere in the summary${network.length ? ` — ${network[0].trim()}` : ""}`);
     ok(/Web UI\s+→\s+https:\/\//.test(t.out), "TLS: the Web UI line is https://");
-    ok(/SERVER_FINGERPRINT/.test(t.out) && /System Health/.test(t.out) && /does not pin it for you/.test(t.out), "self-signed: says how to replace the cert and what agents need, truthfully");
+    ok(/SERVER_FINGERPRINT/.test(t.out) && /System → Certificates/.test(t.out) && /does not pin it for you/.test(t.out), "self-signed: says how to replace the cert and what agents need, truthfully");
     ok(/ufw allow 'Nginx Full'/.test(t.out) && !/ufw allow 22,80,443/.test(t.out), "TLS: the firewall reminder opens Nginx Full");
   }
   {

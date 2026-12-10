@@ -1399,7 +1399,7 @@ internet client, because a Docker bridge address is private. Set `2` in
 **Bare-metal (`install.sh`).** A standalone or manager install must choose how
 it is reached, before the host is touched: `--tls-self-signed` (a 10-year
 self-signed certificate is generated into `/etc/exsiem/tls/`, HTTPS from the
-first boot, replace it from *System Health → TLS Certificate*), `--tls-cert`
+first boot, replace it from *System → Certificates*), `--tls-cert`
 + `--tls-key` (your own PEM pair), or `--allow-plaintext` (lab only — logins,
 session cookies, API keys and every log record cross the network in clear).
 With none of the three the installer asks on a terminal and refuses everywhere
@@ -2999,6 +2999,72 @@ reason rather than a generic failure.
 
 **x64 only.** Windows on ARM endpoints use the PowerShell installer, which
 detects the architecture and fetches a matching runtime.
+
+## Certificates and installer signing
+
+**System → Certificates** (superadmins; `server/certificates.ts`) issues and
+installs the HTTPS certificate and signs the Windows agent installers. Nothing
+here is configured through the environment except the optional timestamp
+server; the certificates themselves are set on the screen and stored in
+`system_settings`, encrypted with `FIELD_ENCRYPTION_KEY` (rows named
+`certificates_private_*`, which `GET /api/system/settings` redacts).
+
+The **Let's Encrypt** option (ACME, `server/acme.ts`) reaches the certificate
+authority through `HTTPS_PROXY` when one is set, and is refused while
+`EXSIEM_OFFLINE=true`. Renewals install themselves only where `install.sh
+--enable-cert-ui` set up the root-owned install helper (or the service can write
+`SSL_CERT_PATH`/`SSL_KEY_PATH`); elsewhere nothing is ordered and the screen says why.
+
+| Variable | Default | What it does |
+|---|---|---|
+| `EXSIEM_CODE_SIGNING_TIMESTAMP_URL` | _(unset)_ | An RFC 3161 timestamp server (for example your CA's, or a commercial one) that `osslsigncode` asks to countersign each installer signature. **Unset:** a signature stops validating when the signing certificate expires — the internal CA's code-signing certificate lasts 3 years, so installers signed in its last weeks have weeks left. **Set:** signatures stay valid after expiry, and signing needs that server reachable (through `HTTPS_PROXY` when one is set) — when it is not, the download is refused with the reason rather than served unsigned. `http://` or `https://` only. |
+
+What is issued, and how:
+
+- **Internal CA** — RSA 3072, 10 years, `pathLen:0`. Its certificate is the one
+  file to deploy to endpoints (Group Policy → Trusted Root Certification
+  Authorities, an Intune *Trusted certificate* profile, or
+  `Import-Certificate … -CertStoreLocation Cert:\LocalMachine\Root`).
+  Replacing it un-trusts everything it issued, so the screen asks first.
+- **HTTPS from the internal CA** — RSA 2048, 825 days (what Apple platforms accept
+  from any CA), for the names you list. Installed as a **full chain** (leaf, then
+  the CA): agents anchor on the root the server sends
+  ([Agents and the server's certificate](#agents-and-the-servers-certificate)),
+  so a renewal from the same CA needs nothing on the endpoints.
+- **HTTPS from your CA** — the server generates the key and a CSR; the key waits
+  encrypted until the signed certificate is pasted back, then moves into nginx's
+  key file and the waiting copy is deleted.
+- **Code signing** — issued from the internal CA (RSA 3072, 3 years,
+  `extendedKeyUsage=codeSigning`), or uploaded as a PFX. An upload is unpacked
+  with `openssl` (retrying with `-legacy` for the RC2 files Windows exports),
+  refused when its certificate is a CA, lacks the Code Signing usage, or has
+  expired, and re-packed with a password the server generates.
+
+What gets signed: the per-agent and fleet MSI (after its properties are baked),
+the per-agent and fleet `.exe`, the generic MSI at
+`/downloads/agent/ExSIEMAgent.msi` (whose `.sha256` then describes the signed
+copy), and the generic `ExSIEMAgent.exe` that `.exe` agents upgrade to. That last
+file is named after the signing certificate, so configuring or changing it makes
+each `.exe` agent upgrade once onto the newly signed build. A signature already on
+the file (CI's, on the generic MSI) is replaced, not nested. A signed download
+carries `X-ExSIEM-Authenticode: signed`.
+
+Changing the HTTPS certificate to one with a **different root** — for example
+from the installer's self-signed certificate to the internal CA — cuts off every
+agent installed against the old one until it is reinstalled; the screen states
+this and asks for confirmation before installing.
+
+## Password reset from the server (`exsiem-reset-password`)
+
+`sudo exsiem-reset-password <email>` resets one local account's password when
+nobody can sign in. The steps are in DEPLOYMENT.md ("Locked out of an admin
+account"). The command has no settings of its own. It reads:
+
+| Variable | What it is for |
+|---|---|
+| `DATABASE_URL` | The database to change. Taken from the environment if set (Docker), otherwise from the install's `.env`. |
+| `EXSIEM_INSTALL_DIR` | Where that `.env` is. The root-only command sets it to the install directory, `/opt/exsiem` by default. |
+| `SUDO_USER` / `USER` | Not settings: the operating-system account that ran the command, recorded in the `password_reset` security audit event. |
 
 ## Windows Agent MSI
 

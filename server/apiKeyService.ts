@@ -396,7 +396,9 @@ const WRITE_PATH_RULES: Array<{ prefixes: string[]; scopes: string[] }> = [
   // floor never treats them as long-tail paths.
   { prefixes: ["/api/api-keys", "/api/apikeys", "/api/cluster", "/api/onboarding/invite",
                "/api/federated/instances", "/api/tenant-hierarchy",
-               "/api/demo", "/api/integration/full-seed", "/api/_debug", "/api/deception/test"],
+               "/api/demo", "/api/integration/full-seed", "/api/_debug", "/api/deception/test",
+               // Log Simulator: starts a stream of synthetic logs into a tenant, like /api/demo.
+               "/api/log-simulator"],
     scopes: ["admin"] },
   // Fleet enrollment tokens mint agent credentials: the same capability as
   // GET /api/agents/:id/installer (AGENT_INSTALLER_RE) and the read rule for
@@ -411,7 +413,7 @@ const WRITE_PATH_RULES: Array<{ prefixes: string[]; scopes: string[] }> = [
   // (rewriting user roles), inject branding CSS or rewrite the session policy.
   { prefixes: ["/api/webhooks", "/api/notification-channels", "/api/ldap", "/api/auth/saml",
                "/api/sso-configs", "/api/sso", "/api/sso-config", "/api/storage", "/api/siem/storage-backends",
-               "/api/retention-policies", "/api/ip-access-rules", "/api/system",
+               "/api/retention-policies", "/api/ip-access-rules", "/api/system", "/api/certificates",
                "/api/system-settings", "/api/system-security", "/api/system-status",
                "/api/admin", "/api/license", "/api/branding", "/api/themes",
                "/api/clickhouse", "/api/timescaledb", "/api/backup", "/api/maintenance-alerts",
@@ -727,6 +729,8 @@ const READ_SENSITIVE_PATH_RULES: Array<{ prefixes: string[]; scopes: string[] }>
   // configuration rather than data, so read:config covers it; export:data does not
   // need to imply it, and vice versa.
   { prefixes: ["/api/storage-info"], scopes: ["read:config", "manage:config"] },
+  // Log Simulator status: the syslog port, the landing tenant and the last run.
+  { prefixes: ["/api/log-simulator"], scopes: ["read:config", "manage:config"] },
   // AI configuration. `read:ai` is ADVERTISED in the key UI as "View AI harness
   // status, models, task assignments, and metrics" (see API_KEY_SCOPES) and the
   // WRITE floor already confines these same paths to manage:ai — but the read
@@ -798,7 +802,7 @@ const READ_SENSITIVE_PATH_RULES: Array<{ prefixes: string[]; scopes: string[] }>
   // exactly "/api/sso-configs" — sat outside the rule written to cover SSO.
   { prefixes: ["/api/webhooks", "/api/notification-channels", "/api/ldap", "/api/auth/saml",
                "/api/sso-configs", "/api/storage", "/api/siem/storage-backends",
-               "/api/retention-policies", "/api/ip-access-rules", "/api/system",
+               "/api/retention-policies", "/api/ip-access-rules", "/api/system", "/api/certificates",
                "/api/system-settings", "/api/system-security", "/api/system-status",
                "/api/admin", "/api/license", "/api/branding", "/api/themes",
                "/api/clickhouse", "/api/timescaledb", "/api/backup", "/api/maintenance-alerts",

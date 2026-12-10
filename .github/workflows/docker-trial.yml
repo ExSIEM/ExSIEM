@@ -1,0 +1,87 @@
+name: Docker trial
+
+# README's "Just want to look around?" — run as a reader runs it:
+#
+#   git clone … && cd ExSIEM && bash scripts/quickstart.sh try
+#
+# on a fresh runner with Docker: it builds the stack from this commit, starts
+# it, creates an admin and loads demo data. Then this job signs in with the
+# password the script printed and checks the console has something to show:
+# demo data present, offenses and alerts raised by the real detection
+# pipeline. A trial that ends at an empty console, or at "go find a token in
+# the logs", is the thing this exists to stop.
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths-ignore: ["**.md", "docs/**"]
+  pull_request:
+    paths-ignore: ["**.md", "docs/**"]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: docker-trial-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  trial:
+    name: bash scripts/quickstart.sh try — and the console has data
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: The README still offers this command
+        run: grep -qF 'bash scripts/quickstart.sh try' README.md
+
+      - name: bash scripts/quickstart.sh try
+        run: |
+          set -o pipefail
+          docker version --format 'docker {{.Server.Version}}'; docker compose version
+          bash scripts/quickstart.sh try 2>&1 | tee trial.log
+
+      - name: It said it was ready, and kept the credentials for its owner only
+        run: |
+          set -euo pipefail
+          grep -q '^ExSIEM is ready\.' trial.log
+          test -f .trial-credentials
+          [[ "$(stat -c %a .trial-credentials)" == 600 ]]
+
+      - name: Sign in with the printed password; the console has demo data and real detections
+        run: |
+          set -euo pipefail
+          url=$(sed -n 's/^url=//p' .trial-credentials)
+          email=$(sed -n 's/^email=//p' .trial-credentials)
+          pw=$(sed -n 's/^password=//p' .trial-credentials)
+          grep -qF "$pw" trial.log   # the password printed is the one kept
+          curl -fsS -c jar -b jar -H 'Content-Type: application/json' \
+            --data-binary @- "$url/api/auth/login" < <(printf '{"email":"%s","password":"%s"}' "$email" "$pw") >/dev/null
+          status=$(curl -fsS -b jar "$url/api/demo/status")
+          echo "demo status: $status"
+          node -e '
+            const s = JSON.parse(process.argv[1]);
+            const t = s.byTable || {};
+            const need = { offenses: 1, alerts: 1, security_logs: 50 };
+            const short = Object.entries(need).filter(([k, n]) => !((t[k] ?? 0) >= n));
+            if (!s.present || short.length) { console.error("demo data short:", JSON.stringify(short), JSON.stringify(t)); process.exit(1); }
+            console.log(`offenses ${t.offenses}, alerts ${t.alerts}, security_logs ${t.security_logs}`);
+          ' "$status"
+          off=$(curl -fsS -b jar "$url/api/offenses?limit=1")
+          echo "first offense: $(echo "$off" | head -c 200)"
+          [[ "$off" == \[\{* ]]
+
+      - name: Running it again changes nothing
+        run: |
+          set -o pipefail
+          bash scripts/trial-setup.sh 2>&1 | tee again.log
+          grep -q 'already has an account' again.log
+
+      - name: Why it failed
+        if: failure()
+        run: |
+          docker compose ps || true
+          docker compose logs --no-color --tail 300 exsiem || true
+          docker compose logs --no-color --tail 120 clickhouse || true
+          docker compose logs --no-color --tail 60 migrate postgres || true

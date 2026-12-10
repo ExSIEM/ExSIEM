@@ -455,7 +455,9 @@ sudo apt install -y curl wget git nginx certbot python3-certbot-nginx
 ### Install Node.js 22 LTS (Ubuntu 22.04 / 24.04 / 26.04)
 
 The npm scripts (`npm start`, `npm run dev`, `npm test`) pass `--env-file-if-exists`,
-which Node added in 22.9 — Node 20 exits with "bad option". `install.sh` installs
+which Node added in 22.9 — Node 20 exits with "bad option". ExSIEM requires **22.20+**,
+the first Node 22 on OpenSSL 3.5, whose TLS offers post-quantum key exchange
+([docs/CRYPTOGRAPHY.md](docs/CRYPTOGRAPHY.md)). `install.sh` installs
 Node 22 itself (signed keyring, SHA256-verified tarball fallback); do this by hand
 only for a manual install.
 
@@ -627,6 +629,9 @@ sudo systemctl reload nginx
 ## Step 6: SSL Certificate Setup
 
 ### Install SSL Certificate with Let's Encrypt
+Easiest: **System → Certificates → Let's Encrypt** in the console — it asks Let's
+Encrypt, installs the certificate into nginx and renews it. Or with certbot, which
+manages the certificate outside ExSIEM:
 ```bash
 sudo certbot --nginx -d yourdomain.com -d www.yourdomain.com
 ```
@@ -988,6 +993,72 @@ was stored that is not valid UTF-8; nothing has changed on the live database —
 keep using it and ask for help with the rows named in the error. (`exsiem-recovery
 restore` deliberately recreates a backup in the encoding it was taken in, so it
 does not convert.)
+
+### Locked out of an admin account (`exsiem-reset-password`)
+
+You can reach the sign-in page but cannot sign in: a forgotten password, or
+**too many attempts** locked the account, and there is no passkey and no other
+admin to reset it from **Users**. Reset it from the server's shell. Nothing is
+reinstalled or restarted, **log ingestion carries on**, and no other account
+or data changes.
+
+1. **Find the account.** On the ExSIEM server:
+
+   ```bash
+   sudo exsiem-reset-password --list
+   ```
+
+   It lists every account with its role and state (`LOCKED`, `deactivated`,
+   `sso-only`, `mfa`).
+
+2. **Reset it.**
+
+   ```bash
+   sudo exsiem-reset-password admin@example.com
+   ```
+
+   It asks for the new password twice and shows nothing as you type. The
+   password is checked against the same rules as the app (at least 8
+   characters, not a well-known breached password, not your name or email).
+
+3. **Sign in** with the new password. The command has already:
+   - cleared the failed-attempt counter and the lockout;
+   - signed that account out of every browser it was still signed in on;
+   - recorded a high-severity `password_reset` event in the security audit
+     log.
+
+4. **So it cannot happen again:** enrol a passkey or an authenticator app
+   (user menu → **Two-Factor Auth**) and give a second person an admin
+   account.
+
+**Docker:**
+
+```bash
+docker compose exec exsiem exsiem-reset-password admin@example.com
+```
+
+Run it from the directory with your `docker-compose.yml`.
+
+**`exsiem-reset-password: command not found`** means the server's build
+predates the command. Update first. Updating needs no one signed in:
+
+```bash
+cd /opt/exsiem && sudo exsiem-update
+```
+
+Then run step 2. (Updating from a copy of the source instead works the same
+way: see [Updating ExSIEM itself](#updating-exsiem-itself).)
+
+**What it will not do:**
+- Give a password to an account that signs in through single sign-on.
+  Reset those in your identity provider.
+- Turn MFA off. If the account uses an authenticator app, sign-in still asks
+  for a code; use a backup code if the app is lost.
+- Reactivate a **deactivated** account. It says so, and sign-in stays
+  refused until an admin reactivates it from **Users**.
+
+To automate it, pipe the password in (`--password-stdin`), so it never appears
+on the command line or in shell history.
 
 ### Common Issues
 

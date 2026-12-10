@@ -129,7 +129,11 @@ export function installerSigningKey(): string | null {
 // Node 18+. Pinned to a current LTS; the installer fetches the official
 // prebuilt binary from nodejs.org and verifies it against SHASUMS256.txt over
 // TLS before use. Bump alongside the server's install.sh pin.
-export const NODE_DIST_VERSION = "v22.12.0";
+// v22.20.0 is the first Node 22 on OpenSSL 3.5, which offers the post-quantum
+// hybrid key exchange (docs/CRYPTOGRAPHY.md). The Windows executable embeds
+// this runtime too: .github/workflows/agent-exe-on-windows.yml builds it as a
+// server does and runs it on Windows, so a bump is proved there, not assumed.
+export const NODE_DIST_VERSION = "v22.23.4";
 
 
 export interface InstallerOpts {

@@ -14,7 +14,7 @@
  * #StumpIndustriesLLC;)
  */
 import { X509Certificate, createPrivateKey } from "crypto";
-import { promises as fs } from "fs";
+import { constants as fsConstants, promises as fs } from "fs";
 import { dirname, join } from "path";
 import { exec } from "child_process";
 import { promisify } from "util";
@@ -189,6 +189,26 @@ export async function installCert(certPem: string, keyPem: string): Promise<Inst
     reloadOutput,
     manualCommand: reloaded ? undefined : "sudo systemctl reload nginx || sudo nginx -s reload",
   };
+}
+
+/**
+ * Can installCert put a certificate live without a person running a command?
+ * Yes when this process can write both paths, or when install.sh
+ * --enable-cert-ui set up the root-owned helper (its state directory exists).
+ * Automatic renewal asks first, so it never orders a certificate it then
+ * cannot install.
+ */
+export async function canInstallAutomatically(): Promise<boolean> {
+  const { certPath, keyPath } = resolveCertPaths();
+  const writable = async (p: string) => {
+    try { await fs.access(p, fsConstants.W_OK); return true; }
+    catch (e: any) {
+      if (e?.code !== "ENOENT") return false;
+      try { await fs.access(dirname(p), fsConstants.W_OK); return true; } catch { return false; }
+    }
+  };
+  if ((await writable(certPath)) && (await writable(keyPath))) return true;
+  try { await fs.access(CERT_HELPER_STATE_DIR); return true; } catch { return false; }
 }
 
 /** Current installed certificate info (from the resolved cert path). */
