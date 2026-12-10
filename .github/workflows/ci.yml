@@ -3375,6 +3375,16 @@ jobs:
           fi
           sudo systemctl start postgresql || sudo pg_ctlcluster "$(ls /etc/postgresql | head -1)" main start
           for i in $(seq 1 15); do sudo -u postgres pg_isready -q && break; sleep 2; done
+          # Every shipped configuration raises max_connections (install.sh 400,
+          # docker-compose.yml 400, deploy/ 200); PostgreSQL's stock 100 is the
+          # one this job ran on. A full server booting beside the suite's own
+          # pools used it up: "remaining connection slots are reserved for roles
+          # with the SUPERUSER attribute" from the session store, a 500 on
+          # sign-in (run 21b0277, platform-actions-need-an-interactive-session).
+          sudo -u postgres psql -qc "ALTER SYSTEM SET max_connections = 400"
+          sudo systemctl restart postgresql || sudo pg_ctlcluster "$(ls /etc/postgresql | head -1)" main restart
+          for i in $(seq 1 15); do sudo -u postgres pg_isready -q && break; sleep 2; done
+          test "$(sudo -u postgres psql -tAc 'SHOW max_connections')" = 400
           sudo -u postgres psql -v ON_ERROR_STOP=1 \
             -c "CREATE ROLE exsiem_ci LOGIN PASSWORD 'exsiem_ci_pw';" \
             -c "CREATE DATABASE exsiem_ci OWNER exsiem_ci;" \
