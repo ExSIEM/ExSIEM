@@ -1312,20 +1312,20 @@ remove_application() {
     fi
 
     # Remove the helper binaries installed by install.sh (create_update_script
-    # writes exsiem-update, exsiem-rollback and exsiem-recovery to /usr/local/bin).
+    # writes exsiem-update, exsiem-rollback, exsiem-recovery and exsiem-reset-password to /usr/local/bin).
     # Recovery ARCHIVES are not here: they live in ${INSTALL_DIR}-backup (or
     # wherever --out put them) and follow --keep-backups below.
     # RHEL family: install.sh also links each helper into /usr/bin, because sudo's
     # secure_path there has no /usr/local/bin. Removed only while the link still
     # points at ExSIEM's helper — and before the helper itself goes.
     local _hl
-    for _hl in exsiem-update exsiem-rollback exsiem-recovery; do
+    for _hl in exsiem-update exsiem-rollback exsiem-recovery exsiem-reset-password; do
         if [[ -L "/usr/bin/$_hl" && "$(readlink -- "/usr/bin/$_hl")" == "/usr/local/bin/$_hl" ]]; then
             rm -f -- "/usr/bin/$_hl"
             print_info "Removed /usr/bin/$_hl (link to ExSIEM's helper)"
         fi
     done
-    for helper in /usr/local/bin/exsiem-update /usr/local/bin/exsiem-rollback /usr/local/bin/exsiem-recovery; do
+    for helper in /usr/local/bin/exsiem-update /usr/local/bin/exsiem-rollback /usr/local/bin/exsiem-recovery /usr/local/bin/exsiem-reset-password; do
         if [[ -f "$helper" ]]; then
             rm -f "$helper"
             print_info "Removed $helper"
@@ -2428,6 +2428,7 @@ verify_removal() {
     fi
     check_removed "Helper bin (exsiem-rollback)"     _still_file /usr/local/bin/exsiem-rollback
     check_removed "Helper bin (exsiem-recovery)"     _still_file /usr/local/bin/exsiem-recovery
+    check_removed "Helper bin (exsiem-reset-password)" _still_file /usr/local/bin/exsiem-reset-password
     check_removed "nginx access log (exsiem.access.log)" _still_glob '/var/log/nginx/exsiem.access.log*'
     if [[ "$KEEP_DATA" == false ]]; then
         check_removed "PostgreSQL drop-in (exsiem-resilience.conf)" \

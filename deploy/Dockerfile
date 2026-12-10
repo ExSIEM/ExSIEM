@@ -120,6 +120,12 @@ RUN mkdir -p /app/uploads /var/log /app/cold-storage /app/frozen-storage \
     chmod 750 /var/lib/exsiem/osv-import && \
     chmod 700 /app/scripts/*.sh 2>/dev/null || true
 
+# `docker compose exec exsiem exsiem-reset-password <email>`: back into a locked-out
+# local account (server/resetPasswordCli.ts, built into dist). DATABASE_URL is
+# already in the container's environment.
+RUN printf '#!/bin/sh\nexec node /app/dist/exsiem-reset-password.js "$@"\n' > /usr/local/bin/exsiem-reset-password \
+    && chmod 0755 /usr/local/bin/exsiem-reset-password
+
 USER exsiem
 
 HEALTHCHECK --interval=30s --timeout=10s --start-period=60s --retries=3 \

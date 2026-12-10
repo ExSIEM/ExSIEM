@@ -75,6 +75,11 @@ RUN mkdir -p /var/log/exsiem /app/logs /app/.ingest-spool /app/.exsiem-state /ap
     && chown -R node:node /app /var/log/exsiem /var/lib/exsiem \
     && chmod 700 /var/lib/exsiem/backups /var/lib/exsiem/ingest-spool \
     && chmod 750 /var/lib/exsiem/osv-import
+# `docker compose exec exsiem exsiem-reset-password <email>`: back into a locked-out
+# local account (server/resetPasswordCli.ts, built into dist). DATABASE_URL is
+# already in the container's environment.
+RUN printf '#!/bin/sh\nexec node /app/dist/exsiem-reset-password.js "$@"\n' > /usr/local/bin/exsiem-reset-password \
+    && chmod 0755 /usr/local/bin/exsiem-reset-password
 EXPOSE 5000 5514/udp 5514/tcp 2055/udp 4739/udp
 USER node
 ENTRYPOINT ["dumb-init", "--"]

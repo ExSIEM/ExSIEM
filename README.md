@@ -1354,6 +1354,16 @@ Registration is followed by a **three-step setup wizard**: who this install is f
 
 Finishing the wizard means your organisation profile is recorded — **it does not mean the platform is monitoring anything.** The wizard ingests no log, sends no alert and contacts no AI model, so it cannot certify any of them; the four things that turn an installed platform into an operating one are a log source that has actually delivered events, an alert channel that has passed a send test, an AI model that has answered its probe, and a completed backup. Each is verified on its own page (`/log-sources`, `/notifications`, `/ai-models`, `/backup-dashboard`), and **System Health** (`/system-health`) reports what has been verified rather than what has been configured — an install that has never received an event is reported as such, not as green.
 
+**Locked out later?** If you forget the password or lock the account, and no
+other admin can reset it, run `sudo exsiem-reset-password <email>` on the
+server, or `docker compose exec exsiem exsiem-reset-password <email>` for
+Docker. It sets a new password through the app's own rules, clears the
+lockout and signs the old sessions out. Nothing restarts and log ingestion
+carries on. The full steps are in
+[DEPLOYMENT.md](DEPLOYMENT.md#locked-out-of-an-admin-account-exsiem-reset-password).
+Enrolling a passkey and giving a second person an admin account means you
+should never need it.
+
 After registering, visit **Support** (`/support`) to see your installation ID, support tier, and optionally register the installation with your company name for priority support contact.
 
 ### 2. Load demo data (recommended for pilots)

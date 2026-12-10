@@ -470,6 +470,26 @@ is expected. If it still stops with `Could not get lock /var/lib/dpkg/lock-front
 something has held the lock for longer: let the updates finish (or
 `sudo systemctl stop unattended-upgrades`) and re-run the installer.
 
+### Locked out of your admin account
+
+If you have forgotten the password or locked the account, and there is no
+other admin to reset it, run this on the server:
+
+```bash
+sudo exsiem-reset-password --list              # which accounts exist, and which are locked
+sudo exsiem-reset-password admin@example.com   # asks for the new password twice
+```
+
+For Docker, use
+`docker compose exec exsiem exsiem-reset-password admin@example.com`.
+
+It clears the lockout and signs that account out everywhere. Nothing
+restarts, and log ingestion carries on. On a server installed before the
+command existed, run `sudo exsiem-update` first.
+
+The full procedure, including what the command will not do, is in
+[DEPLOYMENT.md](DEPLOYMENT.md#locked-out-of-an-admin-account-exsiem-reset-password).
+
 ### App won't start
 
 ```bash

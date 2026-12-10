@@ -3927,6 +3927,9 @@ jobs:
         name: Api key cannot manage login factors
         run: npx tsx tests/api-key-cannot-manage-login-factors.test.ts
       - if: *j5s6
+        name: 'exsiem-reset-password gets a locked-out admin back in (built into dist, installed by install.sh and exsiem-update, in both Docker images; live: the app''s own password rules and cost, lockout cleared, old sessions signed out, audit event; refuses a weak password, an SSO-only account and an unknown email; the prompt asks twice on a real terminal, never echoes, keeps a pasted second line)'
+        run: npx tsx tests/exsiem-reset-password.test.ts
+      - if: *j5s6
         name: Api key cannot subscribe to push
         run: npx tsx tests/api-key-cannot-subscribe-to-push.test.ts
       - if: *j5s6

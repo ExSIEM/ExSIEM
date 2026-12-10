@@ -2731,7 +2731,7 @@ _rhel_link_helpers_for_sudo() {
     is_rhel || return 0
     [[ "$HELPER_BIN_DIR" == /usr/local/bin ]] || return 0
     local h target link
-    for h in exsiem-update exsiem-rollback exsiem-recovery; do
+    for h in exsiem-update exsiem-rollback exsiem-recovery exsiem-reset-password; do
         target="${HELPER_BIN_DIR}/$h"; link="/usr/bin/$h"
         [[ -x "$target" ]] || continue
         if [[ -L "$link" && "$(readlink -- "$link")" == "$target" ]]; then continue; fi
@@ -2766,7 +2766,7 @@ _selinux_relabel_install() {
         /etc/systemd/system/exsiem.service /etc/systemd/system/exsiem-mock-ai.service \
         /etc/systemd/system/exsiem-update.path /etc/systemd/system/exsiem-update.service \
         /etc/systemd/system/exsiem-apply-cert.path /etc/systemd/system/exsiem-apply-cert.service \
-        /usr/local/bin/exsiem-update /usr/local/bin/exsiem-rollback /usr/local/sbin/exsiem-apply-cert \
+        /usr/local/bin/exsiem-update /usr/local/bin/exsiem-rollback /usr/local/bin/exsiem-reset-password /usr/local/sbin/exsiem-apply-cert \
         /etc/cron.d/exsiem-backup /etc/cron.hourly/exsiem-logrotate /etc/logrotate.d/exsiem \
         /etc/sysctl.d/99-exsiem.conf /etc/sudoers.d/exsiem-cert "$NGINX_AVAILABLE" "$NGINX_ENABLED"
 }
@@ -6905,9 +6905,47 @@ ROLLBACKEOF
     mv -f "$_upd" "${HELPER_BIN_DIR}/exsiem-update"
     mv -f "$_rb"  "${HELPER_BIN_DIR}/exsiem-rollback"
     # Generated here so exsiem-update, which re-runs this function from the new
-    # source, refreshes exsiem-recovery with the other two.
+    # source, refreshes exsiem-recovery with the other two — and so a server
+    # installed before exsiem-reset-password existed gets it on its next update.
     create_recovery_script
-    print_success "Update, rollback and recovery scripts created"
+    create_reset_password_command
+    # The /usr/bin links RHEL's sudo needs, for a helper an update just added too
+    # (the update's refresh calls this function, not the installer's main).
+    _rhel_link_helpers_for_sudo
+    print_success "Update, rollback, recovery and password-reset commands created"
+}
+
+# ── exsiem-reset-password: back into a locked-out local account ────────────────
+# For an operator who can reach the sign-in page but cannot sign in, with no
+# passkey and no other admin to reset the password from Users. The work is in
+# server/resetPasswordCli.ts, built into dist/exsiem-reset-password.js; this is
+# the root-only command in front of it. Root, because the install's .env (and
+# with it DATABASE_URL) is readable by root and the service user only.
+create_reset_password_command() {
+    mkdir -p "$HELPER_BIN_DIR"
+    local _rp="${HELPER_BIN_DIR}/.exsiem-reset-password.$$"
+    cat > "$_rp" <<RESETEOF
+#!/bin/bash
+# ExSIEM — reset one local account's password: 'exsiem-reset-password --help', DEPLOYMENT.md.
+# Written by install.sh (create_reset_password_command); exsiem-update keeps it current.
+set -euo pipefail
+if [[ \$EUID -ne 0 ]]; then echo "Run as root: sudo exsiem-reset-password <email>" >&2; exit 1; fi
+INSTALL_DIR="${INSTALL_DIR}"
+CLI="\$INSTALL_DIR/dist/exsiem-reset-password.js"
+if [[ ! -f "\$CLI" ]]; then
+    echo "\$CLI is missing: this server's build predates the command. Update first (no sign-in needed): sudo exsiem-update" >&2
+    exit 1
+fi
+NODE=""
+for _c in "\$(command -v node 2>/dev/null || true)" /opt/node22/bin/node /usr/local/bin/node /usr/bin/node; do
+    if [[ -n "\$_c" && -x "\$_c" ]]; then NODE="\$_c"; break; fi
+done
+[[ -n "\$NODE" ]] || { echo "Node.js was not found; it is the runtime ExSIEM itself runs on." >&2; exit 1; }
+cd "\$INSTALL_DIR"
+EXSIEM_INSTALL_DIR="\$INSTALL_DIR" exec "\$NODE" "\$CLI" "\$@"
+RESETEOF
+    chmod 0755 "$_rp"
+    mv -f "$_rp" "${HELPER_BIN_DIR}/exsiem-reset-password"
 }
 
 # ── exsiem-recovery: whole-deployment backup and restore (OPS-20) ──────────────

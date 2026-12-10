@@ -3054,6 +3054,18 @@ from the installer's self-signed certificate to the internal CA — cuts off eve
 agent installed against the old one until it is reinstalled; the screen states
 this and asks for confirmation before installing.
 
+## Password reset from the server (`exsiem-reset-password`)
+
+`sudo exsiem-reset-password <email>` resets one local account's password when
+nobody can sign in. The steps are in DEPLOYMENT.md ("Locked out of an admin
+account"). The command has no settings of its own. It reads:
+
+| Variable | What it is for |
+|---|---|
+| `DATABASE_URL` | The database to change. Taken from the environment if set (Docker), otherwise from the install's `.env`. |
+| `EXSIEM_INSTALL_DIR` | Where that `.env` is. The root-only command sets it to the install directory, `/opt/exsiem` by default. |
+| `SUDO_USER` / `USER` | Not settings: the operating-system account that ran the command, recorded in the `password_reset` security audit event. |
+
 ## Windows Agent MSI
 
 The **Windows (MSI, for GPO)** option hands a Windows user `ExSIEMAgent.msi` with that agent's server
