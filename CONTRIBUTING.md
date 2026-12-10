@@ -706,9 +706,11 @@ Consider these aspects when contributing:
 ## Community
 
 ### Getting Help
-- GitHub Issues for bug reports and feature requests
-- Documentation for setup and usage guides
-- Community discussions for general questions
+- [GitHub Issues](https://github.com/ExSIEM/ExSIEM/issues) for bug reports and feature requests
+- [exsiem.com/support](https://exsiem.com/support) for troubleshooting, upgrades and where to report what
+- [exsiem.com/community](https://exsiem.com/community) for the public beta community (sign in with GitHub):
+  install guide, tutorials and videos with comments, and a call every two weeks
+- Documentation in this repository for setup and usage guides
 
 ### Stay Updated
 - Star the repository for updates
