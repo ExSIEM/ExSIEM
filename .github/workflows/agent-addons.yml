@@ -88,7 +88,7 @@ env:
   # go.mod files state the MINIMUM they need (go 1.25.0); this must be at least
   # that. tests/go-processor-builds-on-supported-branches.test.ts holds it to a
   # supported release and goes red when that release's support ends.
-  GO_VERSION: "1.27.4"
+  GO_VERSION: "1.27.5"
 
 jobs:
   # ── Linux eBPF sidecar: compile the BPF object (clang) + Go build/test ──────

@@ -2,7 +2,7 @@ module github.com/ExSIEM/ExSIEM/go-processor
 
 go 1.27.0
 
-toolchain go1.27.4
+toolchain go1.27.5
 
 require (
 	github.com/ClickHouse/clickhouse-go/v2 v2.51.0
