@@ -172,7 +172,7 @@
     "js-yaml": "^4.3.2",
     "kafkajs": "^2.2.4",
     "ldapjs": "^3.0.7",
-    "lucide-react": "^0.453.0",
+    "lucide-react": "^0.577.0",
     "memoizee": "^0.4.17",
     "memorystore": "^1.6.8",
     "multer": "^2.5.0",
