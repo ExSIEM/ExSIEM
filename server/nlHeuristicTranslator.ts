@@ -74,6 +74,11 @@ export interface NlTopicRule {
   lead: string;
   /** Extra base filters the topic implies (e.g. `message:fail` for a failed login). */
   filters?: string[];
+  /**
+   * The word that named the topic is ALSO evidence to keep: "warnings from
+   * nginx" is web logs that say nginx, not every proxy and CDN in the tenant.
+   */
+  literal?: boolean;
 }
 
 /**
@@ -146,6 +151,7 @@ export const NL_TOPIC_RULES: readonly NlTopicRule[] = [
   { re: /\bcrowdstrike|\bfalcon\b|\bsentinel\s*one|\bsentinelone|\bcarbon\s*black|\bdefender\b|\bcylance|\bcybereason/, lead: "endpoint" },
   { re: /\bsnort\b|\bsuricata\b|\bzeek\b|\bdarktrace|\bvectra/, lead: "intrusion" },
   { re: /\bzscaler|\bbluecoat/, lead: "web" },
+  { re: /\bapache\b|\bnginx\b|\bhttpd\b|\biis\b|\btomcat\b/, lead: "web", literal: true },
   { re: /\bcloudflare|\bakamai|\bfastly|\bcdn\b/, lead: "cdn" },
   { re: /\bnessus|\bqualys|\btenable|\brapid7|\bnexpose/, lead: "vuln" },
   { re: /\bpalo\s*alto|\bfortigate|\bfortinet|\bcheck\s*point|\bcheckpoint|\bjuniper|\bcisco\s*asa|\bfirepower|\bpfsense/, lead: "firewall" },
@@ -178,8 +184,86 @@ export const NL_TOPIC_RULES: readonly NlTopicRule[] = [
   { re: /\bproxy|\bweb\b|\bhttp\b|\bwebsite|\burls?\b/, lead: "web" },
   { re: /\bvulnerab|\bcve\b|\bpatch(?:ing|es)?\b/, lead: "vuln" },
   // Generic authentication, last among topics so a protocol or product wins.
-  { re: /\b(?:log[io]ns?|logons?|log(?:ged)?\s+(?:in|on)\b|sign(?:ed)?[\s-]*(?:in|on)s?\b|authenticat|password|credential)/, lead: "auth" },
+  { re: /\b(?:log[io]ns?|logons?|log(?:ged|ging)?\s+(?:in|on)(?:to)?\b|sign(?:ed)?[\s-]*(?:in|on)s?\b|authenticat|password|credential)/, lead: "auth" },
 ];
+
+/**
+ * Account and audit activity an analyst names by what happened, not by which
+ * product logged it: "account lockouts", "new user accounts", "users added to
+ * domain admins", "who cleared the event log". None of these is a log family,
+ * so with no rule they fell through to an OR of every word in the sentence
+ * ("account OR lockouts OR morning"). Each becomes the Windows event ids that
+ * record it OR the words other platforms write for it — `message:` legs, never
+ * bare keywords, because the engine refuses a bare keyword as one alternative
+ * of an OR that sits beside an `ip:` filter.
+ *
+ * The matched words are removed before topics are read, so "cleared the
+ * security event log" is the clearing, not a request for every Windows log.
+ */
+export interface NlActivityRule {
+  re: RegExp;
+  /** A base filter (or parenthesised OR of field predicates) for the activity. */
+  filter: string;
+  /** The source it implies, when the question names none. */
+  lead?: string;
+  /** A pipe the activity needs (applied before any aggregation). */
+  pipe?: string;
+  /** Words inside the match that are also evidence ("domain admins"), kept as a keyword. */
+  keep?: RegExp;
+}
+
+export const NL_ACTIVITY_RULES: readonly NlActivityRule[] = [
+  { re: /\block(?:ed)?[\s-]*outs?\b|\blockouts?\b|\baccounts?\s+(?:were\s+|was\s+|got\s+)?locked\b/, lead: "auth", filter: "message:lock" },
+  { re: /\b(?:new|created?)\s+(?:\w+\s+){0,2}accounts?\b(?:\s+(?:were\s+|was\s+)?created)?|\baccounts?\s+(?:were\s+|was\s+|being\s+)?created\b|\buser(?:s)?\s+(?:were\s+|was\s+)?created\b|\buseradd\b/,
+    filter: '(eventid:4720 OR message:"account was created" OR message:useradd OR message:"new user")' },
+  { re: /\b(?:added|add(?:ing)?)\s+to\s+(?:the\s+)?(?:[\w-]+\s+){0,2}(?:groups?|admins|administrators|sudoers|wheel)\b|\bgroup\s+membership\s+chang|\bmembers?\s+(?:was\s+|were\s+)?added\b/,
+    filter: '(eventid:4728 OR eventid:4732 OR eventid:4756 OR message:"added to" OR message:"member was added")',
+    keep: /\b(domain\s+admins|enterprise\s+admins|schema\s+admins|administrators|sudoers|wheel)\b/ },
+  { re: /\bclear(?:ed|s|ing)?\s+(?:the\s+)?(?:\w+\s+){0,2}(?:event\s+)?logs?\b|\blogs?\s+(?:was\s+|were\s+|got\s+)?(?:cleared|wiped)\b|\bwevtutil\s+cl\b/,
+    filter: "(eventid:1102 OR eventid:104 OR message:cleared)" },
+  { re: /\bpassword\s+(?:change|reset)s?\b|\b(?:changed?|reset)(?:s|ting)?\s+(?:\w+\s+)?passwords?\b/,
+    filter: '(eventid:4723 OR eventid:4724 OR message:"password change" OR message:"password reset" OR message:"changed password" OR message:passwd)' },
+  { re: /\bservices?\s+install(?:s|ed|ation|ations)?\b|\binstall(?:ed|s)?\s+(?:a\s+|new\s+)?services?\b|\bnew\s+services?\b/,
+    filter: '(eventid:7045 OR eventid:4697 OR message:"service was installed" OR message:"service installed")' },
+  { re: /\bencoded\s+(?:power\s*shell\s+)?commands?\b|\bbase64[\s-]*encoded\s+commands?\b/, filter: '"-enc"' },
+  { re: /\bimpossible[\s-]*travel\b/, lead: "blade:anomalies", filter: "", pipe: "where anomalyType contains travel" },
+];
+
+/** Logon type N (Windows): 2 interactive, 3 network, 10 RDP, … — the engine's own shortcut. */
+const LOGON_TYPE_RE = /\blogon\s*type\s*[:=]?\s*(\d{1,2})\b/i;
+
+/**
+ * Countries named in prose. Matched as words in the event (`country:` is the
+ * engine's alias for exactly that), so the list needs only the spellings
+ * analysts type. Two-letter codes are left out: "us", "in" and "it" are words.
+ */
+const COUNTRY_NAMES = [
+  "north korea", "south korea", "hong kong", "united kingdom", "united states", "south africa", "saudi arabia",
+  "russia", "china", "iran", "nigeria", "brazil", "india", "ukraine", "romania", "vietnam", "germany",
+  "netherlands", "france", "canada", "mexico", "turkey", "pakistan", "israel", "japan", "singapore",
+  "belarus", "syria", "venezuela", "cuba", "indonesia", "thailand", "philippines", "egypt", "australia",
+  "poland", "italy", "spain", "bulgaria", "moldova", "kazakhstan", "bangladesh", "argentina", "colombia",
+];
+const COUNTRY_RE = new RegExp(String.raw`\b(${COUNTRY_NAMES.map((c) => c.replace(/\s+/g, String.raw`\s+`)).join("|")})\b`, "gi");
+
+/** Words a negation applies to: "except from 10.0.0.5", "not on dc01", "excluding user bob". */
+const NEGATION_RE = /\b(?:not|except|excluding|exclude|excluded|other\s+than|apart\s+from|aside\s+from|but\s+not|ignor(?:e|ing))\s+((?:(?:from|to|for|on|by|in|the|user|username|host|hostname|server|ip|address|source|account|country)\s+){0,3})([^\s,;!?()]+(?:\s+(?:korea|kingdom|states|africa|arabia|kong))?)/gi;
+
+/** Byte thresholds: "over 100 MB", "larger than 2GB", "at least 500 kb". */
+const SIZE_RE = /\b(over|more\s+than|greater\s+than|above|larger\s+than|bigger\s+than|exceeding|at\s+least)\s*(\d+(?:\.\d+)?)\s*(kb|kib|mb|mib|gb|gib|tb|bytes?)\b/i;
+const SIZE_MULT: Record<string, number> = { b: 1, byte: 1, bytes: 1, kb: 1024, kib: 1024, mb: 1024 ** 2, mib: 1024 ** 2, gb: 1024 ** 3, gib: 1024 ** 3, tb: 1024 ** 4 };
+
+/** An HTTP status named as one: "500 errors", "404s", "status 403", "http 502". */
+const HTTP_STATUS_RE = /\b(?:status(?:\s+code)?\s*[:=]?\s*|http\s+)([1-5]\d{2})\b|\b([45]\d{2})s?\s+(?:errors?|responses?|status(?:es)?|codes?)\b|\b([45]\d{2})s\b/i;
+
+/**
+ * Accounts that are recognisable without a separator in their name. Anything
+ * with a digit, dot, underscore, @, backslash or $ is account-shaped already.
+ */
+const WELL_KNOWN_ACCOUNTS = /^(?:root|admin|administrator|system|guest|sa|nobody|daemon|postgres|oracle|krbtgt)$/i;
+const ACCOUNT_SHAPED = /^(?=[^\s]*[._@\\$\d])[a-z][\w.@\\$-]*$/i;
+/** Words that follow "by" / "for" / "as" in a sentence and are never an account. */
+const NOT_AN_ACCOUNT = /^(?:me|us|them|you|everyone|anyone|someone|nobody|any|all|each|every|the|a|an|this|that|these|those|now|then|today|yesterday|default|time|date|hour|hours|day|days|week|weeks|month|months|minute|minutes|count|volume|name|type|severity|level|table|chart|list|json|csv|example|instance|far|ip|ips|host|hosts|users?|accounts?|admins|non-?[\w-]+|unknown|external|internal|outside|inside|whom|which|what|who|how|please|thanks)$/i;
 
 /** Sources whose "failures" are failed authentications, narrowed to messages that say so. */
 const AUTH_FAMILY = new Set(["auth", "ssh", "rdp", "kerberos", "ldap", "vpn", "okta", "saml", "oauth", "smb", "ftp", "telnet", "iam"]);
@@ -308,6 +392,13 @@ export function resolveNlField(phrase: string): string {
   return words.join("_");
 }
 
+/** True when a single word names a column ("host", "severity", "country") rather than a value. */
+function fieldNamed(word: string): boolean {
+  const w = word.toLowerCase();
+  if (ENGINE_FIELD_PHRASES.some(([re]) => re.test(w))) return true;
+  return singular(w).some((s) => resolveExNormField(s) != null);
+}
+
 const NUMBER_WORDS: Record<string, number> = {
   one: 1, two: 2, three: 3, four: 4, five: 5, six: 6, seven: 7, eight: 8, nine: 9, ten: 10, eleven: 11, twelve: 12,
   fifteen: 15, twenty: 20, "twenty-four": 24, "twenty four": 24, thirty: 30, forty: 40, "forty-five": 45,
@@ -325,6 +416,11 @@ const ISO_DATE = String.raw`\d{4}-\d{2}-\d{2}(?:T\d{2}:\d{2}(?::\d{2})?Z?)?`;
 const BETWEEN_RE = new RegExp(String.raw`\bbetween\s+(${ISO_DATE})\s+and\s+(${ISO_DATE})\b`, "i");
 const SINCE_RE = new RegExp(String.raw`\b(?:since|after|from|starting)\s+(${ISO_DATE})\b`, "i");
 const UNTIL_RE = new RegExp(String.raw`\b(?:before|until|till|through|up\s+to|ending)\s+(${ISO_DATE})\b`, "i");
+
+const PART_OF_TODAY_RE = /\b(?:(?:in\s+|during\s+)?this\s+(?:morning|afternoon|evening)|tonight|earlier\s+today|so\s+far\s+today|since\s+(?:midnight|noon|\d{1,2}(?::\d{2})?\s*(?:am|pm)|\d{1,2}:\d{2}))\b/i;
+const OVERNIGHT_RE = /\b(?:last\s+night|overnight)\b/i;
+const WEEKDAYS = ["sunday", "monday", "tuesday", "wednesday", "thursday", "friday", "saturday"];
+const WEEKDAY_RE = /\b(?:(since|from|after|starting|on)\s+)?(last\s+)?(sunday|monday|tuesday|wednesday|thursday|friday|saturday)\b/i;
 
 /** The engine's own time tokens, as a model emits them, so a window can be replaced. */
 const MODEL_TIME_TOKENS = [
@@ -379,6 +475,29 @@ export function extractTimeToken(q: string): { token: string | null; rest: strin
       : `last ${n * 365}d`;
     return { token, rest: q.replace(RELATIVE_TIME_RE, " ") };
   }
+  // Parts of today. The engine has no clock-time token, so "this morning" and
+  // "since 9am" are today: a superset of what was asked, never a miss. They
+  // used to fall through to the keyword fallback, which searched the message
+  // text for the word "morning".
+  const partOfToday = q.match(PART_OF_TODAY_RE);
+  if (partOfToday) return { token: "today", rest: q.replace(PART_OF_TODAY_RE, " ") };
+  const overnight = q.match(OVERNIGHT_RE);
+  if (overnight) return { token: "last 24h", rest: q.replace(OVERNIGHT_RE, " ") };
+  // A weekday is the most recent one (a week ago when it is today and the
+  // analyst said "last Monday"). "since/from Monday" runs to now; "on Monday"
+  // is that day alone. Calendar days are UTC, as the engine's `today` is.
+  const weekday = q.match(WEEKDAY_RE);
+  if (weekday) {
+    const want = WEEKDAYS.indexOf(weekday[3].toLowerCase());
+    const now = new Date();
+    let back = (now.getUTCDay() - want + 7) % 7;
+    if (back === 0 && weekday[2]) back = 7;
+    const day = new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), now.getUTCDate() - back));
+    const iso = (d: Date): string => d.toISOString().slice(0, 10);
+    const open = weekday[1] && /^(?:since|from|after|starting)$/i.test(weekday[1].trim());
+    const token = open ? `after ${iso(day)}` : `between ${iso(day)} and ${iso(new Date(day.getTime() + 86_400_000))}`;
+    return { token, rest: q.replace(WEEKDAY_RE, " ") };
+  }
   const named = q.match(NAMED_TIME_RE);
   if (named) {
     const name = named[1].toLowerCase().replace(/\s+/g, " ");
@@ -396,7 +515,7 @@ const POSSESSIVE_NOISE = new Set(["today", "yesterday", "week", "month", "year",
 /** A hostname-shaped token ("dc01", "srv-db-01", "web2") named right after a host cue. */
 function hostCued(text: string, tok: string): boolean {
   if (!/^[a-z][\w-]*\d[\w-]*$/i.test(tok) || /\./.test(tok) || tok.length < 3) return false;
-  const cue = new RegExp(String.raw`\b(?:on|host|hostname|server|machine|device|workstation|computer|endpoint|box|node)\s+${tok.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}(?=$|[\s,;.!?])`, "i");
+  const cue = new RegExp(String.raw`\b(?:on|into|onto|host|hostname|server|machine|device|workstation|computer|endpoint|box|node)\s+${tok.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}(?=$|[\s,;.!?])`, "i");
   return cue.test(text);
 }
 
@@ -438,6 +557,18 @@ export function translateNaturalLanguageToExQL(query: string, filters: NlTransla
     rest = rest.replace(m[0], " ");
   }
 
+  // ── Negation: "except from 10.0.0.5", "not on dc01", "excluding user bob".
+  // The word that follows is evidence like any other and is extracted below;
+  // it is only remembered here so its filter is emitted as `NOT …`. Without
+  // this, "failed logins except from 10.0.0.5" searched for that address ONLY
+  // — the exact opposite of the question, with nothing on screen to say so. ──
+  const negated = new Set<string>();
+  rest = rest.replace(NEGATION_RE, (_m, glue: string, tok: string) => {
+    negated.add(tok.replace(/^[."']+|[."']+$/g, "").replace(/\s+/g, " ").toLowerCase());
+    return ` ${glue}${tok} `;
+  });
+  const not = (tok: string, expr: string): string => (negated.has(tok.toLowerCase()) ? `NOT ${expr}` : expr);
+
   // ── Indicators the analyst typed. Each is removed from the residual text. ──
   const take = (re: RegExp, emit: (m: RegExpMatchArray) => string | null): void => {
     for (const m of Array.from(rest.matchAll(re))) {
@@ -446,7 +577,21 @@ export function translateNaturalLanguageToExQL(query: string, filters: NlTransla
       rest = rest.replace(m[0], " ");
     }
   };
-  take(/\b(\d{1,3}\.\d{1,3}\.\d{1,3}\.\d{1,3})(?:\/\d{1,2})?\b/g, (m) => (m[0].includes("/") ? `net:${m[0].trim()}` : `ip:${m[1]}`));
+  // An address is either end unless the analyst said which: "destination is
+  // 8.8.8.8" is the destination column, "source ip 10.1.1.1" the source one.
+  {
+    const snapshot = rest;
+    for (const m of Array.from(snapshot.matchAll(/\b(\d{1,3}\.\d{1,3}\.\d{1,3}\.\d{1,3})(?:\/\d{1,2})?\b/g))) {
+      const before = snapshot.slice(Math.max(0, (m.index ?? 0) - 40), m.index);
+      const tok = m[0].trim();
+      const expr = tok.includes("/") ? `net:${tok}`
+        : /(?:dest(?:ination)?|dst|target)(?:\s+(?:ip|address|host))?\s*(?:is|=|:|of|was)?\s*$/i.test(before) ? `dst:${m[1]}`
+        : /(?:source|src|origin)(?:\s+(?:ip|address))?\s*(?:is|=|:|of|was)?\s*$/i.test(before) ? `src:${m[1]}`
+        : `ip:${m[1]}`;
+      base.push(not(tok, expr));
+      rest = rest.replace(m[0], " ");
+    }
+  }
   take(/\bCVE-\d{4}-\d{4,7}\b/gi, (m) => `cve:${m[0].toUpperCase()}`);
   take(/\bT\d{4}(?:\.\d{3})?\b/g, (m) => `mitre:${m[0].toUpperCase()}`);
   take(/\b([a-f0-9]{64}|[a-f0-9]{40}|[a-f0-9]{32})\b/gi, (m) => `hash:${m[1].toLowerCase()}`);
@@ -457,13 +602,66 @@ export function translateNaturalLanguageToExQL(query: string, filters: NlTransla
   // Usernames: "user jdoe", "user: jdoe", "for user jdoe", "did jdoe log in"
   // — never the grammar that follows the word ("logins by user today"), and
   // never the plural's own "s" ("usernames").
-  const userMatch = rest.match(/\buser(?:name)?(?:\s*[:=]\s*|\s+)(\w[\w.@-]*)/i)
+  // The preposition goes with it: "logins by user jdoe" must not leave a bare
+  // "by" for the aggregation pass to group the rest of the sentence by.
+  const userMatch = rest.match(/(?:\b(?:by|for|as|from)\s+)?\buser(?:name)?(?:\s*[:=]\s*|\s+)(\w[\w.@-]*)/i)
     ?? rest.match(/\b(?:did|for|by|as|account)\s+([a-z][\w.@-]*)\s+(?:log|logged|sign|signed|authenticat)/i)
     // A possessive names its owner: "jdoe's logins", "svc_backup's sessions".
     ?? (() => { const m = rest.match(/\b([a-z][\w.-]{2,})'s\b/i); return m && !POSSESSIVE_NOISE.has(m[1].toLowerCase()) ? m : null; })();
+  let haveUser = false;
   if (userMatch && !USER_STOPWORDS.test(userMatch[1]) && !NL_TOPIC_RULES.some((r) => r.re.test(userMatch[1].toLowerCase()))) {
-    base.push(`user:${userMatch[1]}`);
+    base.push(not(userMatch[1], `user:${userMatch[1]}`));
     rest = rest.replace(userMatch[0], " ");
+    haveUser = true;
+  }
+
+  // ── Activity the analyst named by what happened (NL_ACTIVITY_RULES). ──
+  const activityPipes: string[] = [];
+  for (const rule of NL_ACTIVITY_RULES) {
+    const re = new RegExp(rule.re.source, "gi");
+    const hit = rest.match(re);
+    if (!hit) continue;
+    if (rule.keep) for (const h of hit) { const k = h.match(new RegExp(rule.keep.source, "i")); if (k) base.push(keywordLiteral(k[1].toLowerCase().replace(/\s+/g, " "))); }
+    if (rule.lead && !lead) lead = rule.lead;
+    if (rule.filter && !base.includes(rule.filter)) base.push(rule.filter);
+    if (rule.pipe) activityPipes.push(rule.pipe);
+    rest = rest.replace(re, " ");
+  }
+  const logonType = rest.match(LOGON_TYPE_RE);
+  if (logonType) {
+    base.push(`logontype:${logonType[1]}`);
+    if (!lead) lead = "auth";
+    rest = rest.replace(LOGON_TYPE_RE, " ");
+  }
+
+  // ── An HTTP status ("500 errors", "404s"): a code to match, and NOT a log
+  // level — an access log records a 500 at info. ──
+  const httpStatus = rest.match(HTTP_STATUS_RE);
+  if (httpStatus) {
+    base.push(keywordLiteral(httpStatus[1] ?? httpStatus[2] ?? httpStatus[3]));
+    rest = rest.replace(HTTP_STATUS_RE, " ");
+  }
+
+  // ── A size threshold is a comparison on bytes, applied before any aggregation. ──
+  const size = rest.match(SIZE_RE);
+  if (size) {
+    const n = Math.round(parseFloat(size[2]) * (SIZE_MULT[size[3].toLowerCase()] ?? 1));
+    activityPipes.push(`where bytes ${/^at\s+least$/i.test(size[1]) ? ">=" : ">"} ${n}`);
+    rest = rest.replace(SIZE_RE, " ");
+  }
+
+  // ── Countries: words in the event. Two or more are alternatives ("china or
+  // north korea") — written as `message:` legs, which the engine accepts
+  // beside any other filter. ──
+  const countries = Array.from(new Set(Array.from(rest.matchAll(COUNTRY_RE), (m) => m[1].toLowerCase().replace(/\s+/g, " "))));
+  if (countries.length) {
+    const pos = countries.filter((c) => !negated.has(c));
+    const neg = countries.filter((c) => negated.has(c));
+    const one = (c: string): string => (/\s/.test(c) ? `message:"${c}"` : `country:${c}`);
+    if (pos.length === 1) base.push(one(pos[0]));
+    else if (pos.length > 1) base.push(`(${pos.map((c) => `message:"${c}"`).join(" OR ")})`);
+    for (const c of neg) base.push(`NOT ${one(c)}`);
+    rest = rest.replace(COUNTRY_RE, " ").replace(/\s+or\s+(?=\s)/gi, " ");
   }
 
   // Threat score thresholds: "threat score above 90", "risk score over 70",
@@ -484,6 +682,32 @@ export function translateNaturalLanguageToExQL(query: string, filters: NlTransla
   const time = extractTimeToken(rest);
   rest = time.rest;
 
+  // ── The account named after "by" / "as" / "for": "logins by svc_backup",
+  // "ssh logins as root", "critical alerts for jdoe". Read after time, so
+  // "for monday" is gone already. The word must look like an account (a
+  // separator or digit in it, or a well-known one like root), or be the last
+  // word of the question — "lookups for weird long domains" names no one. A
+  // word that names a field ("by host"), a topic or a time bucket is grammar,
+  // and stays for the aggregation below. These used to be lost, and "sudo
+  // commands run by root" grouped by a column called `root`. ──
+  if (!haveUser) {
+    for (const m of Array.from(rest.matchAll(/\b(by|as|for)\s+(?:the\s+)?(?:user|account|username)?\s*([a-z][\w.@\\$-]*)(?=$|[\s,;!?])/gi))) {
+      const cand = m[2].replace(/[.]+$/, "");
+      if (NOT_AN_ACCOUNT.test(cand) || USER_STOPWORDS.test(cand) || FIELD_PHRASE_NOISE.has(cand.toLowerCase())) continue;
+      if (BINARY_TOKEN.test(cand) || hostCued(rest, cand) || NL_TOPIC_RULES.some((r) => r.re.test(cand.toLowerCase()))) continue;
+      if (fieldNamed(cand)) continue;
+      // A host- or identifier-shaped literal ("WIN-7HJKL2", "fin-db-07") stays
+      // literal evidence, matched anywhere in the event: a digit and a hyphen
+      // do not make an account. A dot, underscore, @, backslash or $ does.
+      if (isHighValueLiteral(cand) && !/[._@\\$]/.test(cand) && !WELL_KNOWN_ACCOUNTS.test(cand)) continue;
+      const after = rest.slice((m.index ?? 0) + m[0].length).replace(/[\s,;.!?]+/g, " ").trim();
+      if (!(WELL_KNOWN_ACCOUNTS.test(cand) || ACCOUNT_SHAPED.test(cand) || after === "")) continue;
+      base.push(not(cand, `user:${cand}`));
+      rest = rest.replace(m[0], " ");
+      break;
+    }
+  }
+
   // ── Literal evidence: identifiers, hostnames, domains, paths, binaries. ──
   // Found before topics are read, so a token like AUDIT-B47-LIVE-STREAM is
   // evidence to match, never the word "audit" naming a log family.
@@ -491,6 +715,8 @@ export function translateNaturalLanguageToExQL(query: string, filters: NlTransla
   const literalTokens = rest.split(/[\s,;!?()[\]{}<>]+/)
     .map((t) => t.replace(/^[."']+|[."']+$/g, ""))
     .filter((t) => t && !/[|"']/.test(t) && (BINARY_TOKEN.test(t) || isHighValueLiteral(t) || hostCued(rest, t)));
+  // Read now: the topic pass below removes "logged into", which is the cue.
+  const hostTokens = new Set(literalTokens.filter((t) => hostCued(rest, t)));
   let topicText = rest;
   for (const tok of literalTokens) topicText = topicText.replace(new RegExp(String.raw`(^|[\s,;])${escapeRe(tok)}(?=$|[\s,;.!?])`, "g"), "$1 ");
   const q = topicText.toLowerCase();
@@ -501,6 +727,7 @@ export function translateNaturalLanguageToExQL(query: string, filters: NlTransla
     if (!rule.re.test(q)) continue;
     if (!lead) lead = rule.lead;
     if (rule.filters) topicFilters.push(...rule.filters);
+    if (rule.literal) for (const m of q.matchAll(new RegExp(rule.re.source, "g"))) topicFilters.push(keywordLiteral(m[0].trim()));
     rest = rest.replace(new RegExp(rule.re.source, rule.re.flags.includes("g") ? rule.re.flags : rule.re.flags + "g"), " ");
   }
   if (FAILED_AUTH_RE.test(q)) {
@@ -528,14 +755,17 @@ export function translateNaturalLanguageToExQL(query: string, filters: NlTransla
     if (!lead) lead = family;
     else base.push(`action=${action}`);
   };
-  if (/\b(?:blocked|blocks?|blocking)\b/i.test(q)) actionOrFamily("block", "blocked");
+  // "not blocked" is what got through.
+  const negAction = [...negated].some((t) => /^(?:blocked|denied|dropped)$/.test(t));
+  if (negAction) base.push("action=allow");
+  else if (/\b(?:blocked|blocks?|blocking)\b/i.test(q)) actionOrFamily("block", "blocked");
   else if (/\b(?:denied|den(?:y|ies|ials?))\b/i.test(q)) actionOrFamily("deny", "denied");
   else if (/\b(?:dropped|drops?)\b/i.test(q)) actionOrFamily("drop", "dropped");
   else if (/\b(?:allowed|allows?|permitted|accepted)\b/i.test(q)) base.push("action=allow");
 
   if (/\bcritical\b/i.test(q)) base.push("level=error");
   else if (/\bhigh[\s-]*(?:severity|risk|priority)\b/i.test(q)) base.push("level=error");
-  else if (/\berrors?\b/i.test(q)) base.push("level=error");
+  else if (!httpStatus && /\berrors?\b/i.test(q)) base.push("level=error");
   else if (/\bwarn(?:ing)?s?\b/i.test(q)) base.push("level=warn");
   else if (filters.logLevel && filters.logLevel !== "all") base.push(`level=${filters.logLevel}`);
 
@@ -561,11 +791,13 @@ export function translateNaturalLanguageToExQL(query: string, filters: NlTransla
 
   const topMatch = rest.match(/\btop\s+(\d+)?\s*([a-z][\w\s.-]*?)(?=\s*(?:\bby\b|\bper\b|$))/i);
   const rareMatch = rest.match(/\b(?:rare|rarest|least\s+(?:common|frequent)|uncommon|unusual)\s*(\d+)?\s*([a-z][\w\s.-]*?)(?=\s*(?:\bby\b|\bper\b|$))/i);
-  const mostMatch = rest.match(/\bmost\s+(?:common|frequent|active|seen|prolific|used)\s+([a-z][\w\s.-]*?)(?=\s*(?:\bby\b|\bper\b|$))/i);
-  const whichMatch = rest.match(/\b(?:which|what|who)\s+([a-z][\w\s-]*?)\s+(?:had|have|has|generated|produced|made|triggered|caused|sent|received|saw|logged|ran|did|were|are|was|is|got)\b[\s\S]*\bmost\b/i);
+  const mostMatch = rest.match(/\b(?:most\s+(?:common|frequent|active|seen|prolific|used|talkative)|noisiest|loudest|busiest|chattiest)\s+([a-z][\w\s.-]*?)(?=\s*(?:\bby\b|\bper\b|$))/i);
+  const whichMatch = rest.match(/\b(?:which|what|who)\s+([a-z][\w\s-]*?)\s+(?:had|have|has|generated|produced|made|triggered|caused|sent|send|sends|received|receive|saw|logged|ran|did|were|are|was|is|got|talk|talks|talked|connect|connects|connected|access|accessed|use|used|hit)\b[\s\S]*\bmost\b/i);
   const countByMatch = rest.match(/\b(?:count(?:ed)?|group(?:ed)?|grouped|broken\s+down|break(?:ed)?\s+down|breakdown|split|aggregate[d]?|summari[sz]e[d]?)\s+by\s+([a-z][\w\s.-]*)/i);
   const howManyBy = /\b(?:how\s+many|number\s+of|count\s+of|volume\s+of|total\s+(?:number\s+)?of)\b/i.test(rest);
 
+  pipes.push(...activityPipes);
+  const aggStart = pipes.length;
   if (topMatch) {
     const field = resolveNlField(topMatch[2]);
     const n = topMatch[1] ?? "10";
@@ -597,7 +829,10 @@ export function translateNaturalLanguageToExQL(query: string, filters: NlTransla
     // this used to emit a bare `count` in front of the timechart below.
     if (groupBy) pipes.push(`count by ${resolveNlField(groupBy)}`);
     else if (!byIsTimeBucket) pipes.push("count");
-  } else if (groupBy && /\b(?:events?|logs?|activity|hits|counts?|totals?|volume|breakdown|commands?|sessions?|connections?|requests?|queries|executions?|attempts?|detections?|alerts?|log[io]ns?|logons?|failures?|blocks?|denials?|downloads?|uploads?|changes?|accesses|traffic)\b/i.test(beforeBy)) {
+  } else if (groupBy && /\b(?:events?|logs?|activity|hits|counts?|totals?|volume|breakdown|commands?|sessions?|connections?|requests?|queries|executions?|attempts?|detections?|alerts?|log[io]ns?|logons?|failures?|blocks?|denials?|downloads?|uploads?|changes?|accesses|traffic)\b/i.test(`${beforeBy} ${q.split(/\b(?:by|per|for\s+each)\b/i)[0]}`)) {
+    // The thing counted is read from the question as asked as well: the topic
+    // pass has already removed "logins" from `rest`, so "logins by country"
+    // used to emit no grouping at all.
     pipes.push(`count by ${resolveNlField(groupBy)}`);
   }
 
@@ -617,12 +852,16 @@ export function translateNaturalLanguageToExQL(query: string, filters: NlTransla
   // ── The literal evidence found above, as its own filters. A hostname-shaped
   // token after "on" / "host" / "server" is the host; everything else is a
   // keyword, matched anywhere in the event (keywordLiteral). ──
-  const consumedByPipes = [topMatch?.[0], rareMatch?.[0], mostMatch?.[0], whichMatch?.[0], countByMatch?.[0], afterBy]
+  // The by-phrase is consumed only when an aggregation actually grouped by it:
+  // "processes spawned by winword.exe" emits no pipe, and used to lose the
+  // binary it named because the words after "by" were skipped regardless.
+  const groupedBy = pipes.slice(aggStart).some((p) => /\bby\b/.test(p));
+  const consumedByPipes = [topMatch?.[0], rareMatch?.[0], mostMatch?.[0], whichMatch?.[0], countByMatch?.[0], groupedBy ? afterBy : ""]
     .filter((s): s is string => typeof s === "string" && s.length > 0);
   for (const tok of literalTokens) {
     if (consumedByPipes.some((s) => s.includes(tok))) continue;
     if (base.some((b) => b.endsWith(`:${tok}`) || b.endsWith(`:${tok.toLowerCase()}`) || b === keywordLiteral(tok))) continue;
-    base.push(hostCued(rest, tok) ? `host:${tok}` : keywordLiteral(tok));
+    base.push(not(tok, hostTokens.has(tok) ? `host:${tok}` : keywordLiteral(tok)));
   }
 
   // ── Keyword fallback: nothing structured was derived. ──
@@ -630,14 +869,21 @@ export function translateNaturalLanguageToExQL(query: string, filters: NlTransla
     base.some((p) => !/^level=/.test(p));
   const parts: string[] = [];
   if (!hasContent) {
-    const kw = keywordFromProse(trimmed);
+    // The time phrase is already the window; it is not a word to search for.
+    const kw = keywordFromProse(extractTimeToken(trimmed).rest);
     // An OR of keywords beside other conditions is grouped: AND binds tighter
     // than OR in ExQL (server/exqlBoolean.ts), so `a OR b level=error` would
     // read `a OR (b AND level=error)`.
     if (kw) parts.push(/\sOR\s/.test(kw) && base.length > 0 ? `(${kw})` : kw);
   }
   if (lead) parts.unshift(lead);
-  parts.push(...base);
+  // Alerts and offenses carry no user column: their executor treats a filter
+  // it cannot compile as no filter at all, so `alerts user:jdoe` would list
+  // every alert. The name is matched in the alert's text instead.
+  const ROW_SOURCES_WITHOUT_USER = new Set(["alerts", "offenses"]);
+  parts.push(...(lead && ROW_SOURCES_WITHOUT_USER.has(lead)
+    ? base.map((b) => b.replace(/^(NOT\s+)?user:(\S+)$/, (_m, n: string | undefined, u: string) => `${n ?? ""}${keywordLiteral(u)}`))
+    : base));
 
   // ── Time: the question's own window, else the page's controls, else 24h. ──
   if (time.token) parts.push(time.token);

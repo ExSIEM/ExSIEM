@@ -2065,7 +2065,28 @@ days was silently ignored — a time you type into the question is still
 yours, and "between 2026-07-01 and 2026-07-02", "since" and "until" dates
 now pass through as explicit bounds. Prose typed into the Search tab is
 metered on the ordinary search budget, not the ten-per-five-minutes AI
-allowance it could never spend. **Threshold hunts validate now.** `stats count by
+allowance it could never spend.
+
+**More of what analysts actually type is understood without a model.**
+Measured against 60 real phrasings, the built-in translator got 33 wrong,
+some dangerously: "failed logins except from 10.0.0.5" searched for that
+address *only*, and "sudo commands run by root" grouped by a column called
+`root`. It now reads negation ("except", "excluding", "not from", "not
+blocked") as `NOT`; the account after "by", "as" or "for" ("logins by
+svc_backup", "ssh logins as root", "alerts for jdoe"); account activity named
+by what happened — **account lockouts**, new accounts, users added to a group
+like Domain Admins, cleared event logs, password resets, service installs,
+logon type, encoded PowerShell, impossible travel — as the Windows event ids
+plus the words other platforms write; "destination is 8.8.8.8" as the
+destination only; sizes ("over 100 MB"); countries ("china or north korea");
+HTTP statuses ("apache 500 errors", without demanding level=error); "noisiest
+log sources" and "which hosts talk the most"; and "this morning", "since
+9am", "last night", "from Monday". What the engine cannot express — a clock
+time of day, an ordered sequence, a per-user distinct-count threshold — now
+falls back to the topic and the window rather than an OR of every word in the
+sentence. The corpus is `tests/nl-plain-english-benchmark.test.ts`.
+
+**Threshold hunts validate now.** `stats count by
 sourceIp | where count > 50` runs exactly as written — the engine aggregates in
 memory and filters the groups — but the validator read `count` against the base
 columns and called it unknown, so 26 of the engine's own 352 syntax-help examples

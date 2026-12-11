@@ -616,6 +616,13 @@ jobs:
       - if: *j3s3
         name: Natural-language search (classifier, built-in translator read back through the engine, generator fallback reasons)
         run: npx tsx tests/nl-search-heuristic.test.ts
+      # Sixty analyst phrasings — negation, "by/as/for <account>", account
+      # activity, direction, sizes, countries, parts of the day — each read back
+      # through the engine. Before it, 33 came out wrong, and "except from X"
+      # searched for X only.
+      - if: *j3s3
+        name: Plain-English benchmark (60 analyst phrasings read back through the engine)
+        run: npx tsx tests/nl-plain-english-benchmark.test.ts
       # The engine's own syntax-help examples must pass its validator, and the
       # validator must know the columns an aggregation produces — 26 examples
       # (every threshold hunt) failed it, and the generator refused the same
