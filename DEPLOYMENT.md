@@ -222,12 +222,11 @@ there:
 cd /opt/exsiem && sudo exsiem-update
 ```
 
-#### Upgrading a server installed from the private beta (`ExSIEM-fixed`)
+#### Upgrading a server installed from `ExSIEM-fixed`
 
 **Every server installed from `ExSIEM/ExSIEM-fixed` should upgrade now.** That
-private beta repository was deleted on 2026-12-10; `ExSIEM/ExSIEM` is the only
-source. A server installed from the beta repository has an updater that still
-fetches from it, so plain `sudo exsiem-update` has nothing to fetch, and it
+former repository was deleted on 2026-12-10; `ExSIEM/ExSIEM` is the only
+source. A server installed from it has an updater that still fetches from it, so plain `sudo exsiem-update` has nothing to fetch, and it
 receives no fixes until it is moved over once.
 
 **Installed with `install.sh`** — update once from a clone of this repository:
@@ -244,7 +243,7 @@ regenerates `exsiem-update` from the new source, so every later update is plain
 
 **Running under Docker Compose** — keep the data by keeping the project name.
 Compose names its volumes after the project, and the project after the folder
-the stack was started from: a beta stack started in `~/ExSIEM-fixed` keeps its
+the stack was started from: a stack started in `~/ExSIEM-fixed` keeps its
 database in `exsiem-fixed_postgres_data`. A new clone in a folder with another
 name would start a new, empty stack beside it — nothing lost, but nothing
 there either. So find the old name first and give it to the new clone:
@@ -1090,7 +1089,7 @@ cd /opt/exsiem && sudo exsiem-update
 
 A server installed from the former private repository `ExSIEM/ExSIEM-fixed`
 cannot fetch with plain `sudo exsiem-update`: upgrade it from a clone as in
-[Upgrading a server installed from the private beta](#upgrading-a-server-installed-from-the-private-beta-exsiem-fixed).
+[Upgrading a server installed from `ExSIEM-fixed`](#upgrading-a-server-installed-from-exsiem-fixed).
 
 Then run step 2. (See [Updating ExSIEM itself](#updating-exsiem-itself) for
 everything an update does.)
