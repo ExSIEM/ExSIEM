@@ -3327,7 +3327,7 @@ jobs:
   # single test step ran. The runner image ships postgres; no registry needed.      # Last in the job: a Go set-up that fails can only skip the ACME gate.
       - id: setup5
         if: *j4s4
-        uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
+        uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
           go-version-file: go-processor/go.mod
           cache: false
@@ -6489,7 +6489,7 @@ jobs:
         working-directory: go-processor
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-      - uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
           go-version-file: go-processor/go.mod
           cache-dependency-path: go-processor/go.sum
@@ -6581,7 +6581,7 @@ jobs:
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - id: setup2
         if: ${{ !cancelled() && steps.setup1.outcome == 'success' }}
-        uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
+        uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
           go-version-file: go-processor/go.mod
           cache-dependency-path: go-processor/go.sum
@@ -6641,7 +6641,7 @@ jobs:
     timeout-minutes: 10
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-      - uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
           go-version-file: go-processor/go.mod
           cache-dependency-path: go-processor/go.sum
