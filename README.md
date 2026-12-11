@@ -1193,9 +1193,10 @@ Both are documented with the exact commands in **[docs/CONFIGURATION.md](docs/CO
 
 **Using pnpm?** `pnpm install --frozen-lockfile` is supported and needs no manual
 `pnpm approve-builds` step — the dependency build-script policy is committed in
-`pnpm-workspace.yaml` as the `allowBuilds` map both pnpm 10 and 11 read, and
+`pnpm-workspace.yaml` as the `allowBuilds` map pnpm 10, 11 and 12 read (pnpm 12's
+request to install a dependency's AI agent skills is denied there too), and
 `package.json`'s `engines.pnpm` names exactly the pnpm range CI installs under —
-every major from 10.33.0 up to, not including, 12 — so a version inside it has run
+every major from 10.33.0 up to, not including, 13 — so a version inside it has run
 this install (pnpm enforces the range and tells you to upgrade rather than failing
 obscurely). See
 **[GETTING_STARTED.md → Installing with pnpm](GETTING_STARTED.md#installing-with-pnpm)**.

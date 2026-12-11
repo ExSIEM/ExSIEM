@@ -3,7 +3,7 @@
   "version": "2.1406.0",
   "engines": {
     "node": ">=22.20.0",
-    "pnpm": ">=10.33.0 <12"
+    "pnpm": ">=10.33.0 <13"
   },
   "description": "ExSIEM — a free and open source multi-tenant SIEM/XDR platform for MSSPs and security operations centers.",
   "author": "Stump Industries, LLC",

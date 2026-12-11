@@ -217,6 +217,8 @@ console.log("\n=== the ignored-builds check reads only the block that means 'nob
 {
   const step: any = (cleanInstall?.steps ?? []).find((s: any) => /pnpm ignored-builds/.test(String(s?.run ?? "")));
   ok(!!step, "the job has a step that runs `pnpm ignored-builds`");
+  ok(/pnpm permissions list/.test(String(step?.run ?? "")) && /\/Awaiting approval\/,\/\^\[\[:space:\]\]\*\$\/p/.test(String(step?.run ?? "")),
+    "on pnpm 12 it reads `pnpm permissions list`'s 'Awaiting approval' block, to the first blank line");
   const script = String(step?.run ?? "");
   ok(/\/Automatically ignored\/,\/\^\[\[:space:\]\]\*\$\/p/.test(script),
     "it reads from the 'Automatically ignored' heading to the first blank line — not to the end of the output");
@@ -224,7 +226,18 @@ console.log("\n=== the ignored-builds check reads only the block that means 'nob
   // Run the step's actual script against both majors' output shapes, with a
   // stub `pnpm` on PATH. These are the outputs measured on pnpm 10.33.0 and
   // pnpm 11.27.0 in a clean install of this repository.
-  const shapes: { name: string; out: string; expectExit: number }[] = [
+  // pnpm 12's shapes are `pnpm permissions list` (measured on 12.29.0 in a
+  // clean install): it lists every undecided request, build script or agent
+  // skill, under "Awaiting approval".
+  const shapes: { name: string; out: string; expectExit: number; version?: string }[] = [
+    { name: "pnpm 12 — every request decided", expectExit: 0, version: "12.29.0",
+      out: "Granted:\n  bcrypt      build\n  bufferutil  build\n  esbuild     build\n\nDenied:\n  @clickhouse/client  skills\n  es5-ext             build\n  puppeteer           build\n" },
+    { name: "pnpm 12 — agent skills nobody decided about", expectExit: 1, version: "12.29.0",
+      out: "Granted:\n  bcrypt      build\n\nDenied:\n  es5-ext    build\n\nAwaiting approval:\n  @clickhouse/client  skills\n\nRun \"pnpm approve\" to review the packages awaiting approval.\n" },
+    { name: "pnpm 12 — a build script nobody decided about", expectExit: 1, version: "12.29.0",
+      out: "Granted:\n  esbuild  build\n\nAwaiting approval:\n  bcrypt  build\n" },
+    { name: "pnpm 12 — its ignored-builds output would be misread, so it is not the one read", expectExit: 0, version: "12.29.0",
+      out: "Granted:\n  esbuild  build\n" },
     { name: "pnpm 10 — nothing undecided", expectExit: 0,
       out: "Automatically ignored builds during installation:\n  None\n" },
     { name: "pnpm 11 — nothing undecided, deliberate refusals in a second block", expectExit: 0,
@@ -241,7 +254,18 @@ console.log("\n=== the ignored-builds check reads only the block that means 'nob
       writeFileSync(outFile, shape.out);
       try { rmSync(bin, { recursive: true, force: true }); } catch { /* fresh */ }
       mkdirSync(bin);
-      writeFileSync(join(bin, "pnpm"), `#!/usr/bin/env bash\ncat ${JSON.stringify(outFile)}\n`, { mode: 0o755 });
+      // `--version` answers the shape's version (10.33.0 unless it says);
+      // on 12 only `permissions list` returns the shape, and `ignored-builds`
+      // returns what 12.29.0 really prints there — read it, and the step fails.
+      const version = shape.version ?? "10.33.0";
+      const twelve = Number(version.split(".")[0]) >= 12;
+      writeFileSync(join(bin, "pnpm"), [
+        "#!/usr/bin/env bash",
+        `if [ "$1" = "--version" ]; then echo ${version}; exit 0; fi`,
+        twelve ? `if [ "$1" = "ignored-builds" ]; then printf 'Automatically ignored builds during installation:\\n  Cannot identify as no node_modules found\\n'; exit 0; fi` : "",
+        twelve ? `if [ "$1 $2" != "permissions list" ]; then echo "unexpected: $*" >&2; exit 2; fi` : "",
+        `cat ${JSON.stringify(outFile)}`,
+      ].join("\n") + "\n", { mode: 0o755 });
       const r = spawnSync("bash", ["-c", script], {
         encoding: "utf8",
         env: { ...process.env, PATH: `${bin}:${process.env.PATH ?? ""}` },

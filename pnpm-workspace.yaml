@@ -106,6 +106,25 @@ allowBuilds:
   es5-ext: false
   puppeteer: false
 
+# ── What else a dependency may do: agent skills (pnpm 12) ────────────────────
+# pnpm 12 lets a package ask to install "agent skills" — instruction files for
+# an AI coding agent — beside the build scripts above, and holds the request
+# until the project approves or denies it (`pnpm permissions list`). An
+# undecided request is "awaiting approval", which CI's pnpm-clean-install job
+# refuses the same way it refuses an undecided build script.
+#
+#   @clickhouse/client — ships three skills for writing ClickHouse client code.
+#                 DENIED: ExSIEM's runtime uses none of them, and a dependency
+#                 writing instructions for whatever coding agent a contributor
+#                 runs is a supply-chain path into that agent's next session.
+#                 The library itself installs and works unchanged.
+#
+# pnpm 10 and 11 ignore this key (11 warns that it is a pnpm v12 setting).
+# Values are literal true / false, the same rule as allowBuilds.
+permissions:
+  "@clickhouse/client":
+    skills: false
+
 # These overrides MIRROR the "overrides" block in package.json. npm and pnpm
 # each ignore the other's mechanism, and pnpm >= 10 additionally ignores the
 # legacy "pnpm" field in package.json — so without this file a pnpm install

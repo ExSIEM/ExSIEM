@@ -161,7 +161,7 @@ pnpm build
 **The pnpm version matters.** `package.json` declares `engines.pnpm`, and pnpm
 enforces it — a pnpm outside the range stops with a message telling you to
 change version rather than failing in a way that looks like a repository
-defect. The range is bounded (`>=10.33.0 <12` at the time of writing) and CI
+defect. The range is bounded (`>=10.33.0 <13` at the time of writing) and CI
 runs this exact install under every major inside it: the range once said
 `>=10.33.0` while only 10.33.0 had ever been run, and pnpm 11 — inside it —
 failed, because pnpm 11 reads the build-script policy only in its `allowBuilds`
@@ -177,6 +177,14 @@ real cause:
   binary through `node`.
 
 If you see either, check `pnpm --version` first.
+
+**pnpm 12 also asks about agent skills.** Beside build scripts, pnpm 12 lets a
+package ask to install instruction files for an AI coding agent, and holds the
+request until the project decides. `@clickhouse/client` asks; the repository
+denies it in `pnpm-workspace.yaml` (`permissions:`), because ExSIEM uses none of
+them and a dependency should not write instructions for a contributor's coding
+agent. So a pnpm 12 install, like 10 and 11, needs no approval step, and
+`pnpm permissions list` shows every decision. pnpm 10 and 11 ignore the key.
 
 pnpm 10 and later will not run a dependency's `install`/`postinstall` script unless the project says which packages may run one. Left undeclared, the install either prints a warning and skips them all, or — in an environment that sets `strictDepBuilds` — exits **1** with `ERR_PNPM_IGNORED_BUILDS` and points you at an interactive `pnpm approve-builds` that an unattended deployment cannot answer.
 

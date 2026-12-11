@@ -6396,7 +6396,7 @@ jobs:
         # tests/pnpm-build-script-policy.test.ts fails unless the majors this
         # matrix installs are exactly the ones the range admits — widen one,
         # widen the other.
-        pnpm: ["10.33.0", "11"]
+        pnpm: ["10.33.0", "11", "12"]
     name: pnpm-clean-install (pnpm ${{ matrix.pnpm }})
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -6422,6 +6422,23 @@ jobs:
       - name: No build script may be ignored by DEFAULT — every one is a declared decision
         run: |
           set -eu
+          # pnpm 12 keeps every dependency decision — build scripts AND agent
+          # skills — in one `permissions` view, and lists what nobody decided
+          # under "Awaiting approval". Its `pnpm ignored-builds` no longer
+          # reports the install (it prints "Cannot identify as no node_modules
+          # found" in the block read below), so 12 and later read that view.
+          major="$(pnpm --version | cut -d. -f1)"
+          if [ "$major" -ge 12 ]; then
+            out="$(pnpm permissions list)"
+            echo "$out"
+            awaiting="$(echo "$out" | sed -n '/Awaiting approval/,/^[[:space:]]*$/p' \
+              | grep -vE 'Awaiting approval|^[[:space:]]*$' || true)"
+            if [ -n "$awaiting" ]; then
+              echo "::error::a dependency request awaits approval with no decision behind it — add it to allowBuilds (a build script) or permissions (agent skills) in pnpm-workspace.yaml as true or false, with a reason"
+              exit 1
+            fi
+            exit 0
+          fi
           out="$(pnpm ignored-builds)"
           echo "$out"
           # `pnpm ignored-builds` separates builds ignored BY POLICY (allowBuilds:

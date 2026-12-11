@@ -229,7 +229,7 @@ console.log("\n=== the repository states which pnpm may install it ===");
   ok(typeof pkg.engines?.pnpm === "string",
     `package.json declares engines.pnpm — pnpm enforces it, so an older one is told to upgrade instead of failing in ways that read as repository defects  [${pkg.engines?.pnpm}]`);
   // The floor of the range, not the whole remainder: engines.pnpm carries an
-  // upper bound now (">=10.33.0 <12"), and the concrete-floor claim below is
+  // upper bound now (">=10.33.0 <13"), and the concrete-floor claim below is
   // about the version an older pnpm is told to upgrade to.
   const required = String(pkg.engines?.pnpm ?? "").match(/\d+\.\d+\.\d+/)?.[0] ?? "";
   ok(/^\d+\.\d+\.\d+$/.test(required), `…as a concrete floor  [${required}]`);
