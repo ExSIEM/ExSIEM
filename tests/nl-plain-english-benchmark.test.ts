@@ -115,7 +115,7 @@ const CASES: Array<[string, Want]> = [
   ["ssh logins as root", { src: "ssh", has: [["user", "root"]] }],
   ["sudo commands run by root yesterday", { src: "privileged", has: [["user", "root"]], noPipes: true }],
   ["failed logins for admin", { src: "auth", has: [["user", "admin"], ["message", "fail"]] }],
-  ["show me last week's critical alerts for jdoe", { src: "alerts", has: [["message", "jdoe"], ["level", "error"]], lacks: [["user"]] }],
+  ["show me last week's critical alerts for jdoe", { src: "alerts", has: [["message", "jdoe"], ["severity", "critical"]], lacks: [["user"]] }],
   // …and the words after "by"/"for" that are NOT an account.
   ["logins by country", { src: "auth", lacks: [["user"]], pipe: ["count", "country"] }],
   ["events by severity", { lacks: [["user"]], pipe: ["count", "level"] }],
@@ -171,6 +171,70 @@ const CASES: Array<[string, Want]> = [
   ["lateral movement using psexec", { src: "lateral", has: [["message", "psexec"]] }],
    // `okta` is the engine's word for its identity family.
   ["okta mfa push denied", { src: "iam", has: [["action", "deny"]] }],
+];
+
+/**
+ * Round two, held out: written AFTER round one passed, then measured against
+ * that translator — 46 of these 50 came out wrong. Typos, abbreviations,
+ * lists of values, alert severity and status, limits and ordering, volumes.
+ */
+const CASES_2: Array<[string, Want]> = [
+  // Typos and abbreviations
+  ["faild ssh logins", { src: "ssh", has: [["message", "fail"]] }],
+  ["failed loginz from 10.0.0.9", { src: "auth", has: [["sourceIp", "10.0.0.9"], ["message", "fail"]] }],
+  ["show me erors from yesterday", { has: [["level", "error"]], win: "yesterday" }],
+  ["auth fails from 10.1.1.1 last 30 mins", { src: "auth", has: [["message", "fail"], ["sourceIp", "10.1.1.1"]], win: "last 30m" }],
+  ["fw denies from 10.2.2.2", { src: "firewall", has: [["action", "deny"]] }],
+  ["account locked after failed attempts", { src: "auth", has: [["message", "lock"]] }],
+  // Time
+  ["events from 2 hours ago", { win: "last 2h", noSrc: true }],
+  ["anything since yesterday", { startsAt: (() => { const n = new Date(); return new Date(Date.UTC(n.getUTCFullYear(), n.getUTCMonth(), n.getUTCDate() - 1)); })() }],
+  ["show failed logins in the last fortnight", { src: "auth", win: "last 14d" }],
+  ["show me logins over the weekend", { src: "auth" }],
+  // Lists of values
+  ["logins from 10.0.0.1 or 10.0.0.2", { src: "auth", has: [["sourceIp", "10.0.0.1"], ["sourceIp", "10.0.0.2"]], pipe: ["where_or"] }],
+  ["traffic between 10.0.0.5 and 10.0.0.9", { has: [["sourceIp", "10.0.0.5"], ["sourceIp", "10.0.0.9"]] }],
+  ["traffic on port 22 or 3389", { has: [["port", "22"], ["port", "3389"]] }],
+  ["connections to ports 80 and 443", { has: [["port", "80"], ["port", "443"]] }],
+  ["everything except port 443", { has: [["port", "443", "!="]] }],
+  ["events for users alice or bob", { has: [["user", "alice"], ["user", "bob"]] }],
+  ["logs where user is not system", { has: [["user", "system", "!="]] }],
+  // Evidence named by kind
+  ["command line contains invoke-webrequest", { has: [["np.process.command_line", "invoke-webrequest"]] }],
+  ["process lsass.exe accessed", { has: [["_process", "lsass.exe"]], lacks: [["message"]] }],
+  ["show me powershell.exe executions on fin-ws-12", { has: [["_process", "powershell.exe"], ["_hostname", "fin-ws-12"]] }],
+  ["anything weird with svc_backup", { has: [["message", "svc_backup"]], lacks: [["message", "weird"]] }],
+  ["logins from 10.0.0.5 to dc01", { src: "auth", has: [["_hostname", "dc01"]] }],
+  ["usb devices plugged in", { has: [["np.winlog.event_id", "6416"], ["message", "usb"]] }],
+  ["access to admin shares", { src: "smb", has: [["message", "admin$"]] }],
+  ["registry run key changes", { src: "registry", has: [["np.registry.key", "currentversion"]] }],
+  ["kerberos tgs requests for svc_sql", { src: "kerberos", has: [["np.winlog.event_id", "4769"], ["user", "svc_sql"]] }],
+  ["o365 mailbox forwarding rules", { src: "o365", has: [["message", "forward"]] }],
+  ["cloudtrail console logins", { src: "aws", has: [["message", "consolelogin"]] }],
+  ["github repo deletions", { src: "devops", has: [["message", "delet"]] }],
+  // Alerts: severity, status, assignee, subject
+  ["show me high severity alerts", { src: "alerts", has: [["severity", "high"]] }],
+  ["critical and high alerts this week", { src: "alerts", has: [["severity", "high", ">="]], win: "this week" }],
+  ["medium alerts", { src: "alerts", has: [["severity", "medium"]] }],
+  ["unacknowledged alerts", { src: "alerts", has: [["status", "new"]] }],
+  ["open alerts", { src: "alerts", has: [["status", "resolved", "!="], ["status", "closed", "!="]] }],
+  ["alerts assigned to jdoe", { src: "alerts", has: [["assignedTo", "jdoe"]] }],
+  ["ransomware alerts in the last 3 days", { src: "alerts", has: [["message", "ransomware"]], win: "last 3d" }],
+  ["events with severity >= high", { has: [["level", "error"]], noSrc: true }],
+  // Counting, ranking, limits, ordering
+  ["how many unique users logged in today", { src: "auth", pipe: ["stats", "dc"] }],
+  ["failed logins per user per day", { src: "auth", pipe: ["timechart", "user"] }],
+  ["show the latest 50 events", { pipe: ["head", "50"] }],
+  ["show 20 failed logins", { src: "auth", pipe: ["head", "20"] }],
+  ["oldest events first", { pipe: ["sort", "asc"] }],
+  ["sort failed logins by time", { src: "auth", pipe: ["sort", "timestamp"], lacks: [["timestamp"]] }],
+  ["top source ips by bytes", { pipe: ["stats", "sum"] }],
+  ["top 5 destinations for 10.0.0.5", { pipe: ["top", "destinationIp"] }],
+  ["which users failed to log in the most", { src: "auth", pipe: ["top", "user"] }],
+  ["who downloaded the most data", { pipe: ["stats", "sum"] }],
+  ["timechart of failed logins over the last week", { src: "auth", pipe: ["timechart", "1440"] }],
+  ["top 10 domains queried", { src: "dns", pipe: ["top", "dns.question.name"] }],
+  ["first seen domains today", { src: "dns", win: "today" }],
 ];
 
 /** What the engine cannot express. Each degrades to topic + window, never to a keyword soup. */
@@ -236,6 +300,15 @@ async function main(): Promise<void> {
   }
   console.log(`\n  benchmark: ${right}/${CASES.length} phrasings understood`);
 
+  console.log(`\n── 1b. round two: ${CASES_2.length} held-out phrasings ──`);
+  let right2 = 0;
+  for (const [q, w] of CASES_2) {
+    const why = check(q, w);
+    if (!why.length) right2++;
+    ok(why.length === 0, `"${q}"${why.length ? "  " + why.join(" | ") : ""}`);
+  }
+  console.log(`\n  benchmark round two: ${right2}/${CASES_2.length} phrasings understood`);
+
   console.log("\n── 2. honest limits: the topic and the window, never a keyword soup ──");
   for (const [q, lead, reason] of HONEST_LIMITS) {
     const why = check(q, { src: lead });
@@ -248,7 +321,7 @@ async function main(): Promise<void> {
     const p = E.parseExQLQuery(probe.trim()) as Parsed;
     ok(!p.parseErrors?.length && (all(p).length > 0 || (p.pipes ?? []).length > 0), `activity rule ${r.re.source.slice(0, 40)}… parses to filters: ${probe.trim()}`);
     // Beside an ip: filter too — the engine refuses a BARE keyword as one OR alternative there.
-    const withIp = E.parseExQLQuery(`ip:10.1.1.1 ${probe.trim()}`) as Parsed;
+    const withIp = E.parseExQLQuery(r.filter ? `${r.lead ?? ""} ip:10.1.1.1 ${r.filter} last 1h`.trim() : `${r.lead} ip:10.1.1.1 last 1h | ${r.pipe}`) as Parsed;
     ok(!withIp.parseErrors?.length, `activity rule still parses beside ip: (${r.filter || r.pipe})`);
   }
 

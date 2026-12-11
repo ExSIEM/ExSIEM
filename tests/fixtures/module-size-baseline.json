@@ -2,10 +2,10 @@
   "threshold": 6000,
   "note": "Written by tests/module-size-ratchet.test.ts --write. Every file here is over the threshold; each number may only go down.",
   "files": {
-    "server/routes.ts": 21415,
-    "server/logParsers.ts": 12418,
-    "server/exqlEngine.ts": 9251,
+    "server/routes.ts": 21371,
+    "server/logParsers.ts": 12232,
+    "server/exqlEngine.ts": 9239,
     "server/storage.ts": 9027,
-    "server/routes/productionSiem.ts": 6771
+    "server/routes/productionSiem.ts": 6746
   }
 }

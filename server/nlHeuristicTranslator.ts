@@ -79,6 +79,11 @@ export interface NlTopicRule {
    * nginx" is web logs that say nginx, not every proxy and CDN in the tenant.
    */
   literal?: boolean;
+  /**
+   * The word also names a FIELD, so it stays in the text for the aggregation
+   * pass: "top 10 domains queried" is DNS logs grouped by the domain.
+   */
+  keepWords?: boolean;
 }
 
 /**
@@ -161,7 +166,7 @@ export const NL_TOPIC_RULES: readonly NlTopicRule[] = [
   { re: /\bsql\s*inject|\bsqli\b|\bxss\b|\bcross[\s-]*site|\bweb\s*(?:app(?:lication)?\s*)?attack|\bpath\s*traversal|\bcommand\s*inject|\bwaf\b|\blfi\b|\brfi\b|\bssrf\b/, lead: "waf" },
   // "external IPs" is the plural of IP, not an intrusion-prevention system.
   { re: /\bintrusion|\bids\/ips\b|\bids\b|\bips\s+(?:alert|signature|sensor|event|log)|\bsignature\s*(?:hit|match|alert)/, lead: "intrusion" },
-  { re: /\bfirewall\b/, lead: "firewall" },
+  { re: /\bfirewall\b|\bfw\b/, lead: "firewall" },
   { re: /\bwindows\b|\bevent\s*logs?\b|\bwinlog|\bwinevent/, lead: "winlog" },
   { re: /\bsysmon\b/, lead: "sysmon" },
   { re: /\blinux\b|\bsyslog\b|\bauditd\b|\bunix\b/, lead: "linux" },
@@ -183,8 +188,11 @@ export const NL_TOPIC_RULES: readonly NlTopicRule[] = [
   { re: /\bemail|\bmail(?:box)?\b|\battachments?\b|\bsmtp\b/, lead: "email" },
   { re: /\bproxy|\bweb\b|\bhttp\b|\bwebsite|\burls?\b/, lead: "web" },
   { re: /\bvulnerab|\bcve\b|\bpatch(?:ing|es)?\b/, lead: "vuln" },
+  // "domains" an analyst asks about are looked up; "domain admins" and
+  // "domain controllers" are directory words and are read above.
+  { re: /\bdomains\b|\bdomain\s+names?\b/, lead: "dns", keepWords: true },
   // Generic authentication, last among topics so a protocol or product wins.
-  { re: /\b(?:log[io]ns?|logons?|log(?:ged|ging)?\s+(?:in|on)(?:to)?\b|sign(?:ed)?[\s-]*(?:in|on)s?\b|authenticat|password|credential)/, lead: "auth" },
+  { re: /\b(?:auth\b|log[io]ns?|logons?|log(?:ged|ging)?\s+(?:in|on)(?:to)?\b|sign(?:ed)?[\s-]*(?:in|on)s?\b|authenticat|password|credential)/, lead: "auth" },
 ];
 
 /**
@@ -227,6 +235,14 @@ export const NL_ACTIVITY_RULES: readonly NlActivityRule[] = [
     filter: '(eventid:7045 OR eventid:4697 OR message:"service was installed" OR message:"service installed")' },
   { re: /\bencoded\s+(?:power\s*shell\s+)?commands?\b|\bbase64[\s-]*encoded\s+commands?\b/, filter: '"-enc"' },
   { re: /\bimpossible[\s-]*travel\b/, lead: "blade:anomalies", filter: "", pipe: "where anomalyType contains travel" },
+  { re: /\busb\b|\bremovable\s+(?:media|storage|drives?|devices?)\b|\bthumb\s*drives?\b/, filter: "(eventid:6416 OR message:usb OR message:removable)" },
+  { re: /\badmin(?:istrative)?\s+shares?\b|\b(?:c|admin|ipc)\$/, lead: "smb", filter: '(message:"admin$" OR message:"c$" OR message:"ipc$")' },
+  { re: /\b(?:registry\s+)?run(?:\s*once)?\s+keys?\b/, lead: "registry", filter: "regkey:currentversion\\run" },
+  { re: /\btgs\b|\bservice\s+tickets?\b/, lead: "kerberos", filter: "eventid:4769" },
+  { re: /\btgts?\b|\bas[\s-]*req\b/, lead: "kerberos", filter: "eventid:4768" },
+  { re: /\b(?:mail(?:box)?\s+|inbox\s+)?forwarding\s+rules?\b|\binbox\s+rules?\b|\bauto[\s-]*forward(?:ing)?\b/, filter: "(message:forward OR message:inboxrule)" },
+  { re: /\bconsole\s+log[io]ns?\b|\bconsolelogin\b/, lead: "aws", filter: "message:consolelogin" },
+  { re: /\bdelet(?:ed|es|ions?|ing)\b/, filter: "message:delet" },
 ];
 
 /** Logon type N (Windows): 2 interactive, 3 network, 10 RDP, … — the engine's own shortcut. */
@@ -247,7 +263,7 @@ const COUNTRY_NAMES = [
 const COUNTRY_RE = new RegExp(String.raw`\b(${COUNTRY_NAMES.map((c) => c.replace(/\s+/g, String.raw`\s+`)).join("|")})\b`, "gi");
 
 /** Words a negation applies to: "except from 10.0.0.5", "not on dc01", "excluding user bob". */
-const NEGATION_RE = /\b(?:not|except|excluding|exclude|excluded|other\s+than|apart\s+from|aside\s+from|but\s+not|ignor(?:e|ing))\s+((?:(?:from|to|for|on|by|in|the|user|username|host|hostname|server|ip|address|source|account|country)\s+){0,3})([^\s,;!?()]+(?:\s+(?:korea|kingdom|states|africa|arabia|kong))?)/gi;
+const NEGATION_RE = /\b(?:not|except|excluding|exclude|excluded|other\s+than|apart\s+from|aside\s+from|but\s+not|ignor(?:e|ing))\s+((?:(?:from|to|for|on|by|in|the|user|username|host|hostname|server|ip|address|source|account|country|port|ports)\s+){0,3})([^\s,;!?()]+(?:\s+(?:korea|kingdom|states|africa|arabia|kong))?)/gi;
 
 /** Byte thresholds: "over 100 MB", "larger than 2GB", "at least 500 kb". */
 const SIZE_RE = /\b(over|more\s+than|greater\s+than|above|larger\s+than|bigger\s+than|exceeding|at\s+least)\s*(\d+(?:\.\d+)?)\s*(kb|kib|mb|mib|gb|gib|tb|bytes?)\b/i;
@@ -267,13 +283,13 @@ const NOT_AN_ACCOUNT = /^(?:me|us|them|you|everyone|anyone|someone|nobody|any|al
 
 /** Sources whose "failures" are failed authentications, narrowed to messages that say so. */
 const AUTH_FAMILY = new Set(["auth", "ssh", "rdp", "kerberos", "ldap", "vpn", "okta", "saml", "oauth", "smb", "ftp", "telnet", "iam"]);
-const FAILURE_WORD_RE = /\b(?:fail(?:ed|ure|ures|ing)?|unsuccessful|rejected|invalid)\b/;
+const FAILURE_WORD_RE = /\b(?:fail(?:ed|ure|ures|ing|s)?|unsuccessful|rejected|invalid)\b/;
 
 /** A failed/denied authentication narrows the auth source to messages that say so. */
 const FAILED_AUTH_RE = /\b(?:fail(?:ed|ure|ures|ing)?|unsuccessful|invalid|wrong|bad|rejected|denied)\s+(?:\w+\s+){0,2}(?:log[io]ns?|logons?|sign[\s-]*ins?|auth(?:entication)?s?|passwords?|credentials?|attempts?)|\b(?:log[io]n|logon|authentication|password|sign[\s-]*in)\s+(?:fail|failure|failures|denied|rejected)/;
 
 /** Tool and binary names an analyst means literally; they stay as message filters. */
-const TOOL_WORDS = /\b(mimikatz|psexec|metasploit|meterpreter|wmic|rundll32|certutil|mshta|regsvr32|bitsadmin|lsass|ntdsutil|bloodhound|sharphound|netcat|ncat|ngrok|procdump|winrm|wscript|cscript|msiexec|cobalt|impacket|secretsdump|empire|sliver|chisel|plink|putty|anydesk|teamviewer)\b/g;
+const TOOL_WORDS = /\b(mimikatz|psexec|metasploit|meterpreter|wmic|rundll32|certutil|mshta|regsvr32|bitsadmin|lsass|ntdsutil|bloodhound|sharphound|netcat|ncat|ngrok|procdump|winrm|wscript|cscript|msiexec|cobalt|impacket|secretsdump|empire|sliver|chisel|plink|putty|anydesk|teamviewer)\b(?!\.\w)/g;
 const BINARY_TOKEN = /^[\w.-]+\.(?:exe|dll|ps1|bat|cmd|vbs|js|sh|py|jar|msi)$/i;
 
 /** Words a human says around a field name that are not part of it. */
@@ -311,6 +327,7 @@ const ENGINE_FIELD_PHRASES: ReadonlyArray<[RegExp, string]> = [
   [/^(?:dest(?:ination)?|dst|target|remote)[\s_-]*(?:ip|ips|address(?:es)?|host)$/, "destinationIp"],
   [/^(?:source|src|origin|client|attacker|remote)?[\s_-]*(?:ip|ips|address(?:es)?)$/, "sourceIp"],
   [/^(?:dest(?:ination)?|dst|target)[\s_-]*ports?$/, "dest_port"],
+  [/^(?:destinations?|dests?|targets?)$/, "destinationIp"],
   [/^(?:source|src)[\s_-]*ports?$/, "src_port"],
   [/^ports?$/, "port"],
   // THE TARGET IS A FIELD THE ENGINE CAN GROUP BY, not the word an analyst
@@ -407,9 +424,14 @@ const NUMBER_WORDS: Record<string, number> = {
 const NUMBER_WORD_RE = Object.keys(NUMBER_WORDS).sort((a, b) => b.length - a.length).join("|");
 
 const RELATIVE_TIME_RE = new RegExp(
-  String.raw`\b(?:(?:in|over|during|for|within|from|since)\s+)?(?:the\s+)?(?:last|past|previous|prior|recent)\s+(?:(\d+|${NUMBER_WORD_RE})\s+)?(min(?:ute)?s?|hours?|hrs?|days?|weeks?|wks?|months?|quarters?|years?)\b`,
+  String.raw`\b(?:(?:in|over|during|for|within|from|since)\s+)?(?:the\s+)?(?:last|past|previous|prior|recent)\s+(?:(\d+|${NUMBER_WORD_RE})\s+)?(min(?:ute)?s?|hours?|hrs?|days?|weeks?|wks?|fortnights?|months?|quarters?|years?)\b`,
   "i",
 );
+/** "2 hours ago", "an hour ago": the window reaching back that far. */
+const AGO_RE = new RegExp(String.raw`\b(?:from\s+|since\s+)?(\d+|${NUMBER_WORD_RE})\s+(min(?:ute)?s?|hours?|hrs?|days?|weeks?)\s+ago\b`, "i");
+const SINCE_YESTERDAY_RE = /\bsince\s+yesterday\b/i;
+const FORTNIGHT_RE = /\b(?:in\s+|over\s+|for\s+)?(?:the\s+)?(?:last|past)\s+fortnight\b/i;
+const WEEKEND_RE = /\b(?:over|during|on|at)?\s*(?:the|this|last|past)?\s*weekend\b/i;
 const COMPACT_TIME_RE = /\b(?:last|past)\s+(\d+)\s*([mhdw])\b/i;
 const NAMED_TIME_RE = /\b(today|yesterday|this\s+week|this\s+month|this\s+year|last\s+week|last\s+month|last\s+quarter|last\s+year)\b/i;
 const ISO_DATE = String.raw`\d{4}-\d{2}-\d{2}(?:T\d{2}:\d{2}(?::\d{2})?Z?)?`;
@@ -460,6 +482,25 @@ export function extractTimeToken(q: string): { token: string | null; rest: strin
     const bounds = [since ? `after ${since[1]}` : "", until ? `before ${until[1]}` : ""].filter(Boolean).join(" ");
     return { token: bounds, rest: q.replace(SINCE_RE, " ").replace(UNTIL_RE, " ") };
   }
+  const ago = q.match(AGO_RE);
+  if (ago) {
+    const n = /^\d+$/.test(ago[1]) ? parseInt(ago[1], 10) : NUMBER_WORDS[ago[1].toLowerCase()] ?? 1;
+    const u = ago[2].toLowerCase();
+    const token = /^min/.test(u) ? `last ${n}m` : /^h/.test(u) ? `last ${n}h` : /^d/.test(u) ? `last ${n}d` : `last ${n}w`;
+    return { token, rest: q.replace(AGO_RE, " ") };
+  }
+  const utcDay = (back: number): string => {
+    const now = new Date();
+    return new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), now.getUTCDate() - back)).toISOString().slice(0, 10);
+  };
+  if (SINCE_YESTERDAY_RE.test(q)) return { token: `after ${utcDay(1)}`, rest: q.replace(SINCE_YESTERDAY_RE, " ") };
+  if (FORTNIGHT_RE.test(q)) return { token: "last 14d", rest: q.replace(FORTNIGHT_RE, " ") };
+  // The weekend is the most recent Saturday and Sunday (this one, while it lasts).
+  if (WEEKEND_RE.test(q)) {
+    const dow = new Date().getUTCDay();
+    const token = dow === 6 ? `after ${utcDay(0)}` : dow === 0 ? `after ${utcDay(1)}` : `between ${utcDay(dow + 1)} and ${utcDay(dow - 1)}`;
+    return { token, rest: q.replace(WEEKEND_RE, " ") };
+  }
   const compact = q.match(COMPACT_TIME_RE);
   if (compact) return { token: `last ${compact[1]}${compact[2]}`, rest: q.replace(COMPACT_TIME_RE, " ") };
   const rel = q.match(RELATIVE_TIME_RE);
@@ -470,6 +511,7 @@ export function extractTimeToken(q: string): { token: string | null; rest: strin
       : /^h/.test(unit) ? `last ${n}h`
       : /^d/.test(unit) ? `last ${n}d`
       : /^w/.test(unit) ? `last ${n}w`
+      : /^fortnight/.test(unit) ? `last ${n * 14}d`
       : /^month/.test(unit) ? `last ${n * 30}d`
       : /^quarter/.test(unit) ? `last ${n * 90}d`
       : `last ${n * 365}d`;
@@ -508,14 +550,14 @@ export function extractTimeToken(q: string): { token: string | null; rest: strin
   return { token: null, rest: q };
 }
 
-const USER_STOPWORDS = /^(today|yesterday|last|this|week|month|year|day|hour|by|and|or|the|from|with|in|on|of|all|any|name|named|account|accounts|activity|logins?|behavior|agents?|who|that|which|was|is|had|has|did|sessions?|list|count)$/i;
+const USER_STOPWORDS = /^(today|yesterday|last|this|week|month|year|day|hour|by|and|or|the|from|with|in|on|of|all|any|name|named|account|accounts|activity|logins?|behavior|agents?|who|that|which|was|is|had|has|did|sessions?|list|count|per|each|every|is|are|not)$/i;
 /** Possessives that are grammar, not an account: "today's", "it's", "what's", "the host's". */
 const POSSESSIVE_NOISE = new Set(["today", "yesterday", "week", "month", "year", "tonight", "it", "let", "what", "who", "that", "there", "here", "where", "how", "she", "he", "one", "everyone", "someone", "anyone", "host", "server", "user", "account", "tenant", "company", "team", "world", "system", "network", "firewall", "domain", "machine", "device", "admin"]);
 
 /** A hostname-shaped token ("dc01", "srv-db-01", "web2") named right after a host cue. */
 function hostCued(text: string, tok: string): boolean {
   if (!/^[a-z][\w-]*\d[\w-]*$/i.test(tok) || /\./.test(tok) || tok.length < 3) return false;
-  const cue = new RegExp(String.raw`\b(?:on|into|onto|host|hostname|server|machine|device|workstation|computer|endpoint|box|node)\s+${tok.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}(?=$|[\s,;.!?])`, "i");
+  const cue = new RegExp(String.raw`\b(?:on|into|onto|to|host|hostname|server|machine|device|workstation|computer|endpoint|box|node)\s+${tok.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}(?=$|[\s,;.!?])`, "i");
   return cue.test(text);
 }
 
@@ -530,6 +572,52 @@ function keywordLiteral(tok: string): string {
   return `"${tok.replace(/"/g, "")}"`;
 }
 
+/**
+ * The words a search turns on, for typo repair. A word one keystroke away
+ * from one of these (a letter dropped, doubled or swapped — never a letter
+ * REPLACED, which is how "mailed" would become "failed") is read as it.
+ * "faild ssh logins" used to lose the failure; "show me erors" searched the
+ * message text for "erors".
+ */
+const TYPO_VOCAB = [
+  "failed", "failure", "failures", "failing", "login", "logins", "logon", "logons", "attempts", "attempt",
+  "errors", "error", "warning", "warnings", "denied", "blocked", "password", "passwords", "firewall",
+  "malware", "ransomware", "powershell", "alerts", "alert", "connections", "connection", "suspicious",
+  "unsuccessful", "authentication", "critical", "yesterday", "privileged", "lateral", "exfiltration",
+];
+/** Real words one keystroke from a vocabulary word: never "corrected". */
+const TYPO_REAL_WORDS = new Set(["locked", "filed", "alter", "terror", "mirror", "logic", "loins", "lockers", "blocker", "blockers", "crticial"]);
+const TYPO_VOCAB_SET = new Set(TYPO_VOCAB);
+function oneKeystroke(a: string, b: string): boolean {
+  if (a === b) return false;
+  if (Math.abs(a.length - b.length) > 1) return false;
+  if (a.length === b.length) {
+    // One adjacent transposition.
+    let i = 0;
+    while (i < a.length && a[i] === b[i]) i++;
+    return i < a.length - 1 && a[i] === b[i + 1] && a[i + 1] === b[i] && a.slice(i + 2) === b.slice(i + 2);
+  }
+  const [s, l] = a.length < b.length ? [a, b] : [b, a];
+  for (let i = 0; i < l.length; i++) if (l.slice(0, i) + l.slice(i + 1) === s) return true;
+  return false;
+}
+/** The question with one-keystroke misspellings of search words repaired. Identifiers are never touched. */
+export function repairTypos(text: string): string {
+  return text.replace(/(?<![\w.@\\/:-])([A-Za-z]{5,})(?![\w.@\\/:-])/g, (word) => {
+    const w = word.toLowerCase();
+    if (TYPO_VOCAB_SET.has(w) || TYPO_REAL_WORDS.has(w)) return word;
+    if (/z$/.test(w) && TYPO_VOCAB_SET.has(w.replace(/z$/, "s"))) return w.replace(/z$/, "s");
+    const fix = TYPO_VOCAB.find((v) => oneKeystroke(w, v));
+    return fix ?? word;
+  });
+}
+
+/** "10.0.0.1 or 10.0.0.2", "port 22 or 3389", "ports 80, 443 and 8443": the glue between listed values. */
+const LIST_GLUE = String.raw`(?:\s*,\s*(?:or\s+|and\s+)?|\s+or\s+|\s+and\s+)`;
+const PORT_LIST_RE = new RegExp(String.raw`\bports?\s*[:=]?\s*(\d{1,5}(?:${LIST_GLUE}\d{1,5})+)\b`, "gi");
+const USER_LIST_RE = new RegExp(String.raw`\busers?\s+([a-z][\w.@-]*(?:${LIST_GLUE}[a-z][\w.@-]*)+)`, "i");
+const NEGATION_BEFORE = /\b(?:not|except|excluding|exclude|other\s+than|but\s+not|apart\s+from|aside\s+from)\s+(?:(?:on|to|from|for|by|the)\s+)?$/i;
+
 /** Pure keyword/boolean expressions — `mimikatz OR powershell`, `fin-db-07 NOT jsmith` — are ExQL already, not prose. */
 function isBooleanKeywordExpression(query: string): boolean {
   return /\s(?:OR|AND|NOT)\s/.test(query) &&
@@ -542,8 +630,8 @@ function isBooleanKeywordExpression(query: string): boolean {
  * `all`), custom bounds, and the Level dropdown.
  */
 export function translateNaturalLanguageToExQL(query: string, filters: NlTranslateFilters): string {
-  const trimmed = query.trim();
-  if (isBooleanKeywordExpression(trimmed)) return trimmed;
+  if (isBooleanKeywordExpression(query.trim())) return query.trim();
+  const trimmed = repairTypos(query.trim());
 
   const base: string[] = [];      // base filters after the source
   const pipes: string[] = [];
@@ -562,6 +650,13 @@ export function translateNaturalLanguageToExQL(query: string, filters: NlTransla
   // it is only remembered here so its filter is emitted as `NOT …`. Without
   // this, "failed logins except from 10.0.0.5" searched for that address ONLY
   // — the exact opposite of the question, with nothing on screen to say so. ──
+  let haveUser = false;
+  // Read before the negation pass, which would take the "not".
+  // "user is not system", "host != dc01": an exclusion written as a comparison.
+  for (const [re, key] of [[/\buser(?:name)?\s+(?:is\s+not|isn'?t|!=|<>|not)\s+([\w.@\\$-]+)/i, "user"], [/\bhost(?:name)?\s+(?:is\s+not|isn'?t|!=|<>|not)\s+([\w.-]+)/i, "host"]] as const) {
+    const m = rest.match(re);
+    if (m) { base.push(`NOT ${key}:${m[1]}`); rest = rest.replace(m[0], " "); if (key === "user") haveUser = true; }
+  }
   const negated = new Set<string>();
   rest = rest.replace(NEGATION_RE, (_m, glue: string, tok: string) => {
     negated.add(tok.replace(/^[."']+|[."']+$/g, "").replace(/\s+/g, " ").toLowerCase());
@@ -579,8 +674,13 @@ export function translateNaturalLanguageToExQL(query: string, filters: NlTransla
   };
   // An address is either end unless the analyst said which: "destination is
   // 8.8.8.8" is the destination column, "source ip 10.1.1.1" the source one.
+  // Addresses listed with "or" ("from 10.0.0.1 or 10.0.0.2") are
+  // alternatives, one parenthesised group; written side by side they were
+  // ANDed, which asks for an event carrying both. "between A and B" stays an
+  // AND: that IS both ends.
   {
     const snapshot = rest;
+    const found: Array<{ start: number; end: number; expr: string; plain: boolean }> = [];
     for (const m of Array.from(snapshot.matchAll(/\b(\d{1,3}\.\d{1,3}\.\d{1,3}\.\d{1,3})(?:\/\d{1,2})?\b/g))) {
       const before = snapshot.slice(Math.max(0, (m.index ?? 0) - 40), m.index);
       const tok = m[0].trim();
@@ -588,27 +688,59 @@ export function translateNaturalLanguageToExQL(query: string, filters: NlTransla
         : /(?:dest(?:ination)?|dst|target)(?:\s+(?:ip|address|host))?\s*(?:is|=|:|of|was)?\s*$/i.test(before) ? `dst:${m[1]}`
         : /(?:source|src|origin)(?:\s+(?:ip|address))?\s*(?:is|=|:|of|was)?\s*$/i.test(before) ? `src:${m[1]}`
         : `ip:${m[1]}`;
-      base.push(not(tok, expr));
+      const negd = negated.has(tok.toLowerCase());
+      found.push({ start: m.index ?? 0, end: (m.index ?? 0) + m[0].length, expr: negd ? `NOT ${expr}` : expr, plain: !negd });
       rest = rest.replace(m[0], " ");
     }
+    for (let i = 0; i < found.length; i++) {
+      const group = [found[i]];
+      while (i + 1 < found.length && group[group.length - 1].plain && found[i + 1].plain
+        && /^(?:\s*,\s*(?:or\s+)?|\s+or\s+)$/i.test(snapshot.slice(group[group.length - 1].end, found[i + 1].start))) group.push(found[++i]);
+      base.push(group.length > 1 ? `(${group.map((g) => g.expr).join(" OR ")})` : group[0].expr);
+    }
+    rest = rest.replace(/^\s*(?:or|,)\s*$/i, " ");
   }
   take(/\bCVE-\d{4}-\d{4,7}\b/gi, (m) => `cve:${m[0].toUpperCase()}`);
   take(/\bT\d{4}(?:\.\d{3})?\b/g, (m) => `mitre:${m[0].toUpperCase()}`);
   take(/\b([a-f0-9]{64}|[a-f0-9]{40}|[a-f0-9]{32})\b/gi, (m) => `hash:${m[1].toLowerCase()}`);
   take(/\bevent\s*id\s*[:=#]?\s*(\d{3,5})\b/gi, (m) => `eventid:${m[1]}`);
   take(/\b(4624|4625|4648|4672|4688|4697|4698|4720|4722|4724|4726|4728|4732|4740|4756|4768|4769|4771|4776|1102|7045|4104)\b/g, (m) => `eventid:${m[1]}`);
-  take(/\b(?:on\s+|dst\s+|destination\s+|to\s+)?port\s*[:=]?\s*(\d{1,5})\b/gi, (m) => (Number(m[1]) <= 65535 ? `port:${m[1]}` : null));
+  {
+    const snapshot = rest;
+    for (const m of Array.from(snapshot.matchAll(PORT_LIST_RE))) {
+      const nums = (m[1].match(/\d{1,5}/g) ?? []).filter((n) => Number(n) <= 65535);
+      const negd = NEGATION_BEFORE.test(snapshot.slice(Math.max(0, (m.index ?? 0) - 30), m.index));
+      if (nums.length) base.push(negd ? nums.map((n) => `NOT port:${n}`).join(" ") : `(${nums.map((n) => `port:${n}`).join(" OR ")})`);
+      rest = rest.replace(m[0], " ");
+    }
+  }
+  take(/\b(?:on\s+|dst\s+|destination\s+|to\s+)?ports?\s*[:=]?\s*(\d{1,5})\b/gi, (m) => (Number(m[1]) <= 65535 ? not(m[1], `port:${m[1]}`) : null));
+
+  // ── The command line and the process, named as such. ──
+  take(/\bcommand[\s-]*lines?\s+(?:contains?|containing|with|has|having|includes?|including|like|matching|=|:)\s+([^\s"']+)/gi, (m) => `cmdline:${m[1]}`);
+  take(/\bprocess(?:\s+name)?\s*(?:is\s+|=\s*|:\s*)?([\w.-]+\.(?:exe|dll|ps1|bat|cmd|vbs|js|sh|py|jar|msi))\b/gi, (m) => `process:${m[1]}`);
+  take(/\b([\w.-]+\.exe)\s+(?=(?:executions?|executed|ran|runs|running|launch(?:ed|es)?|start(?:ed|s)?|spawn(?:ed|s)|process(?:es)?)\b)/gi, (m) => `process:${m[1]}`);
+  take(/\b(?:ran|run|runs|executed|launched|started)\s+([\w.-]+\.exe)\b/gi, (m) => `process:${m[1]}`);
+
+  // ── An alert's assignee: a column of its own. "me" is not known here. ──
+  const assignee = rest.match(/\bassigned\s+to\s+(?!me\b)([a-z][\w.@-]*)/i);
+  if (assignee) rest = rest.replace(assignee[0], " ");
 
   // Usernames: "user jdoe", "user: jdoe", "for user jdoe", "did jdoe log in"
   // — never the grammar that follows the word ("logins by user today"), and
   // never the plural's own "s" ("usernames").
   // The preposition goes with it: "logins by user jdoe" must not leave a bare
   // "by" for the aggregation pass to group the rest of the sentence by.
-  const userMatch = rest.match(/(?:\b(?:by|for|as|from)\s+)?\buser(?:name)?(?:\s*[:=]\s*|\s+)(\w[\w.@-]*)/i)
+  // "users alice or bob", "user alice, bob and carol": alternatives.
+  const userList = haveUser ? null : rest.match(USER_LIST_RE);
+  if (userList) {
+    const names = userList[1].split(new RegExp(LIST_GLUE, "i")).map((n) => n.trim()).filter((n) => n && !USER_STOPWORDS.test(n));
+    if (names.length > 1) { base.push(`(${names.map((n) => `user:${n}`).join(" OR ")})`); rest = rest.replace(userList[0], " "); haveUser = true; }
+  }
+  const userMatch = haveUser ? null : rest.match(/(?:\b(?:by|for|as|from)\s+)?\buser(?:name)?(?:\s*[:=]\s*|\s+)(\w[\w.@-]*)/i)
     ?? rest.match(/\b(?:did|for|by|as|account)\s+([a-z][\w.@-]*)\s+(?:log|logged|sign|signed|authenticat)/i)
     // A possessive names its owner: "jdoe's logins", "svc_backup's sessions".
     ?? (() => { const m = rest.match(/\b([a-z][\w.-]{2,})'s\b/i); return m && !POSSESSIVE_NOISE.has(m[1].toLowerCase()) ? m : null; })();
-  let haveUser = false;
   if (userMatch && !USER_STOPWORDS.test(userMatch[1]) && !NL_TOPIC_RULES.some((r) => r.re.test(userMatch[1].toLowerCase()))) {
     base.push(not(userMatch[1], `user:${userMatch[1]}`));
     rest = rest.replace(userMatch[0], " ");
@@ -714,7 +846,9 @@ export function translateNaturalLanguageToExQL(query: string, filters: NlTransla
   const escapeRe = (s: string): string => s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
   const literalTokens = rest.split(/[\s,;!?()[\]{}<>]+/)
     .map((t) => t.replace(/^[."']+|[."']+$/g, ""))
-    .filter((t) => t && !/[|"']/.test(t) && (BINARY_TOKEN.test(t) || isHighValueLiteral(t) || hostCued(rest, t)));
+    // An underscore identifier ("svc_backup", "app_pool") is evidence too:
+    // "anything weird with svc_backup" became `weird OR svc_backup`.
+    .filter((t) => t && !/[|"']/.test(t) && (BINARY_TOKEN.test(t) || isHighValueLiteral(t) || hostCued(rest, t) || /^[a-z][a-z0-9]*_[a-z0-9_.-]+$/i.test(t)));
   // Read now: the topic pass below removes "logged into", which is the cue.
   const hostTokens = new Set(literalTokens.filter((t) => hostCued(rest, t)));
   let topicText = rest;
@@ -725,10 +859,16 @@ export function translateNaturalLanguageToExQL(query: string, filters: NlTransla
   const topicFilters: string[] = [];
   for (const rule of NL_TOPIC_RULES) {
     if (!rule.re.test(q)) continue;
+    // Under alerts or offenses, a second topic is what the alert is ABOUT:
+    // "ransomware alerts" are alerts that say ransomware, not every alert.
+    if (lead && (lead === "alerts" || lead === "offenses") && rule.lead !== lead) {
+      const w = q.match(rule.re)?.[0].trim();
+      if (w && w.length > 2) topicFilters.push(keywordLiteral(w));
+    }
     if (!lead) lead = rule.lead;
     if (rule.filters) topicFilters.push(...rule.filters);
     if (rule.literal) for (const m of q.matchAll(new RegExp(rule.re.source, "g"))) topicFilters.push(keywordLiteral(m[0].trim()));
-    rest = rest.replace(new RegExp(rule.re.source, rule.re.flags.includes("g") ? rule.re.flags : rule.re.flags + "g"), " ");
+    if (!rule.keepWords) rest = rest.replace(new RegExp(rule.re.source, rule.re.flags.includes("g") ? rule.re.flags : rule.re.flags + "g"), " ");
   }
   if (FAILED_AUTH_RE.test(q)) {
     if (!lead || lead === "auth") lead = "auth";
@@ -763,11 +903,51 @@ export function translateNaturalLanguageToExQL(query: string, filters: NlTransla
   else if (/\b(?:dropped|drops?)\b/i.test(q)) actionOrFamily("drop", "dropped");
   else if (/\b(?:allowed|allows?|permitted|accepted)\b/i.test(q)) base.push("action=allow");
 
-  if (/\bcritical\b/i.test(q)) base.push("level=error");
-  else if (/\bhigh[\s-]*(?:severity|risk|priority)\b/i.test(q)) base.push("level=error");
+  if (lead === "alerts") {
+    // Alerts have a SEVERITY (critical, high, medium, low) and a STATUS, and
+    // the executor compares both. They used to be mapped onto log levels, so
+    // "medium alerts" and "unacknowledged alerts" listed every alert.
+    // Named severities become a range over the executor's ordered scale:
+    // "critical and high" is >= high, "medium" is = medium.
+    const ORDER = ["low", "medium", "high", "critical"];
+    const atLeast = q.match(/\bseverity\s*(?:>=|at\s+least)\s*(critical|high|medium|low)\b/i)?.[1]
+      ?? q.match(/\b(critical|high|medium|low)\s+(?:or|and)\s+(?:above|higher)\b/i)?.[1];
+    const named = ORDER.filter((w) => new RegExp(String.raw`\b${w}\b`, "i").test(q)).map((w) => ORDER.indexOf(w));
+    if (atLeast) base.push(`severity>=${atLeast.toLowerCase()}`);
+    else if (named.length) {
+      const lo = Math.min(...named), hi = Math.max(...named);
+      if (lo === hi) base.push(`severity=${ORDER[lo]}`);
+      else {
+        if (lo > 0) base.push(`severity>=${ORDER[lo]}`);
+        if (hi < ORDER.length - 1) base.push(`severity<=${ORDER[hi]}`);
+      }
+    }
+    if (/\b(?:un[\s-]?acknowledged|untriaged|unreviewed|new)\b/i.test(q)) base.push("status=new");
+    else if (/\b(?:open|unresolved|outstanding|active|pending)\b/i.test(q)) base.push("status!=resolved", "status!=closed", "status!=false_positive");
+    else if (/\bfalse[\s-]*positives?\b/i.test(q)) base.push("status=false_positive");
+    else if (/\bescalated\b/i.test(q)) base.push("status=escalated");
+    else if (/\b(?:being\s+investigated|under\s+investigation|investigating)\b/i.test(q)) base.push("status=investigating");
+    else if (/\bresolved\b/i.test(q)) base.push("status=resolved");
+    else if (/\bclosed\b/i.test(q)) base.push("status=closed");
+    if (assignee) base.push(`assignedTo=${assignee[1]}`);
+  } else if (/\bcritical\b/i.test(q)) base.push("level=error");
+  else if (/\bhigh[\s-]*(?:severity|risk|priority)\b|\bseverity\s*(?:>=|>|=|is|of)?\s*(?:high|critical)\b/i.test(q)) base.push("level=error");
+  else if (/\b(?:medium|moderate)[\s-]*severity\b|\bseverity\s*(?:=|is|of)?\s*medium\b/i.test(q)) base.push("level=warn");
   else if (!httpStatus && /\berrors?\b/i.test(q)) base.push("level=error");
   else if (/\bwarn(?:ing)?s?\b/i.test(q)) base.push("level=warn");
   else if (filters.logLevel && filters.logLevel !== "all") base.push(`level=${filters.logLevel}`);
+
+  // ── Ordering and a row limit: "oldest first", "sort by time", "the latest
+  // 50 events", "show 20 failed logins". Read before the aggregation pass, so
+  // "by time" is an order, never a grouping (it used to be `count by timestamp`). ──
+  let sortPipe: string | null = null;
+  const SORT_ASC_RE = /\b(?:oldest|earliest)\b(?:\s+\w+)?(?:\s+first)?|\bin\s+chronological\s+order\b|\bchronologically\b|\b(?:sort(?:ed)?|order(?:ed)?)\s+(?:\w+\s+){0,3}by\s+(?:time|date|timestamp)(?:\s+asc(?:ending)?)?\b/i;
+  const SORT_DESC_RE = /\b(?:newest|latest|most\s+recent)\s+(?:\w+\s+)?first\b|\b(?:sort(?:ed)?|order(?:ed)?)\s+(?:\w+\s+){0,3}by\s+(?:time|date|timestamp)\s+desc(?:ending)?\b/i;
+  if (SORT_DESC_RE.test(rest)) { sortPipe = "sort timestamp desc"; rest = rest.replace(SORT_DESC_RE, " "); }
+  else if (SORT_ASC_RE.test(rest)) { sortPipe = "sort timestamp asc"; rest = rest.replace(SORT_ASC_RE, " "); }
+  const LIMIT_RE = /\b(?:the\s+)?(?:latest|newest|most\s+recent|last|first|show(?:\s+me)?(?:\s+the)?|give\s+me(?:\s+the)?|list(?:\s+the)?|get(?:\s+me)?(?:\s+the)?)\s+(\d{1,4})\b/i;
+  const limit = /\btop\s+\d/i.test(rest) ? null : rest.match(LIMIT_RE);
+  if (limit) rest = rest.replace(LIMIT_RE, " ");
 
   // ── Aggregations. The field is resolved through the engine and ExNorm. ──
   const afterBy = /\b(?:by|per|for\s+each)\b/i.test(rest) ? rest.split(/\b(?:by|per|for\s+each)\b/i).slice(1).join(" ") : "";
@@ -792,16 +972,27 @@ export function translateNaturalLanguageToExQL(query: string, filters: NlTransla
   const topMatch = rest.match(/\btop\s+(\d+)?\s*([a-z][\w\s.-]*?)(?=\s*(?:\bby\b|\bper\b|$))/i);
   const rareMatch = rest.match(/\b(?:rare|rarest|least\s+(?:common|frequent)|uncommon|unusual)\s*(\d+)?\s*([a-z][\w\s.-]*?)(?=\s*(?:\bby\b|\bper\b|$))/i);
   const mostMatch = rest.match(/\b(?:most\s+(?:common|frequent|active|seen|prolific|used|talkative)|noisiest|loudest|busiest|chattiest)\s+([a-z][\w\s.-]*?)(?=\s*(?:\bby\b|\bper\b|$))/i);
-  const whichMatch = rest.match(/\b(?:which|what|who)\s+([a-z][\w\s-]*?)\s+(?:had|have|has|generated|produced|made|triggered|caused|sent|send|sends|received|receive|saw|logged|ran|did|were|are|was|is|got|talk|talks|talked|connect|connects|connected|access|accessed|use|used|hit)\b[\s\S]*\bmost\b/i);
+  // "who downloaded the most data", "which hosts sent the most bytes": a SUM
+  // of bytes per subject, ranked — not a count of events.
+  const volumeMatch = rest.match(/\b(?:who|which\s+([a-z][\w-]*))\s+(?:downloaded|uploaded|sent|transferred|moved|exfiltrated|pulled|received|used)\s+(?:the\s+)?most(?:\s+(?:data|bytes|traffic|bandwidth))?\b/i)
+    ?? rest.match(/\b(?:which|what|who)\s+([a-z][\w-]*)\s+\w+\s+(?:the\s+)?most\s+(?:data|bytes|traffic|bandwidth)\b/i);
+  const whichMatch = rest.match(/\b(?:which|what|who)\s+([a-z][\w\s-]*?)\s+(?:failed|fail|had|have|has|generated|produced|made|triggered|caused|sent|send|sends|received|receive|saw|logged|ran|did|were|are|was|is|got|talk|talks|talked|connect|connects|connected|access|accessed|use|used|hit)\b[\s\S]*\bmost\b/i);
   const countByMatch = rest.match(/\b(?:count(?:ed)?|group(?:ed)?|grouped|broken\s+down|break(?:ed)?\s+down|breakdown|split|aggregate[d]?|summari[sz]e[d]?)\s+by\s+([a-z][\w\s.-]*)/i);
   const howManyBy = /\b(?:how\s+many|number\s+of|count\s+of|volume\s+of|total\s+(?:number\s+)?of)\b/i.test(rest);
+  const BYTES_BY = /^\s*(?:bytes?|data|volume|traffic|bandwidth|size|data\s+volume)\s*$/i;
 
   pipes.push(...activityPipes);
   const aggStart = pipes.length;
-  if (topMatch) {
+  if (volumeMatch) {
+    const subject = volumeMatch[1] ? resolveNlField(volumeMatch[1]) : "user";
+    pipes.push(`stats sum(bytes) by ${subject}`, "sort sum desc", "head 10");
+  } else if (topMatch) {
     const field = resolveNlField(topMatch[2]);
     const n = topMatch[1] ?? "10";
-    if (groupBy) {
+    if (groupBy && BYTES_BY.test(groupBy)) {
+      // "top source ips by bytes" ranks by VOLUME: it was `count by sourceIp, bytes`.
+      pipes.push(`stats sum(bytes) by ${field}`, "sort sum desc", `head ${n}`);
+    } else if (groupBy) {
       // "top 3 users by country" USED to become `count by user, country` — the
       // N silently dropped and no ordering, so the analyst got every pair in
       // whatever order the engine returned and had to find the top three by eye.
@@ -815,13 +1006,15 @@ export function translateNaturalLanguageToExQL(query: string, filters: NlTransla
     pipes.push(`rare ${rareMatch[1] ?? "10"} ${resolveNlField(rareMatch[2])}`);
   } else if (mostMatch) {
     pipes.push(`top 10 ${resolveNlField(mostMatch[1])}`);
-  } else if (whichMatch) {
+  } else if (whichMatch && !volumeMatch) {
     pipes.push(`top 10 ${resolveNlField(whichMatch[1])}`);
   } else if (statFn && metric) {
     pipes.push(`stats ${statFn}(${metric}) by ${groupBy ? resolveNlField(groupBy) : "category"}`);
   } else if (/\b(?:unique|distinct|different)\b/i.test(rest)) {
-    const subject = beforeBy.replace(/\b(?:unique|distinct|different)\b/i, " ");
-    pipes.push(groupBy ? `stats distinct(${resolveNlField(subject)}) by ${resolveNlField(groupBy)}` : `dedup ${resolveNlField(subject)}`);
+    const subject = beforeBy.replace(/\b(?:unique|distinct|different)\b/i, " ").replace(/\b(?:how\s+many|number\s+of|count\s+of)\b/i, " ");
+    // "how many unique users" asks for a NUMBER: it was `dedup user`, a list.
+    if (howManyBy) pipes.push(groupBy ? `stats dc(${resolveNlField(subject)}) by ${resolveNlField(groupBy)}` : `stats dc(${resolveNlField(subject)})`);
+    else pipes.push(groupBy ? `stats distinct(${resolveNlField(subject)}) by ${resolveNlField(groupBy)}` : `dedup ${resolveNlField(subject)}`);
   } else if (countByMatch && !byIsTimeBucket) {
     pipes.push(`count by ${resolveNlField(countByMatch[1])}`);
   } else if (howManyBy) {
@@ -848,6 +1041,22 @@ export function translateNaturalLanguageToExQL(query: string, filters: NlTransla
   else if (/\b(?:weekly|per\s+week|by\s+week|each\s+week|week\s+by\s+week)\b/i.test(q)) pipes.push("timechart span=1w count");
   else if (/\b(?:monthly|per\s+month|by\s+month|each\s+month|month\s+by\s+month)\b/i.test(q)) pipes.push("timechart span=30d count");
   else if (/\b(?:per\s+minute|by\s+minute|minute\s+by\s+minute|each\s+minute)\b/i.test(q)) pipes.push("timechart span=1m count");
+  // "timechart of", "chart", "graph", "plot": the bucket follows the window —
+  // hours for a day or two, days beyond.
+  else if (/\b(?:time\s*chart|chart|graph|plot)\b/i.test(q)) {
+    const longWindow = !!time.token && /(?:\d+w|week|month|year|quarter|(?:[3-9]|\d{2,})d)\b/.test(time.token);
+    pipes.push(`timechart span=${longWindow ? "1d" : "1h"} count`);
+  }
+  // A grouping and a chart over time are one chart split by the field:
+  // "failed logins per user per day" was a `count by user` beside a chart that
+  // ignored the user.
+  {
+    const ci = pipes.findIndex((p) => /^count by [\w.]+$/.test(p));
+    const ti = pipes.findIndex((p) => /^timechart span=\S+ count$/.test(p));
+    if (ci >= 0 && ti >= 0) { pipes[ti] = `${pipes[ti]} by ${pipes[ci].slice("count by ".length)}`; pipes.splice(ci, 1); }
+  }
+  if (sortPipe) pipes.push(sortPipe);
+  if (limit && !pipes.some((p) => /^(?:top|rare|head)\b/.test(p))) pipes.push(`head ${Math.min(1000, parseInt(limit[1], 10))}`);
 
   // ── The literal evidence found above, as its own filters. A hostname-shaped
   // token after "on" / "host" / "server" is the host; everything else is a
@@ -856,7 +1065,7 @@ export function translateNaturalLanguageToExQL(query: string, filters: NlTransla
   // "processes spawned by winword.exe" emits no pipe, and used to lose the
   // binary it named because the words after "by" were skipped regardless.
   const groupedBy = pipes.slice(aggStart).some((p) => /\bby\b/.test(p));
-  const consumedByPipes = [topMatch?.[0], rareMatch?.[0], mostMatch?.[0], whichMatch?.[0], countByMatch?.[0], groupedBy ? afterBy : ""]
+  const consumedByPipes = [volumeMatch?.[0], topMatch?.[0], rareMatch?.[0], mostMatch?.[0], whichMatch?.[0], countByMatch?.[0], groupedBy ? afterBy : ""]
     .filter((s): s is string => typeof s === "string" && s.length > 0);
   for (const tok of literalTokens) {
     if (consumedByPipes.some((s) => s.includes(tok))) continue;
@@ -865,8 +1074,11 @@ export function translateNaturalLanguageToExQL(query: string, filters: NlTransla
   }
 
   // ── Keyword fallback: nothing structured was derived. ──
+  // A level the analyst NAMED ("severity >= high") is the question; one that
+  // only came from the page's Level dropdown is not.
+  const levelNamed = /\bseverity\b|\bcritical\b|\berrors?\b|\bwarn(?:ing)?s?\b/i.test(q);
   const hasContent = lead !== null || pipes.length > 0 ||
-    base.some((p) => !/^level=/.test(p));
+    base.some((p) => !/^level=/.test(p) || levelNamed);
   const parts: string[] = [];
   if (!hasContent) {
     // The time phrase is already the window; it is not a word to search for.

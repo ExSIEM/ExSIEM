@@ -2084,7 +2084,23 @@ log sources" and "which hosts talk the most"; and "this morning", "since
 9am", "last night", "from Monday". What the engine cannot express — a clock
 time of day, an ordered sequence, a per-user distinct-count threshold — now
 falls back to the topic and the window rather than an OR of every word in the
-sentence. The corpus is `tests/nl-plain-english-benchmark.test.ts`.
+sentence. A second, held-out round of 50 phrasings — written after the first
+passed — scored 4 of 50 and now scores 50: one-keystroke typos ("faild",
+"erors", "loginz"), "fw" and "auth fails", lists of values ("10.0.0.1 or
+10.0.0.2", "ports 80 and 443", "users alice or bob"), "user is not system",
+"command line contains …", "process lsass.exe", alert **severity, status and
+assignee** ("critical and high", "unacknowledged", "open", "assigned to
+jdoe"), "2 hours ago", "since yesterday", "over the weekend", "the latest 50",
+"oldest first", "top source ips by bytes", "who downloaded the most data" and
+"how many unique users". The corpus is `tests/nl-plain-english-benchmark.test.ts`.
+
+Two ExQL defects that round turned up are fixed for typed queries too, and
+both returned the wrong rows rather than an error: only the **first `ip:`** of a
+query was read, so `ip:A ip:B` returned everything touching A and
+`NOT ip:A NOT ip:B` excluded A only; and a **`NOT` before `field=value`** was
+ignored, so `NOT level=error` returned only the errors and
+`alerts NOT status=resolved` only the resolved alerts
+(`tests/exql-every-ip-and-negated-comparison-applies.test.ts`).
 
 **Threshold hunts validate now.** `stats count by
 sourceIp | where count > 50` runs exactly as written — the engine aggregates in

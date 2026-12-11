@@ -76,6 +76,7 @@
  * #StumpIndustriesLLC;)
  */
 
+import { IP_SHORTCUT_RE, primaryIpShortcut, secondaryIpShortcuts, isIpEitherPair } from "./exqlIpShortcuts";
 import { regexTest, regexMayMatch } from "./lib/regexPrefilter";
 import { db } from "./db";
 import {
@@ -274,7 +275,7 @@ interface ParsedQuery {
   parseErrors?: string[];
 }
 
-interface Filter {
+export interface Filter {
   field: string;
   rawField?: string; // Pre-normalization field name — used to detect user-defined rex/extract field names
   operator: "=" | "!=" | ">" | "<" | ">=" | "<=" | "contains" | "not_contains" | "in" | "not_in" | "in_numeric" | "not_in_numeric" | "regex"
@@ -1589,7 +1590,9 @@ function _parseExQLRaw(rawQuery: string): ParsedQuery {
 
   // ip:X.X.X.X or ip:X.X.X.X/N (source or destination OR; CIDR if /N present)
   // Also handles IPv6: ip:2001:db8::1 or ip:fe80::1
-  const ipShortcut = maskForeignQuotedSpans(["ip"]).match(/\bip:(\d{1,3}\.\d{1,3}\.\d{1,3}\.\d{1,3}(?:\/\d{1,2})?|[0-9a-fA-F]{0,4}(?::[0-9a-fA-F]{0,4}){1,7}(?:\/\d{1,3})?)/);
+  // Every `ip:` is a condition; see server/exqlIpShortcuts.ts.
+  const ipShortcuts = Array.from(maskForeignQuotedSpans(["ip"]).matchAll(IP_SHORTCUT_RE));
+  const ipShortcut = primaryIpShortcut(ipShortcuts, tokenNegated);
   if (ipShortcut) {
     const ipNegated = tokenNegated(ipShortcut);
     if (ipShortcut[1].includes("/")) {
@@ -1608,6 +1611,8 @@ function _parseExQLRaw(rawQuery: string): ParsedQuery {
         { field: "destinationIp", operator: "=", value: ipShortcut[1], ipEither: true });
     }
   }
+  const ipMore = secondaryIpShortcuts(ipShortcuts, ipShortcut, tokenNegated);
+  filters.push(...ipMore.filters);
 
   // net:10.0.0.0/24 or cidr:10.0.0.0/24 — CIDR match on source or destination IP
   const netShortcut = maskForeignQuotedSpans(["net", "cidr"]).match(/\b(?:net|cidr):(\d{1,3}\.\d{1,3}\.\d{1,3}\.\d{1,3}\/\d{1,2})/);
@@ -2042,6 +2047,15 @@ function _parseExQLRaw(rawQuery: string): ParsedQuery {
     else filters.push({ field, operator: "in", value: vals.join(",") });
   }
 
+  // A leading NOT inverts the comparison: `NOT level=error` ran as level=error.
+  const kvPolarity = (m: RegExpMatchArray, op: FilterOp): FilterOp => {
+    const at = m.index ?? 0;
+    if (!/\bNOT\s+$/i.test(_kvScanSegment.slice(Math.max(0, at - 8), at))) return op;
+    const inv = EXQL_NEGATED_OP[op];
+    if (!inv) throw new ExQLUnsupportedNegationError(`${m[1]} ${op}`);
+    return inv;
+  };
+
   // Comparison operators: field = value, field >= value, etc. (only when no OR detected for that field)
   const kvMatches = orKvMap.size === 0
     ? _kvScanSegment.matchAll(/(@?[\w.]+)\s*(=|!=|>=|<=|>|<)\s*(?:"([^"]+)"|'([^']+)'|([^'"\s|]+))/g)
@@ -2058,7 +2072,7 @@ function _parseExQLRaw(rawQuery: string): ParsedQuery {
       // making the entire feature look broken. Drop the filter when the
       // source value is the literal selector word.
       if (field === "source" && value.toLowerCase() === "logs" && m[2] === "=") continue;
-      filters.push({ field: normalizeField(m[1]), operator: m[2] as any, value });
+      filters.push({ field: normalizeField(m[1]), operator: kvPolarity(m, m[2] as FilterOp), value });
     }
   }
   // Text operators: field contains value, field starts_with value, etc.
@@ -2082,7 +2096,7 @@ function _parseExQLRaw(rawQuery: string): ParsedQuery {
     const field = m[1].toLowerCase();
     if (kvKnown(field)) {
       const value = m[3] ?? m[4] ?? m[5] ?? "";
-      filters.push({ field: normalizeField(m[1]), operator: m[2].toLowerCase().replace(/\s+/g, "_") as any, value });
+      filters.push({ field: normalizeField(m[1]), operator: kvPolarity(m, m[2].toLowerCase().replace(/\s+/g, "_") as FilterOp), value });
     }
   }
 
@@ -2455,6 +2469,7 @@ function _parseExQLRaw(rawQuery: string): ParsedQuery {
 
   // ── Parse pipes ──
   const pipes: Pipe[] = [];
+  for (const orGroups of ipMore.orGroups) pipes.push({ type: "where_or", args: { orGroups } });
   // A `where` leaf the grammar could not read. It used to be DROPPED and the
   // query ran without it — `where fw-action = deny` returned every row of the
   // tenant with a warning nobody reads at execution time (2026-10-14). A filter
@@ -3406,12 +3421,12 @@ async function _executeExQLCore(query: string, tenantId: string | null, offset =
         // Only the POSITIVE pair is OR-joined. `NOT ip:X` emits src!=X AND dst!=X
         // (De Morgan); OR-joining those would match every row (V89-001).
         // Only the `ip:X` pair (ipEither) — an explicit `sourceIp=X destinationIp=X` is an AND.
-        if (ipFilters.length >= 2 && ipFilters[0].value === ipFilters[1].value && ipFilters[0].ipEither && ipFilters[1].ipEither
-            && ipFilters[0].operator === "=" && ipFilters[1].operator === "=") {
+        if (isIpEitherPair(ipFilters)) {
           conditions.push(or(
             eq(securityLogs.sourceIp, ipFilters[0].value),
             sql`${securityLogs.destinationIp} = ${ipFilters[0].value}`
           ));
+          for (const f of ipFilters.slice(2)) conditions.push(buildCondition(securityLogs, f));
         } else if (ipFilters.length > 0) {
           for (const f of ipFilters) conditions.push(buildCondition(securityLogs, f));
         }
@@ -4848,8 +4863,10 @@ async function _executeExQLCore(query: string, tenantId: string | null, offset =
         {
           const ipF = parsed.filters.filter(f => f.field === "sourceIp" || f.field === "destinationIp");
           const rest = parsed.filters.filter(f => f.field !== "sourceIp" && f.field !== "destinationIp");
-          if (ipF.length >= 2 && ipF[0].value === ipF[1].value) {
+          // Positive pair only (V89-001, never fixed here); later ip filters apply.
+          if (isIpEitherPair(ipF)) {
             conditions.push(or(buildAlertCondition(ipF[0]), buildAlertCondition(ipF[1])));
+            for (const f of ipF.slice(2)) conditions.push(buildAlertCondition(f));
           } else {
             for (const f of ipF) conditions.push(buildAlertCondition(f));
           }
@@ -4935,8 +4952,9 @@ async function _executeExQLCore(query: string, tenantId: string | null, offset =
         // dest"); OR the pair rather than AND (mirrors the alerts/securityLogs path).
         const offIpF = allFilters.filter(f => f.field === "sourceIp" || f.field === "destinationIp");
         const offRest = allFilters.filter(f => f.field !== "sourceIp" && f.field !== "destinationIp");
-        if (offIpF.length >= 2 && offIpF[0].value === offIpF[1].value) {
+        if (isIpEitherPair(offIpF)) {
           conditions.push(or(buildOffenseFieldCond(offIpF[0]), buildOffenseFieldCond(offIpF[1])));
+          for (const f of offIpF.slice(2)) conditions.push(buildOffenseFieldCond(f));
         } else {
           for (const f of offIpF) conditions.push(buildOffenseFieldCond(f));
         }

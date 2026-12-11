@@ -621,7 +621,7 @@ jobs:
       # through the engine. Before it, 33 came out wrong, and "except from X"
       # searched for X only.
       - if: *j3s3
-        name: Plain-English benchmark (60 analyst phrasings read back through the engine)
+        name: Plain-English benchmark (110 analyst phrasings in two rounds, read back through the engine)
         run: npx tsx tests/nl-plain-english-benchmark.test.ts
       # The engine's own syntax-help examples must pass its validator, and the
       # validator must know the columns an aggregation produces — 26 examples
@@ -5231,6 +5231,9 @@ jobs:
       - if: *j10s7
         name: "A catalogued payload field is read at the spelling the catalogue advertises (101 mixed-case paths; search and the rule engine agree on all 1,011)"
         run: npx tsx tests/a-catalogued-field-keeps-its-case.test.ts
+      - if: *j10s7
+        name: "Every ip: in a query applies, and NOT before field=value inverts it (NOT level=error used to return only errors)"
+        run: npx tsx tests/exql-every-ip-and-negated-comparison-applies.test.ts
       - if: *j10s7
         name: "A quoted value may end in a backslash — the pipes, the time token and the boolean leaves after it all survive"
         run: npx tsx tests/a-quoted-value-may-end-in-a-backslash.test.ts
