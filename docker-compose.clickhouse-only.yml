@@ -10,7 +10,7 @@
 services:
 
   clickhouse:
-    image: clickhouse/clickhouse-server:24.3-alpine@sha256:c3f166f4a80098480463d897a63f6867d24e3a7661fc1fe72e889788115a25f1
+    image: clickhouse/clickhouse-server:24.12-alpine@sha256:cd450891db46cc6ffe313ca2b0fb7dbfb897a6873ca74a724cbe050a2cf62621
     container_name: exsiem-clickhouse
     restart: unless-stopped
     ports:
