@@ -11,6 +11,15 @@
 
 **Version 2.1406.0** | Free & Open Source | Enterprise-Grade Security | **3,499 Log Parsers · 1,143 Detection Rules · 42 Endpoint Agent Rules · 52 SOAR Playbooks** | **[Benchmarks](BENCHMARKS.md)**
 
+> **The ExSIEM beta is open to everyone.** Install it straight from this repository
+> ([Quick Start](#quick-start)); no sign-up, invitation or key. To join the beta
+> community, sign in with GitHub at **[exsiem.com/community](https://exsiem.com/community)**:
+> a step-by-step install guide, tutorials and videos you can comment on, a test plan, and a
+> call every two weeks with the maintainer. Help, troubleshooting and upgrade steps:
+> **[exsiem.com/support](https://exsiem.com/support)**. Watch the
+> [demo](https://exsiem.com/#demo). Bugs and feature requests go to
+> [GitHub Issues](https://github.com/ExSIEM/ExSIEM/issues).
+
 ExSIEM (**Extended SIEM**) is a **free, open-source (AGPLv3) SIEM** built on the architecture the next
 generation of security platforms is converging on: **storage decoupled from
 compute**, with hot search in PostgreSQL, a ClickHouse long-range tier, and a
@@ -4169,6 +4178,12 @@ When an admin registers their account, ExSIEM optionally sends a single JSON pay
 - See your support tier (Community or Registered)
 - Register your installation with a company name
 - Get links to GitHub Issues and the support portal
+
+**Help and the beta community** live on the website: troubleshooting, upgrade steps and
+where to report what at [exsiem.com/support](https://exsiem.com/support) (the same
+address the in-app help links use), and the beta community — install guide, tutorials,
+videos and the bi-weekly call — at [exsiem.com/community](https://exsiem.com/community),
+with a GitHub sign-in.
 
 **Air-gapped deployments:** Use `--offline` during install — phone-home is permanently disabled. The Support page shows an offline notice. No outbound requests are ever made.
 
