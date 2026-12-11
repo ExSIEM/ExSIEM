@@ -15,9 +15,10 @@
  * compose file must read `name:tag@sha256:<64 hex>`:
  *   - the digest is what is pulled (Docker ignores the tag when both are given);
  *   - the tag is what a reader and Dependabot understand. Dependabot's `docker`
- *     and `docker-compose` entries in .github/dependabot.yml move tag and
- *     digest together, majors excluded (postgres 16 → 17 cannot open an
- *     existing data directory). A pin nobody bumps stops receiving the base
+ *     and `docker-compose` entries in .github/dependabot.yml move the digest
+ *     within its tag and never the tag itself (majors and minors ignored: the
+ *     first run proposed ubuntu 22.04 → 22.10, python 3.11 → 3.13 and
+ *     ClickHouse 24.3 → 24.12). A pin nobody bumps stops receiving the base
  *     image's security fixes, so the Dependabot coverage is checked here too.
  *   - one name:tag has one digest everywhere, so the two Dockerfiles and the
  *     two compose stacks cannot drift onto different images under one label.
@@ -134,8 +135,14 @@ for (const [eco, files] of [["docker", dockerfiles], ["docker-compose", composes
     ok(dirs.has(dir), `${eco} entry covers ${dir}`);
   }
   for (const u of entries) {
-    ok(!!u.ignore?.some((r) => r["dependency-name"] === "*" && r["update-types"]?.includes("version-update:semver-major")),
-      `${eco} entry ignores major versions (a postgres major cannot open the previous data directory)`);
+    // Only the digest may move. A "minor" image tag change is a real version
+    // change: the first run proposed ubuntu 22.04 → 22.10 (out of support),
+    // python 3.11 → 3.13 (breaks the hash-locked requirements) and ClickHouse
+    // 24.3 → 24.12. A postgres major cannot open the previous data directory.
+    for (const level of ["major", "minor"]) {
+      ok(!!u.ignore?.some((r) => r["dependency-name"] === "*" && r["update-types"]?.includes(`version-update:semver-${level}`)),
+        `${eco} entry ignores ${level} versions, so only the digest moves and the tag never does`);
+    }
   }
 }
 

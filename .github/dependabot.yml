@@ -57,16 +57,21 @@ updates:
   # nobody bumps stops receiving the base image's security fixes; these two
   # entries move them, tag and digest together.
   #
-  # Majors are ignored: postgres 16 → 17 cannot open an existing 16 data
-  # directory, and node / python / golang majors are deliberate migrations
-  # (go-processor's Go line is held by its own test).
+  # Only the digest moves; the tag never does. Majors AND minors are ignored,
+  # because for images a "minor" is a real version change: the first run of
+  # these entries proposed ubuntu 22.04 → 22.10 (a non-LTS release already
+  # out of support), python 3.11 → 3.13 (the AI service's requirements.lock
+  # is hashed for 3.11 wheels) and ClickHouse 24.3 → 24.12 (a database engine
+  # upgrade). Same-tag digest bumps — the base image's security rebuilds —
+  # still come through. Changing a tag (postgres 16 → 17 cannot open a 16
+  # data directory) is a deliberate change by hand.
   - package-ecosystem: docker
     directories: ["/", "/deploy", "/go-processor"]
     schedule:
       interval: weekly
     ignore:
       - dependency-name: "*"
-        update-types: ["version-update:semver-major"]
+        update-types: ["version-update:semver-major", "version-update:semver-minor"]
     groups:
       base-images:
         patterns: ["*"]
@@ -80,7 +85,7 @@ updates:
       interval: weekly
     ignore:
       - dependency-name: "*"
-        update-types: ["version-update:semver-major"]
+        update-types: ["version-update:semver-major", "version-update:semver-minor"]
     groups:
       service-images:
         patterns: ["*"]

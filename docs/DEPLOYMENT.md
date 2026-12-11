@@ -535,10 +535,12 @@ both are given), the tag is what a reader — and the updater — understands.
 
 A pin nobody moves freezes a deployment on an unpatched base, so the pins and
 their updater came in together. `.github/dependabot.yml` has `docker` and
-`docker-compose` entries that propose a new digest (tag and digest together)
-weekly, after a seven-day cooldown, and never a major version — PostgreSQL 17
-cannot open a PostgreSQL 16 data directory, so a major is a migration, not an
-update. A release therefore ships the base images it was tested on, and picks
+`docker-compose` entries that propose a new digest for the same tag weekly,
+after a seven-day cooldown, and never a new tag: major and minor tag changes
+are ignored. For images a "minor" is a real version change — the first run
+proposed ubuntu 22.04 → 22.10, python 3.11 → 3.13 and ClickHouse 24.3 → 24.12 —
+and PostgreSQL 17 cannot open a PostgreSQL 16 data directory, so moving a tag
+is a deliberate change, made by hand. A release therefore ships the base images it was tested on, and picks
 up their security fixes through those reviewed bumps.
 
 `tests/container-images-are-digest-pinned.test.ts` refuses a tag-only image in
