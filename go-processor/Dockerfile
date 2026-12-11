@@ -4,7 +4,7 @@
 # rebuilding an image from an unsupported tag picks up no security fixes.
 # tests/go-processor-builds-on-supported-branches.test.ts holds the versions
 # here, in go.mod and in CI together, and goes red when their support ends.
-FROM golang:1.27-alpine3.24 AS builder
+FROM golang:1.27-alpine3.24@sha256:f1ef89abc78421e7cf93adc301a92692c46fa5e082b4fdc5b6ca3088661ead33 AS builder
 
 WORKDIR /src
 
@@ -20,7 +20,7 @@ RUN CGO_ENABLED=0 GOOS=linux GOARCH=amd64 \
     go build -ldflags="-s -w" -trimpath -o /exsiem-loadgen ./cmd/loadgen
 
 # ── Minimal runtime image ──────────────────────────────────────────────────
-FROM alpine:3.24
+FROM alpine:3.24@sha256:f59abe656b692d901e184be3445e084786602108599d2a51d229c0f5a48c71bf
 
 RUN apk add --no-cache ca-certificates wget \
     && addgroup -S exsiem && adduser -S -G exsiem exsiem \

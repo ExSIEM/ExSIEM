@@ -7,7 +7,7 @@
 # github.com/mtrojnar/osslsigncode/releases), identical in Dockerfile and
 # deploy/Dockerfile — tests/certificates-sign-the-agent-installers.test.ts holds
 # the two together. A tarball that does not match the checksum fails the build.
-FROM node:22-alpine@sha256:4e5e4d771c83a7427bf92fa7706b43a3bb0e0374ff2583319a4af2e46e05e694 AS osslsigncode
+FROM node:22-alpine@sha256:2dcba0c1231f6aeb65339ab6c76a46f4c1e5f697de5a48243abdcbf50edbc498 AS osslsigncode
 ARG OSSLSIGNCODE_VERSION=2.11
 ARG OSSLSIGNCODE_SHA256=3fea107e9e32a17fc0bb8af35805f5f4fcb1cc16416a61cd7ca5a14223473849
 RUN apk add --no-cache build-base cmake openssl-dev zlib-dev curl \
@@ -19,14 +19,14 @@ RUN apk add --no-cache build-base cmake openssl-dev zlib-dev curl \
  && cmake --build /tmp/build -j"$(nproc)" \
  && cmake --install /tmp/build --strip
 
-FROM node:22-alpine AS builder
+FROM node:22-alpine@sha256:2dcba0c1231f6aeb65339ab6c76a46f4c1e5f697de5a48243abdcbf50edbc498 AS builder
 WORKDIR /app
 COPY package*.json ./
 RUN npm ci --production=false
 COPY . .
 RUN npm run build
 
-FROM node:22-alpine AS production
+FROM node:22-alpine@sha256:2dcba0c1231f6aeb65339ab6c76a46f4c1e5f697de5a48243abdcbf50edbc498 AS production
 WORKDIR /app
 # msitools: lets the server bake each agent's URL and key into the Windows MSI
 # (server/agentMsi.ts). Without it the Agents page falls back to the PowerShell

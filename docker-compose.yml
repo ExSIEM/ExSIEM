@@ -38,7 +38,7 @@ x-exsiem-owner: &exsiem-owner
 services:
 
   clickhouse:
-    image: clickhouse/clickhouse-server:24.3-alpine
+    image: clickhouse/clickhouse-server:24.3-alpine@sha256:c3f166f4a80098480463d897a63f6867d24e3a7661fc1fe72e889788115a25f1
     container_name: exsiem-clickhouse
     restart: unless-stopped
     ports:
@@ -77,7 +77,7 @@ services:
       start_period: 90s
 
   postgres:
-    image: postgres:16-alpine
+    image: postgres:16-alpine@sha256:38fc304aa5b136f221507ef048367b45c83eb46f171b72bb944de128966a79d6
     container_name: exsiem-postgres
     restart: unless-stopped
     ports:
@@ -113,7 +113,7 @@ services:
       retries: 5
 
   redis:
-    image: redis:7-alpine
+    image: redis:7-alpine@sha256:7f7d30b7fdd09467bac58198a1f166dd69789d348d4fe859cccb20e0cf287fbe
     container_name: exsiem-redis
     restart: unless-stopped
     ports:

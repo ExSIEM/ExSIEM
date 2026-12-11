@@ -50,3 +50,40 @@ updates:
     schedule:
       interval: weekly
     labels: [dependencies, ci]
+
+  # Container images. Every FROM and compose `image:` names its tag AND the
+  # multi-arch index digest (tests/container-images-are-digest-pinned.test.ts),
+  # so a rebuild cannot pull a different image than the one released. A digest
+  # nobody bumps stops receiving the base image's security fixes; these two
+  # entries move them, tag and digest together.
+  #
+  # Majors are ignored: postgres 16 → 17 cannot open an existing 16 data
+  # directory, and node / python / golang majors are deliberate migrations
+  # (go-processor's Go line is held by its own test).
+  - package-ecosystem: docker
+    directories: ["/", "/deploy", "/go-processor"]
+    schedule:
+      interval: weekly
+    ignore:
+      - dependency-name: "*"
+        update-types: ["version-update:semver-major"]
+    groups:
+      base-images:
+        patterns: ["*"]
+    labels: [dependencies, docker]
+    cooldown:
+      default-days: 7
+
+  - package-ecosystem: docker-compose
+    directories: ["/", "/deploy"]
+    schedule:
+      interval: weekly
+    ignore:
+      - dependency-name: "*"
+        update-types: ["version-update:semver-major"]
+    groups:
+      service-images:
+        patterns: ["*"]
+    labels: [dependencies, docker]
+    cooldown:
+      default-days: 7

@@ -10,7 +10,7 @@
 # github.com/mtrojnar/osslsigncode/releases), identical in Dockerfile and
 # deploy/Dockerfile — tests/certificates-sign-the-agent-installers.test.ts holds
 # the two together. A tarball that does not match the checksum fails the build.
-FROM node:22-alpine@sha256:4e5e4d771c83a7427bf92fa7706b43a3bb0e0374ff2583319a4af2e46e05e694 AS osslsigncode
+FROM node:22-alpine@sha256:2dcba0c1231f6aeb65339ab6c76a46f4c1e5f697de5a48243abdcbf50edbc498 AS osslsigncode
 ARG OSSLSIGNCODE_VERSION=2.11
 ARG OSSLSIGNCODE_SHA256=3fea107e9e32a17fc0bb8af35805f5f4fcb1cc16416a61cd7ca5a14223473849
 RUN apk add --no-cache build-base cmake openssl-dev zlib-dev curl \
@@ -23,7 +23,7 @@ RUN apk add --no-cache build-base cmake openssl-dev zlib-dev curl \
  && cmake --install /tmp/build --strip
 
 # ── Build Stage ───────────────────────────────────────────────────────────────
-FROM node:22-alpine AS builder
+FROM node:22-alpine@sha256:2dcba0c1231f6aeb65339ab6c76a46f4c1e5f697de5a48243abdcbf50edbc498 AS builder
 
 RUN apk add --no-cache python3 make g++ libc6-compat
 
@@ -51,7 +51,7 @@ COPY vite.config.ts tailwind.config.ts postcss.config.js components.json drizzle
 RUN npm run build
 
 # ── Production Stage ──────────────────────────────────────────────────────────
-FROM node:22-alpine AS production
+FROM node:22-alpine@sha256:2dcba0c1231f6aeb65339ab6c76a46f4c1e5f697de5a48243abdcbf50edbc498 AS production
 
 RUN addgroup -g 1001 -S exsiem && adduser -S exsiem -u 1001 -G exsiem
 # git: the configuration backup to Git (Backup & Recovery) shells out to it.

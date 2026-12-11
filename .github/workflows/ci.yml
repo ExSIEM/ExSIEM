@@ -169,6 +169,9 @@ jobs:
         name: Third-party actions are pinned to commit SHAs (H-05)
         run: npx tsx tests/workflow-actions-sha-pinned.test.ts
       - if: *j3s3
+        name: Container images are pinned to digests (RG-11)
+        run: npx tsx tests/container-images-are-digest-pinned.test.ts
+      - if: *j3s3
         name: The manual release path proves provenance (H-04)
         run: npx tsx tests/release-workflow-provenance.test.ts
       - if: *j3s3

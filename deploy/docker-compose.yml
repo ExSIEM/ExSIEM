@@ -180,7 +180,7 @@ services:
   # PostgreSQL database
   postgres:
     labels: *exsiem-owner
-    image: postgres:16-alpine
+    image: postgres:16-alpine@sha256:38fc304aa5b136f221507ef048367b45c83eb46f171b72bb944de128966a79d6
     container_name: exsiem-db
     restart: unless-stopped
     environment:
@@ -217,7 +217,7 @@ services:
   # repo's docker/clickhouse/ (paths are relative to this file, i.e. ../docker/...).
   clickhouse:
     labels: *exsiem-owner
-    image: clickhouse/clickhouse-server:24.3-alpine
+    image: clickhouse/clickhouse-server:24.3-alpine@sha256:c3f166f4a80098480463d897a63f6867d24e3a7661fc1fe72e889788115a25f1
     container_name: exsiem-clickhouse
     restart: unless-stopped
     environment:
@@ -256,7 +256,7 @@ services:
   # Redis for session storage and caching (optional)
   redis:
     labels: *exsiem-owner
-    image: redis:7-alpine
+    image: redis:7-alpine@sha256:7f7d30b7fdd09467bac58198a1f166dd69789d348d4fe859cccb20e0cf287fbe
     container_name: exsiem-redis
     restart: unless-stopped
     command: redis-server --requirepass ${REDIS_PASSWORD:?set REDIS_PASSWORD in .env}
@@ -273,7 +273,7 @@ services:
   # Nginx reverse proxy
   nginx:
     labels: *exsiem-owner
-    image: nginx:alpine
+    image: nginx:alpine@sha256:15306c4d74667b1bc983f3683fd35331b2eceb1325c860df6905b568b3a0ebbb
     container_name: exsiem-nginx
     restart: unless-stopped
     ports:

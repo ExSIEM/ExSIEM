@@ -125,20 +125,13 @@ console.log("\n══ requirements.txt says what is true ══");
 }
 
 console.log("\n══ base images: digest-pinned, or on the shrinking list of tag-only FROM lines ══");
-// The Dockerfile base images still referenced by TAG, as of 2.1402.0. Their
-// digests could not be resolved from the remediation host. Pin one
+// Dockerfile base images still referenced by tag alone. A new FROM is pinned
 // (`FROM node:22-alpine@sha256:<index digest>`, resolved with
-// `docker buildx imagetools inspect node:22-alpine`) and delete its line here.
-const TAG_ONLY_BASELINE = new Set([
-  "Dockerfile: node:22-alpine AS builder",
-  "Dockerfile: node:22-alpine AS production",
-  "Dockerfile.art-runner: ubuntu:22.04",
-  "deploy/Dockerfile: node:22-alpine AS builder",
-  "deploy/Dockerfile: node:22-alpine AS production",
-  "deploy/Dockerfile.ai-service: python:3.11-slim AS base",
-  "go-processor/Dockerfile: golang:1.27-alpine3.24 AS builder",
-  "go-processor/Dockerfile: alpine:3.24",
-]);
+// `docker buildx imagetools inspect node:22-alpine`), never added here.
+// Emptied when every base image was pinned (RG-11, with
+// tests/container-images-are-digest-pinned.test.ts, which also holds the
+// compose images and the Dependabot entries that move them). It stays empty.
+const TAG_ONLY_BASELINE = new Set<string>([]);
 {
   const stageNames = new Map<string, Set<string>>();
   const tagOnly: string[] = [];
