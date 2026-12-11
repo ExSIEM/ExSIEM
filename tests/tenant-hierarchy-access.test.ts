@@ -422,12 +422,20 @@ try {
   console.log("\n── 9. a link change takes effect on the next request ──");
   {
     ok(await effectiveRole(U.GP_ADMIN, T.A1) === "admin", "GP admin is admin in A1 (snapshot warm)");
-    await call(U.SUPER, "PATCH", `/api/tenant-hierarchy/${T.A1}/link`, { body: { parentAccess: "triage" } });
-    ok(await effectiveRole(U.GP_ADMIN, T.A1) === "analyst", "the NEXT request after A1's link turns triage is analyst — no 30-second window");
+    // Each link change's own status is checked, and the role actually returned
+    // is printed: CI on 7d9a350 failed "…and restored the same way" once with
+    // nothing to say whether the restore was refused or the role was stale
+    // (five local runs passed, and no server error was logged).
+    const toTriage = await call(U.SUPER, "PATCH", `/api/tenant-hierarchy/${T.A1}/link`, { body: { parentAccess: "triage" } });
+    ok(toTriage.status === 200, `the superadmin turns A1's link to triage (${toTriage.status} ${toTriage.status === 200 ? "" : JSON.stringify(toTriage.json)})`);
+    const asTriage = await effectiveRole(U.GP_ADMIN, T.A1);
+    ok(asTriage === "analyst", `the NEXT request after A1's link turns triage is analyst — no 30-second window (got ${asTriage})`);
     ok((await call(U.GP_ADMIN, "PATCH", "/api/tenants/current", { tenant: T.A1, body: { alertThreshold: "high" } })).status === 403,
       "…and the admin action is refused on that same next request");
-    await call(U.SUPER, "PATCH", `/api/tenant-hierarchy/${T.A1}/link`, { body: { parentAccess: "manage" } });
-    ok(await effectiveRole(U.GP_ADMIN, T.A1) === "admin", "…and restored the same way");
+    const toManage = await call(U.SUPER, "PATCH", `/api/tenant-hierarchy/${T.A1}/link`, { body: { parentAccess: "manage" } });
+    ok(toManage.status === 200, `the superadmin turns it back to manage (${toManage.status} ${toManage.status === 200 ? "" : JSON.stringify(toManage.json)})`);
+    const restored = await effectiveRole(U.GP_ADMIN, T.A1);
+    ok(restored === "admin", `…and restored the same way (got ${restored})`);
     const cleared = await call(U.SUPER, "DELETE", `/api/tenant-hierarchy/${T.A2}/parent`);
     ok(cleared.status === 200 && cleared.json?.changed === true, "superadmin makes A2 top-level");
     ok((await call(U.GP_ADMIN, "GET", "/api/tenants/current", { tenant: T.A2 })).status === 403,
