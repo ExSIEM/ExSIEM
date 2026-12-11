@@ -716,6 +716,8 @@ The same fourteen steps on both families; where the tool differs, both are named
 
 ### Updating ExSIEM
 
+> **Installed from the private beta repository (`ExSIEM-fixed`)? Upgrade now.** That repository was deleted on 2026-12-10, and a server installed from it fetches updates from it, so it receives no fixes until it is moved to `ExSIEM/ExSIEM` once: a clone plus `exsiem-update --source`, or for Docker a clone that keeps the old Compose project name so it finds the existing database. Both are in [DEPLOYMENT.md → Upgrading a server installed from the private beta](DEPLOYMENT.md#upgrading-a-server-installed-from-the-private-beta-exsiem-fixed).
+
 **Routine updates** use the `exsiem-update` command the installer puts at `/usr/local/bin/exsiem-update`. Run it **from the install directory**; it clones `main` from GitHub into a root-owned staging directory and installs from that:
 
 ```bash

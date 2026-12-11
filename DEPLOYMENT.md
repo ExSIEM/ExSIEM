@@ -222,6 +222,48 @@ there:
 cd /opt/exsiem && sudo exsiem-update
 ```
 
+#### Upgrading a server installed from the private beta (`ExSIEM-fixed`)
+
+**Every server installed from `ExSIEM/ExSIEM-fixed` should upgrade now.** That
+private beta repository was deleted on 2026-12-10; `ExSIEM/ExSIEM` is the only
+source. A server installed from the beta repository has an updater that still
+fetches from it, so plain `sudo exsiem-update` has nothing to fetch, and it
+receives no fixes until it is moved over once.
+
+**Installed with `install.sh`** — update once from a clone of this repository:
+
+```bash
+sudo git clone --depth 1 https://github.com/ExSIEM/ExSIEM.git /root/ExSIEM-latest
+cd /opt/exsiem && sudo exsiem-update --source /root/ExSIEM-latest
+```
+
+This is an ordinary update: a rollback point first, `.env`, the database,
+uploads and custom content kept, the schema migrated additively. It also
+regenerates `exsiem-update` from the new source, so every later update is plain
+`sudo exsiem-update` against `ExSIEM/ExSIEM`.
+
+**Running under Docker Compose** — keep the data by keeping the project name.
+Compose names its volumes after the project, and the project after the folder
+the stack was started from: a beta stack started in `~/ExSIEM-fixed` keeps its
+database in `exsiem-fixed_postgres_data`. A new clone in a folder with another
+name would start a new, empty stack beside it — nothing lost, but nothing
+there either. So find the old name first and give it to the new clone:
+
+```bash
+docker volume ls --format '{{.Name}}' | grep _postgres_data     # e.g. exsiem-fixed_postgres_data
+git clone --depth 1 https://github.com/ExSIEM/ExSIEM.git ~/ExSIEM
+cp ~/ExSIEM-fixed/.env ~/ExSIEM/.env                            # the settings, unchanged
+echo 'COMPOSE_PROJECT_NAME=exsiem-fixed' >> ~/ExSIEM/.env        # the part before _postgres_data
+(cd ~/ExSIEM-fixed && docker compose down)                       # stops the old containers; volumes stay
+cd ~/ExSIEM && docker compose up -d --build
+```
+
+For the production stack in `deploy/`, do the same in the `deploy/` folders
+(its `.env` lives there, and its project is usually `deploy`), with the same
+`-f` files you started it with. Never add `-v` to `docker compose down`: that
+deletes the volumes. The old folder can stay until the new stack is confirmed;
+starting it again rolls back.
+
 **A host that cannot reach GitHub** (air-gapped, or installed with `--offline`,
 where the helper makes no network call and requires a tree) takes the new release
 from a copy:
@@ -1047,16 +1089,8 @@ cd /opt/exsiem && sudo exsiem-update
 ```
 
 A server installed from the former private repository `ExSIEM/ExSIEM-fixed`
-(the November 2026 beta builds) has an updater that still looks there, and that
-repository no longer exists, so plain `sudo exsiem-update` cannot fetch
-anything. Update it from a clone of this repository instead:
-
-```bash
-sudo git clone --depth 1 https://github.com/ExSIEM/ExSIEM.git /root/ExSIEM-latest
-cd /opt/exsiem && sudo exsiem-update --source /root/ExSIEM-latest
-```
-
-The update replaces the updater too, so later updates need no `--source`.
+cannot fetch with plain `sudo exsiem-update`: upgrade it from a clone as in
+[Upgrading a server installed from the private beta](#upgrading-a-server-installed-from-the-private-beta-exsiem-fixed).
 
 Then run step 2. (See [Updating ExSIEM itself](#updating-exsiem-itself) for
 everything an update does.)

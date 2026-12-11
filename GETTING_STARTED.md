@@ -439,6 +439,12 @@ The AI analyst runs a multi-step investigation: it plans actions, queries your d
 
 ## Updating ExSIEM
 
+**Installed from the private beta repository (`ExSIEM-fixed`)?** Upgrade now,
+once, from a clone of `ExSIEM/ExSIEM`: that repository was deleted on
+2026-12-10, so its servers cannot fetch updates on their own. The steps, for
+`install.sh` and Docker servers, are in
+[DEPLOYMENT.md](DEPLOYMENT.md#upgrading-a-server-installed-from-the-private-beta-exsiem-fixed).
+
 Run the update helper from the install directory. It clones `main` from GitHub
 and installs it:
 
@@ -485,9 +491,9 @@ For Docker, use
 
 It clears the lockout and signs that account out everywhere. Nothing
 restarts, and log ingestion carries on. On a server installed before the
-command existed, run `sudo exsiem-update` first (a November 2026 beta build,
-installed from the former `ExSIEM-fixed` repository, updates from a clone
-instead: the two commands are in DEPLOYMENT.md).
+command existed, run `sudo exsiem-update` first. A server installed from the
+private beta repository (`ExSIEM-fixed`) upgrades from a clone instead:
+[DEPLOYMENT.md](DEPLOYMENT.md#upgrading-a-server-installed-from-the-private-beta-exsiem-fixed).
 
 The full procedure, including what the command will not do, is in
 [DEPLOYMENT.md](DEPLOYMENT.md#locked-out-of-an-admin-account-exsiem-reset-password).
