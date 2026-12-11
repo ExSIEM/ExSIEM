@@ -1046,8 +1046,20 @@ predates the command. Update first. Updating needs no one signed in:
 cd /opt/exsiem && sudo exsiem-update
 ```
 
-Then run step 2. (Updating from a copy of the source instead works the same
-way: see [Updating ExSIEM itself](#updating-exsiem-itself).)
+A server installed from the former private repository `ExSIEM/ExSIEM-fixed`
+(the November 2026 beta builds) has an updater that still looks there, and that
+repository no longer exists, so plain `sudo exsiem-update` cannot fetch
+anything. Update it from a clone of this repository instead:
+
+```bash
+sudo git clone --depth 1 https://github.com/ExSIEM/ExSIEM.git /root/ExSIEM-latest
+cd /opt/exsiem && sudo exsiem-update --source /root/ExSIEM-latest
+```
+
+The update replaces the updater too, so later updates need no `--source`.
+
+Then run step 2. (See [Updating ExSIEM itself](#updating-exsiem-itself) for
+everything an update does.)
 
 **What it will not do:**
 - Give a password to an account that signs in through single sign-on.
