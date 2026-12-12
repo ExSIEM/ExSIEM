@@ -5235,7 +5235,7 @@ jobs:
         name: "Every ip: in a query applies, and NOT before field=value inverts it (NOT level=error used to return only errors)"
         run: npx tsx tests/exql-every-ip-and-negated-comparison-applies.test.ts
       - if: *j10s7
-        name: "Every alerts/offenses filter applies or is refused (alerts user:jdoe used to list every alert); OR and parentheses work there"
+        name: "Every alerts/offenses filter applies or is refused (alerts user:jdoe used to list every alert); OR, parentheses, status: and plain-English 'a or b' lists work"
         run: npx tsx tests/exql-alerts-every-filter-applies-or-is-refused.test.ts
       - if: *j10s7
         name: "A quoted value may end in a backslash — the pipes, the time token and the boolean leaves after it all survive"

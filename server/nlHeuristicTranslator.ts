@@ -758,6 +758,36 @@ export function translateNaturalLanguageToExQL(query: string, filters: NlTransla
     haveUser = true;
   }
 
+  // ── Search terms listed with "or": "mimikatz or powershell", "psexec,
+  // wmic or winrm", "on web01 or web02". One OR group, read before topics
+  // and tools — each used to become its own condition, ANDed, so the search
+  // asked for an event naming both ("powershell" was even the log family,
+  // with "mimikatz" a keyword inside it). Only when at least one term is
+  // evidence rather than a topic: "ssh or rdp", "failed or blocked" stay
+  // with the topic and action passes.
+  {
+    const TERM = String.raw`[A-Za-z][\w.\\$-]{2,}`;
+    const re = new RegExp(String.raw`\b(${TERM}(?:\s*,\s*${TERM})*\s*,?\s+or\s+${TERM})\b`, "gi");
+    const topicWord = (t: string) => NL_TOPIC_RULES.some((r) => new RegExp(String.raw`^(?:${r.re.source})$`, "i").test(t.toLowerCase()));
+    const evidence = (t: string) => new RegExp(TOOL_WORDS.source, "i").test(t) || BINARY_TOKEN.test(t) || isHighValueLiteral(t) || /^[a-z][a-z0-9]*_[a-z0-9_.-]+$/i.test(t);
+    // On alerts and offenses a topic word is text in the alert, like any other term.
+    // "on web01 or web02": host names after a host cue are evidence too.
+    const rowSource = /\b(?:alerts?|offenses?)\b/i.test(rest);
+    for (const m of Array.from(rest.matchAll(re))) {
+      const terms = m[1].split(/\s*,\s*(?:or\s+)?|\s+or\s+/i).map((t) => t.trim()).filter(Boolean);
+      const hosts = hostCued(rest, terms[0]) && terms.every((t) => /^[a-z][\w-]*\d[\w-]*$/i.test(t));
+      if (terms.length < 2 || (!hosts && (terms.some((t) => !evidence(t) && !topicWord(t)) || !(rowSource || terms.some(evidence))))) continue;
+      // "not mentioning mimikatz or psexec", "except web01 or web02": the whole list is excluded.
+      const before = rest.slice(0, m.index ?? 0);
+      const prev = before.trim().split(/\s+/).pop()?.toLowerCase() ?? "";
+      const neg = negated.has(terms[0].toLowerCase()) || (negated.has(prev) && /^(?:mentioning|containing|matching|involving|with|about)$/.test(prev)) || /\b(?:not|except|excluding|exclude|without|other\s+than|but\s+not|ignoring)\s+(?:(?:mentioning|containing|matching|involving|with|about|from|for|on|by|host|hosts|server|servers)\s+){0,2}$/i.test(before);
+      // Hosts too are keywords here: a keyword matches the event's host fields, and
+      // the engine cannot OR two host: shortcuts on logs.
+      base.push(`${neg ? "NOT " : ""}(${terms.map(keywordLiteral).join(" OR ")})`);
+      rest = rest.replace(m[0], " ");
+    }
+  }
+
   // ── Activity the analyst named by what happened (NL_ACTIVITY_RULES). ──
   const activityPipes: string[] = [];
   for (const rule of NL_ACTIVITY_RULES) {

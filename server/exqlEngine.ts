@@ -77,7 +77,7 @@
  */
 
 import { IP_SHORTCUT_RE, primaryIpShortcut, secondaryIpShortcuts, isIpEitherPair } from "./exqlIpShortcuts";
-import { unsupportedFieldRefusal, ownField, planRowConditions, isNegLike, sourceEq, sourceLike, sourceInList, mitreTechniqueCond, scoreCond, textAnyOf } from "./exqlAlertFields";
+import { unsupportedFieldRefusal, ownField, planRowConditions, isNegLike, sourceEq, sourceLike, sourceInList, mitreTechniqueCond, scoreCond, textAnyOf, readRowAtom } from "./exqlAlertFields";
 import { regexTest, regexMayMatch } from "./lib/regexPrefilter";
 import { db } from "./db";
 import {
@@ -935,7 +935,7 @@ function readBooleanAtom(text: string, ctx: "base" | "where" | "row"): Filter[] 
   if (op) return [(ctx !== "where" ? { ...op, fieldRef: undefined } : op) as Filter];
   const colon = /^@?[\w.-]+:/.test(text);
   // An alert or offense has no log families: a bare word is text in its title or description.
-  if (ctx === "row") return [{ field: "message", operator: "contains", value: text.replace(/^(["'])(.*)\1$/, "$2"), anywhere: true }];
+  if (ctx === "row") return readRowAtom(text, () => readBooleanAtom(text, "base")) as Filter[];
   if (ctx === "where" && !colon) return text;
   let p: ParsedQuery | null;
   _keywordRoleDepth++;
@@ -990,16 +990,16 @@ function booleanFilterExpression(body: string, ctx: "base" | "where" | "row"): {
  * keyword search (planKeywordSearch) and returns null.
  */
 function booleanBase(seg: string): { prefix: string; result: ReturnType<typeof booleanFilterExpression> | null } | null {
-  if (!seg.trim() || !hasBooleanStructure(seg)) return null;
+  if (!seg.trim() || (!hasBooleanStructure(seg) && !/^(?:alerts?|offenses?)\s+\S/i.test(seg.trim()))) return null;
   let prefix = "", body = seg.trim(), routed = false;
   const m = body.match(/^(\S+)\s+(\S[\s\S]*)$/);
   if (m && !/[:=<>!("']/.test(m[1]) && !/^(?:AND|OR|NOT)$/i.test(m[1])) {
     const role = keywordWordRole(m[1]);
-    if (role.kind === "elsewhere") { // `alerts (status=new OR …)`, `alerts a OR b`: read by the grammar too, over that source's own fields
+    if (role.kind === "elsewhere") { // every alerts/offenses base is read by the grammar, over that source's own fields (readRowAtom)
       let src: string | null = null; _keywordRoleDepth++;
       try { src = _parseExQLRaw(m[1]).source; } catch { /* not a source word */ } finally { _keywordRoleDepth--; }
       const a = src === "alerts" || src === "offenses" ? parseBooleanExpression(m[2]) : null;
-      return a?.ok && booleanAtoms(a.node).every((t) => !!parseOperatorLeaf(t) || !t.includes(":")) ? { prefix: m[1], result: booleanFilterExpression(m[2], "row") } : null;
+      return a?.ok ? { prefix: m[1], result: booleanFilterExpression(m[2], "row") } : null;
     }
     const nextIsOr = /^OR\b/i.test(m[2]);
     if (role.kind === "routing" || (role.kind === "family" && !nextIsOr)) { prefix = m[1]; body = m[2].replace(/^AND\s+/i, ""); routed = role.kind === "routing"; }

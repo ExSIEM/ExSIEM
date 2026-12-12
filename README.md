@@ -2113,8 +2113,15 @@ list of fields it does, and a name or host is found by searching it as a word
 `alerts (status=new OR status=acknowledged)` used to search for the status
 `acknowledged)`, and `alerts mimikatz OR powershell` for the text "alerts
 mimikatz|powershell" — and `offenses riskScore != 50` no longer runs as `= 50`.
-Plain English follows: "new or acknowledged alerts" keeps both statuses, and
-"alerts on host web01" searches the alert text
+Words and shortcuts that vanished before the search ran now apply too:
+`alerts failed` and `alerts powershell` (words that name log families) search
+the alert text, `status:new` and `title:…` filter their fields, and
+`alerts title contains scan` works as it does on logs. Plain English follows:
+"new or acknowledged alerts" keeps both statuses, "alerts on host web01"
+searches the alert text, and **a list joined by "or" is an OR** — "mimikatz or
+powershell", "psexec, wmic or winrm", "errors on web01 or web02" used to ask
+for an event naming every one of them, and "events not mentioning mimikatz or
+psexec" searched *for* them
 (`tests/exql-alerts-every-filter-applies-or-is-refused.test.ts`).
 
 **Threshold hunts validate now.** `stats count by

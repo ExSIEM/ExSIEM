@@ -16,6 +16,12 @@
  *   4. The plain-English translator wrote some of those dropped filters
  *      (`alerts on host web01` → `alerts host:web01`) and kept only the first
  *      of two statuses ("new or acknowledged alerts" → `status=new`).
+ *   5. Words and shortcuts the base dropped before any executor saw them:
+ *      `alerts failed` / `alerts powershell` (log-family words), `status:new`
+ *      (stripped as a non-numeric HTTP status), `title contains x`, `high:`.
+ *   6. "mimikatz or powershell" in plain English became two conditions ANDed
+ *      — an event naming both — on logs and alerts alike, and "not mentioning
+ *      mimikatz or psexec" searched FOR them.
  *
  * Rows are seeded in a real tenant and every query is run through
  * executeExQL; the returned ids are compared with the set the question means.
@@ -56,6 +62,14 @@ const OFFENSES: Array<[string, string, string, string, number]> = [
   ["inv-c", "Lateral movement", "investigating", "critical", 95],
 ];
 
+/** [id suffix, message, host (the sending source), level] */
+const LOGS: Array<[string, string, string, string]> = [
+  ["m1", "sekurlsa::logonpasswords via mimikatz", "web01", "error"],
+  ["p1", "powershell -enc SQBFAFgA", "web02", "error"],
+  ["x1", "psexec service installed", "db01", "error"],
+  ["n1", "scheduled backup finished", "web03", "info"],
+];
+
 async function seed(): Promise<void> {
   await pool.query(`INSERT INTO tenants (id, name, contact_email) VALUES ($1,$2,$3) ON CONFLICT (id) DO NOTHING`,
     [TENANT, "alerts / offenses filter probe", `${TENANT}@example.test`]);
@@ -64,6 +78,12 @@ async function seed(): Promise<void> {
       `INSERT INTO alerts (id, tenant_id, title, description, severity, category, status, mitre_technique_ids, threat_score, confidence_score)
        VALUES ($1,$2,$3,'probe',$4,'probe',$5,$6,$7,$8)`,
       [`${TENANT}-${id}`, TENANT, title, severity, status, mitre, score, score === null ? null : score * 10]);
+  }
+  const now = Date.now();
+  for (const [i, [id, message, host, level]] of LOGS.entries()) {
+    await pool.query(
+      `INSERT INTO security_logs (id, tenant_id, timestamp, source, level, category, message) VALUES ($1,$2,$3,$4,$5,'probe',$6)`,
+      [`${TENANT}-${id}`, TENANT, new Date(now - (i + 1) * 60_000).toISOString(), host, level, message]);
   }
   for (const [id, title, status, severity, risk] of OFFENSES) {
     await pool.query(
@@ -144,6 +164,19 @@ async function main(): Promise<void> {
     const counts = Object.fromEntries(((agg.rows ?? []) as any[]).map((r) => [r.severity, Number(r.count)]));
     ok(counts.high === 1 && counts.low === 1 && Object.keys(counts).length === 2, `an OR under stats counts both branches (${JSON.stringify(counts)})`);
 
+    console.log("\n=== 3b. words and shortcuts the base used to drop ===");
+    await expect(`alerts powershell last 1d`, ["ack-ps"], "a log-family word is text in the alert");
+    await expect(`alerts brute last 1d`, ["inv-rdp"], "…another one");
+    await expect(`alerts NOT powershell last 1d`, ["new-mimi", "inv-rdp", "res-scan"], "…and its exclusion");
+    await expect(`alerts status:new last 1d`, ["new-mimi"], "status:new (was stripped as a non-numeric HTTP status)");
+    await expect(`alerts sev:high status:new last 1d`, ["new-mimi"], "sev:high status:new — both apply");
+    await expect(`alerts NOT status:new last 1d`, ["ack-ps", "inv-rdp", "res-scan"], "NOT status:new");
+    await expect(`alerts crit: last 1d`, ["ack-ps"], "a severity word with a colon");
+    await expect(`alerts title contains scan last 1d`, ["res-scan"], "title contains …");
+    await expect(`alerts title:RDP last 1d`, ["inv-rdp"], "title:…");
+    await expect(`offenses status:open last 1d`, ["open-a"], "offenses status:open");
+    await expect(`offenses failed last 1d`, [], "offenses: a family word is text (no offense says it)");
+
     console.log("\n=== 4. what the plain-English translator writes, run ===");
     const { translateNaturalLanguageToExQL } = await import("../server/nlHeuristicTranslator");
     const nl = async (q: string, want: string[]): Promise<void> => {
@@ -157,6 +190,13 @@ async function main(): Promise<void> {
     await nl(`offenses on server db01`, ["closed-b"]);
     await nl(`alerts for jdoe`, ["inv-rdp"]);
     await nl(`alerts with mitre T1059`, ["ack-ps"]);
+    await nl(`alerts about mimikatz or powershell`, ["new-mimi", "ack-ps"]);
+    await nl(`alerts not about mimikatz or powershell`, ["inv-rdp", "res-scan"]);
+    await nl(`ransomware or powershell alerts`, ["ack-ps"]);
+    await nl(`events mentioning mimikatz or powershell`, ["m1", "p1"]);
+    await nl(`events not mentioning mimikatz or psexec`, ["p1", "n1"]);
+    await nl(`psexec, mimikatz or powershell`, ["m1", "p1", "x1"]);
+    await nl(`errors on web01 or web02`, ["m1", "p1"]);
   } finally {
     await purgeTenant(pool as any, TENANT).catch(() => undefined);
     await pool.end().catch(() => undefined);

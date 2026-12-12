@@ -171,3 +171,44 @@ export function planRowConditions<P extends RowPipe>(source: "alerts" | "offense
   }
   return { refusal: unsupportedFieldRefusal(source, unknown), sqlPipes, restPipes };
 }
+
+/** `name:value` on an alert or offense, for the names the logs shortcuts do not cover (`status:new`, `title:x`, `assignee:bob`). */
+const ROW_COLON_NAMES: Record<string, string> = {
+  status: "status", severity: "severity", sev: "severity", title: "title", category: "category", source: "source",
+  assignee: "assignedTo", assignedto: "assignedTo", mitre: "mitreTechnique", technique: "mitreTechnique",
+  threatscore: "threatScore", confidence: "confidenceScore", confidencescore: "confidenceScore", risk: "riskScore", riskscore: "riskScore",
+};
+const EXACT_ROW_FIELDS = new Set(["status", "severity", "threatScore", "confidenceScore", "riskScore"]);
+type RowAtomFilter = { field: string; operator: string; value: string; anywhere?: boolean };
+const rowText = (value: string): RowAtomFilter[] => [{ field: "message", operator: "contains", value, anywhere: true }];
+
+/**
+ * One atom of an alerts/offenses base. A word is text in the title or
+ * description — `alerts failed` and `alerts powershell` used to vanish, the
+ * words being log families these rows do not have, and listed every alert. A
+ * `name:value` naming the row's own field is that field (`status:new` used to
+ * be stripped as an HTTP status that was not a number); any other is read as
+ * the logs shortcut when that names a real field (`ip:`, `src:`, `host:` —
+ * the executor refuses what the row does not carry), else as text.
+ */
+export function readRowAtom<T>(text: string, viaLogs: () => T): T | RowAtomFilter[] {
+  const quoted = text.match(/^(["'])(.*)\1$/);
+  if (quoted) return rowText(quoted[2]);
+  // `high:`, `crit:` — the severity words the logs pass strips as levels.
+  const sev = text.match(/^(crit(?:ical)?|high|med(?:ium)?|low|info(?:rmational)?):$/i)?.[1].toLowerCase();
+  if (sev) return [{ field: "severity", operator: "=", value: ({ crit: "critical", med: "medium", info: "informational" } as Record<string, string>)[sev] ?? sev }];
+  if (!/^@?[\w.-]+:/.test(text)) return rowText(text);
+  // A name the row owns is its field — read through the logs shortcuts first,
+  // `title:RDP` lost "RDP" to the RDP log family.
+  const m = text.match(/^([\w.]+):(.+)$/);
+  const field = m ? ROW_COLON_NAMES[m[1].toLowerCase()] : undefined;
+  if (m && field) {
+    const cmp = m[2].match(/^(>=|<=|!=|>|<|=)?(.+)$/)!;
+    return [{ field, operator: cmp[1] ?? (EXACT_ROW_FIELDS.has(field) ? "=" : "contains"), value: cmp[2] }];
+  }
+  const lr = viaLogs() as unknown;
+  const real = (f: RowAtomFilter) => !f.field.startsWith("_virtual_") && !(f.field === "message" && f.anywhere && f.value === text);
+  if (lr && typeof lr === "object" && !Array.isArray(lr)) return lr as T;            // { anyOf } — an ip: either-end pair
+  if (Array.isArray(lr) && lr.length > 0 && (lr as RowAtomFilter[]).every(real)) return lr as T;
+  return rowText(text);
+}
