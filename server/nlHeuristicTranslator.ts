@@ -568,6 +568,17 @@ function hostCued(text: string, tok: string): boolean {
  * `message:<tok>` filters, which looked only at the message text: a host name
  * carried in the event's source and payload returned nothing.
  */
+/** An alert status and how a question names it ("unacknowledged" is new, not acknowledged). */
+const ALERT_STATUS_WORDS: [string, RegExp][] = [
+  ["new", /\b(?:un[\s-]?acknowledged|untriaged|unreviewed|new)\b/i],
+  ["acknowledged", /(?<!un[\s-]?)\backnowledged\b/i],
+  ["investigating", /\b(?:being\s+investigated|under\s+investigation|investigating)\b/i],
+  ["escalated", /\bescalated\b/i],
+  ["resolved", /(?<!un[\s-]?)\bresolved\b/i],
+  ["closed", /\bclosed\b/i],
+  ["false_positive", /\bfalse[\s-]*positives?\b/i],
+];
+
 function keywordLiteral(tok: string): string {
   return `"${tok.replace(/"/g, "")}"`;
 }
@@ -922,13 +933,13 @@ export function translateNaturalLanguageToExQL(query: string, filters: NlTransla
         if (hi < ORDER.length - 1) base.push(`severity<=${ORDER[hi]}`);
       }
     }
-    if (/\b(?:un[\s-]?acknowledged|untriaged|unreviewed|new)\b/i.test(q)) base.push("status=new");
+    // Every status named is kept: "new or acknowledged alerts" is either one
+    // (it used to be `status=new` alone — the engine could not read the
+    // grouped OR on alerts until server/exqlAlertFields.ts).
+    const statuses = ALERT_STATUS_WORDS.filter(([, re]) => re.test(q)).map(([st]) => st);
+    if (statuses.length === 1) base.push(`status=${statuses[0]}`);
+    else if (statuses.length > 1) base.push(`(${statuses.map((st) => `status=${st}`).join(" OR ")})`);
     else if (/\b(?:open|unresolved|outstanding|active|pending)\b/i.test(q)) base.push("status!=resolved", "status!=closed", "status!=false_positive");
-    else if (/\bfalse[\s-]*positives?\b/i.test(q)) base.push("status=false_positive");
-    else if (/\bescalated\b/i.test(q)) base.push("status=escalated");
-    else if (/\b(?:being\s+investigated|under\s+investigation|investigating)\b/i.test(q)) base.push("status=investigating");
-    else if (/\bresolved\b/i.test(q)) base.push("status=resolved");
-    else if (/\bclosed\b/i.test(q)) base.push("status=closed");
     if (assignee) base.push(`assignedTo=${assignee[1]}`);
   } else if (/\bcritical\b/i.test(q)) base.push("level=error");
   else if (/\bhigh[\s-]*(?:severity|risk|priority)\b|\bseverity\s*(?:>=|>|=|is|of)?\s*(?:high|critical)\b/i.test(q)) base.push("level=error");
@@ -1089,12 +1100,13 @@ export function translateNaturalLanguageToExQL(query: string, filters: NlTransla
     if (kw) parts.push(/\sOR\s/.test(kw) && base.length > 0 ? `(${kw})` : kw);
   }
   if (lead) parts.unshift(lead);
-  // Alerts and offenses carry no user column: their executor treats a filter
-  // it cannot compile as no filter at all, so `alerts user:jdoe` would list
-  // every alert. The name is matched in the alert's text instead.
-  const ROW_SOURCES_WITHOUT_USER = new Set(["alerts", "offenses"]);
-  parts.push(...(lead && ROW_SOURCES_WITHOUT_USER.has(lead)
-    ? base.map((b) => b.replace(/^(NOT\s+)?user:(\S+)$/, (_m, n: string | undefined, u: string) => `${n ?? ""}${keywordLiteral(u)}`))
+  // Alerts and offenses carry no user, host or port column, and their executor
+  // refuses a filter on one (server/exqlAlertFields.ts) — before it did, it
+  // ignored the filter and listed every alert. The name, host or port is
+  // matched in the alert's title and description instead.
+  const ROW_SOURCES = new Set(["alerts", "offenses"]);
+  parts.push(...(lead && ROW_SOURCES.has(lead)
+    ? base.map((b) => b.replace(/(^|[\s(])(?:user|host|port):(\S+?)(?=$|[\s)])/g, (_m, pre: string, v: string) => `${pre}${keywordLiteral(v)}`))
     : base));
 
   // ── Time: the question's own window, else the page's controls, else 24h. ──

@@ -77,6 +77,7 @@
  */
 
 import { IP_SHORTCUT_RE, primaryIpShortcut, secondaryIpShortcuts, isIpEitherPair } from "./exqlIpShortcuts";
+import { unsupportedFieldRefusal, ownField, planRowConditions, isNegLike, sourceEq, sourceLike, sourceInList, mitreTechniqueCond, scoreCond, textAnyOf } from "./exqlAlertFields";
 import { regexTest, regexMayMatch } from "./lib/regexPrefilter";
 import { db } from "./db";
 import {
@@ -928,11 +929,13 @@ function keywordWordRole(word: string): KeywordWordRole {
 // alone, so `alias:value` means one thing everywhere; then `field:value` read
 // literally. Nothing is dropped: an atom nothing reads is an error.
 const _isPlainLeg = (f: Filter) => !f.field.startsWith("_") && !f.anywhere;
-function readBooleanAtom(text: string, ctx: "base" | "where"): Filter[] | { anyOf: Filter[][] } | string {
+function readBooleanAtom(text: string, ctx: "base" | "where" | "row"): Filter[] | { anyOf: Filter[][] } | string {
   const op = parseOperatorLeaf(text);
   // The base runs before any pipe computes a field, so its right-hand sides are literals.
-  if (op) return [(ctx === "base" ? { ...op, fieldRef: undefined } : op) as Filter];
+  if (op) return [(ctx !== "where" ? { ...op, fieldRef: undefined } : op) as Filter];
   const colon = /^@?[\w.-]+:/.test(text);
+  // An alert or offense has no log families: a bare word is text in its title or description.
+  if (ctx === "row") return [{ field: "message", operator: "contains", value: text.replace(/^(["'])(.*)\1$/, "$2"), anywhere: true }];
   if (ctx === "where" && !colon) return text;
   let p: ParsedQuery | null;
   _keywordRoleDepth++;
@@ -956,7 +959,7 @@ const _legKey = (f: Filter) => JSON.stringify([f.field, f.operator, f.value, f.v
  * A Boolean filter expression → the filters every alternative shares (AND) and
  * the remaining OR of AND-groups (a `where_or`), or the reason it is refused.
  */
-function booleanFilterExpression(body: string, ctx: "base" | "where"): { common: Filter[]; rest: Filter[][] | null } | { error: string } {
+function booleanFilterExpression(body: string, ctx: "base" | "where" | "row"): { common: Filter[]; rest: Filter[][] | null } | { error: string } {
   const ast = parseBooleanExpression(body);
   if (!ast.ok) return { error: `${body.trim()} (${ast.error})` };
   let badAtom: string | null = null;
@@ -975,7 +978,7 @@ function booleanFilterExpression(body: string, ctx: "base" | "where"): { common:
     common.push({ field: rest[0][0].field, operator: "in", value: rest.map((g) => g[0].value).join(",") });
     rest = null;
   }
-  const unsafe = rest?.flat().find((f) => !_isPlainLeg(f));
+  const unsafe = ctx === "row" ? undefined : rest?.flat().find((f) => !_isPlainLeg(f));
   if (unsafe) return { error: `${body.trim()} (a keyword, log-family word or multi-column shortcut cannot be one alternative of an OR — write it as a field predicate)` };
   return { common, rest };
 }
@@ -992,7 +995,12 @@ function booleanBase(seg: string): { prefix: string; result: ReturnType<typeof b
   const m = body.match(/^(\S+)\s+(\S[\s\S]*)$/);
   if (m && !/[:=<>!("']/.test(m[1]) && !/^(?:AND|OR|NOT)$/i.test(m[1])) {
     const role = keywordWordRole(m[1]);
-    if (role.kind === "elsewhere") return null;
+    if (role.kind === "elsewhere") { // `alerts (status=new OR …)`, `alerts a OR b`: read by the grammar too, over that source's own fields
+      let src: string | null = null; _keywordRoleDepth++;
+      try { src = _parseExQLRaw(m[1]).source; } catch { /* not a source word */ } finally { _keywordRoleDepth--; }
+      const a = src === "alerts" || src === "offenses" ? parseBooleanExpression(m[2]) : null;
+      return a?.ok && booleanAtoms(a.node).every((t) => !!parseOperatorLeaf(t) || !t.includes(":")) ? { prefix: m[1], result: booleanFilterExpression(m[2], "row") } : null;
+    }
     const nextIsOr = /^OR\b/i.test(m[2]);
     if (role.kind === "routing" || (role.kind === "family" && !nextIsOr)) { prefix = m[1]; body = m[2].replace(/^AND\s+/i, ""); routed = role.kind === "routing"; }
   }
@@ -4856,6 +4864,8 @@ async function _executeExQLCore(query: string, tenantId: string | null, offset =
         const conditions: any[] = tenantId ? [eq(alerts.tenantId, tenantId)] : [];
         if (parsed.timeRange?.start) conditions.push(gte(alerts.createdAt, parsed.timeRange.start));
         if (parsed.timeRange?.end)   conditions.push(lte(alerts.createdAt, parsed.timeRange.end));
+        const alertPlan = planRowConditions("alerts", parsed.filters, parsed.pipes); // was `1=1`: every alert
+        if (alertPlan.refusal) throw new ExQLUnsupportedFieldError(alertPlan.refusal.message, "alerts", alertPlan.refusal.supported);
         // The `ip:X` shortcut pushes sourceIp=X AND destinationIp=X with the SAME
         // value, meaning "X is source OR destination". Mirror the securityLogs
         // handling: OR the pair. AND'ing them would require an alert whose source
@@ -4872,7 +4882,7 @@ async function _executeExQLCore(query: string, tenantId: string | null, offset =
           }
           for (const f of rest) conditions.push(buildAlertCondition(f));
         }
-        for (const p of parsed.pipes) {
+        for (const p of alertPlan.sqlPipes) {
           if (p.type === "where") conditions.push(buildAlertCondition(p.args as Filter));
           else if (p.type === "where_or") {
             const orGroups = (p.args.orGroups as Filter[][]);
@@ -4907,7 +4917,7 @@ async function _executeExQLCore(query: string, tenantId: string | null, offset =
         ]);
         totalCount = alertsCnt[0]?.count || 0;
         rows = alertsRows;
-        rows = _applyPP(rows, parsed.pipes);
+        rows = _applyPP(rows, alertPlan.restPipes);
         break;
       }
 
@@ -4924,42 +4934,14 @@ async function _executeExQLCore(query: string, tenantId: string | null, offset =
         // unfiltered → every offense returned). Best-effort: match the IP against
         // the offense description/title text (where detectors record it) rather
         // than crashing or ignoring the filter.
-        const buildOffenseFieldCond = (f: Filter): any => {
-          if (f.field === "sourceIp" || f.field === "destinationIp") {
-            return isNegLike(f.operator)
-              ? and(sourceLike(offenses.title, f.value, f.operator), sourceLike(offenses.description, f.value, f.operator))
+        const buildOffenseFieldCond = (f0: Filter): any => {
+          const f = ownField(f0, "offenses"), op = f.operator;
+          if (f.field === "sourceIp" || f.field === "destinationIp" || f.field === "message") {
+            if (op === "in" || op === "not_in") return textAnyOf([offenses.title, offenses.description], f.field === "message" ? f.value : f.value.replace(/,/g, "|"), op);
+            return isNegLike(op)
+              ? and(sourceLike(offenses.title, f.value, op), sourceLike(offenses.description, f.value, op))
               : or(sourceLike(offenses.title, f.value, "contains"), sourceLike(offenses.description, f.value, "contains"));
           }
-          return buildCondition(offenses, f);
-        };
-
-        for (const p of parsed.pipes) {
-          if (p.type === "where_or") {
-            const orGroups = (p.args.orGroups as Filter[][]);
-            const ors = orGroups.map(group => {
-              const andConds = group.map(f => buildOffenseFieldCond(f));
-              return andConds.length === 1 ? andConds[0] : and(...andConds);
-            });
-            if (ors.length > 0) conditions.push(ors.length === 1 ? ors[0] : or(...ors));
-          }
-        }
-
-        const allFilters = [
-          ...parsed.filters,
-          ...parsed.pipes.filter(p => p.type === "where").map(p => p.args as Filter),
-        ];
-        // `ip:X` pushes sourceIp=X AND destinationIp=X (same value → "source OR
-        // dest"); OR the pair rather than AND (mirrors the alerts/securityLogs path).
-        const offIpF = allFilters.filter(f => f.field === "sourceIp" || f.field === "destinationIp");
-        const offRest = allFilters.filter(f => f.field !== "sourceIp" && f.field !== "destinationIp");
-        if (isIpEitherPair(offIpF)) {
-          conditions.push(or(buildOffenseFieldCond(offIpF[0]), buildOffenseFieldCond(offIpF[1])));
-          for (const f of offIpF.slice(2)) conditions.push(buildOffenseFieldCond(f));
-        } else {
-          for (const f of offIpF) conditions.push(buildOffenseFieldCond(f));
-        }
-        for (const f of offRest) {
-          const op = f.operator;
           if (f.field === "severity") {
             // Ordered severity comparison ranks within the offense severity domain;
             // otherwise honor in/not_in and NULL-inclusive `!=` (was a bare eq()
@@ -4967,32 +4949,35 @@ async function _executeExQLCore(query: string, tenantId: string | null, offset =
             const toks = ORDERED_OPS.has(op)
               ? severityTokensFor(op, f.value, ["informational", "low", "medium", "high", "critical"])
               : null;
-            if (toks) conditions.push(toks.length ? sourceInList(offenses.severity, toks, "in") : sql`1=0`);
-            else if (op === "in" || op === "not_in") conditions.push(sourceInList(offenses.severity, f.value.split(","), op));
-            else conditions.push(sourceEq(offenses.severity, f.value, op));
+            if (toks) return toks.length ? sourceInList(offenses.severity, toks, "in") : sql`1=0`;
+            return op === "in" || op === "not_in" ? sourceInList(offenses.severity, f.value.split(","), op) : sourceEq(offenses.severity, f.value, op);
           }
-          else if (f.field === "status") {
-            if (op === "in" || op === "not_in") conditions.push(sourceInList(offenses.status, f.value.split(","), op));
-            else conditions.push(sourceEq(offenses.status, f.value, op));
-          }
-          else if (f.field === "source") conditions.push(sourceLike(offenses.source, f.value, op));
-          else if (f.field === "category") conditions.push(sourceLike(offenses.category, f.value, op));
-          else if (f.field === "title")  conditions.push(sourceLike(offenses.title, f.value, op));
-          else if (f.field === "assignedTo") conditions.push(sourceLike(offenses.assignedTo, f.value, op));
-          else if (f.field === "message") conditions.push(isNegLike(op)
-            ? and(sourceLike(offenses.title, f.value, op), sourceLike(offenses.description, f.value, op))
-            : or(sourceLike(offenses.title, f.value, "contains"), sourceLike(offenses.description, f.value, "contains")));
-          else if (f.field === "riskScore") {
-            const val = parseFloat(f.value);
-            if (!isNaN(val)) {
-              if (f.operator === ">")  conditions.push(sql`${offenses.riskScore} > ${val}`);
-              else if (f.operator === "<")  conditions.push(sql`${offenses.riskScore} < ${val}`);
-              else if (f.operator === ">=") conditions.push(sql`${offenses.riskScore} >= ${val}`);
-              else if (f.operator === "<=") conditions.push(sql`${offenses.riskScore} <= ${val}`);
-              else conditions.push(eq(offenses.riskScore, val));
-            }
+          if (f.field === "status") return op === "in" || op === "not_in" ? sourceInList(offenses.status, f.value.split(","), op) : sourceEq(offenses.status, f.value, op);
+          if (f.field === "source" || f.field === "category" || f.field === "title" || f.field === "assignedTo") return sourceLike(offenses[f.field], f.value, op);
+          // A non-number was dropped and `!=` ran as `=`; scoreCond refuses the one and negates the other.
+          if (f.field === "riskScore") return scoreCond(offenses.riskScore, "riskScore", f.value, op);
+          const r = unsupportedFieldRefusal("offenses", [f]);
+          throw new ExQLUnsupportedFieldError(r!.message, "offenses", r!.supported);
+        };
+        const offPlan = planRowConditions("offenses", parsed.filters, parsed.pipes); // was dropped: every offense
+        if (offPlan.refusal) throw new ExQLUnsupportedFieldError(offPlan.refusal.message, "offenses", offPlan.refusal.supported);
+        for (const p of offPlan.sqlPipes) {
+          if (p.type === "where_or") {
+            const ors = (p.args.orGroups as Filter[][]).map(group => and(...group.map(f => buildOffenseFieldCond(f))));
+            if (ors.length > 0) conditions.push(or(...ors));
           }
         }
+        const allFilters = [...parsed.filters, ...offPlan.sqlPipes.filter(p => p.type === "where").map(p => p.args as Filter)].map(f => ownField(f, "offenses"));
+        // `ip:X` pushes sourceIp=X AND destinationIp=X (same value → "source OR
+        // dest"); OR the pair rather than AND (mirrors the alerts/securityLogs path).
+        const offIpF = allFilters.filter(f => f.field === "sourceIp" || f.field === "destinationIp");
+        if (isIpEitherPair(offIpF)) {
+          conditions.push(or(buildOffenseFieldCond(offIpF[0]), buildOffenseFieldCond(offIpF[1])));
+          for (const f of offIpF.slice(2)) conditions.push(buildOffenseFieldCond(f));
+        } else {
+          for (const f of offIpF) conditions.push(buildOffenseFieldCond(f));
+        }
+        for (const f of allFilters.filter(f => f.field !== "sourceIp" && f.field !== "destinationIp")) conditions.push(buildOffenseFieldCond(f));
 
         const where = and(...conditions);
         const aggPipe = parsed.pipes.find(p => p.type === "count" || p.type === "top" || p.type === "rare" || p.type === "stats");
@@ -5014,7 +4999,7 @@ async function _executeExQLCore(query: string, tenantId: string | null, offset =
         ]);
         totalCount = offensesCnt[0]?.count || 0;
         rows = offensesRows;
-        rows = _applyPP(rows, parsed.pipes);
+        rows = _applyPP(rows, offPlan.restPipes);
         break;
       }
 
@@ -8097,28 +8082,8 @@ function buildCondition(table: any, filter: Filter): any {
 // the exact opposite of the request. These helpers restore correct, NULL-
 // inclusive negation (a row whose field is NULL is not the excluded value, so an
 // exclusion filter must return it — mirrors buildCondition).
-function isNegLike(op: string): boolean {
-  return op === "not_contains" || op === "not_ilike" || op === "!=";
-}
-// Exact eq / NULL-inclusive not-equal for enum-ish columns (status, severity, category=).
-function sourceEq(col: any, value: string, op: string): any {
-  return op === "!=" ? sql`(${col} IS NULL OR ${col} <> ${value})` : eq(col, value as any);
-}
-// Substring contains / NULL-inclusive NOT-contains for free-text columns.
-function sourceLike(col: any, value: string, op: string): any {
-  const pat = `%${escapeLike(value)}%`;
-  return isNegLike(op) ? sql`(${col} IS NULL OR ${col} NOT ILIKE ${pat})` : ilike(col, pat);
-}
-// IN / NULL-inclusive NOT IN over a value set.
-function sourceInList(col: any, values: string[], op: string): any {
-  const uniq = [...new Set(values.map(v => v.trim()).filter(v => v.length))];
-  if (!uniq.length) return op === "not_in" ? sql`1=1` : sql`1=0`;
-  const list = sql.join(uniq.map(v => sql`${v}`), sql`, `);
-  return op === "not_in" ? sql`(${col} IS NULL OR ${col} NOT IN (${list}))` : sql`${col} IN (${list})`;
-}
-
-function buildAlertCondition(filter: Filter): any {
-  const op = filter.operator;
+function buildAlertCondition(f0: Filter): any {
+  const filter = ownField(f0, "alerts"), op = filter.operator;
   // Map security_logs level values to alert severity equivalents so that
   // "alerts level:error" or "alerts sev:high" work naturally across both tables.
   const ALERT_LEVEL_TO_SEV: Record<string, string[]> = {
@@ -8161,6 +8126,7 @@ function buildAlertCondition(filter: Filter): any {
     return sourceEq(alerts.category, filter.value, op);
   }
   if (filter.field === "message") {
+    if (op === "in" || op === "not_in") return textAnyOf([alerts.title, alerts.description], filter.value, op);
     // NULL-inclusive negation must exclude the term from BOTH title and description.
     return isNegLike(op)
       ? and(sourceLike(alerts.title, filter.value, op), sourceLike(alerts.description, filter.value, op))
@@ -8180,7 +8146,10 @@ function buildAlertCondition(filter: Filter): any {
     if (op === "in" || op === "not_in") return sourceInList(col, filter.value.split(","), op);
     return sourceEq(col, filter.value, op);
   }
-  return sql`1=1`;
+  if (filter.field === "mitreTechnique") return mitreTechniqueCond(alerts.mitreTechniqueIds, filter.value, op);
+  if (filter.field === "threatScore" || filter.field === "confidenceScore") return scoreCond(alerts[filter.field], filter.field, filter.value, op);
+  const r = unsupportedFieldRefusal("alerts", [filter]); // was `1=1`: every alert
+  throw new ExQLUnsupportedFieldError(r!.message, "alerts", r!.supported);
 }
 
 // Build a raw SQL fragment for a field that may be a JSONB path (np.* / rp.*)

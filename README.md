@@ -2102,6 +2102,21 @@ ignored, so `NOT level=error` returned only the errors and
 `alerts NOT status=resolved` only the resolved alerts
 (`tests/exql-every-ip-and-negated-comparison-applies.test.ts`).
 
+**Searching alerts and offenses answers the question asked, or says why it
+can't.** A filter these sources could not apply used to be dropped without a
+word, so `alerts user:jdoe`, `alerts mitre:T1059`, `alerts port:22` and
+`offenses host:web01` each listed every row. `mitre:` / `mitreTechnique`,
+`threatScore` and `confidenceScore` now filter their columns; a field an alert
+or offense does not carry (user, host, port, any log field) is refused with the
+list of fields it does, and a name or host is found by searching it as a word
+(`alerts jdoe`). Parentheses and OR work here as they do on logs —
+`alerts (status=new OR status=acknowledged)` used to search for the status
+`acknowledged)`, and `alerts mimikatz OR powershell` for the text "alerts
+mimikatz|powershell" — and `offenses riskScore != 50` no longer runs as `= 50`.
+Plain English follows: "new or acknowledged alerts" keeps both statuses, and
+"alerts on host web01" searches the alert text
+(`tests/exql-alerts-every-filter-applies-or-is-refused.test.ts`).
+
 **Threshold hunts validate now.** `stats count by
 sourceIp | where count > 50` runs exactly as written — the engine aggregates in
 memory and filters the groups — but the validator read `count` against the base

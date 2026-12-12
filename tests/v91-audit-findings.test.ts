@@ -128,7 +128,8 @@ console.log("\n=== V91-EXQL: a bare free-text NOT excludes, and never matches in
 
   // The exclusion must be NULL-inclusive downstream, or a row carrying no
   // message at all drops out of an exclusion it plainly satisfies.
-  const engine = read("server/exqlEngine.ts");
+  // The helper moved to server/exqlAlertFields.ts with the alerts/offenses field allowlist.
+  const engine = read("server/exqlEngine.ts") + read("server/exqlAlertFields.ts");
   ok(/NULL-inclusive NOT-contains/i.test(engine),
     "free-text not_contains is NULL-inclusive in the executor");
 }

@@ -171,17 +171,16 @@ async function main() {
 
     console.log("\n=== buildCondition()'s fail-closed fallback: the actually-reachable crash site ===");
     {
-      // `offenses`/`alerts` don't have the per-source allowlist-and-throw
-      // check the 8 BLADE/iocs/asset/… sources got (EXQL-BLADE-001) — their
-      // OR-group legs call buildCondition() directly (server/exqlEngine.ts,
-      // the `offenses` case). `macAddress` is a real, globally-declared ExQL
-      // field (an asset column) that passes safeField()'s ALLOWED_EXQL_FIELDS
-      // check but is not a literal property on the `offenses` table — this is
-      // the live, still-reachable path the buildCondition fix protects.
-      // Before the fix: `error: 'Query failed: column "macAddress" does not
-      // exist'`. After: the leg just fails closed; the query still runs.
+      // `macAddress` is a real, globally-declared ExQL field (an asset column)
+      // that is not on the `offenses` table. Before the buildCondition fix:
+      // `error: 'Query failed: column "macAddress" does not exist'`. That fix
+      // made the leg fail closed; since 2026-12-12 `offenses` and `alerts`
+      // have the per-source allowlist (server/exqlAlertFields.ts), so the
+      // field is refused with the supported list — a structured refusal,
+      // still never a crash or a raw column error.
       const r = await executeExQL("offenses | where macAddress = AA:BB OR title contains x", TENANT);
-      ok(r.success === true, "offenses: an OR leg naming a foreign-source field (macAddress) does not crash the query", String((r as any).error ?? ""));
+      ok(r.success === false && (r as any).errorCode === "EXQL_UNSUPPORTED_FIELD" && /"macAddress"/.test(String((r as any).error ?? "")),
+        "offenses: an OR leg naming a foreign-source field (macAddress) is a structured refusal, not a crash", String((r as any).error ?? ""));
       ok(!/column .* does not exist/i.test(String((r as any).error ?? "")), "offenses: no raw Postgres column error leaks through");
     }
   } finally {
