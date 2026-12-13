@@ -142,11 +142,15 @@ interface SearchResult {
    * than a model (null when a model answered or the input was ExQL):
    * "model-unavailable" — no model answered (none configured, over budget,
    * provider error, empty completion); "model-rejected" — the model answered
-   * and the server refused its query (invalid after one correction, or it
-   * dropped an indicator the analyst named); "deterministic-mode" — the
-   * Search tab's own promise never to call a model.
+   * and the server refused its query (invalid after one correction; it
+   * misread the question — dropped a value the analyst named, inverted an
+   * exclusion, ANDed an "or" list, changed the window; or the engine refused
+   * to run it); "deterministic-mode" — the Search tab's own promise never to
+   * call a model.
    */
   aiFallbackReason?: "model-unavailable" | "model-rejected" | "deterministic-mode" | null;
+  /** What was wrong with the model's answer, one sentence each, when it was rejected. */
+  aiRejectedBecause?: string[];
   /** True when the AI's first attempt was invalid and it self-corrected. */
   aiCorrected?: boolean;
   /** Non-fatal warnings (unknown command / field the engine ignored). */
@@ -2326,8 +2330,9 @@ export default function LogSearchPage({ embedded = false }: { embedded?: boolean
                         <div className="text-sm text-foreground/80">
                           {searchResults.aiFallbackReason === "model-rejected" ? (
                             <>
-                              The AI model answered, but its query was rejected — invalid ExQL after one correction, or it dropped an
-                              indicator you named — so the built-in translator ran instead. Ran ExQL:{" "}
+                              The AI model answered, but its query was rejected after one correction
+                              {searchResults.aiRejectedBecause?.length ? <> ({searchResults.aiRejectedBecause.join(" ")})</> : <> — invalid ExQL, or it misread something you named</>}
+                              {" "}— so the built-in translator ran instead. Ran ExQL:{" "}
                             </>
                           ) : searchResults.aiFallbackReason === "deterministic-mode" ? (
                             <>

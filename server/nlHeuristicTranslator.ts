@@ -550,7 +550,7 @@ export function extractTimeToken(q: string): { token: string | null; rest: strin
   return { token: null, rest: q };
 }
 
-const USER_STOPWORDS = /^(today|yesterday|last|this|week|month|year|day|hour|by|and|or|the|from|with|in|on|of|all|any|name|named|account|accounts|activity|logins?|behavior|agents?|who|that|which|was|is|had|has|did|sessions?|list|count|per|each|every|is|are|not)$/i;
+const USER_STOPWORDS = /^(today|yesterday|last|this|week|month|year|day|hour|by|and|or|the|from|with|in|on|of|all|any|name|named|account|accounts|activity|logins?|behavior|agents?|who|that|which|was|is|had|has|did|sessions?|list|count|per|each|every|is|are|not|failed|failing|successful|successfully|unsuccessful|blocked|denied|rejected|invalid|interactive|remote|local)$/i;
 /** Possessives that are grammar, not an account: "today's", "it's", "what's", "the host's". */
 const POSSESSIVE_NOISE = new Set(["today", "yesterday", "week", "month", "year", "tonight", "it", "let", "what", "who", "that", "there", "here", "where", "how", "she", "he", "one", "everyone", "someone", "anyone", "host", "server", "user", "account", "tenant", "company", "team", "world", "system", "network", "firewall", "domain", "machine", "device", "admin"]);
 
@@ -735,7 +735,9 @@ function readOrLists(text: string, negated: Set<string>): { exprs: string[]; res
     // "mentioning timeout or retry": words to match, whatever they look like.
     const textCue = /\b(?:mentioning|mentions?|containing|contains?|referencing|naming|about)\s*$/i.test(before);
     if (textCue) for (const x of terms) if (x.kind === "name") x.kind = "evidence";
-    if (textCue) { kinds.clear(); for (const x of terms) kinds.add(x.kind); }
+    // After from/for/by/as, an account-shaped identifier is an account: "by svc_backup or svc_sql".
+    if (userCue && !textCue && !rowSource) for (const x of terms) if (x.kind === "evidence" && /[_@\\$]/.test(x.text) && !BINARY_TOKEN.test(x.text) && !/[/:]/.test(x.text)) x.kind = "name";
+    kinds.clear(); for (const x of terms) kinds.add(x.kind);
     // Bare names need a cue: "ssh or something" is not two accounts.
     if (kinds.has("name") && !userCue && !rowSource) { skip(); continue; }
     // The negation pass keeps the word after "not" and drops the "not":
@@ -890,7 +892,7 @@ export function translateNaturalLanguageToExQL(query: string, filters: NlTransla
   // "alerts mentioning jdoe", "events containing invoice": a word to match
   // anywhere. The name used to be dropped, or read as an account the event
   // need not carry. A topic word stays for the topic pass.
-  for (const m of Array.from(rest.matchAll(/\b(?:mentioning|mentions?|containing|referencing|naming|that\s+(?:mention|contain|reference)s?)\s+([\w.@$\\-]{2,})(?=$|[\s,;!?])/gi))) {
+  for (const m of Array.from(rest.matchAll(/\b(?:mentioning|mentions?|containing|referencing|naming|about|regarding|concerning|involving|that\s+(?:mention|contain|reference)s?)\s+([\w.@$\\-]{2,})(?=$|[\s,;!?])/gi))) {
     const w = m[1].replace(/[.]+$/, "");
     if (USER_STOPWORDS.test(w) || NOT_AN_ACCOUNT.test(w) || NL_TOPIC_RULES.some((r) => r.re.test(w.toLowerCase()))) continue;
     base.push(not(w, keywordLiteral(w)));
@@ -1177,10 +1179,15 @@ export function translateNaturalLanguageToExQL(query: string, filters: NlTransla
   } else if (topMatch) {
     const field = resolveNlField(topMatch[2]);
     const n = topMatch[1] ?? "10";
-    if (groupBy && BYTES_BY.test(groupBy)) {
+    const namesField = (phrase: string): boolean => phrase.trim().split(/[\s,]+/).some((w) => w && fieldNamed(w));
+    if (groupBy && !BYTES_BY.test(groupBy) && !namesField(topMatch[2]) && namesField(groupBy)) {
+      // "top failed logins by user" ranks USERS: the words after "top" say what
+      // is counted, not a column — it was `count by failed, user`.
+      pipes.push(`top ${n} ${resolveNlField(groupBy)}`);
+    } else if (groupBy && BYTES_BY.test(groupBy)) {
       // "top source ips by bytes" ranks by VOLUME: it was `count by sourceIp, bytes`.
       pipes.push(`stats sum(bytes) by ${field}`, "sort sum desc", `head ${n}`);
-    } else if (groupBy) {
+    } else if (groupBy && groupBy.trim().split(/[\s,]+/).some((w) => w && fieldNamed(w))) {
       // "top 3 users by country" USED to become `count by user, country` — the
       // N silently dropped and no ordering, so the analyst got every pair in
       // whatever order the engine returned and had to find the top three by eye.

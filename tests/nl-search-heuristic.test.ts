@@ -343,9 +343,10 @@ async function main(): Promise<void> {
     };
     try {
       let diag: { fallbackReason?: string } = {};
-      script("auth last 24h | top 10 user");
+      // An answer that keeps "fail": the model's answers are checked against the question now (server/nlFacts.ts).
+      script("auth message:fail last 24h | top 10 user");
       const g = await G.generateExQL("which users fail auth the most", null, undefined, diag);
-      ok(g?.origin === "ai" && g.exql === "auth last 24h | top 10 user" && diag.fallbackReason === undefined,
+      ok(g?.origin === "ai" && g.exql === "auth message:fail last 24h | top 10 user" && diag.fallbackReason === undefined,
         "a null tenant (superadmin aggregate view) is translated by the platform model");
       ok(/process_name/.test(systemPrompt) && /dest_port/.test(systemPrompt) && /event_id/.test(systemPrompt) && /dns_query/.test(systemPrompt),
         "the prompt names the ExNorm fields");
@@ -356,7 +357,7 @@ async function main(): Promise<void> {
         "the prompt shows worked examples on normalized fields");
       {
         // Every prompt example must be a query the engine accepts, or the model learns a lie.
-        const bad = systemPrompt.split("\n").filter((l) => l && !l.startsWith("#") && /\blast \d+[mhdw]\b|\byesterday\b|\btoday\b/.test(l) && /^[a-z]/.test(l) && !/^(?:ExQL|The|Sources|Pipe|Operators|Aggregation|Field|Normalized|Time|Guidance|Rules|Examples|Learned)/.test(l))
+        const bad = systemPrompt.split("\n").filter((l) => l && !l.startsWith("#") && /\blast \d+[mhdw]\b|\byesterday\b|\btoday\b|\bthis week\b/.test(l) && /^[a-z("]/.test(l) && !/^(?:ExQL|The|Sources|Pipe|Operators|Aggregation|Field|Normalized|Time|Guidance|Rules|Examples|Learned)/.test(l))
           .filter((l) => !E.validateExQL(l).valid);
         ok(bad.length === 0, `every example line in the prompt validates${bad.length ? ` — not: ${bad.slice(0, 3).join(" | ")}` : ""}`);
       }
@@ -413,7 +414,7 @@ async function main(): Promise<void> {
     ok(_performAt > 0 && _performEnd > _performAt,
       `performAiLogSearch's body was located before anything is pinned in it  [${_performAt}..${_performEnd}]`);
     const perform = routes.slice(_performAt, _performEnd);
-    ok(/generateExQL\(query, tenantId, filters\.userId, aiDiag\)/.test(perform) && !/aiAllowed && tenantId\)/.test(perform),
+    ok(/generateExQL\(query, tenantId, filters\.userId, aiDiag(?:, filters)?\)/.test(perform) && !/aiAllowed && tenantId\)/.test(perform),
       "the model is consulted for a null tenant too — the guard that skipped it is gone");
     ok(/recordSuccessfulGeneration\(query, aiGenerated\.exql,/.test(perform) && !/recordSuccessfulGeneration\(query, exqlQuery,/.test(perform),
       "the learned cache records the model's own query, not the executed one with injected filters and bounds");

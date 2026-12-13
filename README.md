@@ -2067,6 +2067,28 @@ now pass through as explicit bounds. Prose typed into the Search tab is
 metered on the ordinary search budget, not the ten-per-five-minutes AI
 allowance it could never spend.
 
+**Ask AI checks the model's answer against your question before it runs.**
+The model now gets the built-in translation as a draft to keep or improve,
+and its answer is compared with what you typed: every name, host, address,
+port and id you gave; every exclusion; every "or" list; the time window; and
+whether you asked about a log family, a level, a count or an order. Before,
+only IPs, hashes and CVEs were checked. A query that dropped the user you
+named, searched *for* the address you excluded, required every item of an
+"or" list, or answered "how many failed logins per user" with a list of
+events still ran, in place of a built-in translation that read the question
+correctly. Each problem is now named back to the model once. If the
+corrected answer still has it, the built-in translation runs, and the banner
+says what was wrong. A model query the engine refuses (`alerts user:jdoe`;
+alerts carry no user field) falls back the same way instead of ending the
+search, and a learned answer that misreads its question is no longer
+replayed. In a run against a stand-in model that answers every question
+with `logs last 24h`, 0 of 224 answers ran. Under the old IP, hash and CVE
+check, 186 would have run, all wrong. To measure your own model on the same 224 phrasings,
+run `npx tsx tools/nl-ai-eval.ts --tenant <id>`. It makes one or two model
+calls per phrasing, billed to that model
+(`tests/nl-ai-answers-are-checked-against-the-question.test.ts`,
+`server/nlFacts.ts`).
+
 **More of what analysts actually type is understood without a model.**
 Measured against 60 real phrasings, the built-in translator got 33 wrong,
 some dangerously: "failed logins except from 10.0.0.5" searched for that

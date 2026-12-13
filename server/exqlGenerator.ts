@@ -17,6 +17,8 @@ import { EXNORM_FIELDS } from "@shared/exnorm";
 import { db } from "./db";
 import { sql } from "drizzle-orm";
 import { createChildLogger } from "./logger";
+import { questionFacts, factProblems, type QuestionFacts } from "./nlFacts";
+import type { NlTranslateFilters } from "./nlHeuristicTranslator";
 
 const log = createChildLogger("exql-gen");
 
@@ -230,11 +232,16 @@ Guidance:
 - Rank with "top N <field>" (most frequent) or "rare N <field>" (least frequent).
 - "eval new = expr" computes fields (if/case/len/lower/round/…); "timechart span=1h count [by field]" makes a time histogram; "rex \"(?P<name>pattern)\" from message" extracts fields.
 - Chain refinements: filter → aggregate → sort → head. End broad hunts with "| head N".
+- Conditions side by side must ALL hold. Alternatives the question lists with "or" go in one parenthesised group: (user:alice OR user:bob), (ip:10.0.0.1 OR ip:10.0.0.2), ("psexec" OR "wmic"), (level=error OR level=warn).
+- A word that names a log family (ssh, rdp, vpn, dns, web, firewall, auth, blocked, failed, …) selects that family; two families are (ssh OR rdp). A group of families cannot be negated, and cannot sit beside another family.
+- An exclusion ("not from", "except", "excluding", "isn't") is written NOT field:value, field!=value or NOT "text" — never as the value itself.
+- alerts carry severity (low, medium, high, critical), status (new, acknowledged, investigating, escalated, resolved, closed, false_positive), title, category, assignedTo, mitreTechnique and threatScore. offenses carry severity, status (open, investigating, resolved, closed, false_positive), riskScore, title and assignedTo. Neither has a user, host or port field: search a name or host there as a quoted word.
+- The question comes with a draft from ExSIEM's rule-based reader. It is usually right about the values, exclusions, lists and window the question gives; improve on it, never drop what it got right.
 
 Rules:
 - Output ONLY the ExQL query on a single line. No prose, no markdown, no backticks.
 - Use only the documented sources, commands, operators, functions, and field shortcuts.
-- Always include a time window unless the user names one.
+- Use the time window the question names; if it names none, use last 24h.
 
 Examples (diverse — one per detection category):
 ${examples}
@@ -251,7 +258,25 @@ dns dns_query=evil.com last 24h
 # HTTP server errors by URL
 web status_code>=500 last 1h | top 10 url
 # Authentication failures by user, whatever the product
-auth outcome=failure last 24h | count by user${learnedBlock}`;
+auth outcome=failure last 24h | count by user
+
+Examples of lists, exclusions, alerts and offenses:
+# SSH or RDP logins that failed
+(ssh OR rdp) message:fail last 24h
+# Failed logins except from two addresses
+auth NOT ip:10.0.0.5 NOT ip:10.0.0.6 message:fail last 24h
+# Logins by either of two accounts this week
+auth (user:svc_backup OR user:svc_sql) this week
+# Events naming any of three tools
+("psexec" OR "wmic" OR "winrm") last 24h
+# Errors or warnings on web01
+(level=error OR level=warn) host:web01 last 24h
+# Critical alerts that are not resolved
+alerts severity=critical status!=resolved last 7d
+# Open offenses with a risk score above 70
+offenses status=open riskScore>70 last 30d
+# Alerts mentioning jdoe
+alerts "jdoe" last 24h${learnedBlock}`;
 }
 
 function _clean(s: string): string {
@@ -284,7 +309,17 @@ export interface ExqlGenResult {
  * unavailable — configure one", to an analyst whose model had just replied.
  */
 export type ExqlFallbackReason = "model-unavailable" | "model-rejected";
-export interface ExqlGenDiagnostics { fallbackReason?: ExqlFallbackReason }
+export interface ExqlGenDiagnostics {
+  fallbackReason?: ExqlFallbackReason;
+  /** What was wrong with the model's last answer, when it was rejected — shown to the analyst. */
+  problems?: string[];
+}
+
+/** The question as the model sees it: the analyst's words, then the built-in reading as a draft. */
+export function questionWithDraft(nl: string, facts: QuestionFacts): string {
+  return `${nl}\n\nDraft from ExSIEM's rule-based reader: ${facts.draft}\n` +
+    "Keep what the draft gets right — the names, addresses and other values the question gives, its exclusions, its \"or\" lists and its time window — and fix what it gets wrong or misses. If the draft already answers the question, return it unchanged.";
+}
 
 /**
  * Generate a validated ExQL query from natural language. Returns null if no AI
@@ -297,13 +332,19 @@ export interface ExqlGenDiagnostics { fallbackReason?: ExqlFallbackReason }
  * store to read or write, and aiModelProvider resolves only PLATFORM-WIDE
  * models for the call (getFallbackClient's own rule), never a tenant's key.
  */
-export async function generateExQL(nl: string, tenantId: string | null | undefined, userId?: string | null, diag?: ExqlGenDiagnostics): Promise<ExqlGenResult | null> {
+export async function generateExQL(nl: string, tenantId: string | null | undefined, userId?: string | null, diag?: ExqlGenDiagnostics, filters: NlTranslateFilters = {}): Promise<ExqlGenResult | null> {
   if (!nl || !nl.trim()) return null;
   const learned = tenantId ? await _retrieveLearned(nl, tenantId) : [];
+  // What the question fixes, read by the built-in translator (server/nlFacts.ts).
+  // The analyst's own dates replace any window downstream, so the window is not checked then.
+  const facts = questionFacts(nl, filters);
+  const checkWindow = !(filters.startDate || filters.endDate);
+  const meaningProblems = (q: string): string[] => factProblems(q, facts, { checkWindow });
 
-  // Exact-match cache → reuse instantly, no LLM call.
+  // Exact-match cache → reuse instantly, no LLM call — unless the stored
+  // query misreads the question (it was learned before these checks existed).
   const exact = learned.find((l) => l.natural_query.toLowerCase().trim() === nl.toLowerCase().trim());
-  if (exact && validateExQL(exact.exql).valid) {
+  if (exact && validateExQL(exact.exql).valid && meaningProblems(exact.exql).length === 0) {
     return { exql: exact.exql, origin: "learned-cache", corrected: false };
   }
 
@@ -311,7 +352,7 @@ export async function generateExQL(nl: string, tenantId: string | null | undefin
   let resp: { content: string; modelUsed: string } | null;
   try {
     resp = await aiModelProvider.chat(
-      [{ role: "system", content: sys }, { role: "user", content: nl }],
+      [{ role: "system", content: sys }, { role: "user", content: questionWithDraft(nl, facts) }],
       // maxTokens 600 (was 200) + reasoningEffort 'low': GPT-5/o-series models
       // count hidden reasoning tokens against the completion budget — at 200
       // they spent it all reasoning and returned finish_reason:"length" with
@@ -328,23 +369,32 @@ export async function generateExQL(nl: string, tenantId: string | null | undefin
 
   let exql = _clean(resp.content);
   let v = validateExQL(exql);
+  let problems = v.valid ? meaningProblems(exql) : [];
   let corrected = false;
 
-  // Self-correction: feed the validation errors back to the model once.
-  if (exql && !v.valid) {
+  // Self-correction, once: the syntax errors, or what the query got wrong
+  // about the question — a dropped name, an inverted exclusion, an "or" list
+  // ANDed, the wrong window — each named, so the model can fix that and only that.
+  if (exql && (!v.valid || problems.length)) {
     corrected = true;
+    const why = !v.valid ? `That query was invalid: ${v.warnings.join(" ")}` : `That query does not answer the question: ${problems.join(" ")}`;
     try {
       const fix = await aiModelProvider.chat([
         { role: "system", content: sys },
-        { role: "user", content: nl },
+        { role: "user", content: questionWithDraft(nl, facts) },
         { role: "assistant", content: exql },
-        { role: "user", content: `That query was invalid: ${v.warnings.join(" ")} Output a corrected ExQL query using only documented commands and fields.` },
+        { role: "user", content: `${why} Output a corrected ExQL query using only documented commands and fields.` },
       ], { tenantId: tenantId ?? undefined, userId, taskType: "log_search", temperature: 0, maxTokens: 600, reasoningEffort: "low" });
-      if (fix?.content) { exql = _clean(fix.content); v = validateExQL(exql); }
+      if (fix?.content) { exql = _clean(fix.content); v = validateExQL(exql); problems = v.valid ? meaningProblems(exql) : []; }
     } catch (e: any) { log.warn(`generateExQL self-correct failed: ${e?.message ?? String(e)}`); }
   }
 
-  if (!exql || !v.valid) { if (diag) diag.fallbackReason = "model-rejected"; return null; }
+  if (!exql || !v.valid) { if (diag) { diag.fallbackReason = "model-rejected"; diag.problems = ["The model's query was not valid ExQL after one correction."]; } return null; }
+  if (problems.length) {
+    log.warn(`generateExQL: model output misreads the question after one correction [${problems.join(" ")}] — the built-in translation runs instead`);
+    if (diag) { diag.fallbackReason = "model-rejected"; diag.problems = problems; }
+    return null;
+  }
 
   // V72-AI-001 indicator preservation: a structurally valid query that DROPPED
   // or mangled an explicit high-signal indicator from the analyst's request
@@ -363,7 +413,7 @@ export async function generateExQL(nl: string, tenantId: string | null | undefin
   const missing = indicators.filter((i) => !exqlLower.includes(i.toLowerCase()));
   if (missing.length > 0) {
     log.warn(`generateExQL: model output dropped explicit indicator(s) [${missing.join(", ")}] — refusing the translation in favor of the canonical heuristic pivot`);
-    if (diag) diag.fallbackReason = "model-rejected";
+    if (diag) { diag.fallbackReason = "model-rejected"; diag.problems = missing.map((i) => `It drops "${i}", which the question names.`); }
     return null;
   }
 

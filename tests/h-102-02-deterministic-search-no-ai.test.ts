@@ -85,10 +85,15 @@ async function startMock(): Promise<http.Server> {
   const srv = http.createServer((req, res) => {
     let b = ""; req.on("data", (c) => (b += c)); req.on("end", () => {
       aiCallCount++;
+      // The answer keeps the identifier the question names: a model answer that
+      // drops it is now rejected (server/nlFacts.ts), and this test is about
+      // which tab may call a model, not about what the model says.
+      let named = "";
+      try { named = (JSON.stringify(JSON.parse(b).messages ?? []).match(new RegExp(`${S}-[A-Z]+`)) ?? [""])[0]; } catch { /* no messages */ }
       res.writeHead(200, { "content-type": "application/json" });
       res.end(JSON.stringify({
         id: "cmpl", object: "chat.completion", created: Date.now() / 1000 | 0, model: "mock",
-        choices: [{ index: 0, message: { role: "assistant", content: `auth category:${AI_MARKER} last 24h` }, finish_reason: "stop" }],
+        choices: [{ index: 0, message: { role: "assistant", content: `auth category:${AI_MARKER}${named ? ` "${named}"` : ""} last 24h` }, finish_reason: "stop" }],
         usage: { prompt_tokens: 10, completion_tokens: 10, total_tokens: 20 },
       }));
     });

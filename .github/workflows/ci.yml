@@ -621,7 +621,7 @@ jobs:
       # through the engine. Before it, 33 came out wrong, and "except from X"
       # searched for X only.
       - if: *j3s3
-        name: Plain-English benchmark (219 analyst phrasings in four rounds, read back through the engine)
+        name: "Plain-English benchmark (224 analyst phrasings — four rounds, plus five misreadings found by the model checks — read back through the engine)"
         run: npx tsx tests/nl-plain-english-benchmark.test.ts
       # The engine's own syntax-help examples must pass its validator, and the
       # validator must know the columns an aggregation produces — 26 examples
@@ -5240,6 +5240,9 @@ jobs:
       - if: *j10s7
         name: "An OR of log families is either family — (ssh OR rdp) beside a filter, 'ssh or rdp logins', 'errors or warnings'; NOT (ssh OR rdp) is refused, never inverted"
         run: npx tsx tests/exql-family-or-returns-either-family.test.ts
+      - if: *j10s7
+        name: "A model's answer to a plain-English search is checked against the question (names, exclusions, 'or' lists, window, scope, counts) — corrected once, else the built-in translation runs; an engine refusal falls back too"
+        run: npx tsx tests/nl-ai-answers-are-checked-against-the-question.test.ts
       - if: *j10s7
         name: "A quoted value may end in a backslash — the pipes, the time token and the boolean leaves after it all survive"
         run: npx tsx tests/a-quoted-value-may-end-in-a-backslash.test.ts

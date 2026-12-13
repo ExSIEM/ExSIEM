@@ -191,7 +191,9 @@ async function main() {
   ];
   for (const m of malformed) {
     responder = () => m;
-    const g = await generateExQL(`unique nl ${Math.random()}`, T2);
+    // A question with no value, count or order in it: the answer's form is what is tested here,
+    // and a model's answer is now checked against the question (server/nlFacts.ts).
+    const g = await generateExQL("show me recent events", T2);
     check(!!g && /logs/.test(g.exql) && !g.exql.includes("```") && !/here is|hope that/i.test(g.exql) && validateExQL(g.exql).valid,
       `cleaning: "${m.slice(0, 22).replace(/\n/g, "⏎")}…" → valid single-line ExQL`, JSON.stringify(g?.exql));
   }

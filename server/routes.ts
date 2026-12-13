@@ -113,6 +113,7 @@ import { placeInBaseSegment, withoutTimeTokens } from "./exqlTimeWindow";
 import { zeroResultPolicy } from './searchConsistency';
 import { generateExQL, recordSuccessfulGeneration, looksLikeExQL, ensureExqlLearningTable, listLearnedQueries, deleteLearnedQuery, clearLearnedQueries, type ExqlGenResult, type ExqlGenDiagnostics, type ExqlFallbackReason } from './exqlGenerator';
 import { translateNaturalLanguageToExQL, extractTimeToken, rebaseTimeWindow } from "./nlHeuristicTranslator";
+import { builtInAfterEngineRefusal, ExQLExecutionFailure } from "./routes/aiSearchFallback";
 import { ensureBladeAITable } from './bladeAI';
 import { listUserModelAccess, setUserModelAccess } from './aiModelAcl';
 import { listUserTaskAccess, setUserTaskAccess } from './aiTaskAcl';
@@ -434,25 +435,8 @@ async function processCsvImport(csvUrl: string, importType: 'assets' | 'segments
 // AI Log Search Implementation — powered by ExQL
 // Translates natural language → ExQL → executes against real DB
 // Works with or without LLM configured
-/**
- * A query the ExQL executor refused. Carries the engine's structured detail so
- * the route can answer with a machine-readable client error rather than a 500
- * or, worse, a successful-looking empty result. See the throw site in
- * performAiLogSearch for why this is an exception and not a return value.
- */
-class ExQLExecutionFailure extends Error {
-  constructor(
-    message: string,
-    readonly code?: string,
-    readonly exqlSource?: string,
-    readonly supportedFields?: string[], readonly warnings?: string[],
-  ) {
-    super(message);
-    this.name = "ExQLExecutionFailure";
-  }
-}
 
-async function performAiLogSearch(query: string, filters: {
+export async function performAiLogSearch(query: string, filters: {
   timeRange?: string;
   startDate?: string;
   endDate?: string;
@@ -495,9 +479,9 @@ async function performAiLogSearch(query: string, filters: {
   // "configure a model"); a null tenant no longer skips the model (platform-wide models only).
   const aiDiag: ExqlGenDiagnostics = {};
   if (!isExQL && aiAllowed) {
-    try { aiGenerated = await generateExQL(query, tenantId, filters.userId, aiDiag); } catch { aiDiag.fallbackReason ??= "model-unavailable"; }
+    try { aiGenerated = await generateExQL(query, tenantId, filters.userId, aiDiag, filters); } catch { aiDiag.fallbackReason ??= "model-unavailable"; }
   }
-  const aiFallbackReason: ExqlFallbackReason | "deterministic-mode" | null =
+  let aiFallbackReason: ExqlFallbackReason | "deterministic-mode" | null =
     isExQL || aiGenerated ? null : !aiAllowed ? "deterministic-mode" : (aiDiag.fallbackReason ?? "model-unavailable");
   if (isExQL) {
     exqlQuery = query.trim();
@@ -604,7 +588,10 @@ async function performAiLogSearch(query: string, filters: {
   }
 
   // Step 2: Execute via ExQL engine (parameterized, limited, safe)
-  const result = await executeExQL(exqlQuery, tenantId ?? null);
+  let result = await executeExQL(exqlQuery, tenantId ?? null);
+  const _builtIn = // a model query the engine refuses falls back to the built-in translation (server/routes/aiSearchFallback.ts)
+    !result.success && aiGenerated?.origin === "ai" ? await builtInAfterEngineRefusal(query, filters, _prefix.join(" "), tenantId ?? null, aiGenerated.exql, result) : null;
+  if (_builtIn) { aiDiag.problems = [_builtIn.problem]; result = _builtIn.result; exqlQuery = _builtIn.exql; aiGenerated = null; aiFallbackReason = "model-rejected"; }
 
   // Step 2·0: a REFUSED query is not a no-match (V76-SEARCH-001).
   //
@@ -704,6 +691,7 @@ async function performAiLogSearch(query: string, filters: {
     naturalLanguage: !isExQL,
     // Why prose ran through the built-in translator rather than a model (null when it did not).
     aiFallbackReason,
+    aiRejectedBecause: aiFallbackReason === "model-rejected" ? (aiDiag.problems ?? []) : [], // why, one sentence each (server/nlFacts.ts)
     warnings: [...(result.warnings ?? []), ...consistencyWarnings],
     // True when the rows came from the tenant-scoped relational hot-store
     // fallback rather than the search tier (B50-UI-002) — the UI must present
@@ -10440,7 +10428,7 @@ Be specific, actionable, and concise. Use security terminology.`;
             // The swept set has no single "owner" tenant to defer to — always
             // resolve against the first swept tenant, the same one every
             // other per-tenant receipt already treats as representative.
-            const gen = await generateExQL(sweepQuery, validTenants[0].id, sweepUserId);
+            const gen = await generateExQL(sweepQuery, validTenants[0].id, sweepUserId, undefined, { timeRange, logLevel });
             if (gen) sweepQuery = gen.exql;
             else sweepQuery = translateNaturalLanguageToExQL(sweepQuery, { timeRange, logLevel });
           } catch {

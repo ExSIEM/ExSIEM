@@ -1375,7 +1375,7 @@ function BladeNaturalLanguageSearch() {
                       answer is reliable; this card used to show neither
                       (2026-10-12). */}
                   {results.naturalLanguage && results.queryOrigin === "heuristic" && (
-                    <span className="text-[10px] text-amber-700 dark:text-amber-300" data-testid="blade-nl-fallback">
+                    <span className="text-[10px] text-amber-700 dark:text-amber-300" data-testid="blade-nl-fallback" title={Array.isArray(results.aiRejectedBecause) ? results.aiRejectedBecause.join("\n") : undefined}>
                       {results.aiFallbackReason === "model-rejected"
                         ? "model answer rejected — built-in translation ran"
                         : "no model answered — built-in translation ran"}
