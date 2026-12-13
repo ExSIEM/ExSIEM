@@ -37,6 +37,13 @@ export interface QuestionFacts {
   literals: QuestionFact[];
   /** Groups of typed values the question gives as alternatives ("a or b"). */
   alternatives: string[][];
+  /**
+   * The built-in's own OR groups (an activity's event ids and phrases): one of
+   * each group must be kept. A leg that happens to be a word of the question
+   * ("new user", "cleared") is not a value the analyst typed — a model that
+   * keeps 4720 and drops it is right (found by the replayed answers, 2026-12-13).
+   */
+  anyOf: string[][];
   /** The window the question names, read by the built-in translator; null when it names none. */
   window: { token: string; start: number | null; end: number | null } | null;
   /** The log families or source the question is about (ssh, rdp, alerts); empty when it names none. */
@@ -81,9 +88,22 @@ export function questionFacts(question: string, filters: NlTranslateFilters = {}
   const p = parse(draft);
   const literals = new Map<string, QuestionFact>();
   const alternatives: string[][] = [];
+  const anyOf: string[][] = [];
+  const typed = (v: string) => v.length > 1 && isWordOf(v, question);
+  const uniq = (vs: string[]) => Array.from(new Map(vs.map((v) => [v.toLowerCase(), v])).values());
+  const orGroups: string[][] = [
+    ...(p.filters ?? []).filter((f) => f.operator === "in" || f.operator === "or_contains").map((f) => splitValues(f.value)),
+    ...(p.pipes ?? []).filter((x) => x.type === "where_or").map((x) => ((x.args.orGroups as F[][]) ?? []).flatMap((g) => g.flatMap((f) => splitValues(f.value)))),
+  ];
+  const ruleLegs = new Set<string>();
+  for (const g of orGroups) {
+    if (g.every((v) => v.length <= 1 || isWordOf(v, question))) continue;
+    anyOf.push(uniq(g));
+    for (const v of g) ruleLegs.add(v.toLowerCase());
+  }
   for (const f of leaves(p)) {
     if (f.field.startsWith("_virtual_") || f.field === "level") continue;
-    const vals = splitValues(f.value).filter((v) => v.length > 1 && isWordOf(v, question));
+    const vals = uniq(splitValues(f.value).filter((v) => typed(v) && !ruleLegs.has(v.toLowerCase())));
     for (const v of vals) {
       const key = v.toLowerCase();
       if (!literals.has(key)) literals.set(key, { value: v, negated: NEGATIVE(f.operator) });
@@ -93,8 +113,9 @@ export function questionFacts(question: string, filters: NlTranslateFilters = {}
   // Alternatives written as a where_or: one value per group.
   for (const x of p.pipes ?? []) {
     if (x.type !== "where_or") continue;
-    const vals = ((x.args.orGroups as F[][]) ?? []).flatMap((g) => g.flatMap((f) => splitValues(f.value))).filter((v) => v.length > 1 && isWordOf(v, question));
-    if (vals.length > 1) alternatives.push(Array.from(new Set(vals)));
+    // ip:X is a source-or-destination OR of one address: not a list.
+    const vals = uniq(((x.args.orGroups as F[][]) ?? []).flatMap((g) => g.flatMap((f) => splitValues(f.value))).filter((v) => typed(v) && !ruleLegs.has(v.toLowerCase())));
+    if (vals.length > 1) alternatives.push(vals);
   }
   const token = extractTimeToken(question).token;
   const window = token
@@ -118,7 +139,7 @@ export function questionFacts(question: string, filters: NlTranslateFilters = {}
       shapes.push({ type: "compare", field: f.field, text: `where ${f.field} ${f.operator} ${String(f.value)}` });
     }
   }
-  return { draft, literals: Array.from(literals.values()), alternatives, window, scope, aggregate, levels, shapes };
+  return { draft, literals: Array.from(literals.values()), alternatives, anyOf, window, scope, aggregate, levels, shapes };
 }
 
 /**
@@ -149,6 +170,9 @@ export function factProblems(exql: string, facts: QuestionFacts, opts: { checkWi
     // Every alternative held only by its own ANDed condition: the query requires all of them.
     const anded = group.every((v) => { const fs = holding(v).filter((f) => !NEGATIVE(f.operator)); return fs.length > 0 && fs.every((f) => !f.inOr); });
     if (anded && !/\bOR\b/.test(exql)) problems.push(`It requires ALL of ${group.map((v) => `"${v}"`).join(", ")}, but the question asks for ANY of them — group them with OR in parentheses.`);
+  }
+  for (const group of facts.anyOf) {
+    if (!group.some((v) => holding(v).length || text.includes(v.toLowerCase()))) problems.push(`It drops all of ${group.map((v) => `"${v}"`).join(", ")}; keep at least one.`);
   }
   // What the question is about, in whatever form the model chooses — only its
   // ABSENCE is a problem. A model that answered "ssh or rdp logins" with

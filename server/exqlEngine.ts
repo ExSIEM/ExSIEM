@@ -91,7 +91,7 @@ import { applyUrldecode, applyBase64decode, applyLen, applySplit, applyCoalesce,
 import { pipelineComputedFieldNames } from "./exqlComputedFields";
 import { SECURITY_LOG_DB_FIELDS, LOG_GROUPABLE_FIELDS } from "./exqlLogColumns";
 import { virtualSourceCondition } from "./exqlVirtualSources";
-import { planKeywordSearch, keywordResidueTerms, keywordFilterCondition, familyKeywordCondition, isAnywhereKeyword, keywordFilterMatches, virtualFiltersMatch, type KeywordWordRole } from "./exqlKeywordSearch";
+import { planKeywordSearch, familyAfterLogs, keywordResidueTerms, keywordFilterCondition, familyKeywordCondition, isAnywhereKeyword, keywordFilterMatches, virtualFiltersMatch, type KeywordWordRole } from "./exqlKeywordSearch";
 import { keywordDocument } from "./lib/keywordText";
 import { documentTierFilters, tierDocument, noteDocumentRefusals, whereOrResidual, residualLegs, whereOrVerdict, countUndecidedRow, countUnevaluatedRow, aggregateReceipt, noteColdTierFailure, coldOnlyFailurePlan, noteColdReadShortfall, WHERE_OR_RESIDUAL, type TierDocumentStats } from "./exqlTierResidual";
 export { documentTierFilters, tierDocument, noteDocumentRefusals, type TierDocumentStats } from "./exqlTierResidual";
@@ -1116,9 +1116,9 @@ function _parseExQLRaw(rawQuery: string): ParsedQuery {
 
   // A leading `search` is the command word Splunk-style queries open with
   // (`search message contains "powershell"`, the demo hunts), not a keyword:
-  // read as one it had to appear in every event — `search fin-db-07` found
-  // nothing.
+  // read as one it had to appear in every event — `search fin-db-07` found nothing.
   let baseSegment = cleaned.startsWith("|") ? "" : segments[0].replace(/^search\s+(?=\S)/i, "");
+  if (_keywordRoleDepth === 0) baseSegment = familyAfterLogs(baseSegment, keywordWordRole);
   const pipeSegments = cleaned.startsWith("|") ? segments : segments.slice(1);
   // A base with Boolean structure over field predicates is read by the same
   // grammar as `where` (EXSIEM-110-R01/R02, Q04): the routing word stays for

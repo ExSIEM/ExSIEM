@@ -313,3 +313,14 @@ export function keywordResidueTerms(residue: string): { positive: string[]; nega
   }
   return { positive, negated };
 }
+
+/**
+ * `logs firewall action=deny` means `firewall action=deny`: the family word
+ * after `logs` routes the query as it does with nothing in front of it. It was
+ * dropped whenever a filter followed (`logs auth host:dc01` searched every
+ * event on dc01), and the model prompt teaches the `logs …` form (2026-12-13).
+ */
+export function familyAfterLogs(base: string, roleOf: (word: string) => KeywordWordRole): string {
+  const m = /^logs?\s+(?=([A-Za-z][\w-]*)\s+\S)/i.exec(base);
+  return m && roleOf(m[1]).kind === "family" ? base.slice(m[0].length) : base;
+}

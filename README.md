@@ -2089,6 +2089,18 @@ calls per phrasing, billed to that model
 (`tests/nl-ai-answers-are-checked-against-the-question.test.ts`,
 `server/nlFacts.ts`).
 
+The other direction matters as much: a check that rejects right answers throws
+the model away. 224 answers written by hand the way a capable model writes
+them, in other spellings and forms than the draft, are replayed through the
+same path: 223 run as given, 1 the engine refuses is fixed on its correction
+turn, and none is rejected. These answers are not from a live model, and
+their author knew the expected readings, so this is an upper bound, not a
+model's score. Writing them found three faults, now fixed:
+`logs firewall action=deny` dropped `firewall` (any family word after `logs`
+was lost when a filter followed); the check demanded an activity's own
+phrases ("new user", "cleared") one by one; and it read `ip:X` as a two-item
+list (`tests/nl-ai-replayed-model-answers.test.ts`).
+
 **More of what analysts actually type is understood without a model.**
 Measured against 60 real phrasings, the built-in translator got 33 wrong,
 some dangerously: "failed logins except from 10.0.0.5" searched for that

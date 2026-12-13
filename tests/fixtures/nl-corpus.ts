@@ -158,7 +158,7 @@ export const CASES_2: Array<[string, Want]> = [
   ["show failed logins in the last fortnight", { src: "auth", win: "last 14d" }],
   ["show me logins over the weekend", { src: "auth" }],
   // Lists of values
-  ["logins from 10.0.0.1 or 10.0.0.2", { src: "auth", has: [["sourceIp", "10.0.0.1"], ["sourceIp", "10.0.0.2"]], pipe: ["where_or"] }],
+  ["logins from 10.0.0.1 or 10.0.0.2", { src: "auth", has: [["sourceIp", "10.0.0.1"], ["sourceIp", "10.0.0.2"]], or: ["10.0.0.1", "10.0.0.2"] }],  // any OR form: a where_or, or `src:(a OR b)` read as one `in`
   ["traffic between 10.0.0.5 and 10.0.0.9", { has: [["sourceIp", "10.0.0.5"], ["sourceIp", "10.0.0.9"]] }],
   ["traffic on port 22 or 3389", { has: [["port", "22"], ["port", "3389"]] }],
   ["connections to ports 80 and 443", { has: [["port", "80"], ["port", "443"]] }],

@@ -5244,6 +5244,9 @@ jobs:
         name: "A model's answer to a plain-English search is checked against the question (names, exclusions, 'or' lists, window, scope, counts) — corrected once, else the built-in translation runs; an engine refusal falls back too"
         run: npx tsx tests/nl-ai-answers-are-checked-against-the-question.test.ts
       - if: *j10s7
+        name: "224 hand-written right answers replayed through the model path — none rejected, every query that runs reads its question right; a family word after logs is kept"
+        run: npx tsx tests/nl-ai-replayed-model-answers.test.ts
+      - if: *j10s7
         name: "A quoted value may end in a backslash — the pipes, the time token and the boolean leaves after it all survive"
         run: npx tsx tests/a-quoted-value-may-end-in-a-backslash.test.ts
       - if: *j10s7
