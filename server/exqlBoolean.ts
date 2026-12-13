@@ -375,3 +375,20 @@ export function parseLiteralColonLeaf(clause: string): ExqlLeafFilter | null {
   const exactish = /^[0-9.:a-fA-F]+$/.test(val) && /\d/.test(val);
   return { field: nf, rawField: c[1] !== nf ? c[1] : undefined, operator: exactish ? "=" : "contains", value: val };
 }
+
+/**
+ * Every OR whose branches are all atoms `isMember` accepts becomes ONE atom,
+ * `mark(texts)` — deepest first. The logs source uses it for an OR of log
+ * families (`(ssh OR rdp) message:fail`): its executor already ORs every
+ * family in a query, so the group is read as one leaf carrying the families
+ * rather than expanded into alternatives the OR check refuses.
+ */
+export function collapseOrOf(node: BoolNode, isMember: (text: string) => boolean, mark: (texts: string[]) => string): BoolNode {
+  if (node.kind === "atom") return node;
+  if (node.kind === "not") return { kind: "not", kid: collapseOrOf(node.kid, isMember, mark) };
+  const kids = node.kids.map((k) => collapseOrOf(k, isMember, mark));
+  if (node.kind === "or" && kids.every((k) => k.kind === "atom" && isMember(k.text))) {
+    return { kind: "atom", text: mark(kids.map((k) => (k as { text: string }).text)) };
+  }
+  return { ...node, kids };
+}

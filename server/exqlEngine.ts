@@ -79,6 +79,7 @@
 import { IP_SHORTCUT_RE, primaryIpShortcut, secondaryIpShortcuts, isIpEitherPair } from "./exqlIpShortcuts";
 import { unsupportedFieldRefusal, ownField, planRowConditions, isNegLike, sourceEq, sourceLike, sourceInList, mitreTechniqueCond, scoreCond, textAnyOf, readRowAtom } from "./exqlAlertFields";
 import { regexTest, regexMayMatch } from "./lib/regexPrefilter";
+import { SEVERITY_RANK, SEVERITY_LEVEL_FIELDS, ORDERED_OPS, severityRankSatisfies, severityTokensFor } from "./exqlSeverity";
 import { db } from "./db";
 import {
   securityLogs, alerts, offenses, uebaAnomalies, uebaUserProfiles, iocEntries,
@@ -102,7 +103,7 @@ import { computedSortSampleWarning } from "./exqlComputedSort";
 import { groupTopRare, countOrSum } from "./exqlComputedGrouping";
 import { parseTimeRange, resolveTimeRange, buildTimeRange, EXQL_PIPE_FIRST_RX, type ExqlTimeRange } from "./exqlTimeWindow";
 import { whereLeaves, leafFieldToken, EXQL_WHERE_FIELD_RX } from "./exqlWhereLeaves";
-import { parseBooleanExpression, hasBooleanStructure, hasGrouping, booleanAtoms, booleanToDnf, factorCommon, parseOperatorLeaf, parseLiteralColonLeaf } from "./exqlBoolean";
+import { parseBooleanExpression, hasBooleanStructure, hasGrouping, booleanAtoms, booleanToDnf, factorCommon, parseOperatorLeaf, parseLiteralColonLeaf, collapseOrOf } from "./exqlBoolean";
 import { unquoteLiteral, closest, splitPipesSafe, isEscapedAt } from "./exqlTextHelpers";
 import { patternSites, refusedPatternWarnings } from "./exqlPatternRefusals";
 import { EXQL_MAX_QUERY_CHARS } from "@shared/exqlLimits";
@@ -929,6 +930,7 @@ function keywordWordRole(word: string): KeywordWordRole {
 // alone, so `alias:value` means one thing everywhere; then `field:value` read
 // literally. Nothing is dropped: an atom nothing reads is an error.
 const _isPlainLeg = (f: Filter) => !f.field.startsWith("_") && !f.anywhere;
+const FAMILY_OR = "\u0001family-or\u0001";
 function readBooleanAtom(text: string, ctx: "base" | "where" | "row"): Filter[] | { anyOf: Filter[][] } | string {
   const op = parseOperatorLeaf(text);
   // The base runs before any pipe computes a field, so its right-hand sides are literals.
@@ -936,6 +938,7 @@ function readBooleanAtom(text: string, ctx: "base" | "where" | "row"): Filter[] 
   const colon = /^@?[\w.-]+:/.test(text);
   // An alert or offense has no log families: a bare word is text in its title or description.
   if (ctx === "row") return readRowAtom(text, () => readBooleanAtom(text, "base")) as Filter[];
+  if (text.startsWith(FAMILY_OR)) return text.split(FAMILY_OR).filter(Boolean).map((t) => { const r = keywordWordRole(t) as { field: string; value: string }; return { field: r.field, operator: "=", value: r.value }; });
   if (ctx === "where" && !colon) return text;
   let p: ParsedQuery | null;
   _keywordRoleDepth++;
@@ -963,7 +966,11 @@ function booleanFilterExpression(body: string, ctx: "base" | "where" | "row"): {
   const ast = parseBooleanExpression(body);
   if (!ast.ok) return { error: `${body.trim()} (${ast.error})` };
   let badAtom: string | null = null;
-  const dnf = booleanToDnf<Filter>(ast.node, (t) => { const r = readBooleanAtom(t, ctx); if (typeof r === "string") badAtom = r; return r; }, negateBooleanLeaf);
+  // `(ssh OR rdp) …`: an OR of log families is one leaf — the logs executor ORs every family it is given.
+  const isFamily = (t: string) => !/[:="'()]/.test(t) && keywordWordRole(t).kind === "family";
+  const node = ctx === "base" ? collapseOrOf(ast.node, isFamily, (ts) => FAMILY_OR + ts.join(FAMILY_OR)) : ast.node;
+  if (node !== ast.node && booleanAtoms(node).filter((a) => a.startsWith(FAMILY_OR) || isFamily(a)).length > 1) return { error: `${body.trim()} (an OR of log families cannot sit beside another log family — every family in a query is one alternative)` };
+  const dnf = booleanToDnf<Filter>(node, (t) => { const r = readBooleanAtom(t, ctx); if (typeof r === "string") badAtom = r; return r; }, negateBooleanLeaf);
   if (!dnf.ok) return { error: badAtom ?? `${body.trim()} (${dnf.error})` };
   const { common, rest: rest0 } = factorCommon(dnf.groups, _legKey);
   let rest = rest0;
@@ -1017,13 +1024,18 @@ function booleanBase(seg: string): { prefix: string; result: ReturnType<typeof b
       // (Q06: the old pass made it "needle" or "other third"); a flat keyword
       // expression, or one the grammar refuses, stays with the keyword search.
       if (hasGrouping(body)) {
-        const r = booleanFilterExpression(body, "base");
-        if (!("error" in r)) return { prefix, result: r };
+        const r = familyBesideFamilyOr(prefix, routed, booleanFilterExpression(body, "base"));
+        // A refused NOT stays refused: the keyword pass dropped it (`NOT (ssh OR rdp)` returned ssh and rdp).
+        if (!("error" in r) || /log families|NOT cannot be applied/.test(r.error)) return { prefix, result: r };
       }
       return routed ? { prefix: body, result: null } : null;
     }
   }
-  return { prefix, result: booleanFilterExpression(body, "base") };
+  return { prefix, result: familyBesideFamilyOr(prefix, routed, booleanFilterExpression(body, "base")) };
+}
+/** `auth (ssh OR rdp)`: the routing family would join the executor's OR of families — refused, not read as auth OR rdp. */
+function familyBesideFamilyOr(prefix: string, routed: boolean, r: ReturnType<typeof booleanFilterExpression>): ReturnType<typeof booleanFilterExpression> {
+  return prefix && !routed && !("error" in r) && r.common.some((f) => f.field.startsWith("_virtual_")) ? { error: `${prefix} … (an OR of log families cannot sit beside another log family — every family in a query is one alternative)` } : r;
 }
 
 function _parseExQLRaw(rawQuery: string): ParsedQuery {
@@ -7003,36 +7015,6 @@ function ilikeMatch(pattern: string, text: string): boolean {
   }
   while (p < pn && pattern[p] === "%") p++;
   return p === pn;
-}
-
-// Severity/level are TEXT enums, not numbers. An ordered comparison
-// (`where severity >= high`, an advertised feature) must rank them by severity,
-// not lexicographically (Postgres text order is 'critical' < 'high' < 'low' <
-// 'medium', which both admits low/medium AND drops critical) and not with
-// Number() (NaN in memory, dropping every row). This unified rank spans both the
-// security_logs `level` domain and the alerts/offenses `severity` domain — the
-// pairs that collapse together in LEVEL_TO_SEV share a rank (error/high=3,
-// warn/medium=2, info/low=1, debug/informational=0).
-const SEVERITY_RANK: Record<string, number> = {
-  debug: 0, informational: 0, trace: 0,
-  info: 1, low: 1, notice: 1,
-  warn: 2, warning: 2, medium: 2,
-  error: 3, err: 3, high: 3,
-  critical: 4, crit: 4, fatal: 4,
-  emergency: 5, alert: 5,
-};
-const SEVERITY_LEVEL_FIELDS = new Set(["severity", "level", "outputSeverity", "output_severity", "outputseverity"]);
-const ORDERED_OPS = new Set([">", "<", ">=", "<="]);
-function severityRankSatisfies(op: string, rank: number, target: number): boolean {
-  return op === ">" ? rank > target : op === "<" ? rank < target : op === ">=" ? rank >= target : rank <= target;
-}
-// Stored severity/level tokens (of the given domain) that satisfy `token op value`
-// by rank. Returns null when the value isn't a known severity token (caller falls
-// back to its numeric/text path).
-function severityTokensFor(op: string, value: string, domain: string[]): string[] | null {
-  const target = SEVERITY_RANK[String(value ?? "").toLowerCase()];
-  if (target === undefined) return null;
-  return domain.filter(tok => severityRankSatisfies(op, SEVERITY_RANK[tok], target));
 }
 
 // Linear-interpolated percentile matching Postgres percentile_cont, rounded to

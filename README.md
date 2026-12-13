@@ -2092,7 +2092,28 @@ passed — scored 4 of 50 and now scores 50: one-keystroke typos ("faild",
 assignee** ("critical and high", "unacknowledged", "open", "assigned to
 jdoe"), "2 hours ago", "since yesterday", "over the weekend", "the latest 50",
 "oldest first", "top source ips by bytes", "who downloaded the most data" and
-"how many unique users". The corpus is `tests/nl-plain-english-benchmark.test.ts`.
+"how many unique users". A third held-out round of 71 scored 45 and a fourth
+of 38 — written after the third passed, before any code changed for it —
+scored 32; both now score all of theirs. Most of the misses were lists: **any
+list joined by "or" is now one set of alternatives**, whatever it lists —
+log families ("ssh or rdp logins", "kerberos or ldap errors"), outcomes
+("failed or blocked connections"), levels ("errors or warnings"), accounts
+("logins by svc_backup or svc_sql"), MITRE ids, techniques of more than one
+word ("port scans or brute force"), products ("nginx or apache"), hosts and
+files. Each used to keep the first item or demand all of them. Exclusions
+written as English now exclude: "alerts that aren't closed", "offenses that
+are not false positives", "errors not mentioning timeout or retry". Also
+read now: "open offenses with risk above 70", "alerts mentioning jdoe",
+"has jdoe logged in", "rejected connections", "offenses by severity" and
+"vpn connections from bob". The corpus is
+`tests/nl-plain-english-benchmark.test.ts`.
+
+In typed ExQL, **an OR of log families works beside other filters**:
+`(ssh OR rdp) message:fail` used to be refused. `NOT (ssh OR rdp)` used to
+return exactly the SSH and RDP events, and is now refused, as is
+`auth (ssh OR rdp)`, which returned RDP only. Every family in a query is one
+alternative, so neither can be expressed
+(`tests/exql-family-or-returns-either-family.test.ts`).
 
 Two ExQL defects that round turned up are fixed for typed queries too, and
 both returned the wrong rows rather than an error: only the **first `ip:`** of a

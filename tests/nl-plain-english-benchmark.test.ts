@@ -72,6 +72,12 @@ interface Want {
   win?: string;
   /** Window start equals this Date (UTC midnight). */
   startsAt?: Date;
+  /**
+   * These values are ALTERNATIVES: each is found, and the query does not
+   * require them all — they sit in one `in` list, in different groups of one
+   * `where_or`, or are log families (which the logs executor ORs together).
+   */
+  or?: string[];
 }
 
 const WEEKDAYS = ["sunday", "monday", "tuesday", "wednesday", "thursday", "friday", "saturday"];
@@ -237,6 +243,147 @@ const CASES_2: Array<[string, Want]> = [
   ["first seen domains today", { src: "dns", win: "today" }],
 ];
 
+/**
+ * Round three, 2026-12-13: written before the translator was touched for it,
+ * after round two passed. Alternatives an analyst lists with "or" (families,
+ * users, multi-word techniques, hosts, countries), questions asked as
+ * questions, counts, synonyms, exclusions, alerts and offenses, and evidence
+ * named by kind.
+ */
+const CASES_3: Array<[string, Want]> = [
+  // Alternatives
+  ["ssh or rdp logins", { or: ["ssh", "rdp"] }],
+  ["failed ssh or rdp logins from 10.7.7.7", { or: ["ssh", "rdp"], has: [["message", "fail"], ["*", "10.7.7.7"]] }],
+  ["failed or blocked connections", { or: ["fail", "block"] }],
+  ["errors or warnings", { or: ["error", "warn"] }],
+  ["errors or warnings from the last hour", { or: ["error", "warn"], win: "last 1h" }],
+  ["dns or web traffic from 10.1.2.3", { or: ["dns", "web"], has: [["*", "10.1.2.3"]] }],
+  ["vpn or okta sign-ins today", { or: ["vpn", "okta"], win: "today" }],
+  ["smb or rdp from 10.6.6.6", { or: ["smb", "rdp"], has: [["*", "10.6.6.6"]] }],
+  ["logins from alice or bob", { src: "auth", or: ["alice", "bob"] }],
+  ["failed logins for admin or root", { src: "auth", or: ["admin", "root"], has: [["message", "fail"]] }],
+  ["activity by jdoe or asmith yesterday", { or: ["jdoe", "asmith"], win: "yesterday" }],
+  ["ransomware or brute force alerts", { src: "alerts", or: ["ransomware", "brute force"] }],
+  ["port scans or brute force from 10.9.9.9", { or: ["scanning", "bruteforce"], has: [["*", "10.9.9.9"]] }],
+  ["malware on fin-ws-12 or fin-ws-13", { src: "malware", or: ["fin-ws-12", "fin-ws-13"] }],
+  ["logins from 10.0.0.1, 10.0.0.2 or 10.0.0.3", { src: "auth", or: ["10.0.0.1", "10.0.0.2", "10.0.0.3"] }],
+  ["traffic on ports 22, 23 or 3389", { or: ["22", "23", "3389"] }],
+  ["errors from nginx or apache", { or: ["nginx", "apache"], has: [["level", "error"]] }],
+  ["alerts with mitre T1110 or T1059", { src: "alerts", or: ["T1110", "T1059"] }],
+  ["connections from china or russia", { or: ["china", "russia"] }],
+  ["critical or high alerts from today", { src: "alerts", has: [["severity", "high", ">="]], win: "today" }],
+  // Questions asked as questions
+  ["has jdoe logged in today", { src: "auth", has: [["user", "jdoe"]], win: "today" }],
+  ["who logged into dc01 yesterday", { src: "auth", has: [["_hostname", "dc01"]], win: "yesterday" }],
+  ["were there any failed ssh logins", { src: "ssh", has: [["message", "fail"]] }],
+  ["is 8.8.8.8 talking to anything", { has: [["*", "8.8.8.8"]], noSrc: true }],
+  ["what happened on fin-db-07 in the last 2 hours", { has: [["_hostname", "fin-db-07"]], win: "last 2h", noSrc: true }],
+  ["did anyone use psexec this week", { has: [["*", "psexec"]], win: "this week" }],
+  // Counts and rankings
+  ["how many failed logins today", { src: "auth", has: [["message", "fail"]], pipe: ["count"], win: "today" }],
+  ["top 5 users with failed logins", { src: "auth", pipe: ["top", "user"] }],
+  ["number of blocked connections per hour", { or: ["block"], pipe: ["timechart", "60"] }],
+  ["count of alerts by severity", { src: "alerts", pipe: ["count", "severity"] }],
+  ["most common destination ports", { pipe: ["top", "ort"] }],
+  ["which hosts had the most errors", { has: [["level", "error"]], pipe: ["top"] }],
+  // Synonyms
+  ["unsuccessful sign-ins from 10.8.8.8", { src: "auth", has: [["message", "fail"], ["*", "10.8.8.8"]] }],
+  ["authentication failures for svc_sql", { src: "auth", has: [["message", "fail"], ["user", "svc_sql"]] }],
+  ["rejected connections on port 3389", { has: [["*", "3389"]], or: ["block"] }],
+  ["dropped packets from 192.168.1.50", { has: [["*", "192.168.1.50"]], or: ["block"] }],
+  ["logon failures on dc01", { src: "auth", has: [["message", "fail"], ["_hostname", "dc01"]] }],
+  // Time
+  ["failed logins in the past 3 days", { src: "auth", win: "last 3d" }],
+  ["errors from the last 45 minutes", { has: [["level", "error"]], win: "last 45m" }],
+  ["show me yesterday's firewall denies", { src: "firewall", has: [["action", "deny"]], win: "yesterday" }],
+  ["events this week from 10.0.0.8", { has: [["*", "10.0.0.8"]], win: "this week" }],
+  ["alerts from the past hour", { src: "alerts", win: "last 1h" }],
+  // Exclusions
+  ["failed logins not from 10.0.0.5 or 10.0.0.6", { src: "auth", has: [["sourceIp", "10.0.0.5", "!="], ["sourceIp", "10.0.0.6", "!="]] }],
+  ["web traffic excluding google.com", { src: "web", has: [["message", "google.com", "not_contains"]] }],
+  ["alerts that are not resolved", { src: "alerts", has: [["status", "resolved", "!="]] }],
+  ["dns queries not to 8.8.8.8", { src: "dns", has: [["*", "8.8.8.8", "!="]] }],
+  // Alerts and offenses
+  ["open offenses with risk above 70", { src: "offenses", has: [["riskScore", "70", ">"]] }],
+  ["alerts about 10.0.0.12", { src: "alerts", has: [["*", "10.0.0.12"]] }],
+  ["alerts mentioning jdoe", { src: "alerts", has: [["message", "jdoe"]] }],
+  ["high severity alerts from the last 6 hours", { src: "alerts", has: [["severity", "high"]], win: "last 6h" }],
+  ["alerts with a threat score over 8", { src: "alerts", has: [["threatScore", "8", ">"]] }],
+  // Evidence named by kind
+  ["connections to evil-domain.com", { has: [["*", "evil-domain.com"]] }],
+  ["requests to /wp-admin", { has: [["*", "/wp-admin"]] }],
+  ["file hash 44d88612fea8a8f36de82e1278abb02f", { has: [["*", "44d88612fea8a8f36de82e1278abb02f"]] }],
+  ["emails from attacker@evil.com", { src: "email", has: [["*", "attacker@evil.com"]] }],
+  ["http 500 errors on the api", { has: [["*", "500"]] }],
+  ["404s from 10.3.3.3", { has: [["*", "404"], ["*", "10.3.3.3"]] }],
+  ["downloads over 500 MB", { pipe: ["where", "bytes"] }],
+  ["rundll32 launched by excel.exe", { has: [["*", "rundll32"], ["*", "excel.exe"]] }],
+  ["certutil downloading files", { has: [["*", "certutil"]] }],
+  ["s3 bucket deletions", { src: "aws", has: [["*", "delet"]] }],
+  ["okta mfa failures", { src: "iam", has: [["message", "okta"], ["message", "fail"]] }],
+  ["everything from 172.16.0.4", { has: [["*", "172.16.0.4"]], noSrc: true }],
+  ["kerberos ticket requests for krbtgt", { src: "kerberos", has: [["*", "krbtgt"]] }],
+  ["sudo commands run by root", { src: "privileged", has: [["user", "root"]] }],
+  ["new services installed on web01", { has: [["_hostname", "web01"]] }],
+  ["password resets for jdoe", { has: [["user", "jdoe"]] }],
+  ["lateral movement from 10.4.4.4", { src: "lateral", has: [["*", "10.4.4.4"]] }],
+  ["beaconing to 203.0.113.9", { src: "c2", has: [["*", "203.0.113.9"]] }],
+  ["phishing emails today", { src: "phishing", win: "today" }],
+  ["crowdstrike or defender detections", { src: "endpoint" }],
+];
+
+/**
+ * Round four, 2026-12-13: written after round three passed and before any
+ * code was changed for it — the measure of whether the round-three fixes
+ * generalise or only fit the phrasings they were made for.
+ */
+const CASES_4: Array<[string, Want]> = [
+  // Alternatives, said differently
+  ["kerberos or ldap errors", { or: ["kerberos", "ldap"], has: [["level", "error"]] }],
+  ["telnet, ftp or smb from 10.2.2.2", { or: ["telnet", "ftp", "smb"], has: [["*", "10.2.2.2"]] }],
+  ["either ssh or vpn logins yesterday", { or: ["ssh", "vpn"], win: "yesterday" }],
+  ["warnings or errors on web01", { or: ["warn", "error"], has: [["_hostname", "web01"]] }],
+  ["denied or dropped traffic to port 445", { or: ["block"], has: [["*", "445"]] }],
+  ["logins by svc_backup or svc_sql", { src: "auth", or: ["svc_backup", "svc_sql"] }],
+  ["sessions for carol or dave", { or: ["carol", "dave"] }],
+  ["psexec, wmic or winrm usage", { or: ["psexec", "wmic", "winrm"] }],
+  ["traffic to 1.1.1.1 or 8.8.4.4", { or: ["1.1.1.1", "8.8.4.4"] }],
+  ["T1003 or T1021 alerts", { src: "alerts", or: ["T1003", "T1021"] }],
+  ["phishing or malware alerts today", { src: "alerts", or: ["phishing", "malware"], win: "today" }],
+  ["lateral movement or exfiltration from 10.5.5.5", { or: ["lateral", "exfil"], has: [["*", "10.5.5.5"]] }],
+  ["logins from germany or france", { src: "auth", or: ["germany", "france"] }],
+  ["processes named mimikatz.exe or procdump.exe", { or: ["mimikatz.exe", "procdump.exe"] }],
+  ["errors from db01 or db02", { has: [["level", "error"]], or: ["db01", "db02"] }],
+  // Exclusions
+  ["logins except from 10.9.0.1 or 10.9.0.2", { src: "auth", has: [["sourceIp", "10.9.0.1", "!="], ["sourceIp", "10.9.0.2", "!="]] }],
+  ["errors not mentioning timeout or retry", { has: [["level", "error"], ["message", "timeout", "not_contains"], ["message", "retry", "not_contains"]] }],
+  ["alerts that aren't closed", { src: "alerts", has: [["status", "closed", "!="]] }],
+  ["offenses that are not false positives", { src: "offenses", has: [["status", "false_positive", "!="]] }],
+  ["firewall blocks excluding port 443", { src: "firewall", has: [["*", "443", "!="]] }],
+  // Questions asked as questions
+  ["did bob log in yesterday", { src: "auth", has: [["user", "bob"]], win: "yesterday" }],
+  ["was admin used on dc02 today", { has: [["_hostname", "dc02"]], win: "today" }],
+  ["who logged in to web03", { src: "auth", has: [["_hostname", "web03"]] }],
+  ["has anyone run mimikatz this week", { has: [["*", "mimikatz"]], win: "this week" }],
+  // Alerts and offenses
+  ["investigating offenses", { src: "offenses", has: [["status", "investigating"]] }],
+  ["critical offenses with risk over 90", { src: "offenses", has: [["severity", "critical"], ["riskScore", "90", ">"]] }],
+  ["alerts containing powershell", { src: "alerts", has: [["message", "powershell"]] }],
+  ["alerts by status", { src: "alerts", pipe: ["count", "status"] }],
+  ["offenses by severity", { src: "offenses", pipe: ["count", "severity"] }],
+  ["unacknowledged critical alerts", { src: "alerts", has: [["status", "new"], ["severity", "critical"]] }],
+  ["closed or resolved offenses", { src: "offenses", or: ["closed", "resolved"] }],
+  // Counts and shapes
+  ["failed logins per user", { src: "auth", pipe: ["count", "user"] }],
+  ["top 5 blocked source ips", { pipe: ["top", "5"] }],
+  ["dns queries per hour today", { src: "dns", pipe: ["timechart", "60"], win: "today" }],
+  // Evidence
+  ["anything mentioning invoice.pdf", { has: [["*", "invoice.pdf"]] }],
+  ["events containing jdoe", { has: [["message", "jdoe"]] }],
+  ["ssh logins to bastion-01 from 203.0.113.7", { src: "ssh", has: [["_hostname", "bastion-01"], ["*", "203.0.113.7"]] }],
+  ["vpn connections from bob yesterday", { src: "vpn", has: [["user", "bob"]], win: "yesterday" }],
+];
+
 /** What the engine cannot express. Each degrades to topic + window, never to a keyword soup. */
 const HONEST_LIMITS: Array<[string, string, string]> = [
   ["logins between 2am and 5am", "auth", "clock time of day: the engine has no hour-of-day filter"],
@@ -280,6 +427,17 @@ async function main(): Promise<void> {
     }
     if (w.pipe && !(p.pipes ?? []).some((x) => x.type === w.pipe![0] && (!w.pipe![1] || JSON.stringify(x.args).includes(w.pipe![1])))) why.push(`no ${w.pipe.join(" ")} pipe`);
     if (w.noPipes && (p.pipes ?? []).length) why.push(`unexpected pipes ${p.pipes!.map((x) => x.type).join(",")}`);
+    if (w.or) {
+      // Each value found; and either one alternative-holder carries them all, or
+      // (a single value) it is one of several log families the executor ORs.
+      const vals = w.or.map((v) => v.toLowerCase());
+      const fam = fs.filter((f) => f.field.startsWith("_virtual_"));
+      const inList = fs.some((f) => f.operator === "in" && vals.every((v) => String(f.value).toLowerCase().split(/[|,]/).some((x) => x.includes(v))));
+      const orPipe = (p.pipes ?? []).some((x) => x.type === "where_or" && vals.every((v) => ((x.args.orGroups as F[][]) ?? []).some((g) => g.some((f) => matchVal(f, v) || f.field.toLowerCase().includes(v)))));
+      const families = fam.length > 1 && vals.every((v) => fam.some((f) => f.field.includes(v) || matchVal(f, v)));
+      const one = vals.length === 1 && fs.some((f) => matchVal(f, vals[0]) || f.field.includes(vals[0]));
+      if (!(inList || orPipe || families || one)) why.push(`not alternatives: ${w.or.join(" | ")}`);
+    }
     if (w.win && !sameWindow(p, w.win)) why.push(`window ≠ ${w.win}`);
     if (w.startsAt && p.timeRange?.start?.getTime() !== w.startsAt.getTime()) why.push(`window starts ${p.timeRange?.start?.toISOString()} ≠ ${w.startsAt.toISOString()}`);
     // Base filters and `where` leaves only: an activity rule's OR legs are its
@@ -308,6 +466,24 @@ async function main(): Promise<void> {
     ok(why.length === 0, `"${q}"${why.length ? "  " + why.join(" | ") : ""}`);
   }
   console.log(`\n  benchmark round two: ${right2}/${CASES_2.length} phrasings understood`);
+
+  console.log(`\n── 1c. round three: ${CASES_3.length} held-out phrasings ──`);
+  let right3 = 0;
+  for (const [q, w] of CASES_3) {
+    const why = check(q, w);
+    if (!why.length) right3++;
+    ok(why.length === 0, `"${q}"${why.length ? "  " + why.join(" | ") : ""}`);
+  }
+  console.log(`\n  benchmark round three: ${right3}/${CASES_3.length} phrasings understood`);
+
+  console.log(`\n── 1d. round four: ${CASES_4.length} held-out phrasings ──`);
+  let right4 = 0;
+  for (const [q, w] of CASES_4) {
+    const why = check(q, w);
+    if (!why.length) right4++;
+    ok(why.length === 0, `"${q}"${why.length ? "  " + why.join(" | ") : ""}`);
+  }
+  console.log(`\n  benchmark round four: ${right4}/${CASES_4.length} phrasings understood`);
 
   console.log("\n── 2. honest limits: the topic and the window, never a keyword soup ──");
   for (const [q, lead, reason] of HONEST_LIMITS) {

@@ -279,7 +279,7 @@ const HTTP_STATUS_RE = /\b(?:status(?:\s+code)?\s*[:=]?\s*|http\s+)([1-5]\d{2})\
 const WELL_KNOWN_ACCOUNTS = /^(?:root|admin|administrator|system|guest|sa|nobody|daemon|postgres|oracle|krbtgt)$/i;
 const ACCOUNT_SHAPED = /^(?=[^\s]*[._@\\$\d])[a-z][\w.@\\$-]*$/i;
 /** Words that follow "by" / "for" / "as" in a sentence and are never an account. */
-const NOT_AN_ACCOUNT = /^(?:me|us|them|you|everyone|anyone|someone|nobody|any|all|each|every|the|a|an|this|that|these|those|now|then|today|yesterday|default|time|date|hour|hours|day|days|week|weeks|month|months|minute|minutes|count|volume|name|type|severity|level|table|chart|list|json|csv|example|instance|far|ip|ips|host|hosts|users?|accounts?|admins|non-?[\w-]+|unknown|external|internal|outside|inside|whom|which|what|who|how|please|thanks)$/i;
+const NOT_AN_ACCOUNT = /^(?:me|us|them|you|everyone|anyone|someone|nobody|any|all|each|every|the|a|an|this|that|these|those|now|then|today|yesterday|default|time|date|hour|hours|day|days|week|weeks|month|months|minute|minutes|count|volume|name|type|severity|status|priority|level|table|chart|list|json|csv|example|instance|far|ip|ips|host|hosts|users?|accounts?|admins|non-?[\w-]+|unknown|external|internal|outside|inside|whom|which|what|who|how|please|thanks)$/i;
 
 /** Sources whose "failures" are failed authentications, narrowed to messages that say so. */
 const AUTH_FAMILY = new Set(["auth", "ssh", "rdp", "kerberos", "ldap", "vpn", "okta", "saml", "oauth", "smb", "ftp", "telnet", "iam"]);
@@ -569,6 +569,17 @@ function hostCued(text: string, tok: string): boolean {
  * carried in the event's source and payload returned nothing.
  */
 /** An alert status and how a question names it ("unacknowledged" is new, not acknowledged). */
+const OFFENSE_STATUS_WORDS: [string, RegExp][] = [
+  ["open", /\b(?:open|unresolved|active)\b/i],
+  ["investigating", /\b(?:being\s+investigated|under\s+investigation|investigating)\b/i],
+  ["resolved", /(?<!un[\s-]?)\bresolved\b/i],
+  ["closed", /\bclosed\b/i],
+  ["false_positive", /\bfalse[\s-]*positives?\b/i],
+];
+/** Whether the question excludes this status: "not resolved", "aren't closed", "not false positives". */
+function statusNegated(question: string): (w: [string, RegExp]) => boolean {
+  return ([, re]) => new RegExp(String.raw`(?:\b(?:not|never|excluding|except)|n['’]t)\s+(?:(?:yet|been|being|be|a|an|marked(?:\s+as)?)\s+)*(?:${re.source})`, "i").test(question);
+}
 const ALERT_STATUS_WORDS: [string, RegExp][] = [
   ["new", /\b(?:un[\s-]?acknowledged|untriaged|unreviewed|new)\b/i],
   ["acknowledged", /(?<!un[\s-]?)\backnowledged\b/i],
@@ -633,6 +644,122 @@ const NEGATION_BEFORE = /\b(?:not|except|excluding|exclude|other\s+than|but\s+no
 function isBooleanKeywordExpression(query: string): boolean {
   return /\s(?:OR|AND|NOT)\s/.test(query) &&
     !/\b(?:alerts?|offenses?|last|today|yesterday|this\s+(?:week|month|year)|top\s+\d|count\s+by|most\s+(?:common|frequent)|timeline|show|find|search|list)\b/i.test(query);
+}
+
+/** An action word and the engine's family for it. */
+const ACTION_FAMILY: Array<[RegExp, string]> = [
+  [/^(?:failed|fail(?:s|ures?|ing)?|unsuccessful)$/i, "failed"],
+  [/^(?:blocked|blocks?|denied|den(?:y|ies|ials?)|dropped|drops?|rejected|rejects?)$/i, "blocked"],
+];
+const LEVEL_WORD: Array<[RegExp, string]> = [[/^errors?$/i, "error"], [/^warn(?:ings?|s)?$/i, "warn"], [/^criticals?$/i, "critical"]];
+/** Words that are never one alternative of a list: "today or yesterday" is a window, "this or that" grammar. */
+const OR_LIST_NOISE = /^(?:today|yesterday|tonight|now|week|month|year|hours?|days?|minutes?|this|that|these|those|it|them|either|both|any|all|the|a|an|more|less|other|others|else|not|and|events?|logs?|alerts?|offenses?|traffic|activity|connections?|attempts?|requests?|users?|accounts?|hosts?|servers?|logins?|sign-?ins?)$/i;
+/** Topic leads that are sources, not log families — never one alternative of an OR. */
+const NOT_A_FAMILY = new Set(["alerts", "offenses", "auth", "blade:anomalies", "blade:profiles", "iocs", "assets", "playbooks", "rules", "agents"]);
+const TOOL_WORD_EXACT = new RegExp(String.raw`^(?:${TOOL_WORDS.source})$`, "i");
+const COUNTRY_EXACT = new RegExp(String.raw`^(?:${COUNTRY_RE.source})$`, "i");
+
+type OrTerm = { text: string; kind: "family" | "level" | "evidence" | "name" | "mitre"; value: string };
+
+/** One phrase of up to three words, read as a list alternative — or null. */
+function classifyOrTerm(phrase: string, rowSource: boolean): OrTerm | null {
+  const t = phrase.trim().replace(/^[("']+|[)"'.,;:!?]+$/g, "");
+  if (!t || /[,;]/.test(t) || OR_LIST_NOISE.test(t) || COUNTRY_EXACT.test(t)) return null;
+  // An alert's or offense's status is read by the status pass ("new or acknowledged alerts").
+  if (rowSource && [...ALERT_STATUS_WORDS, ...OFFENSE_STATUS_WORDS].some(([, re]) => re.test(t))) return null;
+  if (/^T\d{4}(?:\.\d{3})?$/i.test(t)) return { text: t, kind: "mitre", value: t.toUpperCase() };
+  for (const [re, fam] of ACTION_FAMILY) if (re.test(t)) return rowSource ? { text: t, kind: "evidence", value: t } : { text: t, kind: "family", value: fam };
+  for (const [re, lvl] of LEVEL_WORD) if (re.test(t)) return rowSource ? null : { text: t, kind: "level", value: lvl };
+  if (!/\s/.test(t) && (TOOL_WORD_EXACT.test(t) || BINARY_TOKEN.test(t) || isHighValueLiteral(t) || /^[a-z][a-z0-9]*_[a-z0-9_.-]+$/i.test(t) || /^[a-z][\w-]*\d[\w-]*$/i.test(t))) {
+    return { text: t, kind: "evidence", value: t };
+  }
+  const lower = t.toLowerCase();
+  const rule = NL_TOPIC_RULES.find((r) => new RegExp(String.raw`^(?:${r.re.source})[\w-]*$`).test(lower));
+  if (rule) {
+    if (NOT_A_FAMILY.has(rule.lead)) return null;
+    // A product kept as a word (nginx, apache), and any topic on an alert, is text to match.
+    return rowSource || rule.literal ? { text: lower, kind: "evidence", value: lower } : { text: lower, kind: "family", value: rule.lead };
+  }
+  if (/^[a-z][\w.@$-]{1,31}$/i.test(t) && !USER_STOPWORDS.test(t)) return { text: t, kind: "name", value: t };
+  return null;
+}
+
+/**
+ * Every "a or b" / "a, b or c" list in the question, as one group of ExQL
+ * alternatives: log families and actions → `(ssh OR rdp)` (the engine ORs
+ * families), levels → `(level=error OR level=warn)`, MITRE ids →
+ * `(mitre:A OR mitre:B)`, names after from/for/by/as → `(user:a OR user:b)`,
+ * anything else → quoted words. A negation before the list ("not mentioning
+ * a or b", "excluding web01 or web02") excludes every member. Each side is
+ * the longest phrase of up to three words that reads as a term, so "brute
+ * force" and "port scans" are one term each.
+ */
+function readOrLists(text: string, negated: Set<string>): { exprs: string[]; rest: string; familyGroup: string | null; usersNamed: boolean } {
+  let rest = text;
+  const exprs: string[] = [];
+  let familyGroup: string | null = null, usersNamed = false;
+  const rowSource = /\b(?:alerts?|offenses?)\b/i.test(text);
+  const NEG_TAIL = /\b(?:not|except|excluding|exclude|without|other\s+than|but\s+not|ignoring|apart\s+from|aside\s+from)\s+(?:(?:mentioning|containing|matching|involving|with|about|from|for|on|by|to|host|hosts|server|servers|user|users)\s+){0,2}$/i;
+  const words = (s: string): string[] => s.trim().split(/\s+/).filter(Boolean);
+  const pick = (ws: string[], fromEnd: boolean): { term: OrTerm; used: number } | null => {
+    for (let n = Math.min(3, ws.length); n >= 1; n--) {
+      const term = classifyOrTerm((fromEnd ? ws.slice(-n) : ws.slice(0, n)).join(" "), rowSource);
+      if (term) return { term, used: n };
+    }
+    return null;
+  };
+  for (let guard = 0; guard < 8; guard++) {
+    const m = rest.match(/\s(?:or)\s/i);
+    if (!m || m.index === undefined) break;
+    const left = rest.slice(0, m.index), right = rest.slice(m.index + m[0].length);
+    const skip = (): void => { rest = `${left} \u0000 ${right}`; };
+    const rWords = words(right);
+    const r = pick(rWords, false);
+    if (!r) { skip(); continue; }
+    // The left side may be a comma list: "psexec, wmic or winrm".
+    const terms: OrTerm[] = [r.term];
+    let before = left;
+    for (;;) {
+      const ws = words(before);
+      const l = pick(ws, true);
+      if (!l) break;
+      terms.unshift(l.term);
+      before = ws.slice(0, ws.length - l.used).join(" ");
+      if (!/,$/.test(before)) break;
+      before = before.slice(0, -1);
+    }
+    if (terms.length < 2) { skip(); continue; }
+    const kinds = new Set(terms.map((x) => x.kind));
+    const only = (k: OrTerm["kind"]): boolean => kinds.size === 1 && kinds.has(k);
+    const userCue = /\b(?:from|for|by|as|users?|accounts?|named)\s*$/i.test(before);
+    // "mentioning timeout or retry": words to match, whatever they look like.
+    const textCue = /\b(?:mentioning|mentions?|containing|contains?|referencing|naming|about)\s*$/i.test(before);
+    if (textCue) for (const x of terms) if (x.kind === "name") x.kind = "evidence";
+    if (textCue) { kinds.clear(); for (const x of terms) kinds.add(x.kind); }
+    // Bare names need a cue: "ssh or something" is not two accounts.
+    if (kinds.has("name") && !userCue && !rowSource) { skip(); continue; }
+    // The negation pass keeps the word after "not" and drops the "not":
+    // "not mentioning a or b" reaches here as "mentioning a or b".
+    const prev = words(before).pop()?.toLowerCase() ?? "";
+    const neg = NEG_TAIL.test(`${before} `) || negated.has(terms[0].text.toLowerCase())
+      || (negated.has(prev) && /^(?:mentioning|containing|matching|involving|with|about|naming|referencing|from|on|for|by|to)$/.test(prev));
+    let expr: string;
+    if (only("family") && !neg && !familyGroup) {
+      // "crowdstrike or defender" is one family already.
+      const fams = Array.from(new Set(terms.map((x) => x.value)));
+      expr = fams.length > 1 ? `(${fams.join(" OR ")})` : fams[0];
+      familyGroup = expr;
+    }
+    else if (only("level")) expr = `(${Array.from(new Set(terms.map((x) => `level=${x.value}`))).join(" OR ")})`;
+    else if (only("mitre")) expr = `(${terms.map((x) => `mitre:${x.value}`).join(" OR ")})`;
+    else if (only("name") && !rowSource) { expr = `(${terms.map((x) => `user:${x.value}`).join(" OR ")})`; usersNamed = true; before = before.replace(/\b(?:from|for|by|as)\s*$/i, ""); }
+    else expr = `(${terms.map((x) => keywordLiteral(x.text)).join(" OR ")})`;
+    if (expr !== familyGroup) exprs.push(neg ? `NOT ${expr}` : expr);
+    if (neg) before = before.replace(NEG_TAIL, "");
+    if (neg || textCue) before = before.replace(/\b(?:mentioning|mentions?|containing|contains?|matching|involving|about|naming|referencing)\s*$/i, "");
+    rest = `${before} ${rWords.slice(r.used).join(" ")}`;
+  }
+  return { exprs, rest: ` ${rest.replace(/\u0000/g, "or")} `, familyGroup, usersNamed };
 }
 
 /**
@@ -704,6 +831,17 @@ export function translateNaturalLanguageToExQL(query: string, filters: NlTransla
       rest = rest.replace(m[0], " ");
     }
     for (let i = 0; i < found.length; i++) {
+      // "not from 10.0.0.5 or 10.0.0.6": the negation covers the whole list.
+      if (!found[i].plain) {
+        const out = [found[i].expr];
+        while (i + 1 < found.length && found[i + 1].plain && /^(?:\s*,\s*(?:or\s+)?|\s+or\s+)$/i.test(snapshot.slice(found[i].end, found[i + 1].start))) {
+          const next = found[++i];
+          out.push(`NOT ${next.expr}`);
+          found[i] = { ...next, expr: `NOT ${next.expr}`, plain: false };
+        }
+        base.push(...out);
+        continue;
+      }
       const group = [found[i]];
       while (i + 1 < found.length && group[group.length - 1].plain && found[i + 1].plain
         && /^(?:\s*,\s*(?:or\s+)?|\s+or\s+)$/i.test(snapshot.slice(group[group.length - 1].end, found[i + 1].start))) group.push(found[++i]);
@@ -711,6 +849,18 @@ export function translateNaturalLanguageToExQL(query: string, filters: NlTransla
     }
     rest = rest.replace(/^\s*(?:or|,)\s*$/i, " ");
   }
+  // ── Lists joined by "or" (readOrLists): one group of alternatives each,
+  // read before topics, tools, users and levels take the words one by one —
+  // which ANDed them ("mimikatz or powershell" asked for an event naming
+  // both) or kept the first ("ssh or rdp logins" was ssh). ──
+  {
+    const r = readOrLists(rest, negated);
+    base.push(...r.exprs);
+    rest = r.rest;
+    if (r.usersNamed) haveUser = true;
+    if (r.familyGroup) lead = r.familyGroup;
+  }
+
   take(/\bCVE-\d{4}-\d{4,7}\b/gi, (m) => `cve:${m[0].toUpperCase()}`);
   take(/\bT\d{4}(?:\.\d{3})?\b/g, (m) => `mitre:${m[0].toUpperCase()}`);
   take(/\b([a-f0-9]{64}|[a-f0-9]{40}|[a-f0-9]{32})\b/gi, (m) => `hash:${m[1].toLowerCase()}`);
@@ -737,6 +887,16 @@ export function translateNaturalLanguageToExQL(query: string, filters: NlTransla
   const assignee = rest.match(/\bassigned\s+to\s+(?!me\b)([a-z][\w.@-]*)/i);
   if (assignee) rest = rest.replace(assignee[0], " ");
 
+  // "alerts mentioning jdoe", "events containing invoice": a word to match
+  // anywhere. The name used to be dropped, or read as an account the event
+  // need not carry. A topic word stays for the topic pass.
+  for (const m of Array.from(rest.matchAll(/\b(?:mentioning|mentions?|containing|referencing|naming|that\s+(?:mention|contain|reference)s?)\s+([\w.@$\\-]{2,})(?=$|[\s,;!?])/gi))) {
+    const w = m[1].replace(/[.]+$/, "");
+    if (USER_STOPWORDS.test(w) || NOT_AN_ACCOUNT.test(w) || NL_TOPIC_RULES.some((r) => r.re.test(w.toLowerCase()))) continue;
+    base.push(not(w, keywordLiteral(w)));
+    rest = rest.replace(m[0], " ");
+  }
+
   // Usernames: "user jdoe", "user: jdoe", "for user jdoe", "did jdoe log in"
   // — never the grammar that follows the word ("logins by user today"), and
   // never the plural's own "s" ("usernames").
@@ -749,43 +909,13 @@ export function translateNaturalLanguageToExQL(query: string, filters: NlTransla
     if (names.length > 1) { base.push(`(${names.map((n) => `user:${n}`).join(" OR ")})`); rest = rest.replace(userList[0], " "); haveUser = true; }
   }
   const userMatch = haveUser ? null : rest.match(/(?:\b(?:by|for|as|from)\s+)?\buser(?:name)?(?:\s*[:=]\s*|\s+)(\w[\w.@-]*)/i)
-    ?? rest.match(/\b(?:did|for|by|as|account)\s+([a-z][\w.@-]*)\s+(?:log|logged|sign|signed|authenticat)/i)
+    ?? rest.match(/\b(?:did|has|have|had|was|for|by|as|account)\s+([a-z][\w.@-]*)(?=\s+(?:log|logged|sign|signed|authenticat))/i)
     // A possessive names its owner: "jdoe's logins", "svc_backup's sessions".
     ?? (() => { const m = rest.match(/\b([a-z][\w.-]{2,})'s\b/i); return m && !POSSESSIVE_NOISE.has(m[1].toLowerCase()) ? m : null; })();
   if (userMatch && !USER_STOPWORDS.test(userMatch[1]) && !NL_TOPIC_RULES.some((r) => r.re.test(userMatch[1].toLowerCase()))) {
     base.push(not(userMatch[1], `user:${userMatch[1]}`));
     rest = rest.replace(userMatch[0], " ");
     haveUser = true;
-  }
-
-  // ── Search terms listed with "or": "mimikatz or powershell", "psexec,
-  // wmic or winrm", "on web01 or web02". One OR group, read before topics
-  // and tools — each used to become its own condition, ANDed, so the search
-  // asked for an event naming both ("powershell" was even the log family,
-  // with "mimikatz" a keyword inside it). Only when at least one term is
-  // evidence rather than a topic: "ssh or rdp", "failed or blocked" stay
-  // with the topic and action passes.
-  {
-    const TERM = String.raw`[A-Za-z][\w.\\$-]{2,}`;
-    const re = new RegExp(String.raw`\b(${TERM}(?:\s*,\s*${TERM})*\s*,?\s+or\s+${TERM})\b`, "gi");
-    const topicWord = (t: string) => NL_TOPIC_RULES.some((r) => new RegExp(String.raw`^(?:${r.re.source})$`, "i").test(t.toLowerCase()));
-    const evidence = (t: string) => new RegExp(TOOL_WORDS.source, "i").test(t) || BINARY_TOKEN.test(t) || isHighValueLiteral(t) || /^[a-z][a-z0-9]*_[a-z0-9_.-]+$/i.test(t);
-    // On alerts and offenses a topic word is text in the alert, like any other term.
-    // "on web01 or web02": host names after a host cue are evidence too.
-    const rowSource = /\b(?:alerts?|offenses?)\b/i.test(rest);
-    for (const m of Array.from(rest.matchAll(re))) {
-      const terms = m[1].split(/\s*,\s*(?:or\s+)?|\s+or\s+/i).map((t) => t.trim()).filter(Boolean);
-      const hosts = hostCued(rest, terms[0]) && terms.every((t) => /^[a-z][\w-]*\d[\w-]*$/i.test(t));
-      if (terms.length < 2 || (!hosts && (terms.some((t) => !evidence(t) && !topicWord(t)) || !(rowSource || terms.some(evidence))))) continue;
-      // "not mentioning mimikatz or psexec", "except web01 or web02": the whole list is excluded.
-      const before = rest.slice(0, m.index ?? 0);
-      const prev = before.trim().split(/\s+/).pop()?.toLowerCase() ?? "";
-      const neg = negated.has(terms[0].toLowerCase()) || (negated.has(prev) && /^(?:mentioning|containing|matching|involving|with|about)$/.test(prev)) || /\b(?:not|except|excluding|exclude|without|other\s+than|but\s+not|ignoring)\s+(?:(?:mentioning|containing|matching|involving|with|about|from|for|on|by|host|hosts|server|servers)\s+){0,2}$/i.test(before);
-      // Hosts too are keywords here: a keyword matches the event's host fields, and
-      // the engine cannot OR two host: shortcuts on logs.
-      base.push(`${neg ? "NOT " : ""}(${terms.map(keywordLiteral).join(" OR ")})`);
-      rest = rest.replace(m[0], " ");
-    }
   }
 
   // ── Activity the analyst named by what happened (NL_ACTIVITY_RULES). ──
@@ -839,7 +969,7 @@ export function translateNaturalLanguageToExQL(query: string, filters: NlTransla
 
   // Threat score thresholds: "threat score above 90", "risk score over 70",
   // "high threat score" (no number → the high band).
-  const scoreMatch = rest.match(/\b(?:threat|risk)\s*scores?\s*(?:events?\s*|logs?\s*|of\s*)?(above|over|greater\s+than|more\s+than|exceeding|at\s+least|>=|>|below|under|less\s+than|<=|<)\s*(\d{1,3})\b/i);
+  const scoreMatch = rest.match(/\b(?:threat|risk)(?:\s*scores?)?\s*(?:events?\s*|logs?\s*|of\s*)?(above|over|greater\s+than|more\s+than|exceeding|at\s+least|>=|>|below|under|less\s+than|<=|<)\s*(\d{1,3})\b/i);
   if (scoreMatch) {
     const op = /^(?:above|over|greater|more|exceeding|>)$/i.test(scoreMatch[1]) ? ">"
       : /^(?:at\s+least|>=)$/i.test(scoreMatch[1]) ? ">="
@@ -864,7 +994,7 @@ export function translateNaturalLanguageToExQL(query: string, filters: NlTransla
   // and stays for the aggregation below. These used to be lost, and "sudo
   // commands run by root" grouped by a column called `root`. ──
   if (!haveUser) {
-    for (const m of Array.from(rest.matchAll(/\b(by|as|for)\s+(?:the\s+)?(?:user|account|username)?\s*([a-z][\w.@\\$-]*)(?=$|[\s,;!?])/gi))) {
+    for (const m of Array.from(rest.matchAll(/\b(by|as|for|from)\s+(?:the\s+)?(?:user|account|username)?\s*([a-z][\w.@\\$-]*)(?=$|[\s,;!?])/gi))) {
       const cand = m[2].replace(/[.]+$/, "");
       if (NOT_AN_ACCOUNT.test(cand) || USER_STOPWORDS.test(cand) || FIELD_PHRASE_NOISE.has(cand.toLowerCase())) continue;
       if (BINARY_TOKEN.test(cand) || hostCued(rest, cand) || NL_TOPIC_RULES.some((r) => r.re.test(cand.toLowerCase()))) continue;
@@ -940,7 +1070,7 @@ export function translateNaturalLanguageToExQL(query: string, filters: NlTransla
   const negAction = [...negated].some((t) => /^(?:blocked|denied|dropped)$/.test(t));
   if (negAction) base.push("action=allow");
   else if (/\b(?:blocked|blocks?|blocking)\b/i.test(q)) actionOrFamily("block", "blocked");
-  else if (/\b(?:denied|den(?:y|ies|ials?))\b/i.test(q)) actionOrFamily("deny", "denied");
+  else if (/\b(?:denied|den(?:y|ies|ials?)|rejected|rejects?)\b/i.test(q)) actionOrFamily("deny", "denied");
   else if (/\b(?:dropped|drops?)\b/i.test(q)) actionOrFamily("drop", "dropped");
   else if (/\b(?:allowed|allows?|permitted|accepted)\b/i.test(q)) base.push("action=allow");
 
@@ -966,10 +1096,27 @@ export function translateNaturalLanguageToExQL(query: string, filters: NlTransla
     // Every status named is kept: "new or acknowledged alerts" is either one
     // (it used to be `status=new` alone — the engine could not read the
     // grouped OR on alerts until server/exqlAlertFields.ts).
-    const statuses = ALERT_STATUS_WORDS.filter(([, re]) => re.test(q)).map(([st]) => st);
+    // "not resolved" is every other status.
+    const said = ALERT_STATUS_WORDS.filter(([, re]) => re.test(q));
+    const isNeg = statusNegated(trimmed);
+    const statuses = said.filter((w) => !isNeg(w)).map(([st]) => st);
+    for (const [st] of said.filter(isNeg)) base.push(`status!=${st}`);
     if (statuses.length === 1) base.push(`status=${statuses[0]}`);
     else if (statuses.length > 1) base.push(`(${statuses.map((st) => `status=${st}`).join(" OR ")})`);
+    else if (said.length) { /* only exclusions */ }
     else if (/\b(?:open|unresolved|outstanding|active|pending)\b/i.test(q)) base.push("status!=resolved", "status!=closed", "status!=false_positive");
+    if (assignee) base.push(`assignedTo=${assignee[1]}`);
+  } else if (lead === "offenses") {
+    // An offense's status is one of open, investigating, resolved, closed,
+    // false_positive (shared/schema.ts); "not resolved" excludes one.
+    const said = OFFENSE_STATUS_WORDS.filter(([, re]) => re.test(q));
+    const isNeg = statusNegated(trimmed);
+    const pos = said.filter((w) => !isNeg(w)).map(([st]) => st);
+    for (const [st] of said.filter(isNeg)) base.push(`status!=${st}`);
+    if (pos.length === 1) base.push(`status=${pos[0]}`);
+    else if (pos.length > 1) base.push(`(${pos.map((st) => `status=${st}`).join(" OR ")})`);
+    const sev = q.match(/\b(critical|high|medium|low)\b/i);
+    if (sev) base.push(`severity=${sev[1].toLowerCase()}`);
     if (assignee) base.push(`assignedTo=${assignee[1]}`);
   } else if (/\bcritical\b/i.test(q)) base.push("level=error");
   else if (/\bhigh[\s-]*(?:severity|risk|priority)\b|\bseverity\s*(?:>=|>|=|is|of)?\s*(?:high|critical)\b/i.test(q)) base.push("level=error");
@@ -1063,7 +1210,7 @@ export function translateNaturalLanguageToExQL(query: string, filters: NlTransla
     // this used to emit a bare `count` in front of the timechart below.
     if (groupBy) pipes.push(`count by ${resolveNlField(groupBy)}`);
     else if (!byIsTimeBucket) pipes.push("count");
-  } else if (groupBy && /\b(?:events?|logs?|activity|hits|counts?|totals?|volume|breakdown|commands?|sessions?|connections?|requests?|queries|executions?|attempts?|detections?|alerts?|log[io]ns?|logons?|failures?|blocks?|denials?|downloads?|uploads?|changes?|accesses|traffic)\b/i.test(`${beforeBy} ${q.split(/\b(?:by|per|for\s+each)\b/i)[0]}`)) {
+  } else if (groupBy && /\b(?:events?|logs?|activity|hits|counts?|totals?|volume|breakdown|commands?|sessions?|connections?|requests?|queries|executions?|attempts?|detections?|alerts?|offenses?|log[io]ns?|logons?|failures?|blocks?|denials?|downloads?|uploads?|changes?|accesses|traffic)\b/i.test(`${beforeBy} ${q.split(/\b(?:by|per|for\s+each)\b/i)[0]}`)) {
     // The thing counted is read from the question as asked as well: the topic
     // pass has already removed "logins" from `rest`, so "logins by country"
     // used to emit no grouping at all.
@@ -1135,9 +1282,14 @@ export function translateNaturalLanguageToExQL(query: string, filters: NlTransla
   // ignored the filter and listed every alert. The name, host or port is
   // matched in the alert's title and description instead.
   const ROW_SOURCES = new Set(["alerts", "offenses"]);
-  parts.push(...(lead && ROW_SOURCES.has(lead)
-    ? base.map((b) => b.replace(/(^|[\s(])(?:user|host|port):(\S+?)(?=$|[\s)])/g, (_m, pre: string, v: string) => `${pre}${keywordLiteral(v)}`))
+  const onRows = lead !== null && ROW_SOURCES.has(lead);
+  parts.push(...(onRows
+    ? base.map((b) => b.replace(/(^|[\s(])(?:user|host|port):(\S+?)(?=$|[\s)])/g, (_m, pre: string, v: string) => `${pre}${keywordLiteral(v)}`)
+      // The score column is the offense's risk and the alert's threat score.
+      .replace(/(^|[\s(])score:/g, `$1${lead === "offenses" ? "risk" : "threatscore"}:`))
     : base));
+  // An alert or offense has a severity, not a log level.
+  if (onRows) for (let i = 0; i < pipes.length; i++) pipes[i] = pipes[i].replace(/\bby level\b/g, "by severity");
 
   // ── Time: the question's own window, else the page's controls, else 24h. ──
   if (time.token) parts.push(time.token);
