@@ -508,6 +508,33 @@ const PROBES: Probe[] = [
       }
     },
   },
+  // Disk that deleted logs left behind and PostgreSQL has not given back
+  // (server/tableReclaim.ts): said with the figures, and what happens next.
+  {
+    key: "storage_reclaim",
+    label: "Storage: space left behind by deleted logs",
+    run: async () => {
+      try {
+        const { tableReclaimStatus } = await import("./tableReclaim");
+        const s = tableReclaimStatus();
+        if (s.mode === "off") return { status: "not_verified", title: "Not checked", message: "TABLE_RECLAIM=off: tables are not checked for space left behind by deleted rows.", details: { mode: s.mode } };
+        if (s.checkedAt === null) return { status: "not_verified", title: "Not yet checked", message: "Tables are checked for space left behind by deleted rows a few minutes after start-up, then every ten minutes.", details: { mode: s.mode } };
+        const done = s.reclaimed.filter((r) => r.ok);
+        const gave = done.length ? ` Given back since start-up: ${done.map((r) => `${r.table} ${((r.beforeBytes - r.afterBytes) / 1024 ** 3).toFixed(1)} GB`).join(", ")}.` : "";
+        const details = { mode: s.mode, tables: s.reports.map((r) => ({ table: r.table, action: r.decision.action, totalBytes: r.assessment.totalBytes, wastedBytes: r.assessment.wastedBytes })), reclaimed: done.length };
+        if (s.reports.length === 0) return { status: "ok", title: "No table is holding space it does not use", message: `No table over 1 GB is mostly empty.${gave}`, details };
+        const needsOperator = s.reports.some((r) => r.decision.action === "advise");
+        return {
+          status: needsOperator ? "warning" : "ok",
+          title: needsOperator ? "A table is mostly empty space and needs a maintenance window" : "A table is mostly empty space; it will be given back automatically",
+          message: `${s.reports.map((r) => r.sentence).join(" ")}${gave}`,
+          details,
+        };
+      } catch (e: any) {
+        return { status: "unknown", title: "Storage check failed", message: `Cannot tell whether tables are holding unused space — probe error: ${e?.message ?? String(e)}`, details: {} };
+      }
+    },
+  },
   // How fast the install itself is growing — tenants and the database — from
   // the same hourly record. Information for planning: it never alerts.
   {

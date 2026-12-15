@@ -72,6 +72,7 @@ import { startIngestQueueDrain } from "./ingestQueueDrain";
 import { startCapacityMonitor, getCapacityState } from "./capacityMonitor";
 import { startGrowthAdvisor, growthHourFrom } from "./growthAdvisor";
 import { startCapacityHistory, ensureCapacityHistoryTable } from "./growthHistory";
+import { startTableReclaim } from "./tableReclaim";
 import { startLeaderElection, stopLeaderElection, onBecomeLeader, onLoseLeader, isClusterLeader } from "./leaderElection";
 import { ensureRevocationTable, startRevocationRefresh } from "./aiAgentRevocation";
 import { ensureAgentServiceTables, sweepExpiredInstances } from "./aiAgentService";
@@ -1309,6 +1310,9 @@ async function startServer(): Promise<void> {
     // …and one worker per node writes the node's hour to capacity_history, so
     // the advice can also say how long the room lasts (server/growthHistory.ts).
     if (workerId() <= 1) startCapacityHistory(() => growthHourFrom(getNodeHealthFacts()));
+    // Give back the disk deleted logs leave behind (server/tableReclaim.ts). One
+    // worker per node checks; nodes take turns through an advisory lock.
+    if (workerId() <= 1) startTableReclaim();
 
     // Cluster leader election (Tier 2 HA). One election participant per node
     // (worker ≤1). When CLUSTER_LEADER_ELECTION=true it acquires a Postgres
