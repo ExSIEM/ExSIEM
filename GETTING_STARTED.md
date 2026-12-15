@@ -539,6 +539,8 @@ echo '<134>Jan 1 00:00:01 test sshd: Failed password for root from 1.2.3.4' | nc
 
 - Add an API key to `.env` and restart the server
 - Or install Ollama: `docker run -d -p 11434:11434 ollama/ollama`
+- The installer sets up no model: this message is what an install with no key and no local model shows
+- Ollama is running but unused? Check `OLLAMA_BASE_URL` in `.env` names its port (11434). An older install pointed it at a stand-in on 11435; `sudo exsiem-update` removes that
 - Go to Settings → AI Models → Add Model
 
 ### Port 5514 already in use

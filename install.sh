@@ -1154,7 +1154,7 @@ select_deployment_mode() {
             echo ""
             echo "  AI Endpoints — comma-separated URLs"
             echo "  (e.g. http://192.168.1.5:11434,http://192.168.1.6:11434)"
-            _ask "  Press Enter to use the built-in mock AI server: " AI_ENDPOINTS
+            _ask "  Press Enter to skip (a local Ollama is found on its own; none means no AI until you add one): " AI_ENDPOINTS
 
             echo ""
             _ask "  List any Ingest Node IPs to pre-authorize (comma-separated, or Enter to skip): " INGEST_NODE_IPS
@@ -4698,8 +4698,49 @@ init_database() {
     # 30-day identifier-only window to every tenant without a secret at each re-run.
 }
 
-# ── Mock AI service (pilot / air-gapped envs) ──────────────────────────────────
-setup_mock_ai() {
+# ── The stand-in "mock AI" is retired ──────────────────────────────────────────
+# The installer used to start tools/mock-ai-server.js on port 11435 whenever no
+# cloud key was in .env, and write OLLAMA_BASE_URL at it. That server answers
+# every investigation with one of three canned write-ups (a ransomware story
+# with invented addresses and accounts) under the model name "gpt-4o". So a
+# fresh install presented made-up findings as analysis — and an operator with a
+# real Ollama on 11434 never reached it, because the setting named 11435.
+#
+# Nothing stands in for a model now. No key and no local model means the AI
+# screens say none is configured; a running Ollama is found on its own.
+#
+# The same text is written into exsiem-update, so a host installed before this
+# loses the stand-in on its next update. The setting is rewritten only when the
+# stand-in was actually found here: a server of the operator's own on 11435 is
+# theirs and is left alone.
+_mock_ai_retire_snippet() {
+    cat <<'SNIP'
+exsiem_retire_mock_ai() {
+    local env_file="$1" found=1 unit pidfile pid
+    unit="${EXSIEM_MOCK_AI_UNIT:-/etc/systemd/system/exsiem-mock-ai.service}"
+    pidfile="${EXSIEM_MOCK_AI_PIDFILE:-/var/run/exsiem-mock-ai.pid}"
+    if [[ -f "$unit" ]]; then
+        systemctl disable --now exsiem-mock-ai >/dev/null 2>&1 || true
+        rm -f "$unit"
+        systemctl daemon-reload >/dev/null 2>&1 || true
+        found=0
+    fi
+    if [[ -f "$pidfile" ]]; then
+        pid="$(cat "$pidfile" 2>/dev/null || true)"
+        if [[ "$pid" =~ ^[0-9]+$ ]]; then kill "$pid" 2>/dev/null || true; fi
+        rm -f "$pidfile"
+        found=0
+    fi
+    if pkill -f 'node.*tools/mock-ai-server\.js' 2>/dev/null; then found=0; fi
+    if [[ $found -eq 0 && -f "$env_file" ]]; then
+        sed -i -E 's~^OLLAMA_BASE_URL=https?://(127\.0\.0\.1|localhost):11435(/v1)?/?[[:space:]]*$~# OLLAMA_BASE_URL=http://localhost:11434~' "$env_file" 2>/dev/null || true
+    fi
+    return $found
+}
+SNIP
+}
+
+retire_mock_ai() {
     # Ensure log dir exists before anything tries to write to it
     mkdir -p /var/log/exsiem
     chown -R "$SERVICE_USER":"$SERVICE_USER" /var/log/exsiem 2>/dev/null || true
@@ -4708,85 +4749,10 @@ setup_mock_ai() {
     # state; world-listable is an unnecessary info leak.
     chmod 750 /var/log/exsiem
 
-    # Only install if no real AI key is configured
-    if grep -qE '^(OPENAI_API_KEY|ANTHROPIC_API_KEY)=sk-' "$INSTALL_DIR/.env" 2>/dev/null; then
-        print_status "Real AI API key detected — skipping mock AI server"
-        return 0
-    fi
-
-    # Skip mock AI if user provided explicit AI_ENDPOINTS
-    if [[ -n "$AI_ENDPOINTS" ]] || grep -qE '^AI_ENDPOINTS=' "$INSTALL_DIR/.env" 2>/dev/null; then
-        print_status "AI_ENDPOINTS configured — skipping mock AI server"
-        return 0
-    fi
-
-    print_step "Mock AI server (pilot mode)"
-
-    local node_bin
-    node_bin=$(command -v node)
-    local mock_src="$INSTALL_DIR/tools/mock-ai-server.js"
-
-    [[ -f "$mock_src" ]] || { print_warning "mock-ai-server.js not found — skipping"; return 0; }
-
-    # Create systemd service for the mock AI server
-    cat > /etc/systemd/system/exsiem-mock-ai.service <<EOF
-[Unit]
-Description=ExSIEM Mock AI Server (pilot mode)
-After=network.target
-Before=exsiem.service
-
-[Service]
-Type=simple
-User=${SERVICE_USER}
-WorkingDirectory=${INSTALL_DIR}
-ExecStart=${node_bin} tools/mock-ai-server.js
-Restart=on-failure
-RestartSec=5
-StandardOutput=journal
-StandardError=journal
-SyslogIdentifier=exsiem-mock-ai
-Environment=MOCK_AI_PORT=11435
-ReadWritePaths=${INSTALL_DIR} /tmp
-
-[Install]
-WantedBy=multi-user.target
-EOF
-
-    if _has_systemd; then
-        systemctl daemon-reload
-        systemctl enable exsiem-mock-ai
-        systemctl start exsiem-mock-ai
-        # Wait for it to be ready
-        for i in $(seq 1 30); do
-            curl -sf http://127.0.0.1:11435/v1/models >/dev/null 2>&1 && break
-            sleep 1
-        done
-        if curl -sf http://127.0.0.1:11435/v1/models >/dev/null 2>&1; then
-            print_success "Mock AI server running on port 11435"
-        else
-            print_warning "Mock AI server may not be ready yet"
-        fi
-    else
-        # No systemd — start it directly in the background.
-        # Redirect runs as this root shell, not the sudo'd user — log dir created
-        # by the installer (root); the service inherits the open fd — intentional.
-        # shellcheck disable=SC2024
-        sudo -u "$SERVICE_USER" nohup "$node_bin" "$mock_src" \
-            > /var/log/exsiem/mock-ai.log 2>&1 &
-        # Give it up to 10 seconds to start
-        for i in $(seq 1 30); do
-            curl -sf http://127.0.0.1:11435/v1/models >/dev/null 2>&1 && break
-            sleep 1
-        done
-        curl -sf http://127.0.0.1:11435/v1/models >/dev/null 2>&1 \
-            && print_success "Mock AI server running on port 11435" \
-            || print_warning "Mock AI server could not be started"
-    fi
-
-    # Wire the mock AI server into the app config so the AI pipeline uses it
-    if grep -q "^# OLLAMA_BASE_URL=" "$INSTALL_DIR/.env" 2>/dev/null; then
-        sed -i 's|^# OLLAMA_BASE_URL=.*|OLLAMA_BASE_URL=http://127.0.0.1:11435|' "$INSTALL_DIR/.env"
-        print_success "OLLAMA_BASE_URL set to mock server (port 11435)"
+    eval "$(_mock_ai_retire_snippet)"
+    if exsiem_retire_mock_ai "$INSTALL_DIR/.env"; then
+        print_warning "Removed the stand-in mock AI server an earlier install set up (it answered with canned text)."
+        print_status  "OLLAMA_BASE_URL no longer names it: a local Ollama is found on its own, or add an API key."
     fi
 }
 
@@ -4830,7 +4796,7 @@ create_systemd_service() {
     cat > /etc/systemd/system/exsiem.service <<EOF
 [Unit]
 Description=ExSIEM SIEM Platform
-After=network.target postgresql.service exsiem-mock-ai.service
+After=network.target postgresql.service
 # Wants= (soft dep) instead of Requires= (hard dep): a PG hiccup
 # shouldn't force-kill the API. The app already handles transient
 # ECONNREFUSED:5432 gracefully via the uncaughtException recovery
@@ -4984,15 +4950,6 @@ start() {
     # (and any other relative imports) from the installed node_modules, not
     # from whatever directory the operator invoked /etc/init.d/exsiem from.
     cd "\$INSTALL_DIR" || exit 1
-
-    # Start mock AI if no real AI key
-    if ! grep -qE '^(OPENAI_API_KEY|ANTHROPIC_API_KEY)=sk-' "\$INSTALL_DIR/.env" 2>/dev/null; then
-        if [[ -f "\$INSTALL_DIR/tools/mock-ai-server.js" ]] && ! curl -sf http://127.0.0.1:11435/v1/models >/dev/null 2>&1; then
-            sudo -u "\$SERVICE_USER" nohup "\$NODE_BIN" "\$INSTALL_DIR/tools/mock-ai-server.js" \
-                > "\$LOG_DIR/mock-ai.log" 2>&1 &
-            echo \$! > "\$MOCK_PIDFILE"
-        fi
-    fi
 
     # Start ExSIEM
     if ! _health; then
@@ -6459,6 +6416,18 @@ if ! sudo -u "$SVC_USER" HOME="$INSTALL_DIR" npm run db:migrate; then
     warn "  fix the cause, run:   cd $INSTALL_DIR && sudo -u $SVC_USER npm run db:migrate   — then restart the $SERVICE service"
     warn "  or go back:           sudo exsiem-rollback $TIMESTAMP"
     die "Update stopped at the database migration (receipt: $_RECEIPT)."
+fi
+
+# The stand-in mock AI an earlier installer set up answers investigations with
+# canned text. Remove it before the service comes back, and stop .env naming it.
+UPDATEEOF
+    # The one retirement install.sh itself runs, written out as text: the heredoc
+    # around it is quoted, so nothing inside it could call a function of ours.
+    _mock_ai_retire_snippet >> "$_upd"
+    cat >> "$_upd" <<'UPDATEEOF'
+if exsiem_retire_mock_ai "$INSTALL_DIR/.env"; then
+    warn "Removed the stand-in mock AI server an earlier install set up (it answered with canned text)."
+    log "A local Ollama is found on its own; otherwise add an API key to $INSTALL_DIR/.env or a model under Settings → AI Models."
 fi
 
 # ── Step 6: Restart service ───────────────────────────────────────────────────
@@ -7940,8 +7909,8 @@ display_summary() {
     echo "  1. Open ${ui_url} in a browser"
     echo "     Register your admin account (first user becomes admin)"
     echo ""
-    echo "  2. AI is pre-configured with a local mock server on port 11435."
-    echo "     For production AI, add a real key to $INSTALL_DIR/.env:"
+    echo "  2. AI: the installer sets up no model. An Ollama already running on this"
+    echo "     host is found on its own; otherwise add a key to $INSTALL_DIR/.env:"
     echo "     OPENAI_API_KEY=sk-...   or   ANTHROPIC_API_KEY=sk-ant-..."
     if _has_systemd; then
         echo "     systemctl restart exsiem"
@@ -8276,7 +8245,7 @@ main() {
     setup_self_signed_tls
     create_env_config
     init_database
-    setup_mock_ai
+    retire_mock_ai
     _selinux_relabel_install
     create_systemd_service
     configure_nginx

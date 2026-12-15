@@ -6802,6 +6802,9 @@ jobs:
       - if: *j23s3
         name: 'uninstall.sh removes what install.sh creates (EXSIEM-109-002: the final backup is written where the service account cannot steer it; --keep-data keeps the keys to its data; a database node''s client rules, pg_hba lines and tuning go; nginx''s site log goes; every path install.sh writes is classified)'
         run: npx tsx tests/uninstall-removes-what-install-creates.test.ts
+      - if: *j23s3
+        name: 'The installer never stands a fake model in for a real one (it used to start a "mock AI" on port 11435 that answered investigations with canned text as gpt-4o, and point OLLAMA_BASE_URL at it past a real Ollama; install.sh and exsiem-update now retire it)'
+        run: npx tsx tests/the-installer-never-stands-in-a-fake-ai.test.ts
       # The install itself is proved by booting those systems — the "Installer on
       # RHEL" workflow, which runs when install.sh, uninstall.sh or pg-tune.sh
       # changes. This holds, on every push, the rules that lane found and depends on.

@@ -1512,6 +1512,12 @@ the machine with the model on it. It is probed first, before the guesses, and a 
 ending in `/v1` is accepted, so the endpoint shown on the models page can be pasted back.
 See [docs/CONFIGURATION.md](docs/CONFIGURATION.md#ai-models).
 
+**The installer sets up no model.** With no key in `.env` and no local model running, the
+AI screens say no model is configured — nothing answers in a model's place. Earlier installs
+started a stand-in "mock AI" on port 11435 that returned canned text and
+wrote `OLLAMA_BASE_URL` at it, which also kept a real Ollama on 11434 from being used.
+`sudo exsiem-update` removes that stand-in and frees the setting; re-running `install.sh` does too.
+
 Embedding and reranking models (`nomic-embed-text`, `bge-m3`, `all-minilm`, …) are
 discovered and listed, but registered **disabled**: they cannot answer a generation
 task, and leaving one enabled would clear the "no AI model is enabled" banner with a

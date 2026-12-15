@@ -313,8 +313,10 @@ export const SERVER_PROFILES: ServerProfile[] = [
   {
     name: 'OpenAI-compatible server',
     modelType: 'local',
-    // 11435 = ExSIEM mock-AI in pilot mode (when no real API key is set)
-    ports: [11435, 8080, 8081, 5000, 5001, 7860, 3000],
+    // 11435 is not here: it was the installer's stand-in "mock AI", which answered
+    // with canned text. Nothing probes for it; an operator's own server on that
+    // port is named with OLLAMA_BASE_URL or LOCAL_AI_ENDPOINTS.
+    ports: [8080, 8081, 5000, 5001, 7860, 3000],
     probeUrl: b => `${withV1(b)}/models`,
     parseModels: body => (body.data || []).map((m: any) => m.id as string),
     inferenceBase: b => withV1(b),
@@ -425,8 +427,7 @@ export async function scanEnvEndpoints(env: NodeJS.ProcessEnv = process.env): Pr
     for (const u of raw.split(',').map(s => s.trim()).filter(Boolean)) urls.set(u, 'LOCAL_AI_ENDPOINTS');
   }
 
-  // OLLAMA_BASE_URL — single endpoint, used by the installer to point at mock-AI
-  // (port 11435) in pilot mode, or a real Ollama daemon when present.
+  // OLLAMA_BASE_URL — a single endpoint the operator named.
   const ollamaBase = (env.OLLAMA_BASE_URL || '').trim();
   if (ollamaBase && !urls.has(ollamaBase)) urls.set(ollamaBase, 'OLLAMA_BASE_URL');
 
