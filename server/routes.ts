@@ -8168,42 +8168,27 @@ Be specific, actionable, and concise. Use security terminology.`;
       const parsedLimit = parseInt(limit as string);
       const requestedLimit = (!isNaN(parsedLimit) && parsedLimit > 0) ? parsedLimit : 50;
       const effectiveLimit = Math.min(requestedLimit, 500);
-      const result = await storage.getSecurityLogsPaginated({
-        tenantId,
+      const mgmtFilters = {
+        tenantId, level: level as string, search: search as string, startDate: queryStartDate, endDate: queryEndDate,
+        component: component as string, userFilter: userFilter as string | undefined, sourceIp: sourceIp as string | undefined,
+        storageTier: storageTier as string | undefined, logType: logType as string | undefined,
+      };
+      const pgPage = await storage.getSecurityLogsPaginated({
+        ...mgmtFilters, limit: effectiveLimit,
         page: (!isNaN(parsedPage) && parsedPage > 0) ? Math.min(parsedPage, 100000) : 1,
-        limit: effectiveLimit,
-        level: level as string,
-        search: search as string,
-        startDate: queryStartDate,
-        endDate: queryEndDate,
-        component: component as string,
-        userFilter: userFilter as string | undefined,
-        sourceIp: sourceIp as string | undefined,
-        storageTier: storageTier as string | undefined,
-        logType: logType as string | undefined,
       });
-
-      // Transform logs to match expected format
-      const formattedLogs = result.logs.map((log: any) => ({
-        id: log.id,
-        timestamp: log.timestamp,
-        level: log.level || 'info',
-        message: log.message,
-        service: log.source || 'application',
-        component: log.source,
-        category: log.category,
-        sourceIp: log.sourceIp,
-        destinationIp: log.destinationIp,
-        tenantId: log.tenantId,
-        threatScore: log.threatScore,
-        metadata: log.rawPayload
-      }));
+      // Logs past the warm window are in the cold tier, not PostgreSQL: once
+      // PostgreSQL's rows run out the page continues there (logManagementCold.ts).
+      const { withColdTier, managementRow } = await import("./logManagementCold");
+      const result = { ...pgPage, ...(await withColdTier(mgmtFilters, { logs: pgPage.logs, total: pgPage.total, page: pgPage.page, limit: effectiveLimit })) };
+      const formattedLogs = result.logs.map(managementRow);
 
       res.json({
         logs: formattedLogs,
         total: result.total,
         page: result.page,
         totalPages: result.totalPages,
+        cold: result.cold,
         // The ENFORCED page size — matches what storage used for totalPages.
         limit: effectiveLimit,
         ...(requestedLimit > effectiveLimit ? { requestedLimit, limitCapped: true } : {}),
