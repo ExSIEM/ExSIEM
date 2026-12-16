@@ -74,6 +74,19 @@ async function main() {
 
   console.log("\n=== the pieces, on their own ===");
   {
+    // A token holding "--" is refused by the snippet renderer (it would end an
+    // HTML comment), so creating a tripwire failed at random — about 1 in 200.
+    {
+      const many = Array.from({ length: 20_000 }, () => newTripwirePath());
+      ok(many.every((p) => !p.includes("--")), "no generated address holds \"--\", in 20,000 draws");
+      let threw = 0;
+      for (const p of many.slice(0, 2000)) { try { renderTripwireSnippets(`https://siem.example.test${p}`); } catch { threw++; } }
+      ok(threw === 0, `…so every one of them can be planted  [${threw} refused]`);
+      const bad = Buffer.from("j2--s0UTbLUuoDZ4zJtpRQ", "base64url"), good = Buffer.from("j2A-s0UTbLUuoDZ4zJtpRQ", "base64url");
+      const draws = [bad, bad, good];
+      const forced = newTripwirePath((n) => (n === 1 ? Buffer.from([0]) : draws.shift()!));
+      ok(!forced.includes("--") && forced.includes("j2A-s0UTbLUuoDZ4zJtpRQ") && draws.length === 0, "a draw that holds \"--\" is drawn again, not patched");
+    }
     const paths = new Set(Array.from({ length: 200 }, () => newTripwirePath()));
     ok(paths.size === 200 && [...paths].every(isTripwirePath), "200 new addresses are 200 different addresses of the documented shape");
     ok([...paths].every((p) => /^\/[a-z-]+\/[A-Za-z0-9_-]{22}\/access-notes\.md$/.test(p)), "…each carrying 22 url-safe characters — 16 random bytes");

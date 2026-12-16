@@ -48,7 +48,15 @@ export const TRIPWIRE_RESPONSE = JSON.stringify({
  */
 export function newTripwirePath(rnd: (n: number) => Buffer = randomBytes): string {
   const root = TRIPWIRE_PATH_ROOTS[rnd(1)[0] % TRIPWIRE_PATH_ROOTS.length];
-  const token = rnd(16).toString("base64url");
+  // base64url has "-" in its alphabet, so about one token in two hundred holds
+  // "--" — which renderTripwireSnippets refuses, because "--" would end the
+  // HTML comment one snippet is wrapped in. Creating a tripwire then failed
+  // with a 500, at random (it failed CI on 2026-12-16 with the token
+  // "j2--s0UTbLUuoDZ4zJtpRQ"). Such a token is drawn again; the 128 bits are
+  // otherwise untouched.
+  let token = rnd(16).toString("base64url");
+  for (let i = 0; i < 32 && token.includes("--"); i++) token = rnd(16).toString("base64url");
+  if (token.includes("--")) throw new Error("could not draw a tripwire token without \"--\"");
   return `/${root}/${token}/access-notes.md`;
 }
 
