@@ -52,6 +52,7 @@ import {
   aiImprovementRecommendations,
 } from "@shared/schema";
 import { gte, lt, avg, count, lte } from "drizzle-orm";
+import { DEFAULT_HOT_DAYS, DEFAULT_WARM_PERIOD_DAYS } from "@shared/tierDefaults";
 
 /**
  * Page offset for the ExQL endpoints. It reached Postgres as whatever
@@ -116,9 +117,10 @@ router.get("/storage/tier-stats", isAuthenticated, enforceTenantIsolation, async
     res.json({
       ...stats,
       tierPolicy: {
-        hot: "24 hours — PostgreSQL, full indexes, fastest queries",
-        warm: "7 days — PostgreSQL, rawPayload stripped, reduced footprint",
-        cold: "6 months — Compressed NDJSON in object storage (S3/GCS/MinIO/local)",
+        // The out-of-the-box windows; a tenant's retention policy can set its own.
+        hot: `${DEFAULT_HOT_DAYS} days — PostgreSQL, full indexes, fastest queries`,
+        warm: `the next ${DEFAULT_WARM_PERIOD_DAYS} days — PostgreSQL`,
+        cold: "after that, to 6 months — Compressed NDJSON in object storage (S3/GCS/MinIO/local)",
         frozen: "Unlimited — Max-compressed archive, cheapest storage class",
       },
     });

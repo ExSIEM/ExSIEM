@@ -13,6 +13,7 @@ import { partialForPatch } from "./zodPatch";
 import { AI_TASK_TYPES, type AiTaskType, NETWORK_ASSET_TYPES, NETWORK_ASSET_CRITICALITIES, NETWORK_ASSET_STATUSES } from "./vocabularies";
 export { partialForPatch };
 import { isIpOrCidr, isCidr, blankToUndefined, IP_OR_CIDR_MESSAGE, CIDR_MESSAGE } from "./netAddress";
+import { DEFAULT_HOT_RETENTION_HOURS, DEFAULT_WARM_RETENTION_DAYS } from "./tierDefaults";
 
 // Canonical "default" tenant. ExSIEM works as a single organization out of the
 // box: until real tenants are created, all data that arrives without an
@@ -138,8 +139,8 @@ export const retentionPolicies = pgTable("retention_policies", {
   offenseRetentionDays: integer("offense_retention_days").default(365),
   logRetentionDays: integer("log_retention_days").default(90),
   // Storage tiering durations (Splunk-like hot/warm/cold/frozen)
-  hotRetentionHours: integer("hot_retention_hours").default(24),       // Hot: 24 hours (PostgreSQL, full indexed)
-  warmRetentionDays: integer("warm_retention_days").default(7),        // Warm: 7 days (PostgreSQL, reduced indexes)
+  hotRetentionHours: integer("hot_retention_hours").default(DEFAULT_HOT_RETENTION_HOURS),   // Hot: the first 7 days (shared/tierDefaults.ts)
+  warmRetentionDays: integer("warm_retention_days").default(DEFAULT_WARM_RETENTION_DAYS),   // An AGE: cold once older than 37 days — 7 hot + 30 warm
   coldRetentionDays: integer("cold_retention_days").default(180),      // Cold: 6 months (object storage, compressed)
   frozenRetentionDays: integer("frozen_retention_days").default(0),    // Frozen: 0=unlimited (object storage, max compression)
   alertRetentionDays: integer("alert_retention_days").default(180),

@@ -2,7 +2,7 @@
 /**
  * Log Management reads the cold tier.
  *
- * A log older than the warm window (seven days by default) is exported to a
+ * A log older than the warm window (37 days by default; seven until 2026-12-16) is exported to a
  * compressed object and deleted from PostgreSQL. Log Management asked
  * PostgreSQL and nothing else: on the owner's instance, with senders stopped
  * for a week, "the last 30 days" came back empty while every one of those logs
@@ -121,6 +121,9 @@ async function main(): Promise<void> {
     const N = 120;
     try {
       await db.execute(sql`INSERT INTO tenants (id, name, contact_email) VALUES (${TENANT}, 'Cold Mgmt Gate', 'cold-mgmt@local') ON CONFLICT (id) DO NOTHING`);
+      // Its own policy: cold at 7 days of age, so the ten-day-old rows below are due
+      // whatever the out-of-the-box windows are (shared/tierDefaults.ts).
+      await db.execute(sql`INSERT INTO retention_policies (tenant_id, name, log_retention_days, hot_retention_hours, warm_retention_days, cold_retention_days, frozen_retention_days) VALUES (${TENANT}, 'cold mgmt gate', 365, 24, 7, 3650, 0)`);
       await db.execute(sql`
         INSERT INTO security_logs (id, tenant_id, timestamp, source, level, category, message, source_ip, "user", storage_tier)
         SELECT gen_random_uuid(), ${TENANT}, now() - interval '10 days' - (g || ' minutes')::interval,

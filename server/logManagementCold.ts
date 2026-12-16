@@ -1,7 +1,7 @@
 /**
  * Log Management reads the cold tier too.
  *
- * A log older than the warm window (seven days by default) is exported to a
+ * A log older than the warm window (37 days by default: 7 hot, 30 warm) is exported to a
  * compressed object and DELETED from PostgreSQL (server/storageTieringEngine.ts).
  * Log Management asked PostgreSQL and nothing else, so on any server more than
  * a week old "the last 30 days" showed the last seven — and once senders had

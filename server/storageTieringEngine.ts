@@ -6,7 +6,7 @@ const tlog = createChildLogger("tiering");
  *
  * Splunk-style data lifecycle management:
  *
- *   HOT   (default 24h)  — PostgreSQL, full indexes, rawPayload retained
+ *   HOT   (default 7d)   — PostgreSQL, full indexes, rawPayload retained
  *                           Fastest queries. All new data lands here.
  *
  *   WARM  (default 7d)   — PostgreSQL, rawPayload stripped to save space
@@ -24,7 +24,8 @@ const tlog = createChildLogger("tiering");
  *   cold → frozen: Move to frozen bucket/path, apply max compression
  *
  * Each tenant can configure their own retention durations via retention policies.
- * Default: 24h hot, 7d warm, 180d cold, unlimited frozen.
+ * Default: 7d hot, then 30d warm (cold at 37d of age), 180d cold, unlimited frozen
+ * (shared/tierDefaults.ts).
  */
 
 import { db, pool } from "./db";
@@ -50,6 +51,7 @@ import { pipeline } from "stream/promises";
 import { Readable } from "stream";
 import * as fs from "fs/promises";
 import * as path from "path";
+import { DEFAULT_HOT_RETENTION_HOURS, DEFAULT_WARM_RETENTION_DAYS, DEFAULT_HOT_DAYS, DEFAULT_WARM_PERIOD_DAYS } from "@shared/tierDefaults";
 
 // Async gzip for the NDJSON cold-write blobs. gzipSync compressed multi-MB
 // batches on the shared event loop during the hourly leader cycle, stalling
@@ -73,8 +75,8 @@ interface TierConfig {
 }
 
 const DEFAULT_CONFIG: TierConfig = {
-  hotRetentionHours: 24,
-  warmRetentionDays: 7,
+  hotRetentionHours: DEFAULT_HOT_RETENTION_HOURS,
+  warmRetentionDays: DEFAULT_WARM_RETENTION_DAYS,
   coldRetentionDays: 180,
   frozenRetentionDays: 0,
   // Fail-safe: no policy → never purge (matches the retention engine's "no policy and
@@ -241,7 +243,7 @@ async function getTenantGzipLevel(tenantId: string): Promise<number> {
 // Whether the ORIGINAL log line survives the hot→warm transition.
 //
 // This UPDATE used to unconditionally `raw_payload = NULL`, which destroyed the
-// verbatim line every device sent after just hotRetentionHours (default 24h) —
+// verbatim line every device sent after just hotRetentionHours (then 24h by default) —
 // so the "6 months of cold retention" an operator configured only ever held the
 // PARSER'S SUMMARY of each event, never the evidence itself, and no setting
 // anywhere said so. Nothing downstream could recover it: warm→cold hard-deletes
@@ -383,7 +385,7 @@ async function _transitionWarmToColdLocked(tenantId: string, config: TierConfig)
     // Rows that are evidence of a still-open offense are neither exported nor
     // deleted: the DELETE below cascades log_offense_mapping, so tiering them out
     // emptied the investigation (getLogsByOffense returned nothing) at
-    // warmRetentionDays — 7 days by default — while the retention engine, at
+    // warmRetentionDays — then 7 days by default — while the retention engine, at
     // logRetentionDays, kept exactly these rows. Same definition as that engine.
     // They stay warm in PostgreSQL and tier out on the first cycle after the
     // offense closes. Selecting them out (rather than skipping them at the
@@ -1624,7 +1626,7 @@ export function startStorageTiering(): void {
   tieringTimer = setInterval(runTieringCycle, INTERVAL);
   tieringTimer.unref();
 
-  tlog.info(" Storage tiering engine started (hourly cycle: hot 24h → warm 7d → cold 6mo → frozen unlimited)");
+  tlog.info(` Storage tiering engine started (hourly cycle; defaults: hot ${DEFAULT_HOT_DAYS}d → warm ${DEFAULT_WARM_PERIOD_DAYS}d → cold to 6mo → frozen unlimited; a retention policy overrides them)`);
 }
 
 export function stopStorageTiering(): void {

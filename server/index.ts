@@ -1619,7 +1619,7 @@ async function startServer(): Promise<void> {
       // Start alert stitching engine (60-second cycle — groups alerts into offenses, runs SmartScore)
       _stagger(() => startAlertStitching());
 
-      // Start storage tiering engine (hourly — hot 24h → warm 7d → cold 6mo → frozen unlimited)
+      // Start storage tiering engine (hourly — defaults in shared/tierDefaults.ts: hot 7d → warm 30d → cold → frozen)
       _stagger(() => startStorageTiering());
 
       // Heal stored source='unknown' rows in the background (2k rows / 5 min,

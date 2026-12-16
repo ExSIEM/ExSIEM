@@ -30,6 +30,7 @@ import { eq, and, sql, lte, inArray } from "drizzle-orm";
 import { POLICY_PRECEDENCE_SQL, pickPolicyPerTenant } from "./retentionPolicyResolution";
 import { probe, takeCapped } from "./sweepCoverage";
 import { isOpenOffenseEvidence, OPEN_OFFENSE_STATUS_LIST } from "./lib/openOffenseEvidence";
+import { DEFAULT_WARM_RETENTION_DAYS } from "@shared/tierDefaults";
 
 // Backstop against an unbounded fan-out inside a setInterval, not an expected
 // limit. Crossing it means tenants go unenforced, so it is env-tunable and — via
@@ -215,7 +216,7 @@ function resolveRetention(policy: any): ResolvedRetention {
     // security_logs delete so retention never hard-deletes a row younger than this
     // (it hasn't been archived to cold yet → deleting it would be permanent loss
     // when a misconfigured policy has logRetentionDays < warmRetentionDays).
-    warmDays: posDays(policy?.warmRetentionDays, 7),
+    warmDays: posDays(policy?.warmRetentionDays, DEFAULT_WARM_RETENTION_DAYS),
     // auto_delete_enabled is the master purge opt-in (default false). Missing
     // policy → false. The engine must PURGE NOTHING unless this is explicitly
     // true (see the gate in runRetentionEnforcement).

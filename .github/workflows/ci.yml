@@ -5161,6 +5161,10 @@ jobs:
         run: npx tsx tests/log-management-reads-the-cold-tier.test.ts
         timeout-minutes: 10
       - if: *j10s6
+        name: 'Out of the box a log is hot for 7 days, warm for the next 30 and cold after that (the defaults were 24 hours and 7 days, stated separately in four places; they read one file now, a tenant with no policy gets them, and an install whose default policy is provably untouched adopts them on upgrade — an edited one never)'
+        run: npx tsx tests/out-of-the-box-tier-windows.test.ts
+        timeout-minutes: 10
+      - if: *j10s6
         name: 'The fleet says what it needs (every node''s capacity figures read together: most nodes short of CPU is more nodes, a few is uneven load, memory short is bigger nodes and never more of them, ingest behind with CPU to spare is the database; a node silent for two hours has left the fleet; one node speaks as this server)'
         run: npx tsx tests/the-fleet-says-what-it-needs.test.ts
         timeout-minutes: 10
