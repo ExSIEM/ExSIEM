@@ -508,6 +508,22 @@ const PROBES: Probe[] = [
       }
     },
   },
+  // How old the local GeoIP database is, and whether anything is keeping it
+  // current (server/geoipAutoSync.ts).
+  {
+    key: "geoip_freshness",
+    label: "IP geolocation: age of the MaxMind database",
+    run: async () => {
+      try {
+        const { readGeoipFacts, geoipFreshness } = await import("./geoipAutoSync");
+        const facts = await readGeoipFacts();
+        const f = geoipFreshness(facts);
+        return { status: f.level, title: f.title, message: f.message, details: { lastSyncAt: facts.lastSyncAt, lastCheckedAt: facts.lastCheckedAt, everyDays: facts.everyDays, networks: facts.networkCount } };
+      } catch (e: any) {
+        return { status: "unknown", title: "GeoIP check failed", message: `Cannot tell how old the GeoIP database is — probe error: ${e?.message ?? String(e)}`, details: {} };
+      }
+    },
+  },
   // Disk that deleted logs left behind and PostgreSQL has not given back
   // (server/tableReclaim.ts): said with the figures, and what happens next.
   {

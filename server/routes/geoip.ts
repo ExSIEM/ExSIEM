@@ -17,7 +17,11 @@ const routeLog = createChildLogger("routes:geoip");
 export function registerGeoipRoutes(app: Express): void {
 app.get("/api/geoip/maxmind", apiLimiter, isAuthenticated, requireAdmin, async (_req: any, res) => {
   try {
-    res.json(await maxmind.getConfig());
+    // With what the schedule will do next, so the screen can say it.
+    const { readGeoipFacts, geoipAutoSyncDecision, geoipFreshness } = await import("../geoipAutoSync");
+    const facts = await readGeoipFacts();
+    const d = geoipAutoSyncDecision(facts);
+    res.json({ ...(await maxmind.getConfig()), autoSync: { everyDays: facts.everyDays, active: d.action !== "off", reason: d.reason, freshness: geoipFreshness(facts) } });
   } catch (error: any) {
     routeLog.error(`GET /api/geoip/maxmind failed: ${error?.message ?? String(error)}`, { stack: error?.stack });
     res.status(500).json({ message: "Failed to load MaxMind config" });

@@ -407,6 +407,15 @@ has no geo data. Turn it on with `GEOIP_PUBLIC_FALLBACK=on`, or point
 `GEOIP_PROVIDER_URL` at a TLS provider — see
 **[docs/CONFIGURATION.md](docs/CONFIGURATION.md)**.
 
+**Linking the database and keeping it current.** A superadmin links a MaxMind account
+(GeoLite2 is free) under **System → Health → IP geolocation**: account ID, license key,
+*Test the license*, *Sync now*. From then on ExSIEM refreshes it itself — when the
+database is a week old (`GEOIP_AUTO_SYNC_DAYS`) it asks MaxMind whether a newer one
+exists and downloads only if so. It used to be loaded once and never again, with no
+screen to load it from. System Health warns when the database is 45 days old or a sync
+failed. A server with no internet access loads the archive from a file
+(`GEOIP_IMPORT_DIR`) and is told its age the same way.
+
 More: **[full Ubuntu / multi-node install](#install-on-ubuntu)** (manager/ingest/DB
 roles, air-gapped mode, TLS) · **[Kubernetes with Helm](DEPLOYMENT.md#kubernetes-helm)**
 (`deploy/helm/exsiem` — bring your own PostgreSQL; the three secrets, `PUBLIC_BASE_URL`,

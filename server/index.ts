@@ -73,6 +73,7 @@ import { startCapacityMonitor, getCapacityState } from "./capacityMonitor";
 import { startGrowthAdvisor, growthHourFrom } from "./growthAdvisor";
 import { startCapacityHistory, ensureCapacityHistoryTable } from "./growthHistory";
 import { startTableReclaim } from "./tableReclaim";
+import { startGeoipAutoSync } from "./geoipAutoSync";
 import { startLeaderElection, stopLeaderElection, onBecomeLeader, onLoseLeader, isClusterLeader } from "./leaderElection";
 import { ensureRevocationTable, startRevocationRefresh } from "./aiAgentRevocation";
 import { ensureAgentServiceTables, sweepExpiredInstances } from "./aiAgentService";
@@ -1313,6 +1314,9 @@ async function startServer(): Promise<void> {
     // Give back the disk deleted logs leave behind (server/tableReclaim.ts). One
     // worker per node checks; nodes take turns through an advisory lock.
     if (workerId() <= 1) startTableReclaim();
+    // Keep the MaxMind GeoIP database current once a license is linked
+    // (server/geoipAutoSync.ts). One worker per node; nodes take turns.
+    if (workerId() <= 1) startGeoipAutoSync();
 
     // Cluster leader election (Tier 2 HA). One election participant per node
     // (worker ≤1). When CLUSTER_LEADER_ELECTION=true it acquires a Postgres

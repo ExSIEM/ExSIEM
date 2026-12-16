@@ -23,6 +23,7 @@
  */
 import { unzipSync } from "fflate";
 import fs from "fs";
+import { createHash } from "crypto";
 import path from "path";
 import { pool, db } from "./db";
 import { sql } from "drizzle-orm";
@@ -57,6 +58,12 @@ export interface SyncStatus {
   buildEpoch: number | null;
   durationMs: number | null;
   error: string | null;
+  /** SHA-256 of the archive last loaded from MaxMind; the automatic refresh skips a download whose checksum is this. */
+  archiveSha256?: string | null;
+  /** When MaxMind was last asked whether its database changed (server/geoipAutoSync.ts). */
+  lastCheckedAt?: string | null;
+  /** What the last automatic check did, in a sentence; null when none has run. */
+  lastCheckNote?: string | null;
 }
 
 const EMPTY_STATUS: SyncStatus = {
@@ -197,6 +204,25 @@ export async function testLicense(): Promise<{ ok: boolean; message: string; sta
   }
 }
 
+/** The checksum MaxMind publishes for the current archive of the linked edition (a few bytes; needs the license). */
+export async function remoteArchiveSha256(): Promise<{ ok: true; sha256: string } | { ok: false; message: string }> {
+  const [licenseKey, cfg] = await Promise.all([getLicenseKey(), getConfig()]);
+  if (!licenseKey) return { ok: false, message: "no MaxMind license key is linked" };
+  try {
+    const resp = await fetch(downloadUrl(cfg.editionId, licenseKey, "zip.sha256"), { method: "GET", redirect: "follow", signal: AbortSignal.timeout(15_000) });
+    if (!resp.ok) return { ok: false, message: resp.status === 401 ? "MaxMind rejected the license key (401)" : `MaxMind returned HTTP ${resp.status} for the checksum` };
+    const m = /\b[0-9a-f]{64}\b/i.exec((await resp.text()).slice(0, 4096));
+    return m ? { ok: true, sha256: m[0].toLowerCase() } : { ok: false, message: "MaxMind's checksum response held no SHA-256" };
+  } catch (err: any) {
+    return { ok: false, message: `could not reach MaxMind: ${err?.message ?? String(err)}` };
+  }
+}
+
+/** Record what an automatic check did without touching the sync result itself. */
+export async function noteAutoCheck(note: string): Promise<SyncStatus> {
+  return writeStatus({ lastCheckedAt: new Date().toISOString(), lastCheckNote: note });
+}
+
 // ── CSV parsing ──────────────────────────────────────────────────────────────
 // RFC-4180-ish: handles double-quoted fields with embedded commas and "" escapes.
 function parseCsvLine(line: string): string[] {
@@ -249,6 +275,7 @@ export async function sync(opts: { fromFile?: string } = {}): Promise<SyncStatus
     await writeStatus({ state: "syncing", error: null });
 
     let zipBuf: Buffer;
+    let downloaded = false;
     if (opts.fromFile) {
       // Confine the offline-load path to a single import directory. Without this,
       // an admin could point fromFile at any file on the host (weak LFI building
@@ -291,12 +318,15 @@ export async function sync(opts: { fromFile?: string } = {}): Promise<SyncStatus
         chunks.push(Buffer.from(value));
       }
       zipBuf = Buffer.concat(chunks, got);
+      downloaded = true;
     }
 
     const count = await loadZip(zipBuf, cfg.editionId);
     const status = await writeStatus({
       state: "success", lastSyncAt: new Date().toISOString(), networkCount: count,
       editionId: cfg.editionId, durationMs: Date.now() - started, error: null,
+      // A file an operator loaded by hand has no MaxMind checksum to compare with.
+      archiveSha256: downloaded ? createHash("sha256").update(zipBuf).digest("hex") : null,
     });
     invalidateAvailability();
     fireSyncComplete(); // let enrichment engines drop stale (incl. negative) geo cache

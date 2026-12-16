@@ -7,6 +7,7 @@ import { Badge } from "@/components/ui/badge";
 import { Switch } from "@/components/ui/switch";
 import { useToast } from "@/hooks/use-toast";
 import { apiJson } from "@/lib/queryClient";
+import { GeoipCard } from "@/components/GeoipCard";
 import SIEMNavigation from "@/components/SIEMNavigation";
 import {
   Activity, RefreshCw, CheckCircle2, AlertTriangle, AlertOctagon, ShieldCheck, Bell, Lock, Upload,
@@ -300,6 +301,9 @@ export default function SystemHealthPage({ embedded = false }: { embedded?: bool
               )}
             </CardContent>
           </Card>
+
+          {/* IP geolocation: link a MaxMind license, load the database, see its age. */}
+          <GeoipCard />
 
           {/* Checks control panel */}
           {/* Does this server need to grow? The three capacity checks, said in
