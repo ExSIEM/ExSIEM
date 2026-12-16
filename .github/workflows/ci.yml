@@ -5149,6 +5149,7 @@ jobs:
       - if: *j10s6
         name: 'The server says when it needs to grow (an hour of each worker''s measurements becomes advice per resource: nothing concluded before fifteen minutes, the fix named is the one that applies, the busiest worker and the added memory reach whichever process is asked, and "grow now" is a maintenance warning while an unmeasured server is not_verified)'
         run: npx tsx tests/the-server-says-when-it-needs-to-grow.test.ts
+        timeout-minutes: 10
       - if: *j10s6
         name: 'Deleted logs give their disk back (retention deletes rows and PostgreSQL keeps the disk — one instance held 82 GB for 97,086 rows and timed out reading 5,000; a table over 1 GB that is mostly empty is reported, and rewritten compactly with no row changed when that is quick and safe: lock taken only if free, cancelled at 15 minutes, never with the ingest spool off)'
         run: npx tsx tests/deleted-logs-give-their-disk-back.test.ts

@@ -21,7 +21,7 @@ import { useToast } from "@/hooks/use-toast";
 import { apiJson } from "@/lib/queryClient";
 import { formatNumber } from "@/lib/clock";
 import { useRole } from "@/hooks/useRole";
-import { formatDateTime } from "@/lib/clock";
+import { formatDateTime, formatNumber } from "@/lib/clock";
 
 interface GeoipConfig {
   accountId: string | null;
