@@ -141,6 +141,9 @@ export default function LogManagementPage() {
   const [isDetailOpen, setIsDetailOpen] = useState(false);
   const [isStreamingActive, setIsStreamingActive] = useState(false);
   const [expandedRows, setExpandedRows] = useState<Set<string>>(new Set());
+  // What the cold tier contributed to this page (server/logManagementCold.ts):
+  // logs past the warm window live in the archive, not the database.
+  const [coldNote, setColdNote] = useState<{ searched: boolean; rows: number; filesScanned: number; ms: number; more: boolean; partial: string | null } | null>(null);
   const [customDateRange, setCustomDateRange] = useState({
     start: '',
     end: ''
@@ -173,6 +176,7 @@ export default function LogManagementPage() {
 
       const response = await apiRequest(`/api/logs/management?${params}`, 'GET');
       const data = await response.json();
+      setColdNote(Array.isArray(data) ? null : (data.cold ?? null));
       return Array.isArray(data) ? data : (data.logs ?? []);
     },
     refetchInterval: isStreamingActive ? 5000 : false
@@ -560,6 +564,20 @@ export default function LogManagementPage() {
                 </CardDescription>
               </CardHeader>
               <CardContent>
+                {!isLoading && !logsError && coldNote && (coldNote.rows > 0 || coldNote.partial) && (
+                  <div className="mb-3 rounded-md border px-3 py-2 text-sm" data-testid="logs-cold-note">
+                    {coldNote.rows > 0 && (
+                      <span data-testid="logs-cold-rows">
+                        {coldNote.rows} of these {coldNote.rows === 1 ? "is" : "are"} from the archive (older logs kept in cold storage)
+                        {coldNote.searched ? ` — ${coldNote.filesScanned} archive file${coldNote.filesScanned === 1 ? "" : "s"} read in ${(coldNote.ms / 1000).toFixed(1)} s` : ""}.
+                        {coldNote.more ? " There are more further back: use Next, or narrow the search." : ""}
+                      </span>
+                    )}
+                    {coldNote.partial && (
+                      <span className="block text-amber-600 dark:text-amber-400" data-testid="logs-cold-partial">Incomplete: {coldNote.partial}.</span>
+                    )}
+                  </div>
+                )}
                 {isLoading ? (
                   <div className="text-center py-8">Loading logs...</div>
                 ) : logsError ? (
@@ -598,6 +616,9 @@ export default function LogManagementPage() {
                             <Badge className={getLogLevelColor(log.level)}>
                               {(log.level || 'info').toUpperCase()}
                             </Badge>
+                            {(log as any).storageTier === "cold" && (
+                              <Badge variant="outline" title="Read from cold storage" data-testid={`log-archive-${log.id}`}>Archive</Badge>
+                            )}
 
                             <span className="text-sm text-gray-500 dark:text-gray-400 font-mono whitespace-nowrap">
                               {formatTimestamp(log.timestamp)}
