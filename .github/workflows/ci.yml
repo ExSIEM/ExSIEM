@@ -5159,7 +5159,6 @@ jobs:
         name: 'Log Management reads the cold tier (a log past the warm window is deleted from PostgreSQL and the page asked PostgreSQL only, so a 30-day search came back empty; the real tiering cycle moves 120 rows out and the page must still return every one, once, in order, across pages and under each filter, and say when an archive read was incomplete)'
         run: npx tsx tests/log-management-reads-the-cold-tier.test.ts
         timeout-minutes: 10
-        timeout-minutes: 10
       - if: *j10s6
         name: 'The fleet says what it needs (every node''s capacity figures read together: most nodes short of CPU is more nodes, a few is uneven load, memory short is bigger nodes and never more of them, ingest behind with CPU to spare is the database; a node silent for two hours has left the fleet; one node speaks as this server)'
         run: npx tsx tests/the-fleet-says-what-it-needs.test.ts
