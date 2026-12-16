@@ -1274,7 +1274,7 @@ function replayRawJournalFile(file: string): boolean {
       const a = byIp.get(it.ip); if (a) a.push(it.l); else byIp.set(it.ip, [it.l]);
     }
     let n = 0;
-    for (const [ip, lines] of byIp) { n += lines.length; addToAccBuf(lines, ip); }
+    for (const [ip, lines] of byIp) { n += lines.length; if (_held) addToAccBuf(lines, ip); else feedReplayed(lines, ip); }
     // The lines are in the current journal segment now; only then does the old file go.
     rawJournal()?.flush();
     fs.unlinkSync(file);
@@ -1288,6 +1288,49 @@ function replayRawJournalFile(file: string): boolean {
 
 /** The line journal's state, for health and tests. */
 export function getSyslogJournalStats() { return _rawJournal ? _rawJournal.stats() : null; }
+
+/**
+ * Lines per source per HOLD_FEED_MS when deferred lines are fed back: half the
+ * source's own ceiling, so the backlog and whatever the source is still
+ * sending fit under it together. A source with no ceiling was deferred by the
+ * shared queue's depth, not by a rate of its own.
+ */
+export function replayFeedLines(limit: number): number {
+  return limit > 0 ? Math.max(HOLD_FEED_LINES, Math.floor(limit / 4)) : HOLD_FEED_LINES * 4;
+}
+
+/**
+ * Feed lines that were deferred — over their source's ceiling, or shed — back
+ * through the pipeline AT A PACE, not all at once.
+ *
+ * They used to be handed back in one piece. A source that had sent 8,000 lines
+ * a second for thirty seconds against the default 5,000 ceiling left 97,000
+ * lines deferred; the retry offered all 97,000 in one second, 5,000 passed and
+ * 92,000 were deferred again, and each failed round doubled the wait up to ten
+ * minutes. Measured: 5,000 lines stored per round, the rounds 1, 2, 4… minutes
+ * apart — a thirty-second burst was still arriving hours later, and a source
+ * that stayed busy never caught up.
+ *
+ * Journaled afresh first (the caller deletes the old file once that is on
+ * disk), then queued on the same feed the start-up hold uses. The retry timer
+ * does not take segments while that queue has lines in it, so nothing here is
+ * replayed a second time while it waits its turn.
+ */
+function feedReplayed(lines: string[], sourceIp: string): void {
+  const journal = rawJournal();
+  const tokens = journal ? journal.append(lines.map((l) => ({ ip: sourceIp, l }))) : undefined;
+  const cfg = lookupSourceConfig(sourceIp);
+  const feed = replayFeedLines(cfg ? Math.max(cfg.maxEventsPerSecond ?? 0, cfg.burstLimit ?? 0) : 0);
+  const q = _heldQueue.find((x) => x.ip === sourceIp && x.feed !== undefined && !!x.tokens === !!tokens);
+  if (q) {
+    for (const l of lines) q.lines.push(l);
+    if (tokens && q.tokens) for (const k of tokens) q.tokens.push(k);
+    q.feed = feed;
+  } else {
+    _heldQueue.push({ ip: sourceIp, lines, tokens: tokens ?? undefined, feed });
+  }
+  if (!_heldFeedTimer) { _heldFeedTimer = setTimeout(() => { void feedHeld(); }, HOLD_FEED_MS); _heldFeedTimer.unref?.(); }
+}
 
 function addToAccBuf(lines: string[], sourceIp: string): void {
   const journal = rawJournal();
@@ -1331,7 +1374,7 @@ const HOLD_MAX_LINES = 250_000;
 const HOLD_FEED_LINES = 500;
 const HOLD_FEED_MS = 500;
 let _held = false;
-let _heldQueue: { ip: string; lines: string[]; tokens?: number[] }[] = [];
+let _heldQueue: { ip: string; lines: string[]; tokens?: number[]; /** lines per feed tick; set for replayed lines */ feed?: number }[] = [];
 let _heldFeedTimer: ReturnType<typeof setTimeout> | null = null;
 const _holdStats = { held: 0, released: 0, heldSince: 0, releasedAt: 0, reason: "" };
 
@@ -1345,7 +1388,7 @@ function feedHeld(all = false): Promise<unknown> {
   _heldFeedTimer = null;
   const work: Promise<unknown>[] = [];
   for (const q of _heldQueue) {
-    const n = all ? q.lines.length : Math.min(HOLD_FEED_LINES, q.lines.length);
+    const n = all ? q.lines.length : Math.min(q.feed ?? HOLD_FEED_LINES, q.lines.length);
     const lines = q.lines.splice(0, n);
     const tokens = q.tokens ? q.tokens.splice(0, n) : undefined;
     _holdStats.released += lines.length;

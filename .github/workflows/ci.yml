@@ -5099,6 +5099,10 @@ jobs:
         run: npx tsx tests/a-burst-over-the-source-rate-is-held-not-dropped.test.ts
         timeout-minutes: 18
       - if: *j10s6
+        name: 'A deferred burst is stored in minutes, not hours, live at the DEFAULT retry interval (60,000 lines from one source, twelve times its cap, all stored once each within 200 s; the retry used to hand every deferred line back at once, 5,000 passed the cap, the rest were deferred again and each round doubled the wait to ten minutes)'
+        run: npx tsx tests/a-deferred-burst-is-stored-in-minutes-not-hours.test.ts
+        timeout-minutes: 15
+      - if: *j10s6
         name: 'The syslog port is open while the rule library loads, live (bound seconds after start instead of after the rules; 300 UDP and 300 TCP lines sent during the wait are not processed until it ends, then all stored once; a node killed while holding 200 lines stores them when started again)'
         run: npx tsx tests/the-syslog-port-is-open-while-the-rules-load.test.ts
         timeout-minutes: 14
