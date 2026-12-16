@@ -4709,12 +4709,10 @@ init_database() {
 # Nothing stands in for a model now. No key and no local model means the AI
 # screens say none is configured; a running Ollama is found on its own.
 #
-# The same text is written into exsiem-update, so a host installed before this
+# The same function is written into exsiem-update (declare -f), so a host installed before this
 # loses the stand-in on its next update. The setting is rewritten only when the
 # stand-in was actually found here: a server of the operator's own on 11435 is
 # theirs and is left alone.
-_mock_ai_retire_snippet() {
-    cat <<'SNIP'
 exsiem_retire_mock_ai() {
     local env_file="$1" found=1 unit pidfile pid
     unit="${EXSIEM_MOCK_AI_UNIT:-/etc/systemd/system/exsiem-mock-ai.service}"
@@ -4737,8 +4735,6 @@ exsiem_retire_mock_ai() {
     fi
     return $found
 }
-SNIP
-}
 
 retire_mock_ai() {
     # Ensure log dir exists before anything tries to write to it
@@ -4749,7 +4745,6 @@ retire_mock_ai() {
     # state; world-listable is an unnecessary info leak.
     chmod 750 /var/log/exsiem
 
-    eval "$(_mock_ai_retire_snippet)"
     if exsiem_retire_mock_ai "$INSTALL_DIR/.env"; then
         print_warning "Removed the stand-in mock AI server an earlier install set up (it answered with canned text)."
         print_status  "OLLAMA_BASE_URL no longer names it: a local Ollama is found on its own, or add an API key."
@@ -5642,6 +5637,9 @@ create_update_script() {
 # Never wipes customer data. Always creates a rollback point before updating.
 set -euo pipefail
 
+# install.sh's own function, written out as it stands there (declare -f).
+$(declare -f exsiem_retire_mock_ai)
+
 SVC_USER="${SERVICE_USER}"
 INSTALL_DIR="\${EXSIEM_INSTALL_DIR:-${INSTALL_DIR}}"
 SERVICE="exsiem"
@@ -6420,11 +6418,6 @@ fi
 
 # The stand-in mock AI an earlier installer set up answers investigations with
 # canned text. Remove it before the service comes back, and stop .env naming it.
-UPDATEEOF
-    # The one retirement install.sh itself runs, written out as text: the heredoc
-    # around it is quoted, so nothing inside it could call a function of ours.
-    _mock_ai_retire_snippet >> "$_upd"
-    cat >> "$_upd" <<'UPDATEEOF'
 if exsiem_retire_mock_ai "$INSTALL_DIR/.env"; then
     warn "Removed the stand-in mock AI server an earlier install set up (it answered with canned text)."
     log "A local Ollama is found on its own; otherwise add an API key to $INSTALL_DIR/.env or a model under Settings → AI Models."

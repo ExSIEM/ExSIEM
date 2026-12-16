@@ -51,18 +51,19 @@ ok(/^\s+retire_mock_ai$/m.test(inst) && !/setup_mock_ai/.test(inst), "an install
   let parses = false;
   try { execFileSync("bash", ["-n", uPath], { stdio: "pipe" }); parses = true; } catch { /* reported below */ }
   ok(parses, "…and it is valid bash");
-  const def = upd.indexOf("exsiem_retire_mock_ai() {"), call = upd.indexOf('if exsiem_retire_mock_ai "$INSTALL_DIR/.env"; then'), restart = upd.indexOf('systemctl restart "$SERVICE"');
+  const def = upd.search(/^exsiem_retire_mock_ai \(\)\s*$/m), call = upd.indexOf('if exsiem_retire_mock_ai "$INSTALL_DIR/.env"; then'), restart = upd.indexOf('systemctl restart "$SERVICE"');
   ok(def > 0 && call > def && restart > call, "exsiem-update defines the retirement, runs it, and only then restarts the service");
-  ok(!/_mock_ai_retire_snippet/.test(upd), "…carrying the text itself, not a call to an installer function it does not have");
+  ok(!/declare -f/.test(upd.replace(/^#.*$/gm, "")), "…carrying the function itself, not a reference to an installer function it does not have");
   rmSync(sandbox, { recursive: true, force: true });
 }
 const disco = read("server/localAiDiscovery.ts");
 ok(!/ports:\s*\[[^\]]*\b11435\b/.test(disco), "local AI discovery does not probe port 11435");
 
 console.log("\n── 2. the retirement itself, run for real ──");
-const m = inst.match(/_mock_ai_retire_snippet\(\) \{\n    cat <<'SNIP'\n([\s\S]*?)\nSNIP\n\}/);
-ok(!!m, "the retirement is one piece of text, shared by install.sh and exsiem-update");
-const snippet = m ? m[1] : "exsiem_retire_mock_ai() { return 1; }";
+// The function as install.sh defines it — the same text exsiem-update is given.
+let snippet = "exsiem_retire_mock_ai() { return 1; }";
+try { snippet = execFileSync("bash", ["-c", 'source "$1" >/dev/null 2>&1; declare -f exsiem_retire_mock_ai', "_", join(root, "install.sh")], { encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] }); } catch { /* reported next */ }
+ok(/^exsiem_retire_mock_ai \(\)/.test(snippet) && snippet.length > 300, "the retirement is one function, shared by install.sh and exsiem-update");
 
 function retire(a: { env: string; unit: boolean; pidfile?: boolean }): { env: string; rc: number; unitLeft: boolean; pidLeft: boolean; calls: string } {
   const dir = mkdtempSync(join(tmpdir(), "exsiem-mockai-"));
