@@ -19,7 +19,6 @@ import { Label } from "@/components/ui/label";
 import { Switch } from "@/components/ui/switch";
 import { useToast } from "@/hooks/use-toast";
 import { apiJson } from "@/lib/queryClient";
-import { formatNumber } from "@/lib/clock";
 import { useRole } from "@/hooks/useRole";
 import { formatDateTime, formatNumber } from "@/lib/clock";
 
