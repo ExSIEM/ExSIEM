@@ -80,6 +80,17 @@ export function isHighValueLiteral(tok: string): boolean {
   );
 }
 
+/**
+ * Keywords typed as keywords ("Connection refused", "jsmith failed"): nothing
+ * to discard, every word must appear. Quoted when a word carries a character
+ * the engine would read as syntax. Null when the words read as prose.
+ */
+export function typedKeywords(tokens: string[]): string | null {
+  if (tokens.length < 1 || tokens.length > 6
+      || !tokens.every((t) => t.length > 1 && !PROSE_STOPWORDS.has(t.toLowerCase()))) return null;
+  return Array.from(new Set(tokens)).map((t) => (/^[^\s:=<>!()[\]{}|*?"'`]+$/.test(t) ? t : `"${t.replace(/"/g, "")}"`)).join(" ");
+}
+
 export function keywordFromProse(query: string): string {
   // Quoted spans are the operator saying "this exact phrase" — honour them first.
   const quoted = Array.from(query.matchAll(/"([^"]{2,})"|'([^']{2,})'/g))
@@ -98,12 +109,8 @@ export function keywordFromProse(query: string): string {
     .map((t) => t.replace(/^[."']+|[."']+$/g, ""))   // trailing sentence punctuation only
     .filter(Boolean);
 
-  // Keywords typed as keywords: nothing to discard, every word must appear.
-  // Quoted when a word carries a character the engine would read as syntax.
-  if (tokens.length > 1 && tokens.length <= 6
-      && tokens.every((t) => t.length > 1 && !PROSE_STOPWORDS.has(t.toLowerCase()))) {
-    return Array.from(new Set(tokens)).map((t) => (/^[^\s:=<>!()[\]{}|*?"'`]+$/.test(t) ? t : `"${t.replace(/"/g, "")}"`)).join(" ");
-  }
+  const typed = typedKeywords(tokens);
+  if (typed && tokens.length > 1) return typed;
 
   const literals = tokens.filter(isHighValueLiteral);
   const chosen = literals.length

@@ -19,6 +19,7 @@ import { Label } from "@/components/ui/label";
 import { Switch } from "@/components/ui/switch";
 import { useToast } from "@/hooks/use-toast";
 import { apiJson } from "@/lib/queryClient";
+import { formatNumber } from "@/lib/clock";
 import { useRole } from "@/hooks/useRole";
 import { formatDateTime } from "@/lib/clock";
 
@@ -64,7 +65,7 @@ export function GeoipCard() {
   });
   const sync = useMutation({
     mutationFn: () => apiJson<GeoipConfig["syncStatus"]>("/api/geoip/maxmind/sync", "POST", {}),
-    onSuccess: (s) => { toast({ title: "Database loaded", description: `${s.networkCount.toLocaleString()} networks` }); void done(); },
+    onSuccess: (s) => { toast({ title: "Database loaded", description: `${formatNumber(s.networkCount)} networks` }); void done(); },
     onError: (e: any) => { fail("Sync did not complete")(e); void done(); },
   });
 

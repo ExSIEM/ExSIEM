@@ -18,6 +18,7 @@ import { db } from "./db";
 import { sql } from "drizzle-orm";
 import { createChildLogger } from "./logger";
 import { questionFacts, factProblems, type QuestionFacts } from "./nlFacts";
+import { closestVerifiedExamples } from "./nlVerifiedExamples";
 import type { NlTranslateFilters } from "./nlHeuristicTranslator";
 
 const log = createChildLogger("exql-gen");
@@ -185,7 +186,7 @@ function _diverseExamples(all: any[], cap: number): any[] {
   return out;
 }
 
-function _buildSystemPrompt(learned: Learned[]): string {
+function _buildSystemPrompt(learned: Learned[], verified: Learned[] = []): string {
   const H = EXQL_SYNTAX_HELP as any;
   // Diverse few-shot across every category (see _diverseExamples).
   const examples = _diverseExamples(H.examples as any[], 44)
@@ -205,6 +206,11 @@ function _buildSystemPrompt(learned: Learned[]): string {
   // question about a process name, a destination port, an event id or a DNS
   // query had no field to land on (2026-10-08).
   const exnormFields = EXNORM_FIELDS.map((f) => f.short).join(", ");
+  // The checked examples closest to this question (server/nlVerifiedExamples.ts).
+  const verifiedBlock = verified.length
+    ? "\n\nVerified translations of similar questions (each checked to find the right events):\n" +
+      verified.map((l) => `# ${l.natural_query}\n${l.exql}`).join("\n")
+    : "";
   const learnedBlock = learned.length
     ? "\n\nLearned from this organization's past searches (prefer these patterns):\n" +
       learned.map((l) => `# ${l.natural_query}\n${l.exql}`).join("\n")
@@ -276,7 +282,7 @@ alerts severity=critical status!=resolved last 7d
 # Open offenses with a risk score above 70
 offenses status=open riskScore>70 last 30d
 # Alerts mentioning jdoe
-alerts "jdoe" last 24h${learnedBlock}`;
+alerts "jdoe" last 24h${learnedBlock}${verifiedBlock}`;
 }
 
 function _clean(s: string): string {
@@ -348,7 +354,7 @@ export async function generateExQL(nl: string, tenantId: string | null | undefin
     return { exql: exact.exql, origin: "learned-cache", corrected: false };
   }
 
-  const sys = _buildSystemPrompt(learned);
+  const sys = _buildSystemPrompt(learned, closestVerifiedExamples(nl).map((e) => ({ natural_query: e.q, exql: e.exql })));
   let resp: { content: string; modelUsed: string } | null;
   try {
     resp = await aiModelProvider.chat(

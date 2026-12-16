@@ -37,7 +37,9 @@ async function startMock(): Promise<http.Server> {
         const msgs = body.messages ?? [];
         const isCorrection = msgs.length >= 4 || msgs.some((m: any) => /was invalid/i.test(m.content || ""));
         const nl = (msgs.find((m: any) => m.role === "user")?.content || "").toLowerCase();
-        if (isCorrection) content = "auth last 24h | where level = error | count by user";
+        // The corrected answer keeps the marker the question names: the fact check
+        // (server/nlFacts.ts) sends back an answer that drops a named identifier.
+        if (isCorrection) content = nl.includes("trigger-correct") ? 'auth "trigger-correct" last 24h | where level = error | count by user' : "auth last 24h | where level = error | count by user";
         else if (nl.includes("trigger-correct")) content = "auth | tabel user | where notreal = x"; // invalid
         else if (nl.includes("failed login")) content = "auth last 24h | where level = error | count by user";
       } catch {}

@@ -5263,6 +5263,9 @@ jobs:
         name: "A plain-English search reads a calendar date as typed (December 7th 2026, Dec 7, 12/7/2026, November 2026) as that day or month alone; a weekday is one day"
         run: npx tsx tests/nl-search-reads-calendar-dates.test.ts
       - if: *j10s7
+        name: "Plain-English keyword searches find the right events, by the built-in reader and through Ask AI (66 searches run against seeded targets and decoys); the model is shown the verified examples, which are current"
+        run: npx tsx tests/nl-keyword-searches-find-the-right-events.test.ts
+      - if: *j10s7
         name: "A quoted value may end in a backslash — the pipes, the time token and the boolean leaves after it all survive"
         run: npx tsx tests/a-quoted-value-may-end-in-a-backslash.test.ts
       - if: *j10s7

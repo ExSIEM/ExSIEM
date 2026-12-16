@@ -105,7 +105,7 @@ const ANSWERS: Record<string, string | [string, string]> = {
   "rdp sessions from 10.20.0.0/16": "rdp net:10.20.0.0/16 last 1d",
   "firewall denies to port 445 this week": "firewall action=deny port:445 this week",
   "lateral movement using psexec": "lateral \"psexec\" last 1d",
-  "okta mfa push denied": "okta action=deny last 1d",
+  "okta mfa push denied": "okta \"push\" action=deny last 1d",
   "faild ssh logins": "ssh message:fail last 1d",
   "failed loginz from 10.0.0.9": "auth src:10.0.0.9 message:fail last 1d",
   "show me erors from yesterday": "logs level=error yesterday",

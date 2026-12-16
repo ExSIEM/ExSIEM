@@ -153,6 +153,17 @@ closed gate never hides a record the parser would have claimed. Never edit a
 `/*key*/` condition or the part table directly: a gate that names a key its parser
 does not require silently stops that vendor's logs being recognised.
 
+## Ask AI's verified examples are generated
+
+`server/nlVerifiedExamples.generated.ts` holds the plain-English → ExQL pairs
+Ask AI shows a model, each checked before it is written. It is built from the
+built-in translator and two test fixtures, so after changing
+`server/nlHeuristicTranslator.ts`, `tests/fixtures/nl-corpus.ts` or
+`tests/fixtures/nl-keyword-round.ts`, run
+`npx tsx tools/nl-training-set.ts --write`. Never edit the file by hand:
+`tests/nl-keyword-searches-find-the-right-events.test.ts` fails when it is
+stale.
+
 ## Both package managers have to work
 
 The repo ships `package-lock.json` **and** `pnpm-lock.yaml`, and a policy declared for

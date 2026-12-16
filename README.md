@@ -2116,6 +2116,29 @@ was lost when a filter followed); the check demanded an activity's own
 phrases ("new user", "cleared") one by one; and it read `ip:X` as a two-item
 list (`tests/nl-ai-replayed-model-answers.test.ts`).
 
+**Keyword searches keep every word you typed.** Once the built-in reader
+recognised anything in a search (a log family, a level), it threw away every
+other word: "powershell downloadstring" listed every PowerShell event, "union
+select in web logs" every web request, "error code 0xc000006a" every error.
+When it recognised nothing, it ORed the words, so "find user agent
+python-requests" matched any event containing "user". Command lines were
+broken apart ("certutil -urlcache" lost the flag; "sekurlsa::logonpasswords"
+became an authentication search). Now every word no rule claims must appear
+in the event, unless you joined two with "or". Filler such as "events",
+"commands" and "attempts" is ignored, unless the whole search is a few words
+typed as keywords ("Connection refused", "jsmith failed"): those are searched
+exactly as typed. Flags, paths, hex codes and `a::b` names stay whole. 66 keyword searches run against real events, each with decoys one
+word away, find the right ones both without a model and through Ask AI
+(`tests/nl-keyword-searches-find-the-right-events.test.ts`).
+
+**Ask AI learns from checked examples.** For each question, the model is shown
+the closest of 284 plain-English searches whose ExQL was checked to read them
+right: the 224-phrasing benchmark, and the keyword searches run against real
+events. Every deployment gets them, with no search history of its own. To
+fine-tune a model on the same set, run
+`npx tsx tools/nl-training-set.ts --jsonl examples.jsonl`. That writes
+chat-format lines, one question and its query each.
+
 **Dates are read the way you type them.** "show all logs from December 7th
 2026" searched the last 24 hours for the words "December", "7th" and "2026",
 and found nothing: only ISO dates (`2026-12-07`) were understood. Now

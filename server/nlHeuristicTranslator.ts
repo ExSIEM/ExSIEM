@@ -57,7 +57,10 @@
  * its filters object (time-range dropdown, custom bounds, level dropdown).
  */
 import { normalizeCalendarDates } from "./nlDates";
-import { keywordFromProse, isHighValueLiteral } from "./aiLogSearchFallback";
+import { residualKeywords, isCommandLiteral } from "./nlResidualWords";
+import { typedKeywords } from "./aiLogSearchFallback";
+import { isRecordNoun } from "./nlResidualVocab";
+import { isHighValueLiteral } from "./aiLogSearchFallback";
 import { resolveExNormField } from "@shared/exnorm";
 
 export interface NlTranslateFilters {
@@ -563,6 +566,8 @@ export function extractTimeToken(question: string): { token: string | null; rest
   return { token: null, rest: q };
 }
 
+/** Words the reader's rules read (levels, rankings, failure and family words): never a residual keyword. */
+const RESIDUAL_CLAIMED = /^(?:errors?|warn(?:ing)?s?|critical|high|medium|low|severity|info|debug|fatal|top|rare|rarest|count|counts|counted|unique|distinct|different|average|avg|mean|sum|total|max|maximum|min|minimum|median|chart|timechart|graph|plot|trend|histogram|timeline|sort|sorted|oldest|newest|order|ordered|ascending|descending|asc|desc|hourly|daily|weekly|monthly|most|least|noisiest|loudest|busiest|frequent|common|many|much|fail|fails|failed|failure|failures|failing|success|successful|successes|blocked|block|blocks|denied|deny|denies|denial|denials|dropped|drop|drops|rejected|allowed|allow|login|logins|logon|logons|log-?ins?|sign-?ins?|signin|signins|authentication|authentications|auth|lockout|lockouts|locked|bytes?|byte|data|volume|size|mb|gb|kb|tb|outbound|inbound|internal|external|outside|inside|source|destination|dest|src|dst|port|ports|country|countries|status|open|closed|resolved|risk|score|threat|private|public)$/;
 const USER_STOPWORDS = /^(today|yesterday|last|this|week|month|year|day|hour|by|and|or|the|from|with|in|on|of|all|any|name|named|account|accounts|activity|logins?|behavior|agents?|who|that|which|was|is|had|has|did|sessions?|list|count|per|each|every|is|are|not|failed|failing|successful|successfully|unsuccessful|blocked|denied|rejected|invalid|interactive|remote|local)$/i;
 /** Possessives that are grammar, not an account: "today's", "it's", "what's", "the host's". */
 const POSSESSIVE_NOISE = new Set(["today", "yesterday", "week", "month", "year", "tonight", "it", "let", "what", "who", "that", "there", "here", "where", "how", "she", "he", "one", "everyone", "someone", "anyone", "host", "server", "user", "account", "tenant", "company", "team", "world", "system", "network", "firewall", "domain", "machine", "device", "admin"]);
@@ -571,7 +576,8 @@ const POSSESSIVE_NOISE = new Set(["today", "yesterday", "week", "month", "year",
 function hostCued(text: string, tok: string): boolean {
   if (!/^[a-z][\w-]*\d[\w-]*$/i.test(tok) || /\./.test(tok) || tok.length < 3) return false;
   const cue = new RegExp(String.raw`\b(?:on|into|onto|to|host|hostname|server|machine|device|workstation|computer|endpoint|box|node)\s+${tok.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}(?=$|[\s,;.!?])`, "i");
-  return cue.test(text);
+  // "related to log4shell" is a topic, not a host.
+  return cue.test(text) && !new RegExp(String.raw`\b(?:related|relating|referring|similar|linked|tied)\s+to\s+${tok.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}\b`, "i").test(text);
 }
 
 /**
@@ -837,7 +843,8 @@ export function translateNaturalLanguageToExQL(query: string, filters: NlTransla
     for (const m of Array.from(snapshot.matchAll(/\b(\d{1,3}\.\d{1,3}\.\d{1,3}\.\d{1,3})(?:\/\d{1,2})?\b/g))) {
       const before = snapshot.slice(Math.max(0, (m.index ?? 0) - 40), m.index);
       const tok = m[0].trim();
-      const expr = tok.includes("/") ? `net:${tok}`
+      // A /0 range is every address: "opened to 0.0.0.0/0" is the text of a rule, searched as such.
+      const expr = /\/0$/.test(tok) ? keywordLiteral(tok) : tok.includes("/") ? `net:${tok}`
         : /(?:dest(?:ination)?|dst|target)(?:\s+(?:ip|address|host))?\s*(?:is|=|:|of|was)?\s*$/i.test(before) ? `dst:${m[1]}`
         : /(?:source|src|origin)(?:\s+(?:ip|address))?\s*(?:is|=|:|of|was)?\s*$/i.test(before) ? `src:${m[1]}`
         : `ip:${m[1]}`;
@@ -1012,7 +1019,9 @@ export function translateNaturalLanguageToExQL(query: string, filters: NlTransla
     for (const m of Array.from(rest.matchAll(/\b(by|as|for|from)\s+(?:the\s+)?(?:user|account|username)?\s*([a-z][\w.@\\$-]*)(?=$|[\s,;!?])/gi))) {
       const cand = m[2].replace(/[.]+$/, "");
       if (NOT_AN_ACCOUNT.test(cand) || USER_STOPWORDS.test(cand) || FIELD_PHRASE_NOISE.has(cand.toLowerCase())) continue;
-      if (BINARY_TOKEN.test(cand) || hostCued(rest, cand) || NL_TOPIC_RULES.some((r) => r.re.test(cand.toLowerCase()))) continue;
+      if (BINARY_TOKEN.test(cand) || isCommandLiteral(cand) || hostCued(rest, cand) || NL_TOPIC_RULES.some((r) => r.re.test(cand.toLowerCase()))) continue;
+      // "search for invoice.pdf", "look for jsmith": what is searched for, not an account cue.
+      if (/^for$/i.test(m[1]) && /\b(?:search(?:ing)?|look(?:ing)?|hunt(?:ing)?|grep|scan|check)\s*$/i.test(rest.slice(0, m.index ?? 0))) continue;
       if (fieldNamed(cand)) continue;
       // A host- or identifier-shaped literal ("WIN-7HJKL2", "fin-db-07") stays
       // literal evidence, matched anywhere in the event: a digit and a hyphen
@@ -1031,10 +1040,10 @@ export function translateNaturalLanguageToExQL(query: string, filters: NlTransla
   // evidence to match, never the word "audit" naming a log family.
   const escapeRe = (s: string): string => s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
   const literalTokens = rest.split(/[\s,;!?()[\]{}<>]+/)
-    .map((t) => t.replace(/^[."']+|[."']+$/g, ""))
+    .map((t) => (/^\.[a-z0-9]{2,5}$/i.test(t) || /^\.\.?\//.test(t) ? t.replace(/["']+$/g, "") : t.replace(/^[."']+|[."']+$/g, "")))
     // An underscore identifier ("svc_backup", "app_pool") is evidence too:
     // "anything weird with svc_backup" became `weird OR svc_backup`.
-    .filter((t) => t && !/[|"']/.test(t) && (BINARY_TOKEN.test(t) || isHighValueLiteral(t) || hostCued(rest, t) || /^[a-z][a-z0-9]*_[a-z0-9_.-]+$/i.test(t)));
+    .filter((t) => t && !/[|"']/.test(t) && (BINARY_TOKEN.test(t) || isHighValueLiteral(t) || hostCued(rest, t) || /^[a-z][a-z0-9]*_[a-z0-9_.-]+$/i.test(t) || isCommandLiteral(t)));
   // Read now: the topic pass below removes "logged into", which is the cue.
   const hostTokens = new Set(literalTokens.filter((t) => hostCued(rest, t)));
   let topicText = rest;
@@ -1136,7 +1145,8 @@ export function translateNaturalLanguageToExQL(query: string, filters: NlTransla
   } else if (/\bcritical\b/i.test(q)) base.push("level=error");
   else if (/\bhigh[\s-]*(?:severity|risk|priority)\b|\bseverity\s*(?:>=|>|=|is|of)?\s*(?:high|critical)\b/i.test(q)) base.push("level=error");
   else if (/\b(?:medium|moderate)[\s-]*severity\b|\bseverity\s*(?:=|is|of)?\s*medium\b/i.test(q)) base.push("level=warn");
-  else if (!httpStatus && /\berrors?\b/i.test(q)) base.push("level=error");
+  // "error code 0xc000006a" names a code, not a level: a failed logon is logged at info.
+  else if (!httpStatus && /\berrors?\b(?!\s*(?:code|id|number|no\.?|#))/i.test(q)) base.push("level=error");
   else if (/\bwarn(?:ing)?s?\b/i.test(q)) base.push("level=warn");
   else if (filters.logLevel && filters.logLevel !== "all") base.push(`level=${filters.logLevel}`);
 
@@ -1281,21 +1291,46 @@ export function translateNaturalLanguageToExQL(query: string, filters: NlTransla
     base.push(not(tok, hostTokens.has(tok) ? `host:${tok}` : keywordLiteral(tok)));
   }
 
-  // ── Keyword fallback: nothing structured was derived. ──
-  // A level the analyst NAMED ("severity >= high") is the question; one that
-  // only came from the page's Level dropdown is not.
+  // ── The words no rule claimed: what the search is for (server/nlResidualWords.ts).
+  // They were dropped whenever any rule matched — "powershell downloadstring"
+  // searched every PowerShell event — and ORed when none did. ──
+  // A level the analyst NAMED is a condition; one from the page's Level dropdown is not.
   const levelNamed = /\bseverity\b|\bcritical\b|\berrors?\b|\bwarn(?:ing)?s?\b/i.test(q);
-  const hasContent = lead !== null || pipes.length > 0 ||
-    base.some((p) => !/^level=/.test(p) || levelNamed);
-  const parts: string[] = [];
-  if (!hasContent) {
-    // The time phrase is already the window; it is not a word to search for.
-    const kw = keywordFromProse(extractTimeToken(trimmed).rest);
-    // An OR of keywords beside other conditions is grouped: AND binds tighter
-    // than OR in ExQL (server/exqlBoolean.ts), so `a OR b level=error` would
-    // read `a OR (b AND level=error)`.
-    if (kw) parts.push(/\sOR\s/.test(kw) && base.length > 0 ? `(${kw})` : kw);
+  const structured = lead !== null || pipes.length > 0 || base.some((p) => !/^level=/.test(p) || levelNamed);
+  const residualFrom = base.length;
+  {
+    const taken = `${lead ?? ""} ${base.join(" ")} ${consumedByPipes.join(" ")} ${pipes.join(" ")}`.toLowerCase();
+    // A word a rule ate part of ("injection" → the WAF family leaves "ion") is that rule's.
+    const whole = new Set(trimmed.toLowerCase().split(/[\s,;!?()[\]{}<>]+/).map((t) => t.replace(/^["'`]+|["'`.:]+$/g, "")));
+    // Words inside a phrase a topic rule read ("sql injection" → waf) are the rule's.
+    // Read off the text the rules read (literals removed): "cobalt" kept whole leaves "strike" a keyword.
+    // On alerts and offenses, a status phrase ("being investigated") is the status reader's.
+    const statusRules = lead === "alerts" ? ALERT_STATUS_WORDS : lead === "offenses" ? OFFENSE_STATUS_WORDS : [];
+    const topicSpans = [...NL_TOPIC_RULES.map((r) => r.re), ...statusRules.map(([, re]) => re)]
+      .flatMap((re) => Array.from(q.matchAll(new RegExp(re.source, "gi")), (m) => m[0]));
+    const claimed = (w: string): boolean => {
+      const l = w.toLowerCase();
+      return !whole.has(l) || taken.includes(l) || topicSpans.some((sp) => sp.split(/\s+/).some((x) => x && (l.startsWith(x) || x.startsWith(l)))) || RESIDUAL_CLAIMED.test(l) || USER_STOPWORDS.test(l) || OR_LIST_NOISE.test(l)
+        || FIELD_PHRASE_NOISE.has(l) || FIELD_PHRASE_GRAMMAR.has(l) || fieldNamed(l) || TYPO_VOCAB_SET.has(l)
+        || NL_TOPIC_RULES.some((r) => new RegExp(String.raw`^(?:${r.re.source})$`, "i").test(l))
+        || (lead === "alerts" && /^(?:unresolved|outstanding|active|pending)$/.test(l));
+    };
+    for (const kw of residualKeywords(rest, claimed)) {
+      const word = kw.replace(/^"|"$/g, "").toLowerCase();
+      base.push(negated.has(word) ? `NOT ${kw}` : kw);
+    }
   }
+  // Words typed as keywords and read by no rule ("failed", "Connection refused",
+  // "jsmith failed") are searched exactly as typed: the residual pass would drop
+  // the generic or outcome words that are the whole search here.
+  if (!structured) {
+    const words = extractTimeToken(trimmed).rest.split(/[\s,;!?()[\]{}<>]+/)
+      .map((t) => t.replace(/^[."']+|[."']+$/g, "")).filter(Boolean);
+    // A two-letter word ("bcdedit recoveryenabled no") would match nearly every event.
+    const typed = words.some((w) => isRecordNoun(w) || (w.length < 3 && !/\d/.test(w))) ? null : typedKeywords(words);
+    if (typed) base.splice(residualFrom, base.length - residualFrom, typed);
+  }
+  const parts: string[] = [];
   if (lead) parts.unshift(lead);
   // Alerts and offenses carry no user, host or port column, and their executor
   // refuses a filter on one (server/exqlAlertFields.ts) — before it did, it
