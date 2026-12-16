@@ -39,7 +39,6 @@ const dates = (): Record<string, string> => {
   return {
     MONDAY: ymd(mostRecent("monday")),
     TUESDAY: ymd(tue),
-    "TUESDAY+1": ymd(new Date(tue.getTime() + 864e5)),
     YESTERDAY: ymd(utcDay(-1)),
     SATURDAY: ymd(mostRecent("saturday")),
   };
@@ -58,7 +57,7 @@ const ANSWERS: Record<string, string | [string, string]> = {
   "were there any account lockouts this morning": "auth message:lock today",
   "failed vpn logins last night": "vpn message:fail last 1d",
   "give me all the logs for user alice.smith from monday": "user=alice.smith after {MONDAY}",
-  "rdp logins on last tuesday": "rdp between {TUESDAY} and {TUESDAY+1}",
+  "rdp logins on last tuesday": "rdp between {TUESDAY} and {TUESDAY}",
   "logins by svc_backup outside business hours": "auth user=svc_backup last 1d",
   "ssh logins as root": "ssh user=root last 1d",
   "sudo commands run by root yesterday": "privileged user:root yesterday",

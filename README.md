@@ -2116,6 +2116,19 @@ was lost when a filter followed); the check demanded an activity's own
 phrases ("new user", "cleared") one by one; and it read `ip:X` as a two-item
 list (`tests/nl-ai-replayed-model-answers.test.ts`).
 
+**Dates are read the way you type them.** "show all logs from December 7th
+2026" searched the last 24 hours for the words "December", "7th" and "2026",
+and found nothing: only ISO dates (`2026-12-07`) were understood. Now
+"December 7th 2026", "Dec 7", "7 December", "the 7th of December",
+"12/7/2026" and "2026/12/07" are all that day, midnight to 23:59:59 UTC;
+"November 2026" or "in November" is the whole month; "from Dec 1 to Dec 3"
+includes the 3rd; "since December 1st" runs to now. A date with no year is
+the most recent one. A slash date needs a year and is month-first unless the
+first number can't be a month (`25/12/2025`). "Logins on Tuesday" was
+searching Tuesday *and* Wednesday, and "over the weekend" ran through Monday;
+both now end where they say (`tests/nl-search-reads-calendar-dates.test.ts`,
+`server/nlDates.ts`).
+
 **More of what analysts actually type is understood without a model.**
 Measured against 60 real phrasings, the built-in translator got 33 wrong,
 some dangerously: "failed logins except from 10.0.0.5" searched for that

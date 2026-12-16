@@ -56,6 +56,7 @@
  * Pure: no server imports beyond two pure helpers, no I/O. The route passes
  * its filters object (time-range dropdown, custom bounds, level dropdown).
  */
+import { normalizeCalendarDates } from "./nlDates";
 import { keywordFromProse, isHighValueLiteral } from "./aiLogSearchFallback";
 import { resolveExNormField } from "@shared/exnorm";
 
@@ -436,7 +437,12 @@ const COMPACT_TIME_RE = /\b(?:last|past)\s+(\d+)\s*([mhdw])\b/i;
 const NAMED_TIME_RE = /\b(today|yesterday|this\s+week|this\s+month|this\s+year|last\s+week|last\s+month|last\s+quarter|last\s+year)\b/i;
 const ISO_DATE = String.raw`\d{4}-\d{2}-\d{2}(?:T\d{2}:\d{2}(?::\d{2})?Z?)?`;
 const BETWEEN_RE = new RegExp(String.raw`\bbetween\s+(${ISO_DATE})\s+and\s+(${ISO_DATE})\b`, "i");
-const SINCE_RE = new RegExp(String.raw`\b(?:since|after|from|starting)\s+(${ISO_DATE})\b`, "i");
+const SINCE_RE = new RegExp(String.raw`\b(?:since|after|starting(?:\s+(?:on|from))?)\s+(${ISO_DATE})\b`, "i");
+const ISO_DAY = String.raw`\d{4}-\d{2}-\d{2}(?!T)`;
+/** "from 2026-12-01 to 2026-12-05": both days in full (the engine's `between` includes its end day). */
+const FROM_TO_RE = new RegExp(String.raw`\bfrom\s+(${ISO_DAY})\s+(?:to|through|thru|until|till|-|–)\s+(${ISO_DAY})\b`, "i");
+/** "on 2026-12-07", "from 2026-12-07", a bare date: that day alone — `between X and X`, which ends at X 23:59:59. */
+const ONE_DAY_RE = new RegExp(String.raw`(?:\b(?:on|from|for|during)\s+)?\b(${ISO_DAY})\b`, "i");
 const UNTIL_RE = new RegExp(String.raw`\b(?:before|until|till|through|up\s+to|ending)\s+(${ISO_DATE})\b`, "i");
 
 const PART_OF_TODAY_RE = /\b(?:(?:in\s+|during\s+)?this\s+(?:morning|afternoon|evening)|tonight|earlier\s+today|so\s+far\s+today|since\s+(?:midnight|noon|\d{1,2}(?::\d{2})?\s*(?:am|pm)|\d{1,2}:\d{2}))\b/i;
@@ -470,18 +476,23 @@ export function rebaseTimeWindow(exql: string, token: string): string {
  * analyst asking for last week's failed logins means recency, not the
  * previous calendar week the engine's own `last week` token denotes.
  */
-export function extractTimeToken(q: string): { token: string | null; rest: string } {
+export function extractTimeToken(question: string): { token: string | null; rest: string } {
+  const q = normalizeCalendarDates(question);
   // Explicit dates first: "between 2026-07-01 and 2026-07-02", "since
   // 2026-07-01", "until 2026-07-02" — in the engine's after/before/between
   // grammar, which the route treats as the analyst's own bounds.
   const between = q.match(BETWEEN_RE);
   if (between) return { token: `between ${between[1]} and ${between[2]}`, rest: q.replace(BETWEEN_RE, " ") };
+  const fromTo = q.match(FROM_TO_RE);
+  if (fromTo) return { token: `between ${fromTo[1]} and ${fromTo[2]}`, rest: q.replace(FROM_TO_RE, " ") };
   const since = q.match(SINCE_RE);
   const until = q.match(UNTIL_RE);
   if (since || until) {
     const bounds = [since ? `after ${since[1]}` : "", until ? `before ${until[1]}` : ""].filter(Boolean).join(" ");
     return { token: bounds, rest: q.replace(SINCE_RE, " ").replace(UNTIL_RE, " ") };
   }
+  const oneDay = q.match(ONE_DAY_RE);
+  if (oneDay) return { token: `between ${oneDay[1]} and ${oneDay[1]}`, rest: q.replace(ONE_DAY_RE, " ") };
   const ago = q.match(AGO_RE);
   if (ago) {
     const n = /^\d+$/.test(ago[1]) ? parseInt(ago[1], 10) : NUMBER_WORDS[ago[1].toLowerCase()] ?? 1;
@@ -496,9 +507,10 @@ export function extractTimeToken(q: string): { token: string | null; rest: strin
   if (SINCE_YESTERDAY_RE.test(q)) return { token: `after ${utcDay(1)}`, rest: q.replace(SINCE_YESTERDAY_RE, " ") };
   if (FORTNIGHT_RE.test(q)) return { token: "last 14d", rest: q.replace(FORTNIGHT_RE, " ") };
   // The weekend is the most recent Saturday and Sunday (this one, while it lasts).
+  // `between` includes its end day: Saturday to Sunday, not to Monday (2026-12-16).
   if (WEEKEND_RE.test(q)) {
     const dow = new Date().getUTCDay();
-    const token = dow === 6 ? `after ${utcDay(0)}` : dow === 0 ? `after ${utcDay(1)}` : `between ${utcDay(dow + 1)} and ${utcDay(dow - 1)}`;
+    const token = dow === 6 ? `after ${utcDay(0)}` : dow === 0 ? `after ${utcDay(1)}` : `between ${utcDay(dow + 1)} and ${utcDay(dow)}`;
     return { token, rest: q.replace(WEEKEND_RE, " ") };
   }
   const compact = q.match(COMPACT_TIME_RE);
@@ -537,7 +549,8 @@ export function extractTimeToken(q: string): { token: string | null; rest: strin
     const day = new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), now.getUTCDate() - back));
     const iso = (d: Date): string => d.toISOString().slice(0, 10);
     const open = weekday[1] && /^(?:since|from|after|starting)$/i.test(weekday[1].trim());
-    const token = open ? `after ${iso(day)}` : `between ${iso(day)} and ${iso(new Date(day.getTime() + 86_400_000))}`;
+    // `between` includes its end day: "on Tuesday" is `between Tue and Tue`, not Tuesday and Wednesday (2026-12-16).
+    const token = open ? `after ${iso(day)}` : `between ${iso(day)} and ${iso(day)}`;
     return { token, rest: q.replace(WEEKDAY_RE, " ") };
   }
   const named = q.match(NAMED_TIME_RE);
