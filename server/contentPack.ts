@@ -207,16 +207,55 @@ export function ensureContentPackTables(): Promise<void> {
         added_at timestamptz NOT NULL DEFAULT now(),
         PRIMARY KEY (tenant_id, key_id)
       )`));
+    // Signers every tenant on this server trusts — an MSSP's own content team.
+    // Trusting one used to mean adding it to each tenant, one at a time.
+    await db.execute(sql.raw(`
+      CREATE TABLE IF NOT EXISTS content_pack_platform_signers (
+        key_id text PRIMARY KEY,
+        public_key text NOT NULL,
+        label text NOT NULL,
+        added_by varchar,
+        added_at timestamptz NOT NULL DEFAULT now()
+      )`));
   })().catch((e: any) => { ensured = null; throw e; });
   return ensured;
 }
 
-export interface TrustedSigner { keyId: string; publicKey: string; label: string; addedAt: string | null; addedBy: string | null }
+export interface TrustedSigner { keyId: string; publicKey: string; label: string; addedAt: string | null; addedBy: string | null; /** "platform": trusted by every tenant on this server. */ scope: "tenant" | "platform" }
 
+const signerOf = (x: any, scope: "tenant" | "platform"): TrustedSigner => ({ keyId: x.key_id, publicKey: x.public_key, label: x.label, addedBy: x.added_by ?? null, addedAt: x.added_at ? new Date(x.added_at).toISOString() : null, scope });
+
+/** Signers trusted by every tenant on this server. */
+export async function listPlatformSigners(): Promise<TrustedSigner[]> {
+  await ensureContentPackTables();
+  const r: any = await db.execute(sql`SELECT key_id, public_key, label, added_by, added_at FROM content_pack_platform_signers ORDER BY label, key_id`);
+  return ((r.rows ?? r) as any[]).map((x) => signerOf(x, "platform"));
+}
+
+/** The signers a tenant trusts: its own, then the platform's (a key in both is listed once, as the tenant's). */
 export async function listTrustedSigners(tenantId: string): Promise<TrustedSigner[]> {
   await ensureContentPackTables();
   const r: any = await db.execute(sql`SELECT key_id, public_key, label, added_by, added_at FROM content_pack_trusted_signers WHERE tenant_id = ${tenantId} ORDER BY label, key_id`);
-  return ((r.rows ?? r) as any[]).map((x) => ({ keyId: x.key_id, publicKey: x.public_key, label: x.label, addedBy: x.added_by ?? null, addedAt: x.added_at ? new Date(x.added_at).toISOString() : null }));
+  const own = ((r.rows ?? r) as any[]).map((x) => signerOf(x, "tenant"));
+  const have = new Set(own.map((s) => s.keyId));
+  return own.concat((await listPlatformSigners()).filter((s) => !have.has(s.keyId)));
+}
+
+/** Trust a signer for every tenant. Returns null when the key is not an Ed25519 public key. */
+export async function addPlatformSigner(publicKey: string, label: string, userId: string | null): Promise<TrustedSigner | null> {
+  if (!isEd25519PublicKeyBase64(publicKey)) return null;
+  await ensureContentPackTables();
+  const keyId = packKeyIdOf(publicKey);
+  await db.execute(sql`
+    INSERT INTO content_pack_platform_signers (key_id, public_key, label, added_by) VALUES (${keyId}, ${publicKey}, ${label}, ${userId})
+    ON CONFLICT (key_id) DO UPDATE SET label = EXCLUDED.label`);
+  return (await listPlatformSigners()).find((s) => s.keyId === keyId) ?? null;
+}
+
+export async function removePlatformSigner(keyId: string): Promise<boolean> {
+  await ensureContentPackTables();
+  const r: any = await db.execute(sql`DELETE FROM content_pack_platform_signers WHERE key_id = ${keyId}`);
+  return Number(r.rowCount ?? 0) > 0;
 }
 
 /** Trust a signer in this tenant. Returns null when the key is not an Ed25519 public key. */
@@ -227,7 +266,7 @@ export async function addTrustedSigner(tenantId: string, publicKey: string, labe
   await db.execute(sql`
     INSERT INTO content_pack_trusted_signers (tenant_id, key_id, public_key, label, added_by) VALUES (${tenantId}, ${keyId}, ${publicKey}, ${label}, ${userId})
     ON CONFLICT (tenant_id, key_id) DO UPDATE SET label = EXCLUDED.label`);
-  return (await listTrustedSigners(tenantId)).find((s) => s.keyId === keyId) ?? null;
+  return (await listTrustedSigners(tenantId)).find((s) => s.keyId === keyId && s.scope === "tenant") ?? null;
 }
 
 export async function removeTrustedSigner(tenantId: string, keyId: string): Promise<boolean> {
@@ -320,12 +359,16 @@ export function checkPackItems(pack: ContentPack): CheckedItem[] {
 
 export interface TenantImportResult {
   tenantId: string;
-  rules: { imported: string[]; skipped: string[]; renamed: Array<{ from: string; to: string }> };
-  parsers: { imported: string[]; skipped: string[]; renamed: Array<{ from: string; to: string }> };
+  rules: { imported: string[]; skipped: string[]; renamed: Array<{ from: string; to: string }>; replaced: string[] };
+  parsers: { imported: string[]; skipped: string[]; renamed: Array<{ from: string; to: string }>; replaced: string[] };
   error?: string;
   /** Rows as stored, for the caller's version history and audit — not sent to the client. */
   createdRules?: any[];
+  /** Rules that were updated in place, as they are now — likewise for the caller only. */
+  replacedRules?: any[];
 }
+
+export type PackConflictChoice = "skip" | "rename" | "replace";
 
 const freeName = (name: string, taken: Set<string>): string => {
   for (let n = 1; n < 1000; n++) {
@@ -349,8 +392,23 @@ export async function conflictsIn(tenantId: string, items: CheckedItem[]): Promi
 }
 
 /** Import the checked items into ONE tenant, in one transaction: all of that tenant's, or none. */
-export async function importInto(tenantId: string, items: CheckedItem[], opts: { enable: boolean; onConflict: "skip" | "rename"; userId: string | null }): Promise<TenantImportResult> {
-  const result: TenantImportResult = { tenantId, rules: { imported: [], skipped: [], renamed: [] }, parsers: { imported: [], skipped: [], renamed: [] }, createdRules: [] };
+/**
+ * Import a pack's items into one tenant.
+ *
+ * `onConflict` decides what happens to an item whose name the tenant already has:
+ *   skip     leave the existing one (the default)
+ *   rename   import beside it as "… (imported)"
+ *   replace  update the existing one in place — the way a content team ships a
+ *            corrected rule to tenants that already have it. The existing
+ *            row keeps its id (so alerts, history and references still point
+ *            at it), who created it, and whether it is enabled: an update
+ *            does not switch on a rule the tenant had switched off, or off one
+ *            it relies on. When more than one existing item shares the name it
+ *            is ambiguous which is meant, and the item is skipped.
+ */
+export async function importInto(tenantId: string, items: CheckedItem[], opts: { enable: boolean; onConflict: PackConflictChoice; userId: string | null }): Promise<TenantImportResult> {
+  const empty = (): TenantImportResult => ({ tenantId, rules: { imported: [], skipped: [], renamed: [], replaced: [] }, parsers: { imported: [], skipped: [], renamed: [], replaced: [] }, createdRules: [], replacedRules: [] });
+  const result = empty();
   const good = items.filter((i) => i.ok && i.values);
   try {
     await db.transaction(async (tx: any) => {
@@ -359,12 +417,24 @@ export async function importInto(tenantId: string, items: CheckedItem[], opts: {
       for (const kind of ["rule", "parser"] as const) {
         const table = kind === "rule" ? correlationRules : customParsers;
         const bucket = kind === "rule" ? result.rules : result.parsers;
-        const existing: any[] = await tx.select({ name: table.name }).from(table).where(eq(table.tenantId, tenantId));
+        const existing: any[] = await tx.select({ id: table.id, name: table.name }).from(table).where(eq(table.tenantId, tenantId));
         const taken = new Set(existing.map((r) => String(r.name).toLowerCase()));
         for (const item of good.filter((i) => i.kind === kind)) {
           let name = item.name;
           if (taken.has(name.toLowerCase())) {
             if (opts.onConflict === "skip") { bucket.skipped.push(name); continue; }
+            if (opts.onConflict === "replace") {
+              const same = existing.filter((r) => String(r.name).toLowerCase() === name.toLowerCase());
+              if (same.length !== 1) { bucket.skipped.push(name); continue; }
+              // What the pack carries, minus what belongs to the row it lands on.
+              const { id: _id, tenantId: _t, createdBy: _c, createdAt: _at, isEnabled: _e, ...carried } = item.values as any;
+              const stamp = "updatedAt" in table ? { updatedAt: new Date() } : {};
+              const [row] = await tx.update(table).set({ ...carried, name: same[0].name, ...stamp } as any)
+                .where(and(eq(table.id, same[0].id), eq(table.tenantId, tenantId))).returning();
+              bucket.replaced.push(String(same[0].name));
+              if (kind === "rule" && row) result.replacedRules!.push(row);
+              continue;
+            }
             name = freeName(item.name, taken);
             bucket.renamed.push({ from: item.name, to: name });
           }
@@ -378,7 +448,7 @@ export async function importInto(tenantId: string, items: CheckedItem[], opts: {
     });
   } catch (e: any) {
     log.error(`content-pack import into ${tenantId} failed and was rolled back: ${e?.message ?? String(e)}`, { stack: e?.stack });
-    return { tenantId, rules: { imported: [], skipped: [], renamed: [] }, parsers: { imported: [], skipped: [], renamed: [] }, error: "The import into this tenant failed and nothing was written to it." };
+    return { ...empty(), createdRules: undefined, replacedRules: undefined, error: "The import into this tenant failed and nothing was written to it." };
   }
   return result;
 }

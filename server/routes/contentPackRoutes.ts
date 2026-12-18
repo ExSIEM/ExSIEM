@@ -33,7 +33,7 @@ import { CacheService } from "../cacheService";
 import { refreshCustomParsers } from "../customParserEngine";
 import { actorFromRequest, recordRuleVersion } from "../ruleVersioning";
 import {
-  PACK_MAX_TARGETS, addTrustedSigner, checkPackItems, conflictsIn, exportPack, importInto, listTrustedSigners,
+  PACK_MAX_TARGETS, addTrustedSigner, addPlatformSigner, removePlatformSigner, checkPackItems, conflictsIn, exportPack, importInto, listTrustedSigners,
   packSigningKey, removeTrustedSigner, verifyPack, type CheckedItem, type ContentPack,
 } from "../contentPack";
 import { createChildLogger } from "../logger";
@@ -123,18 +123,24 @@ export function registerContentPackRoutes(app: Express): void {
     const label = typeof req.body?.label === "string" ? req.body.label.trim() : "";
     if (!label || label.length > 120) return res.status(400).json({ error: "label is required (who this signer is), at most 120 characters" });
     const userId = (req.user as any)?.id ?? null;
-    const signer = await addTrustedSigner(tenantId, publicKey, label, userId);
+    // scope "platform": trusted by every tenant on this server. One list for
+    // the whole deployment is superadmin work.
+    const platform = req.body?.scope === "platform";
+    if (platform && (req as any).isSuperAdmin !== true) return res.status(403).json({ error: "Trusting a signer for every tenant is done by a superadmin" });
+    const signer = platform ? await addPlatformSigner(publicKey, label, userId) : await addTrustedSigner(tenantId, publicKey, label, userId);
     if (!signer) return res.status(400).json({ error: "publicKey is not an Ed25519 public key — paste the \"publicKey\" another server shows under its pack-signing key" });
-    auditLog(SecurityEvents.CONFIG_CHANGE, { userId, tenantId, action: "content_pack_signer_trusted", keyId: signer.keyId, label }, req);
+    auditLog(SecurityEvents.CONFIG_CHANGE, { userId, tenantId, action: "content_pack_signer_trusted", keyId: signer.keyId, label, scope: signer.scope }, req);
     res.status(201).json(signer);
   }));
 
   app.delete("/api/content-packs/trusted-signers/:keyId", apiLimiter, isAuthenticated, requireAdmin, tenantIsolation, asyncHandler(async (req: Request, res: Response) => {
     const tenantId = requestTenantId(req);
     if (!tenantId) return res.status(400).json({ error: "Tenant context required" });
-    const removed = await removeTrustedSigner(tenantId, String(req.params.keyId));
-    if (!removed) return res.status(404).json({ error: "No trusted signer with that key id" });
-    auditLog(SecurityEvents.CONFIG_CHANGE, { userId: (req.user as any)?.id ?? null, tenantId, action: "content_pack_signer_removed", keyId: req.params.keyId }, req);
+    const platform = req.query?.scope === "platform";
+    if (platform && (req as any).isSuperAdmin !== true) return res.status(403).json({ error: "A signer trusted for every tenant is removed by a superadmin" });
+    const removed = platform ? await removePlatformSigner(String(req.params.keyId)) : await removeTrustedSigner(tenantId, String(req.params.keyId));
+    if (!removed) return res.status(404).json({ error: platform ? "No platform-wide signer with that key id" : "No signer with that key id is trusted by this tenant (one trusted for every tenant is removed with scope=platform)" });
+    auditLog(SecurityEvents.CONFIG_CHANGE, { userId: (req.user as any)?.id ?? null, tenantId, action: "content_pack_signer_removed", keyId: req.params.keyId, scope: platform ? "platform" : "tenant" }, req);
     res.json({ removed: true });
   }));
 
@@ -192,7 +198,13 @@ export function registerContentPackRoutes(app: Express): void {
       });
     }
     const onConflict = req.body?.onConflict === undefined ? "skip" : req.body.onConflict;
-    if (onConflict !== "skip" && onConflict !== "rename") return res.status(400).json({ error: "onConflict is \"skip\" (leave the existing one) or \"rename\" (import beside it under a new name)" });
+    if (onConflict !== "skip" && onConflict !== "rename" && onConflict !== "replace") return res.status(400).json({ error: "onConflict is \"skip\" (leave the existing one), \"rename\" (import beside it under a new name) or \"replace\" (update the existing one)" });
+    // Updating detection content that is already in use is allowed only from a
+    // signer this tenant trusts: acceptUnverified admits new items a person has
+    // reviewed, it does not let an unsigned file rewrite rules that are live.
+    if (onConflict === "replace" && !verification.trusted) {
+      return res.status(409).json({ error: "Existing rules and parsers are updated only from a pack signed by a signer this tenant trusts. Trust the signer first, or import beside the existing ones.", verification, needsTrustedSigner: true });
+    }
     const resolved = await resolveTargets(req);
     if (!resolved.ok) return res.status(resolved.status).json(resolved.body);
     const pack = req.body.pack as ContentPack;
@@ -206,14 +218,18 @@ export function registerContentPackRoutes(app: Express): void {
       for (const rule of r.createdRules ?? []) {
         await recordRuleVersion({ tenantId: t.id, ruleId: rule.id, rule, action: "created", actor }).catch((e: any) => log.warn(`version history for imported rule ${rule.id} not recorded: ${e?.message ?? String(e)}`));
       }
-      if (r.rules.imported.length > 0) CacheService.getInstance().deletePattern("query", `^corrules:${t.id}:`);
-      if (r.parsers.imported.length > 0) parsersChanged = true;
+      for (const rule of r.replacedRules ?? []) {
+        await recordRuleVersion({ tenantId: t.id, ruleId: rule.id, rule, action: "updated", actor }).catch((e: any) => log.warn(`version history for replaced rule ${rule.id} not recorded: ${e?.message ?? String(e)}`));
+      }
+      if (r.rules.imported.length + r.rules.replaced.length > 0) CacheService.getInstance().deletePattern("query", `^corrules:${t.id}:`);
+      if (r.parsers.imported.length + r.parsers.replaced.length > 0) parsersChanged = true;
       auditLog(SecurityEvents.CONFIG_CHANGE, {
         userId, tenantId: t.id, action: "content_pack_imported", pack: pack.name, digest: verification.digest,
         signedBy: verification.keyId, trustedSigner: verification.trusted, enabled: enable,
         rules: r.rules.imported.length, parsers: r.parsers.imported.length, skipped: r.rules.skipped.length + r.parsers.skipped.length, failed: !!r.error,
+        replacedRules: r.rules.replaced, replacedParsers: r.parsers.replaced,
       }, req);
-      const { createdRules: _rows, ...sendable } = r;
+      const { createdRules: _rows, replacedRules: _replaced, ...sendable } = r;
       results.push({ ...sendable, tenantName: t.name });
     }
     if (parsersChanged) await refreshCustomParsers().catch((e: any) => log.warn(`custom parsers not reloaded after an import: ${e?.message ?? String(e)}`));
@@ -221,6 +237,7 @@ export function registerContentPackRoutes(app: Express): void {
     res.status(failed === results.length ? 500 : 201).json({
       pack: { name: pack.name }, verification, enabled: enable, summary: summarise(items), results,
       imported: { rules: results.reduce((n, r) => n + r.rules.imported.length, 0), parsers: results.reduce((n, r) => n + r.parsers.imported.length, 0), tenants: results.length - failed },
+      replaced: { rules: results.reduce((n, r) => n + r.rules.replaced.length, 0), parsers: results.reduce((n, r) => n + r.parsers.replaced.length, 0) },
     });
   }));
 }

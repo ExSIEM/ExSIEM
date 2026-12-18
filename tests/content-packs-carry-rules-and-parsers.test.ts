@@ -258,7 +258,7 @@ try {
   const beside = await call(U.MSSP_DEV, "POST", "/api/content-packs/import", { body: { pack, enable: true, onConflict: "rename" } });
   const renamed = (await rulesOf(T.MSSP)).filter((r: any) => / \(imported\)$/.test(r.name));
   ok(beside.status === 201 && renamed.length === 2 && renamed.every((r: any) => r.is_enabled === true) && (await rulesOf(T.MSSP)).length === 4, "asked to, it imports beside them under \"… (imported)\" — and enabled, when asked for that");
-  ok((await call(U.MSSP_DEV, "POST", "/api/content-packs/import", { body: { pack, onConflict: "replace" } })).status === 400, "there is no \"replace\"");
+  ok((await call(U.MSSP_DEV, "POST", "/api/content-packs/import", { body: { pack, onConflict: "overwrite-everything" } })).status === 400, "an unknown conflict choice is refused");
 
   // A pack with items the editor would refuse.
   const mixed = cp.buildPack({ name: `Mixed ${MARK}`, rules: [
@@ -314,10 +314,70 @@ try {
   ok(aView.status === 200 && (aView.json as any[]).some((p) => p.name === P1), "and the customer sees the imported parser as its own");
   const audit = (await pool.query(`SELECT count(*)::int AS n FROM security_audit_events WHERE details::text LIKE $1 AND details::text LIKE '%content_pack_imported%'`, [`%${T.A}%`]).catch(() => ({ rows: [{ n: -1 }] }))).rows[0].n;
   ok(audit !== 0, `each tenant's import is in the audit log  [${audit === -1 ? "audit table not readable here" : audit}]`);
+
+  // ── 6. A corrected pack updates what tenants already have ──────────────────
+  // A pack could only ever ADD. A content team that fixed a rule had no way to
+  // ship the fix to tenants that already had it: skip left the old rule, rename
+  // put a second one beside it.
+  console.log("\n── 6. a corrected pack updates the existing rule in place — from a trusted signer only ──");
+  const v2 = cp.buildPack({ name: `Gate pack v2 ${MARK}`, rules: pack.rules.map((r: any, i: number) => (i === 0 ? { ...r, description: "v2: corrected by the content team" } : r)), parsers: pack.parsers.map((x: any) => ({ ...x, priority: 55 })) });
+  const v2Name = v2.rules[0].name as string;
+  const aBefore = await rulesOf(T.A), aTarget = aBefore.find((r: any) => r.name === v2Name)!, aOther = aBefore.find((r: any) => r.name !== v2Name)!;
+  await pool.query(`UPDATE correlation_rules SET is_enabled = true, trigger_count = 7 WHERE id = $1`, [aTarget.id]);
+  const pABefore = (await parsersOf(T.A))[0];
+  const rep = await call(U.MSSP_DEV, "POST", "/api/content-packs/import", { body: { pack: v2, targets: [T.A], onConflict: "replace" } });
+  const aAfter = await rulesOf(T.A), aNow = aAfter.find((r: any) => r.id === aTarget.id);
+  ok(rep.status === 201 && rep.json?.replaced?.rules === 2 && rep.json?.replaced?.parsers === 1 && rep.json?.imported?.rules === 0, `the corrected pack updates the tenant's existing items and adds none  [${rep.status} ${JSON.stringify(rep.json?.replaced)}]`);
+  ok(aAfter.length === 2 && aNow?.description === "v2: corrected by the content team", "the rule is the same row, with the corrected content");
+  ok(aNow?.is_enabled === true && aAfter.find((r: any) => r.id === aOther.id)?.is_enabled === false, "a rule the tenant had switched on stays on, and one it had left off stays off — an update does not decide that");
+  ok(aNow?.trigger_count === 7 && aNow?.created_by === aTarget.created_by && aNow?.tenant_id === T.A, "its counter, who created it and its tenant are untouched");
+  ok(Number((await pool.query(`SELECT count(*)::int AS n FROM correlation_rule_versions WHERE rule_id = $1`, [aTarget.id])).rows[0].n) === 2, "the previous version is in the rule's version history");
+  const pANow = (await parsersOf(T.A))[0];
+  ok(pANow.id === pABefore.id && pANow.priority === 55 && pANow.is_enabled === pABefore.is_enabled, "the parser is updated in place too");
+  ok((await rulesOf(T.B)).every((r: any) => r.description !== "v2: corrected by the content team"), "a tenant that was not named is untouched");
+
+  const unsignedV2 = { ...v2 }; delete (unsignedV2 as any).signature;
+  const bBefore = JSON.stringify(await rulesOf(T.B));
+  const repUnsigned = await call(U.MSSP_DEV, "POST", "/api/content-packs/import", { body: { pack: unsignedV2, targets: [T.B], onConflict: "replace", acceptUnverified: true } });
+  ok(repUnsigned.status === 409 && repUnsigned.json?.needsTrustedSigner === true && JSON.stringify(await rulesOf(T.B)) === bBefore, `an unsigned pack cannot update existing rules, even with acceptUnverified — reviewing a file admits new items, it does not let it rewrite live ones  [${repUnsigned.status}]`);
+  const foreignV2 = { ...unsignedV2, signature: { algorithm: "ed25519", keyId: cp.packKeyIdOf(otherPub), publicKey: otherPub, value: sign(null, Buffer.from(cp.PACK_SIGNATURE_PREFIX + (unsignedV2 as any).digest, "utf8"), other.privateKey).toString("base64") } };
+  const repForeign = await call(U.A_DEV, "POST", "/api/content-packs/import", { body: { pack: foreignV2, onConflict: "replace", acceptUnverified: true } });
+  ok(repForeign.status === 409 && repForeign.json?.needsTrustedSigner === true, "nor can one signed by a key this tenant does not trust");
+  // Two existing rules of one name: which is meant is not knowable.
+  await pool.query(`INSERT INTO correlation_rules (tenant_id, name, rule_type, conditions, is_enabled) VALUES ($1, $2, 'pattern_match', '[]'::jsonb, false)`, [T.B, v2Name.toUpperCase()]);
+  const amb = await call(U.MSSP_DEV, "POST", "/api/content-packs/import", { body: { pack: v2, targets: [T.B], onConflict: "replace" } });
+  ok(amb.status === 201 && amb.json?.results?.[0]?.rules?.skipped?.includes(v2Name) && amb.json?.results?.[0]?.rules?.replaced?.length === 1, "where two existing rules share the name, that one is skipped rather than guessed at; the rest are updated");
+
+  {
+    const dlg = read("client/src/components/ContentPackDialog.tsx");
+    ok(/onConflict: conflict, acceptUnverified: accept/.test(dlg) && /data-testid=\{`pack-conflict-\$\{value\}`\}/.test(dlg) && /disabled=\{value === "replace" && !preview\.verification\.trusted\}/.test(dlg), "the dialog offers the three choices, and \"update\" only for a trusted pack");
+    ok(/if \(preview && !packTrusted && conflict === "replace"\) setConflict\("skip"\);/.test(dlg), "…and drops that choice when a different, untrusted pack is loaded (it stayed selected, disabled, and the import was then refused)");
+    ok(!/<Select|<select/.test(dlg), "the choice is buttons, not a dropdown");
+    ok(/data-testid="button-trust-signer-platform"/.test(dlg) && /\{isSuperAdmin && \(/.test(dlg), "a signed pack from an unknown signer can be trusted from the dialog — for every tenant, by a superadmin");
+  }
+
+  console.log("\n── 7. a signer every tenant trusts ──");
+  const KID = cp.packKeyIdOf(otherPub);
+  ok((await call(U.MSSP_ADMIN, "POST", "/api/content-packs/trusted-signers", { body: { publicKey: otherPub, label: "Content team", scope: "platform" } })).status === 403, "a tenant admin cannot trust a signer for every tenant");
+  const plat = await call(U.SUPER, "POST", "/api/content-packs/trusted-signers", { body: { publicKey: otherPub, label: "Content team", scope: "platform" } });
+  ok(plat.status === 201 && plat.json?.scope === "platform" && plat.json?.keyId === KID, `a superadmin can  [${plat.status}]`);
+  const pvA = await call(U.A_DEV, "POST", "/api/content-packs/preview", { body: { pack: foreignV2 } });
+  ok(pvA.json?.verification?.trusted === true && pvA.json?.verification?.signerLabel === "Content team", "a tenant that never trusted that signer itself now sees the pack as trusted, by the platform's label");
+  const listB = await call(U.MSSP_DEV, "GET", "/api/content-packs/trusted-signers", { tenant: T.B });
+  const listM = await call(U.MSSP_ADMIN, "GET", "/api/content-packs/trusted-signers");
+  ok((listM.json?.signers ?? []).filter((s: any) => s.keyId === KID).length === 1 && (listM.json?.signers ?? []).find((s: any) => s.keyId === KID)?.scope === "tenant", "a tenant that had trusted it itself lists it once, as its own");
+  ok(listB.status !== 200 || (listB.json?.signers ?? []).some((s: any) => s.keyId === KID && s.scope === "platform"), "another tenant's list shows it as trusted platform-wide");
+  const repPlat = await call(U.A_DEV, "POST", "/api/content-packs/import", { body: { pack: foreignV2, onConflict: "replace" } });
+  ok(repPlat.status === 201 && repPlat.json?.replaced?.rules === 2, "…and may now update its existing rules from that signer's pack");
+  ok((await call(U.MSSP_ADMIN, "DELETE", `/api/content-packs/trusted-signers/${KID}?scope=platform`)).status === 403, "a tenant admin cannot remove a platform-wide signer");
+  ok((await call(U.SUPER, "DELETE", `/api/content-packs/trusted-signers/${KID}?scope=platform`)).status === 200, "a superadmin can");
+  ok((await call(U.A_DEV, "POST", "/api/content-packs/preview", { body: { pack: foreignV2 } })).json?.verification?.trusted === false, "after which that tenant no longer trusts it");
+  ok((await call(U.MSSP_DEV, "POST", "/api/content-packs/preview", { body: { pack: foreignV2 } })).json?.verification?.trusted === true, "…while the tenant that trusted it itself still does");
 } catch (e: any) {
   ok(false, `ran to the end (${e?.stack ?? e})`);
 } finally {
   await pool.query(`DELETE FROM content_pack_trusted_signers WHERE tenant_id = ANY($1)`, [all]).catch(() => {});
+  await pool.query(`DELETE FROM content_pack_platform_signers WHERE label = 'Content team'`).catch(() => {});
   await cleanup();
   const left = (await pool.query(`SELECT id FROM tenants WHERE id = ANY($1)`, [all])).rows.length;
   ok(left === 0, "the gate's tenants are removed");

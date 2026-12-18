@@ -26,6 +26,7 @@ import { Textarea } from "@/components/ui/textarea";
 import { useToast } from "@/hooks/use-toast";
 import { apiJson } from "@/lib/queryClient";
 import { TenantPickerBody, type TenantChoice } from "@/components/TenantPicker";
+import { useRole } from "@/hooks/useRole";
 
 interface RuleRow { id: string; name: string; severity?: string; outputSeverity?: string; isEnabled?: boolean; inherited?: unknown }
 interface ParserRow { id: string; name: string; tenantId?: string | null; inherited?: unknown; isEnabled?: boolean }
@@ -41,7 +42,8 @@ interface Preview {
 interface ImportResult {
   enabled: boolean;
   imported: { rules: number; parsers: number; tenants: number };
-  results: Array<{ tenantId: string; tenantName: string; error?: string; rules: { imported: string[]; skipped: string[]; renamed: unknown[] }; parsers: { imported: string[]; skipped: string[]; renamed: unknown[] } }>;
+  replaced?: { rules: number; parsers: number };
+  results: Array<{ tenantId: string; tenantName: string; error?: string; rules: { imported: string[]; skipped: string[]; renamed: unknown[]; replaced?: string[] }; parsers: { imported: string[]; skipped: string[]; renamed: unknown[]; replaced?: string[] } }>;
 }
 
 const RULE_PAGE = 200;
@@ -175,7 +177,11 @@ function ImportTab({ onImported }: { onImported: () => void }) {
   const [targets, setTargets] = useState<Set<string>>(new Set());
   const [targetQuery, setTargetQuery] = useState("");
   const [enable, setEnable] = useState(false);
-  const [rename, setRename] = useState(false);
+  // What happens to an item whose name the tenant already has.
+  const [conflict, setConflict] = useState<"skip" | "rename" | "replace">("skip");
+  const [signerLabel, setSignerLabel] = useState("");
+  const { isAdmin, isSuperAdmin } = useRole();
+  const qc = useQueryClient();
   const [accept, setAccept] = useState(false);
   const [result, setResult] = useState<ImportResult | null>(null);
 
@@ -194,8 +200,19 @@ function ImportTab({ onImported }: { onImported: () => void }) {
     staleTime: 0,
   });
 
+  // "Update the existing one" is offered for a trusted pack only. Choosing it and
+  // then loading a different, untrusted pack must not leave it chosen.
+  const packTrusted = preview?.verification.trusted === true;
+  useEffect(() => { if (preview && !packTrusted && conflict === "replace") setConflict("skip"); }, [preview, packTrusted, conflict]);
+
+  const trust = useMutation({
+    mutationFn: (scope: "tenant" | "platform") => apiJson("/api/content-packs/trusted-signers", "POST", { publicKey: (pack as any)?.signature?.publicKey, label: signerLabel.trim(), scope }),
+    onSuccess: (_r, scope) => { toast({ title: "Signer trusted", description: scope === "platform" ? "Every tenant on this server now trusts packs it signs." : "This tenant now trusts packs it signs." }); void qc.invalidateQueries({ queryKey: ["/api/content-packs/preview"] }); },
+    onError: (e: any) => toast({ title: "Signer not trusted", description: e?.message ?? "The signer was not added.", variant: "destructive" }),
+  });
+
   const importer = useMutation({
-    mutationFn: () => apiJson<ImportResult>("/api/content-packs/import", "POST", { pack, targets: targetIds, enable, onConflict: rename ? "rename" : "skip", acceptUnverified: accept }),
+    mutationFn: () => apiJson<ImportResult>("/api/content-packs/import", "POST", { pack, targets: targetIds, enable, onConflict: conflict, acceptUnverified: accept }),
     onSuccess: (r) => { setResult(r); onImported(); toast({ title: "Pack imported", description: `${r.imported.rules} rule(s) and ${r.imported.parsers} parser(s) into ${r.imported.tenants} tenant(s)${r.enabled ? "" : " — disabled, ready for review"}.` }); },
     onError: (e: any) => toast({ title: "Import failed", description: e?.message ?? "The pack was not imported.", variant: "destructive" }),
   });
@@ -232,6 +249,18 @@ function ImportTab({ onImported }: { onImported: () => void }) {
             {preview && (
               <>
                 <PackSignatureNotice v={preview.verification} />
+                {preview.verification.signed && !preview.verification.trusted && isAdmin && (
+                  <div className="space-y-2 rounded border border-border p-2 text-sm" data-testid="pack-trust-signer">
+                    <Label htmlFor="pack-signer-label">Know whose key this is? Name the signer to trust it</Label>
+                    <Input id="pack-signer-label" value={signerLabel} onChange={(e) => setSignerLabel(e.target.value)} maxLength={120} placeholder="e.g. Our content team" data-testid="input-pack-signer-label" />
+                    <div className="flex flex-wrap gap-2">
+                      <Button type="button" size="sm" variant="outline" disabled={!signerLabel.trim() || trust.isPending} onClick={() => trust.mutate("tenant")} data-testid="button-trust-signer-tenant">Trust for this tenant</Button>
+                      {isSuperAdmin && (
+                        <Button type="button" size="sm" variant="outline" disabled={!signerLabel.trim() || trust.isPending} onClick={() => trust.mutate("platform")} data-testid="button-trust-signer-platform">Trust for every tenant</Button>
+                      )}
+                    </div>
+                  </div>
+                )}
                 <p className="text-sm" data-testid="pack-summary">
                   <strong>{preview.summary.rules.ok}</strong> of {preview.summary.rules.total} rule(s) and <strong>{preview.summary.parsers.ok}</strong> of {preview.summary.parsers.total} parser(s) can be imported
                   {conflicts > 0 ? <> · <strong>{conflicts}</strong> name(s) already exist across the chosen tenant(s)</> : null}.
@@ -243,7 +272,20 @@ function ImportTab({ onImported }: { onImported: () => void }) {
                   </div>
                 )}
                 <label className="flex items-start gap-2 text-sm"><Checkbox checked={enable} onCheckedChange={(v) => setEnable(v === true)} data-testid="check-pack-enable" className="mt-0.5" /><span>Enable on import <span className="block text-xs text-muted-foreground">Off: everything arrives disabled, to review first.</span></span></label>
-                <label className="flex items-start gap-2 text-sm"><Checkbox checked={rename} onCheckedChange={(v) => setRename(v === true)} data-testid="check-pack-rename" className="mt-0.5" /><span>Import beside an existing name, as “… (imported)” <span className="block text-xs text-muted-foreground">Off: a name a tenant already has is skipped. Nothing existing is ever overwritten.</span></span></label>
+                <div className="space-y-1 text-sm" data-testid="pack-conflict-choice">
+                  <p>When a name already exists in a tenant</p>
+                  <div className="flex flex-wrap gap-2" role="radiogroup" aria-label="When a name already exists">
+                    {([["skip", "Leave the existing one"], ["rename", "Import beside it, as “… (imported)”"], ["replace", "Update the existing one"]] as const).map(([value, label]) => (
+                      <Button key={value} type="button" size="sm" role="radio" aria-checked={conflict === value} variant={conflict === value ? "default" : "outline"}
+                        disabled={value === "replace" && !preview.verification.trusted} onClick={() => setConflict(value)} data-testid={`pack-conflict-${value}`}>{label}</Button>
+                    ))}
+                  </div>
+                  <p className="text-xs text-muted-foreground" data-testid="pack-conflict-help">
+                    {conflict === "replace"
+                      ? "The existing rule or parser is updated in place. It keeps its history and whether it is switched on; a rule's previous version stays in its version history."
+                      : preview.verification.trusted ? "Updating is offered because this pack's signer is trusted." : "Updating existing items needs a pack from a trusted signer."}
+                  </p>
+                </div>
                 {preview.needsAcceptUnverified && (
                   <label className="flex items-start gap-2 text-sm"><Checkbox checked={accept} onCheckedChange={(v) => setAccept(v === true)} data-testid="check-pack-accept" className="mt-0.5" /><span>I have reviewed this pack and want to import it without a trusted signature</span></label>
                 )}
@@ -255,11 +297,11 @@ function ImportTab({ onImported }: { onImported: () => void }) {
 
       {result && (
         <div className="rounded border border-border p-3 text-sm" data-testid="pack-import-result">
-          <p className="flex items-center gap-2 font-medium"><CheckCircle2 className="h-4 w-4 text-emerald-600" />Imported {result.imported.rules} rule(s) and {result.imported.parsers} parser(s) into {result.imported.tenants} tenant(s){result.enabled ? "" : " — disabled"}.</p>
+          <p className="flex items-center gap-2 font-medium"><CheckCircle2 className="h-4 w-4 text-emerald-600" />Imported {result.imported.rules} rule(s) and {result.imported.parsers} parser(s) into {result.imported.tenants} tenant(s){result.enabled ? "" : " — disabled"}{(result.replaced?.rules ?? 0) + (result.replaced?.parsers ?? 0) > 0 ? `; updated ${result.replaced?.rules ?? 0} existing rule(s) and ${result.replaced?.parsers ?? 0} parser(s)` : ""}.</p>
           <div className="mt-2 max-h-40 space-y-0.5 overflow-y-auto text-xs">
             {result.results.map((r) => (
               <p key={r.tenantId} className={r.error ? "text-destructive" : ""}>
-                <strong>{r.tenantName}</strong>: {r.error ?? `${r.rules.imported.length} rule(s), ${r.parsers.imported.length} parser(s) imported; ${r.rules.skipped.length + r.parsers.skipped.length} skipped (already there); ${r.rules.renamed.length + r.parsers.renamed.length} renamed`}
+                <strong>{r.tenantName}</strong>: {r.error ?? `${r.rules.imported.length} rule(s), ${r.parsers.imported.length} parser(s) imported; ${r.rules.skipped.length + r.parsers.skipped.length} skipped (already there); ${r.rules.renamed.length + r.parsers.renamed.length} renamed; ${(r.rules.replaced?.length ?? 0) + (r.parsers.replaced?.length ?? 0)} updated`}
               </p>
             ))}
           </div>

@@ -1295,12 +1295,12 @@ Gate rules filter/drop logs before they hit the database — used to reduce nois
 |--------|------|-------------|
 | `GET` | `/api/content-packs/signing-key` | This server's pack-signing public key (what another server adds to its trusted signers) |
 | `GET` | `/api/content-packs/targets` | The tenants the caller may import into: the current one, plus those below it they manage (all, for a superadmin) |
-| `GET` | `/api/content-packs/trusted-signers` | Signers this tenant trusts |
-| `POST` | `/api/content-packs/trusted-signers` | Trust a signer `{"publicKey":"…","label":"Partner MSSP"}` (admin) |
-| `DELETE` | `/api/content-packs/trusted-signers/:keyId` | Stop trusting a signer (admin) |
+| `GET` | `/api/content-packs/trusted-signers` | Signers this tenant trusts — its own and those trusted for every tenant (`scope`: `tenant` or `platform`) |
+| `POST` | `/api/content-packs/trusted-signers` | Trust a signer `{"publicKey":"…","label":"Partner MSSP"}` (admin); add `"scope":"platform"` to trust it for every tenant (superadmin) |
+| `DELETE` | `/api/content-packs/trusted-signers/:keyId` | Stop trusting a signer (admin); `?scope=platform` for one trusted for every tenant (superadmin) |
 | `POST` | `/api/content-packs/export` | Export this tenant's own rules and parsers as one signed pack `{"name":"…","ruleIds":[…],"parserIds":[…]}` |
 | `POST` | `/api/content-packs/preview` | What an import would do — verification, refused items with reasons, per-tenant name conflicts; writes nothing `{"pack":{…},"targets":[…]}` |
-| `POST` | `/api/content-packs/import` | Import into one tenant or many `{"pack":{…},"targets":[…],"enable":false,"onConflict":"skip"|"rename","acceptUnverified":false}` |
+| `POST` | `/api/content-packs/import` | Import into one tenant or many `{"pack":{…},"targets":[…],"enable":false,"onConflict":"skip"|"rename"|"replace","acceptUnverified":false}`; `replace` updates the existing item in place and needs a trusted signer |
 
 ### Threat Hunting
 
