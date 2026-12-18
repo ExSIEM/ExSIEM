@@ -22,7 +22,7 @@
  * #StumpIndustriesLLC;)
  */
 
-import { readRulesChangeMark, pruneRulesChangeLog, readChangedTenantsSince } from "./rulesChangeLog";
+import { readRulesChangeMark, pruneRulesChangeLog, readChangedTenantsSince, safetyCheckRulesLog } from "./rulesChangeLog";
 import { AsyncLocalStorage } from "node:async_hooks";
 import { batchLogWriter, type BatchLogEntry, type LogPriority } from "./batchLogWriter";
 import { setRuleInterestProbe, type GateRuleEvent, type RuleInterest } from "./logGate";
@@ -886,15 +886,31 @@ const RULES_CHANGE_POLL_MS = 10_000;
 const RULES_BUILD_SLICE_MS = 12;
 /** Rules read from the table per query during a rebuild. */
 const RULES_LOAD_PAGE = 2_000;
-// With the change log, a rebuild on the timer is skipped when no statement has
-// touched a rule since the cache was loaded. Not skipped: when some rule
-// propagates to child tenants (the plan also depends on the hierarchy and the
-// opt-out table, which the log does not watch), and once every
-// RULES_SAFETY_REBUILD_MS regardless — a belt for a trigger someone dropped.
-const RULES_SAFETY_REBUILD_MS = 30 * 60_000;
+// With the change log, a rebuild on the timer is skipped when nothing touched a
+// rule, and a change re-reads only its tenants. The half-hourly read of EVERY
+// tenant's rules "in case a trigger was dropped" is now a direct look at the
+// triggers (rulesChangeLog.safetyCheckRulesLog); the full read is daily.
+const RULES_SAFETY_CHECK_MS = 30 * 60_000;
+const RULES_FULL_REBUILD_MS = 24 * 3600_000;
 let rulesLastFullBuild = 0;
-const ruleRebuildStats = { built: 0, partial: 0, lastPartialTenants: 0, skippedUnchanged: 0, lastBuildMs: 0 };
+let rulesLastSafetyCheck = 0;
+const ruleRebuildStats = { built: 0, partial: 0, lastPartialTenants: 0, skippedUnchanged: 0, lastBuildMs: 0, safetyChecks: 0, triggersRepaired: 0 };
 export function getRuleRebuildStats() { return { ...ruleRebuildStats, exact: rulesFingerprint.startsWith("log:"), rules: compiledRules.length }; }
+const RULES_FP = /^log:(\d+):(\d+)\|plan:([0-9a-f]{32})$/;
+
+/** The half-hourly check. True when the cache is known good without a full read. */
+async function rulesSafetyCheck(): Promise<boolean> {
+  ruleRebuildStats.safetyChecks++;
+  const r = await safetyCheckRulesLog({
+    current: () => rulesFingerprint, adopt: (fp) => { rulesFingerprint = fp; },
+    read: () => readRulesFingerprint().catch(() => ""), refreshChanged: () => refreshCorrelationRules("changed"),
+    warn: (m) => plog.warn(m),
+  });
+  if (r === "repaired") ruleRebuildStats.triggersRepaired++;
+  if (r !== "good") return false;
+  rulesLastSafetyCheck = Date.now(); rulesLastRefreshed = Date.now();
+  return true;
+}
 
 /** The timer's rebuild: skipped when the change log says nothing changed. */
 async function timedRuleRefresh(): Promise<void> {
@@ -903,20 +919,25 @@ async function timedRuleRefresh(): Promise<void> {
   // hierarchy in use too. It did not cover propagation at first, and the skip
   // was switched off whenever any rule applied to child tenants — which is to
   // say, for every MSSP using the feature, on every worker, every two minutes.
-  const exact = /^log:\d+:\d+\|plan:[0-9a-f]{32}$/.test(rulesFingerprint);
-  if (exact && Date.now() - rulesLastFullBuild < RULES_SAFETY_REBUILD_MS) {
+  const exact = RULES_FP.test(rulesFingerprint);
+  const fullDue = Date.now() - rulesLastFullBuild >= RULES_FULL_REBUILD_MS;
+  if (exact && !fullDue) {
+    if (Date.now() - Math.max(rulesLastSafetyCheck, rulesLastFullBuild) >= RULES_SAFETY_CHECK_MS) {
+      if (await rulesSafetyCheck()) return;
+      await refreshCorrelationRules();
+      return;
+    }
     const now = await readRulesFingerprint().catch(() => "");
     if (now !== "" && now === rulesFingerprint) { rulesLastRefreshed = Date.now(); ruleRebuildStats.skippedUnchanged++; return; }
-    // Changed, and inside the safety window: re-read the tenants it changed for.
-    await refreshCorrelationRules("changed");
+    await refreshCorrelationRules("changed");   // changed: re-read the tenants it changed for
     return;
   }
-  // The safety rebuild is also when the change log is trimmed: entries older
-  // than an hour go (the newest always stays). Trimming changes the mark, which
-  // costs each worker at most one extra rebuild per half hour in which rules changed — sliced, like every other.
+  // The daily full read (or the log is not in use). Trim first; the read takes its mark after.
   if (rulesFingerprint.startsWith("log:")) await pruneRulesChangeLog().catch(() => 0);
   await refreshCorrelationRules();
 }
+/** For the gate: age the clocks the timer reads, without waiting half an hour or a day. */
+export function _ageRuleTimersForTests(a: { safetyCheckMs: number; fullBuildMs: number }): void { rulesLastSafetyCheck = Date.now() - a.safetyCheckMs; rulesLastFullBuild = Date.now() - a.fullBuildMs; }
 export async function _refreshRulesOnTimerForTests(): Promise<void> { await timedRuleRefresh(); }
 let rulesFingerprint = "";
 let rulesChangePollInProgress = false;
@@ -1630,7 +1651,7 @@ let rulesBuildWantedFull = false;
  * change log names since the cache was last level with it — and falls back to
  * a full read whenever that cannot be known exactly (see the top of the body).
  * The change poll and the two-minute timer ask for "changed"; start-up, a
- * hierarchy change, the half-hourly safety rebuild and the tests ask for "full".
+ * hierarchy change, the daily full rebuild and the tests ask for "full".
  */
 function refreshCorrelationRules(mode: "full" | "changed" = "full"): Promise<void> {
   if (rulesBuild) { rulesBuildWantedAgain = true; if (mode === "full") rulesBuildWantedFull = true; return rulesBuild; }
@@ -1683,7 +1704,7 @@ async function refreshCorrelationRulesBody(mode: "full" | "changed" = "full"): P
       if (!was || !is) whyFull = "the rule change log is not in use";
       else if (was[3] !== is[3]) whyFull = "how rules propagate between tenants changed";
       else if (compiledRules.length === 0) whyFull = "nothing is loaded yet";
-      else if (Date.now() - rulesLastFullBuild >= RULES_SAFETY_REBUILD_MS) whyFull = "the periodic full rebuild is due";
+      else if (Date.now() - rulesLastFullBuild >= RULES_FULL_REBUILD_MS) whyFull = "the daily full rebuild is due";
       else {
         const changed = await readChangedTenantsSince(was[2], was[1]).catch(() => null);
         if (changed?.tenants) { only = new Set(changed.tenants); fingerprintBefore = `${changed.mark}|plan:${is[3]}`; }

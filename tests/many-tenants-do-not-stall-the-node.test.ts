@@ -50,6 +50,8 @@ import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { requireLiveDb } from "./_require-live-db";
 
+/** One compiled rule of a tenant, as the cache holds it now. */
+function cacheBeforeFor(rp: any, tenant: string): any { return rp._compiledRulesSnapshot().find((r: any) => r.tenantId === tenant); }
 let passed = 0, failed = 0;
 const ok = (c: boolean, m: string) => { if (c) { passed++; console.log(`  ✓ ${m}`); } else { failed++; console.log(`  ✗ FAIL: ${m}`); } };
 const done = (): never => { console.log(`\n${failed === 0 ? "✅" : "❌"} ${passed} passed, ${failed} failed`); process.exit(failed === 0 ? 0 : 1); };
@@ -328,7 +330,7 @@ try {
   // A log line is offered its own tenant's rules, not everyone's.
   const mineOnly = rp._streamingCandidateCountForTests(TENANTS[6], "no-such-source"), everyones = rp._compiledRulesSnapshot().length;
   ok(mineOnly > 0 && mineOnly < 2_000 && everyones > 20_000, `the streaming path walks ${mineOnly} rules for one tenant's log, of ${everyones} loaded — it walked all of them, so the work per log grew with every tenant added`);
-  ok(/const exact = \/\^log:\\d\+:\\d\+\\\|plan:\[0-9a-f\]\{32\}\$\/\.test\(rulesFingerprint\);/.test(read("server/realtimePipeline.ts")) && !/!rulesPlanInUse &&/.test(read("server/realtimePipeline.ts")) && /\|plan:\$\{await readPropagationMark\(\)\}/.test(read("server/realtimePipeline.ts")),
+  ok(/const RULES_FP = \/\^log:\(\\d\+\):\(\\d\+\)\\\|plan:\(\[0-9a-f\]\{32\}\)\$\/;/.test(read("server/realtimePipeline.ts")) && /const exact = RULES_FP\.test\(rulesFingerprint\);/.test(read("server/realtimePipeline.ts")) && !/!rulesPlanInUse &&/.test(read("server/realtimePipeline.ts")) && /\|plan:\$\{await readPropagationMark\(\)\}/.test(read("server/realtimePipeline.ts")),
     "the fingerprint covers how rules propagate between tenants, so an unchanged library is skipped with a hierarchy in use too");
   // Two callers at once share one build rather than each holding every rule in memory.
   const b0 = rp.getRuleRebuildStats().built;
@@ -337,6 +339,65 @@ try {
   ok(ran >= 1 && ran <= 2, `three callers at once are served by one build and at most one follow-up, not three  [${ran}]`);
 
   // ── 7. Alert-seal setup ────────────────────────────────────────────────────
+  // ── 6c. The half-hourly check is a look at the triggers, not a full read ────
+  // Every half hour each worker used to read EVERY tenant's rules "in case a
+  // trigger was dropped". It now looks at the triggers; the full read is daily.
+  console.log("\n6c. every half hour the triggers are checked; nobody's rules are re-read unless one is missing");
+  {
+    const MIN = 60_000;
+    await rp._refreshCorrelationRulesForTests();
+    const a0 = rp.getRuleRebuildStats();
+    rp._ageRuleTimersForTests({ safetyCheckMs: 31 * MIN, fullBuildMs: 31 * MIN });
+    const quiet = await longestBlock(() => rp._refreshRulesOnTimerForTests());
+    const a1 = rp.getRuleRebuildStats();
+    ok(a1.safetyChecks === a0.safetyChecks + 1 && a1.built === a0.built && a1.partial === a0.partial, `half an hour on, nothing changed: the triggers are checked and no rule is re-read  [${quiet.took} ms against ${rebuild.took} ms for the full read this used to be]`);
+    ok(quiet.took * 5 < rebuild.took, "…at a small fraction of the full read's cost");
+
+    // Old log entries are trimmed at the check; that must not look like a change.
+    await q(`INSERT INTO correlation_rules_changes (at, changed_for) SELECT NOW() - interval '3 hours', $1 FROM generate_series(1, 25)`, [TENANTS[2]]);
+    await rp._refreshRulesOnTimerForTests();                 // picks the 25 entries up as a change for one tenant
+    const b0 = rp.getRuleRebuildStats();
+    rp._ageRuleTimersForTests({ safetyCheckMs: 31 * MIN, fullBuildMs: 31 * MIN });
+    await rp._refreshRulesOnTimerForTests();                 // the check: trims them
+    const left = Number((await q(`SELECT count(*)::int AS n FROM correlation_rules_changes WHERE at < NOW() - interval '1 hour'`))[0].n);
+    const b1 = rp.getRuleRebuildStats();
+    await rp._refreshRulesOnTimerForTests();                 // an ordinary tick after it
+    const b2 = rp.getRuleRebuildStats();
+    ok(left <= 1 && b1.built === b0.built && b1.partial === b0.partial, `the check trims old log entries without re-reading anyone  [${left} old entr${left === 1 ? "y" : "ies"} left]`);
+    ok(b2.built === b1.built && b2.partial === b1.partial && b2.skippedUnchanged === b1.skippedUnchanged + 1, "…and the next ordinary tick sees nothing changed — the trim was accounted for, not mistaken for an edit");
+
+    // A real edit that lands just before a check is still picked up, for its tenant only.
+    const lateRule = randomUUID();
+    await q(`INSERT INTO correlation_rules (id, tenant_id, name, rule_type, conditions, is_enabled) VALUES ($1, $2, 'added before the check', 'pattern_match', '[{"field":"message","operator":"contains","value":"zz"}]'::jsonb, true)`, [lateRule, TENANTS[3]]);
+    rp._ageRuleTimersForTests({ safetyCheckMs: 31 * MIN, fullBuildMs: 31 * MIN });
+    await rp._refreshRulesOnTimerForTests();
+    const c1 = rp.getRuleRebuildStats();
+    ok(rp._compiledRuleIdsForTests().includes(lateRule) && c1.built === b2.built && c1.partial === b2.partial + 1, "a rule added just before the check is loaded by it, by re-reading that one tenant");
+
+    // The thing the half-hourly full read was there for: a trigger that is gone.
+    await q(`ALTER TABLE correlation_rules DISABLE TRIGGER exsiem_rules_changed_upd`);
+    const missed = cacheBeforeFor(rp, TENANTS[4]);
+    await q(`UPDATE correlation_rules SET output_severity = 'critical' WHERE id = $1`, [missed.id]);
+    await rp._refreshRulesOnTimerForTests();
+    ok(rp._compiledRulesSnapshot().find((r: any) => r.id === missed.id)?.severity !== "critical" || missed.severity === "critical", "with the UPDATE trigger disabled, an edit does not reach the log (the case the check exists for)");
+    rp._ageRuleTimersForTests({ safetyCheckMs: 31 * MIN, fullBuildMs: 31 * MIN });
+    await rp._refreshRulesOnTimerForTests();
+    const d1 = rp.getRuleRebuildStats();
+    const enabled = (await q(`SELECT count(*)::int AS n FROM pg_trigger WHERE tgrelid = 'correlation_rules'::regclass AND tgname LIKE 'exsiem_rules_changed_%' AND tgenabled <> 'D' AND NOT tgisinternal`))[0].n;
+    ok(d1.triggersRepaired === c1.triggersRepaired + 1 && d1.built === c1.built + 1, "the next check finds the trigger disabled, and reads every tenant's rules once");
+    ok(Number(enabled) === 4, `…after putting all four triggers back  [${enabled} enabled]`);
+    ok(rp._compiledRulesSnapshot().find((r: any) => r.id === missed.id)?.severity === "critical", "…so the edit that was missed is in the cache");
+
+    // And the unconditional full read still happens — daily.
+    const e0 = rp.getRuleRebuildStats();
+    rp._ageRuleTimersForTests({ safetyCheckMs: 0, fullBuildMs: 23 * 60 * MIN });
+    await rp._refreshRulesOnTimerForTests();
+    ok(rp.getRuleRebuildStats().built === e0.built, "23 hours after a full read: not yet");
+    rp._ageRuleTimersForTests({ safetyCheckMs: 0, fullBuildMs: 25 * 60 * MIN });
+    await rp._refreshRulesOnTimerForTests();
+    ok(rp.getRuleRebuildStats().built === e0.built + 1, "25 hours after: everything is read again, once a day");
+  }
+
   console.log("\n7. alert-seal setup from several places at once");
   seal._resetAlertSealSetupForTest();
   ok((await Promise.all([seal.ensureAlertSeal(), seal.ensureAlertSeal(), seal.ensureAlertSeal(), seal.ensureAlertSeal()])).every(Boolean), "four at once all succeed");

@@ -200,7 +200,84 @@ export async function readChangedTenantsSince(afterId: string, countAtThen: stri
   } catch { return null; }
 }
 
-/** Keep the table small. Removing rows moves the count, which costs one rebuild. */
+/** The four triggers that write the log. */
+export const RULES_CHANGE_TRIGGERS = ["exsiem_rules_changed_ins", "exsiem_rules_changed_del", "exsiem_rules_changed_upd", "exsiem_rules_changed_trunc"] as const;
+
+/**
+ * Are all four triggers on correlation_rules, and enabled? The log is only
+ * exact while they are: with one dropped or disabled (a restore from a dump
+ * taken without them, `ALTER TABLE … DISABLE TRIGGER ALL` left behind by a
+ * migration tool), rule changes stop reaching the log and the cache would go
+ * on serving old rules. True / false, or null when it cannot be told.
+ */
+export async function rulesChangeTriggersIntact(): Promise<boolean | null> {
+  try {
+    const db = await database();
+    const r: any = await db.execute(sql`
+      SELECT count(*)::int AS n FROM pg_trigger
+       WHERE tgrelid = 'correlation_rules'::regclass AND NOT tgisinternal AND tgenabled <> 'D'
+         AND tgname IN ('exsiem_rules_changed_ins', 'exsiem_rules_changed_del', 'exsiem_rules_changed_upd', 'exsiem_rules_changed_trunc')`);
+    return Number((r.rows ?? r)[0]?.n ?? 0) === RULES_CHANGE_TRIGGERS.length;
+  } catch { return null; }
+}
+
+/** Put the triggers back (they are created idempotently) after one was found missing. */
+export async function reinstallRulesChangeLog(): Promise<boolean> {
+  installed = null; installing = null;
+  return ensureRulesChangeLog();
+}
+
+/**
+ * The half-hourly check of a rule cache built from this log.
+ *
+ * The log is exact only while its four triggers are on the table. That used to
+ * be covered by re-reading EVERY tenant's rules every half hour regardless — "a
+ * belt for a trigger someone dropped" — which at 502 tenants was 554,000 rows
+ * and about 12 s of background work, on every worker, forty-eight times a day,
+ * to guard against something that can be looked at directly. This looks:
+ *
+ *   "good"      the triggers are there; the cache stands (after re-reading any
+ *               tenant whose rules changed in the meantime)
+ *   "repaired"  one was missing or disabled; all four are put back, and the
+ *               caller must read everything once
+ *   "unknown"   it could not be told; the caller reads everything
+ *
+ * It also trims the log. Trimming lowers the count in the mark, which a later
+ * poll would read as "something changed", so the mark is advanced here by
+ * exactly the number of rows trimmed — and only if the log then reads as
+ * exactly that. If it reads as anything else, a rule changed in between, and
+ * the ordinary changed-tenants read sorts it out.
+ */
+export async function safetyCheckRulesLog(c: {
+  current: () => string;
+  adopt: (fingerprint: string) => void;
+  read: () => Promise<string>;
+  refreshChanged: () => Promise<void>;
+  warn: (message: string) => void;
+}): Promise<"good" | "repaired" | "unknown"> {
+  const intact = await rulesChangeTriggersIntact();
+  if (intact === false) {
+    c.warn("[Rules] a trigger that records rule changes is missing or disabled on correlation_rules — rule edits may not have been picked up. Putting the triggers back and reading every tenant's rules.");
+    await reinstallRulesChangeLog().catch(() => false);
+    return "repaired";
+  }
+  if (intact !== true) return "unknown";
+  const now = await c.read();
+  if (now === "") return "unknown";
+  if (now !== c.current()) await c.refreshChanged();
+  const before = /^log:(\d+):(\d+)\|plan:([0-9a-f]{32})$/.exec(c.current());
+  if (!before) return "unknown";
+  const trimmed = await pruneRulesChangeLog().catch(() => 0);
+  if (trimmed > 0) {
+    const expected = `log:${BigInt(before[1]) - BigInt(trimmed)}:${before[2]}|plan:${before[3]}`;
+    const after = await c.read();
+    if (after === expected) c.adopt(after);
+    else await c.refreshChanged();
+  }
+  return "good";
+}
+
+/** Keep the table small. Removing rows moves the count; safetyCheckRulesLog accounts for exactly that many. */
 export async function pruneRulesChangeLog(): Promise<number> {
   if (!(await ensureRulesChangeLog())) return 0;
   try {
