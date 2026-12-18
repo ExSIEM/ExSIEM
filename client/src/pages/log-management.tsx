@@ -82,6 +82,7 @@ interface LogQuery {
 }
 
 interface LogAnalytics {
+  archive?: { objects: number; logsAtMost: number; from: string | null; to: string | null } | null;
   totalLogs: number;
   logsByLevel: Record<string, number>;
   logsByComponent: Record<string, number>;
@@ -220,6 +221,9 @@ export default function LogManagementPage() {
       const rowCount = parseInt(response.headers.get('X-Export-Row-Count') || '0', 10);
       const total = parseInt(response.headers.get('X-Export-Total') || '0', 10);
       const truncated = response.headers.get('X-Export-Truncated') === 'true';
+      // Rows that came from cold storage, and whether that read was complete.
+      const archiveRows = parseInt(response.headers.get('X-Export-Archive-Rows') || '0', 10);
+      const archiveIncomplete = response.headers.get('X-Export-Archive-Incomplete');
       
       // Create download
       const url = window.URL.createObjectURL(blob);
@@ -231,12 +235,22 @@ export default function LogManagementPage() {
       document.body.removeChild(a);
       window.URL.revokeObjectURL(url);
       
-      return { rowCount, total, truncated };
+      return { rowCount, total, truncated, archiveRows, archiveIncomplete };
     },
-    onSuccess: ({ rowCount, total, truncated }) => {
+    onSuccess: ({ rowCount, total, truncated, archiveRows, archiveIncomplete }) => {
+      const fromArchive = archiveRows > 0 ? ` ${formatNumber(archiveRows)} of them came from the archive.` : "";
+      if (archiveIncomplete) {
+        toast({ title: `Exported ${formatNumber(rowCount)} rows — the archive could not be read completely`, description: `${archiveIncomplete}.${fromArchive}`, variant: "destructive" });
+        return;
+      }
+      // With archive rows the server knows only that more exist, not how many.
+      if (truncated && total <= rowCount + 1) {
+        toast({ title: `Exported ${formatNumber(rowCount)} rows; more match`, description: `The export stops at the server's ceiling and older logs in the archive were left out. Narrow the time range or add a filter.${fromArchive}` });
+        return;
+      }
       toast(truncated
         ? { title: `Exported ${formatNumber(rowCount)} of ${formatNumber(total)} matching rows`, description: "The export stops at the server's ceiling. Narrow the time range or filters to export the rest.", variant: "destructive" }
-        : { title: "Export Successful", description: `${formatNumber(rowCount)} matching row${rowCount === 1 ? "" : "s"} downloaded.` });
+        : { title: "Export Successful", description: `${formatNumber(rowCount)} matching row${rowCount === 1 ? "" : "s"} downloaded.${fromArchive}` });
     },
     onError: (error: any) => {
       toast({
@@ -340,6 +354,14 @@ export default function LogManagementPage() {
             })}
           </TabsList>
 
+          {/* The cards below count the database. Older logs are in the archive: say how many, not nothing. */}
+          {analytics?.archive && analytics.archive.objects > 0 && (
+            <div className="mb-3 rounded-md border px-3 py-2 text-sm text-muted-foreground" data-testid="analytics-archive-note">
+              These figures count the logs still in the database. Up to {formatNumber(analytics.archive.logsAtMost)} older logs in this time range
+              {analytics.archive.from && analytics.archive.to ? ` (${formatDateTime(analytics.archive.from)} to ${formatDateTime(analytics.archive.to)})` : ""} are
+              in the archive and are not counted here; searching and exporting still return them.
+            </div>
+          )}
           {/* Analytics Overview */}
           {analytics && (
             <div className="grid grid-cols-1 md:grid-cols-4 gap-4 mb-6">

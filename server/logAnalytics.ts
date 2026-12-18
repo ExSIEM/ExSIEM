@@ -61,7 +61,20 @@ export function generateLogAnalytics(logType: string, timeRange: string, tenantI
     const errorCount = logsByLevel["error"] || 0;
     const errorRate = totalLogs > 0 ? errorCount / totalLogs : 0;
 
+    // Logs past the warm window are in the archive, not in the table counted
+    // above. Say how many there may be rather than let a 90-day window read as
+    // complete when it is the last 37 days (server/logManagementCold.ts).
+    let archive: { objects: number; logsAtMost: number; from: string | null; to: string | null } | null = null;
+    if (tenantId) {
+      try {
+        const { archiveInWindow } = await import("./logManagementCold");
+        const a = await archiveInWindow(tenantId, since, now);
+        archive = a.objects > 0 ? a : null;
+      } catch { archive = null; }
+    }
+
     return {
+      archive,
       totalLogs,
       logsByLevel,
       logsByComponent,

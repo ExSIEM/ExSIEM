@@ -8250,33 +8250,19 @@ Be specific, actionable, and concise. Use security terminology.`;
         queryEndDate = new Date(endDate as string);
       }
 
-      // Query real logs from database
-      const result = await storage.getSecurityLogsPaginated({
-        tenantId,
-        page: 1,
-        limit: Math.max(1, Math.min(parseInt(limit as string) || 1000, 10000)),
-        // This is a bulk one-shot export (no ?page paging), so allow the storage
-        // method to return the requested rows instead of its default 500/page cap.
-        maxLimit: 10000,
-        level: level as string,
-        search: search as string,
-        startDate: queryStartDate,
-        endDate: queryEndDate,
-        component: component as string,
-        userFilter: userId ? String(userId) : undefined,
-        logType: logType as string | undefined,
-      });
-      const exportLogs = result.logs.map((log: any) => ({
-        id: log.id,
-        timestamp: log.timestamp,
-        level: log.level || 'info',
-        message: log.message,
-        source: log.source,
-        sourceIp: log.sourceIp,
-        destinationIp: log.destinationIp,
-        threatScore: log.threatScore,
-        category: log.category
-      }));
+      // PostgreSQL's rows, then the cold tier's up to the same limit: a log past
+      // the warm window is in the archive, and the export used to leave it out.
+      const exportLimit = Math.max(1, Math.min(parseInt(limit as string) || 1000, 10000));
+      const exportFilters = {
+        tenantId, level: level as string, search: search as string, startDate: queryStartDate, endDate: queryEndDate,
+        component: component as string, userFilter: userId ? String(userId) : undefined, logType: logType as string | undefined,
+      };
+      // maxLimit: a bulk one-shot export, not the list's 500-a-page cap.
+      const pgExport = await storage.getSecurityLogsPaginated({ ...exportFilters, page: 1, limit: exportLimit, maxLimit: 10000 });
+      const { exportWithColdTier } = await import("./logManagementCold");
+      const fromBoth = await exportWithColdTier(exportFilters, pgExport, exportLimit);
+      const exportLogs = fromBoth.rows;
+      const result = { total: fromBoth.total };
 
       // Build the body + truncation metadata. getSecurityLogsPaginated returns
       // `total` (full matching-row COUNT, no LIMIT); when it exceeds the rows we
@@ -8297,8 +8283,10 @@ Be specific, actionable, and concise. Use security terminology.`;
         rowCount: built.rowCount,
         total: built.total,
         truncated: built.truncated,
-        timeRange,
+        timeRange, fromArchive: fromBoth.cold?.rows ?? 0,
       }, req);
+      res.setHeader('X-Export-Archive-Rows', String(fromBoth.cold?.rows ?? 0));
+      if (fromBoth.cold?.partial) res.setHeader('X-Export-Archive-Incomplete', fromBoth.cold.partial.replace(/[^\x20-\x7e]/g, "-"));
 
       res.setHeader('Content-Type', built.contentType);
       res.setHeader('Content-Disposition', `attachment; filename=${built.filename}`);

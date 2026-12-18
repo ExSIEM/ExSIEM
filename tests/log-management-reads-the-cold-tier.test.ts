@@ -163,6 +163,30 @@ async function main(): Promise<void> {
       const usr = await page({ userFilter: "user3", component: "ngin" }, 1, 200);
       ok(usr.out.logs.length > 0 && usr.out.logs.every((l: any) => l.user === "user3" && l.source === "nginx"), `user and component filters hold together  [${usr.out.logs.length}]`);
       ok((await page({ storageTier: "hot" })).out.logs.length === 0 && (await page({ storageTier: "hot" })).out.cold === null, "asked for the hot tier only, the archive is left alone");
+      // ── the export and the analytics panel ──
+      const exp = async (extra: any, limit: number) => {
+        const f = { ...filters, ...extra };
+        const pg = await storage.getSecurityLogsPaginated({ ...f, page: 1, limit, maxLimit: 10000 });
+        return C.exportWithColdTier(f, pg, limit);
+      };
+      const e1 = await exp({}, 1000);
+      ok(e1.rows.length === N && e1.total === N && e1.cold?.rows === N, `the export returns all ${N} archived logs (it returned none)  [${e1.rows.length}]`);
+      ok(e1.rows.every((r: any) => /^203\.0\.113\./.test(r.sourceIp ?? "") && r.message && r.timestamp && !("source_ip" in r)), "…in the export's own column names, source address included");
+      const e2 = await exp({}, 50);
+      ok(e2.rows.length === 50 && e2.total > 50, `an export limit below what the archive holds reports more than it returned, so it is marked truncated  [${e2.rows.length} of at least ${e2.total}]`);
+      const e3 = await exp({ level: "error" }, 1000);
+      ok(e3.rows.length === 12 && e3.total === 12, "the export honours the filters in the archive too");
+      const broken = await C.exportWithColdTier(filters, { logs: [], total: 0 }, 1000, async () => ({ rows: [], filesScanned: 1, filesEligible: 2, parquetFiles: 0, ndjsonFiles: 1, bytesRead: 0, truncated: false, ms: 1, filesFailed: 1 }) as any);
+      ok(broken.total > broken.rows.length && !!broken.cold?.partial, "an archive that could not be read completely makes the export report itself truncated, with the reason");
+      const arch = await C.archiveInWindow(TENANT, filters.startDate, filters.endDate);
+      ok(arch.objects >= 1 && arch.logsAtMost >= N && !!arch.from && !!arch.to, `the object index alone says about how many logs the archive holds in the window  [${arch.logsAtMost} in ${arch.objects} object(s)]`);
+      const none = await C.archiveInWindow(TENANT, new Date(Date.now() - 3 * DAY), new Date());
+      ok(none.objects === 0 && none.logsAtMost === 0, "…and none for a window that ends before they begin");
+      const { generateLogAnalytics } = await import("../server/logAnalytics");
+      const an: any = await generateLogAnalytics("all", "30d", TENANT);
+      ok(an.totalLogs === 0 && an.archive?.logsAtMost >= N, `the analytics panel counts 0 in the database and says up to ${an.archive?.logsAtMost} are in the archive — not a bare zero`);
+      ok((await generateLogAnalytics("all", "24h", TENANT) as any).archive === null, "…and says nothing about the archive for a window it holds nothing in");
+
       const day = await page({ startDate: new Date(Date.now() - 3 * DAY) });
       ok(day.out.logs.length === 0, "a window that ends before these logs begin returns none of them");
     } finally {
@@ -178,6 +202,8 @@ async function main(): Promise<void> {
   const ui = read("client/src/pages/log-management.tsx");
   ok(/data-testid="logs-cold-note"/.test(ui) && /data-testid="logs-cold-partial"/.test(ui) && /setColdNote\(/.test(ui), "the page says how many rows came from the archive, and when a read was incomplete");
   ok(/storageTier === "cold"/.test(ui) && />Archive</.test(ui), "an archive row is marked as one");
+  ok(/const fromBoth = await exportWithColdTier\(exportFilters, pgExport, exportLimit\);/.test(routes) && /X-Export-Archive-Rows/.test(routes) && /X-Export-Archive-Incomplete/.test(routes), "GET /api/logs/export continues into the archive and says how many rows came from it, and when the read was incomplete");
+  ok(/data-testid="analytics-archive-note"/.test(ui) && /X-Export-Archive-Incomplete/.test(ui), "the page shows the archive count beside the analytics and reads the export's archive headers");
   ok(/Log Management[^\n]*(archive|cold)/i.test(read("README.md")), "README says Log Management reads the archive");
 
   rmSync(COLD_DIR, { recursive: true, force: true });

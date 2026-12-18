@@ -190,3 +190,54 @@ export function managementRow(log: any) {
     metadata: log.rawPayload, storageTier: log.storageTier ?? log.storage_tier ?? null,
   };
 }
+
+/** One row as the log export writes it, from either tier. */
+export function exportRow(log: any) {
+  return {
+    id: log.id, timestamp: log.timestamp, level: log.level || "info", message: log.message, source: log.source,
+    sourceIp: log.sourceIp ?? log.source_ip, destinationIp: log.destinationIp ?? log.destination_ip,
+    threatScore: log.threatScore ?? log.threat_score, category: log.category,
+  };
+}
+
+/**
+ * The export, continued into the cold tier: PostgreSQL's rows, then archive
+ * rows up to the export's limit. `total` is what the truncation headers are
+ * built from, so an archive that holds more than was read — or that could not
+ * be read completely — makes the export report itself truncated.
+ */
+export async function exportWithColdTier(
+  f: ManagementFilters,
+  pg: { logs: any[]; total: number },
+  limit: number,
+  searchCold?: (i: ColdSearchInput) => Promise<ColdSearchResult>,
+): Promise<{ rows: ReturnType<typeof exportRow>[]; total: number; cold: ColdNote | null }> {
+  const r = await withColdTier(f, { logs: pg.logs, total: pg.total, page: 1, limit }, searchCold);
+  // An incomplete archive read must never look like a complete export: one
+  // more than was returned is enough to set X-Export-Truncated.
+  const total = r.cold?.partial ? Math.max(r.total, r.logs.length + 1) : r.total;
+  return { rows: r.logs.map(exportRow), total, cold: r.cold };
+}
+
+export interface ArchiveInWindow { objects: number; logsAtMost: number; from: string | null; to: string | null }
+
+/**
+ * What the archive holds for a tenant in a time window, from the object index
+ * alone — no object is opened. `logsAtMost` is an upper bound: an object is
+ * counted whole when any part of it falls in the window, and no filter (the
+ * page's tab, a level) is applied to it.
+ *
+ * The analytics cards count PostgreSQL's rows. This is what they add beside
+ * that count, so a 90-day chart that is really the last 37 days says so.
+ */
+export async function archiveInWindow(tenantId: string, start: Date, end: Date): Promise<ArchiveInWindow> {
+  const { db } = await import("./db");
+  const { sql } = await import("drizzle-orm");
+  const r: any = await db.execute(sql`
+    SELECT count(*)::int AS objects, COALESCE(sum(row_count), 0)::float8 AS logs, min(min_timestamp) AS first, max(max_timestamp) AS last
+      FROM log_object_references
+     WHERE tenant_id = ${tenantId} AND max_timestamp >= ${start} AND min_timestamp <= ${end}`);
+  const row = (r.rows ?? r)[0] ?? {};
+  const iso = (v: any) => (v ? new Date(v).toISOString() : null);
+  return { objects: Number(row.objects ?? 0), logsAtMost: Number(row.logs ?? 0), from: iso(row.first), to: iso(row.last) };
+}

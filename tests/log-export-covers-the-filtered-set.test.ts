@@ -101,7 +101,8 @@ async function main() {
     const page = read("client/src/pages/log-management.tsx");
     ok(/if \(key === 'limit' \|\| key === 'offset'\) return;/.test(page) && /params\.append\('limit', '10000'\);/.test(page), "the page exports the filters, not the page's limit/offset, and asks for the route's ceiling");
     ok(/parseInt\(response\.headers\.get\('X-Export-Row-Count'\) \|\| '0', 10\)/.test(page) && /response\.headers\.get\('X-Export-Truncated'\) === 'true'/.test(page), "…reads the row count, total and truncation headers");
-    ok(/onSuccess: \(\{ rowCount, total, truncated \}\) => \{\s*toast\(truncated\s*\? \{ title: `Exported \$\{formatNumber\(rowCount\)\} of \$\{formatNumber\(total\)\} matching rows`/.test(page), "…and the toast says N of M when truncated");
+    ok(/onSuccess: \(\{ rowCount, total, truncated, archiveRows, archiveIncomplete \}\) => \{/.test(page) && /toast\(truncated\s*\? \{ title: `Exported \$\{formatNumber\(rowCount\)\} of \$\{formatNumber\(total\)\} matching rows`/.test(page), "…and the toast says N of M when truncated");
+    ok(/if \(truncated && total <= rowCount \+ 1\) \{\s*toast\(\{ title: `Exported \$\{formatNumber\(rowCount\)\} rows; more match`/.test(page), "…or \"more match\" when the rest is in the archive and the server knows only that there is more, not how many");
     ok(!/description: "Log export has been downloaded"/.test(page), "the unconditional 'Log export has been downloaded' is gone");
     ok(/The export covers the filtered set, not the page on screen/.test(read("README.md")), "README says so");
   } finally {
