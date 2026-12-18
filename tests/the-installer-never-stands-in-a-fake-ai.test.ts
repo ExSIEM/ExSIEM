@@ -56,6 +56,7 @@ ok(/^\s+retire_mock_ai$/m.test(inst) && !/setup_mock_ai/.test(inst), "an install
   ok(!/declare -f/.test(upd.replace(/^#.*$/gm, "")), "…carrying the function itself, not a reference to an installer function it does not have");
   rmSync(sandbox, { recursive: true, force: true });
 }
+ok(!existsSync(join(root, "tools/mock-ai-server.js")), "the stand-in server is not shipped at all (removed 2026-12-18 on the owner's instruction)");
 const disco = read("server/localAiDiscovery.ts");
 ok(!/ports:\s*\[[^\]]*\b11435\b/.test(disco), "local AI discovery does not probe port 11435");
 
@@ -65,7 +66,7 @@ let snippet = "exsiem_retire_mock_ai() { return 1; }";
 try { snippet = execFileSync("bash", ["-c", 'source "$1" >/dev/null 2>&1; declare -f exsiem_retire_mock_ai', "_", join(root, "install.sh")], { encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] }); } catch { /* reported next */ }
 ok(/^exsiem_retire_mock_ai \(\)/.test(snippet) && snippet.length > 300, "the retirement is one function, shared by install.sh and exsiem-update");
 
-function retire(a: { env: string; unit: boolean; pidfile?: boolean }): { env: string; rc: number; unitLeft: boolean; pidLeft: boolean; calls: string } {
+function retire(a: { env: string; unit: boolean; pidfile?: boolean }): { env: string; rc: number; unitLeft: boolean; pidLeft: boolean; calls: string; fileLeft: boolean } {
   const dir = mkdtempSync(join(tmpdir(), "exsiem-mockai-"));
   const bin = join(dir, "bin");
   execFileSync("mkdir", ["-p", bin]);
@@ -76,6 +77,8 @@ function retire(a: { env: string; unit: boolean; pidfile?: boolean }): { env: st
   chmodSync(join(bin, "systemctl"), 0o755); chmodSync(join(bin, "pkill"), 0o755);
   const env = join(dir, ".env"), unit = join(dir, "exsiem-mock-ai.service"), pidfile = join(dir, "mock.pid");
   writeFileSync(env, a.env);
+  execFileSync("mkdir", ["-p", join(dir, "tools")]);
+  writeFileSync(join(dir, "tools", "mock-ai-server.js"), "// left by an old install\n");
   if (a.unit) writeFileSync(unit, "[Unit]\n");
   if (a.pidfile) writeFileSync(pidfile, "not-a-pid\n");
   const script = join(dir, "run.sh");
@@ -87,6 +90,7 @@ function retire(a: { env: string; unit: boolean; pidfile?: boolean }): { env: st
   const r = {
     env: readFileSync(env, "utf8"), rc: Number(/rc=(\d+)/.exec(out)?.[1] ?? -1),
     unitLeft: existsSync(unit), pidLeft: existsSync(pidfile), calls: existsSync(calls) ? readFileSync(calls, "utf8") : "",
+    fileLeft: existsSync(join(dir, "tools", "mock-ai-server.js")),
   };
   rmSync(dir, { recursive: true, force: true });
   return r;
@@ -95,6 +99,7 @@ function retire(a: { env: string; unit: boolean; pidfile?: boolean }): { env: st
 {
   const r = retire({ unit: true, env: "PORT=5000\nOLLAMA_BASE_URL=http://127.0.0.1:11435\nSESSION_SECRET=keep-me\n" });
   ok(r.rc === 0 && !r.unitLeft, "a host with the stand-in installed: its unit file is removed and the caller is told");
+  ok(!r.fileLeft, "…and the stand-in's own file, left in the install directory by an old release, is removed");
   ok(/systemctl disable --now exsiem-mock-ai/.test(r.calls) && /systemctl daemon-reload/.test(r.calls), "…the service is stopped and disabled, and systemd re-reads its units");
   ok(!/^OLLAMA_BASE_URL=/m.test(r.env) && /^# OLLAMA_BASE_URL=http:\/\/localhost:11434$/m.test(r.env), "…and .env stops naming port 11435, so a real Ollama on 11434 is found");
   ok(/^PORT=5000$/m.test(r.env) && /^SESSION_SECRET=keep-me$/m.test(r.env), "…with every other setting left as it was");

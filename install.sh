@@ -4715,6 +4715,9 @@ init_database() {
 # theirs and is left alone.
 exsiem_retire_mock_ai() {
     local env_file="$1" found=1 unit pidfile pid
+    # The stand-in itself is no longer shipped; an install made before that
+    # still has the file. Nothing starts it, and it goes too.
+    rm -f "${env_file%/*}/tools/mock-ai-server.js" 2>/dev/null || true
     unit="${EXSIEM_MOCK_AI_UNIT:-/etc/systemd/system/exsiem-mock-ai.service}"
     pidfile="${EXSIEM_MOCK_AI_PIDFILE:-/var/run/exsiem-mock-ai.pid}"
     if [[ -f "$unit" ]]; then
