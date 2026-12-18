@@ -553,6 +553,21 @@ const PROBES: Probe[] = [
   },
   // How fast the install itself is growing — tenants and the database — from
   // the same hourly record. Information for planning: it never alerts.
+  // When the disk PostgreSQL writes to will be full, from its free space and
+  // the measured growth of the database (server/dbDiskForecast.ts).
+  {
+    key: "database_disk",
+    label: "Capacity: when the database's disk fills",
+    run: async () => {
+      try {
+        const { readDbDiskForecast } = await import("./dbDiskForecast");
+        const f = await readDbDiskForecast();
+        return { status: f.status, title: f.title, message: f.message, details: { path: f.path, daysToFull: f.daysToFull === null ? null : Math.round(f.daysToFull) } };
+      } catch (e: any) {
+        return { status: "unknown", title: "Database disk check failed", message: `Cannot forecast the database's disk — probe error: ${e?.message ?? String(e)}`, details: {} };
+      }
+    },
+  },
   {
     key: "capacity_growth",
     label: "Capacity: growth of the install",

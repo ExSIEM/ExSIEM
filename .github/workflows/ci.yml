@@ -5169,6 +5169,10 @@ jobs:
         run: npx tsx tests/every-shipped-scheduled-playbook-has-a-schedule.test.ts
         timeout-minutes: 10
       - if: *j10s6
+        name: 'The database disk says when it will be full (free space on the disk PostgreSQL writes to, divided by the measured growth of the database: warning under 30 days, critical under 7; a disk on another host is reported as not seen, never as this host having room)'
+        run: npx tsx tests/the-database-disk-says-when-it-will-be-full.test.ts
+        timeout-minutes: 10
+      - if: *j10s6
         name: 'The fleet says what it needs (every node''s capacity figures read together: most nodes short of CPU is more nodes, a few is uneven load, memory short is bigger nodes and never more of them, ingest behind with CPU to spare is the database; a node silent for two hours has left the fleet; one node speaks as this server)'
         run: npx tsx tests/the-fleet-says-what-it-needs.test.ts
         timeout-minutes: 10
