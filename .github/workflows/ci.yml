@@ -5169,6 +5169,10 @@ jobs:
         run: npx tsx tests/every-shipped-scheduled-playbook-has-a-schedule.test.ts
         timeout-minutes: 10
       - if: *j10s6
+        name: 'A scheduled playbook says when it runs (the form had a Scheduled trigger and no field for the time, the AI generator was not told the format, and the API took any shape: such a playbook saved and was skipped forever. A schedule picker, the same rules on every save path, and the schedule in the list)'
+        run: npx tsx tests/a-scheduled-playbook-says-when-it-runs.test.ts
+        timeout-minutes: 10
+      - if: *j10s6
         name: 'The database disk says when it will be full (free space on the disk PostgreSQL writes to, divided by the measured growth of the database: warning under 30 days, critical under 7; a disk on another host is reported as not seen, never as this host having room)'
         run: npx tsx tests/the-database-disk-says-when-it-will-be-full.test.ts
         timeout-minutes: 10

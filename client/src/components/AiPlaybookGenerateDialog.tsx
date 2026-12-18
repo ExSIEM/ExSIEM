@@ -9,6 +9,7 @@ import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogTrigger } from 
 import { useToast } from "@/hooks/use-toast";
 import { apiJson } from "@/lib/queryClient";
 import { Sparkles, AlertTriangle, Loader2, Save } from "lucide-react";
+import { describeSchedule } from "@shared/playbookSchedule";
 
 // AI SOAR playbook generation dialog — shared between the SOAR Playbooks page
 // and the offense investigation page (where offenseId seeds the generation
@@ -170,6 +171,11 @@ export function AiPlaybookGenerateDialog({
                 </div>
                 <div className="flex flex-col items-end gap-1 shrink-0">
                   <Badge variant="outline">{humanize(draft.playbook.triggerType)}</Badge>
+                  {draft.playbook.triggerType === "scheduled" && (
+                    <span className="text-xs text-muted-foreground" data-testid="ai-draft-schedule">
+                      {describeSchedule(draft.playbook.triggerConditions?.schedule, draft.playbook.triggerConditions?.timezone)}
+                    </span>
+                  )}
                   {draft.playbook.requiresApproval && (
                     <Badge variant="outline" className="border-amber-500 text-amber-600 dark:text-amber-400">Approval required</Badge>
                   )}

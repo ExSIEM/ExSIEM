@@ -341,6 +341,7 @@ import { foldLogCategory } from "@shared/logCategory";
 import { autoGenerateArtifactsFromOffense } from "./offenseArtifacts";
 import { generateLogAnalytics } from "./logAnalytics";
 import { logWindowStart } from "./logManagementFilters";
+import { triggerProblem } from "@shared/playbookSchedule";
 
 // CSV Processing function
 
@@ -17393,6 +17394,7 @@ Be specific, actionable, and concise. Use security terminology.`;
       if (parsed.data.save !== true) {
         return res.json({ saved: false, ...draft, ...policyReport });
       }
+      { const why = triggerProblem(draft.playbook.triggerType, draft.playbook.triggerConditions); if (why) return res.status(422).json({ message: why, saved: false, ...draft, ...policyReport }); }
 
       const playbook = await storage.createSoarPlaybook({
         ...draft.playbook,
@@ -17640,6 +17642,8 @@ Be specific, actionable, and concise. Use security terminology.`;
         return res.status(400).json({ message: "Validation failed", details: parsed.error.issues });
       }
       const { steps, ...playbookData } = parsed.data;
+      // A scheduled playbook says when it runs, or the scheduler skips it forever (shared/playbookSchedule.ts).
+      { const why = triggerProblem(playbookData.triggerType, playbookData.triggerConditions); if (why) return res.status(400).json({ message: why, field: "triggerConditions.schedule" }); }
 
       // Steps with actionType=run_script execute shell scripts on the host.
       // Even with a per-script allowlist this is sensitive — restrict the
@@ -17735,6 +17739,11 @@ Be specific, actionable, and concise. Use security terminology.`;
         if (adminOnly && !roleAtLeast(effectiveRoleFor(req), "admin")) {
           return res.status(403).json({ message: `Only an admin may change approval, enablement or trigger settings on a playbook with ${adminOnly} steps` });
         }
+      }
+      // Checked when the trigger or its conditions are being changed: the result must be runnable.
+      if (triggerType !== undefined || triggerConditions !== undefined) {
+        const why = triggerProblem(triggerType ?? existing.triggerType, triggerConditions !== undefined ? triggerConditions : existing.triggerConditions);
+        if (why) return res.status(400).json({ message: why, field: "triggerConditions.schedule" });
       }
       const updateData: Record<string, any> = { lastModifiedBy: userId };
       const safe = { name, description, category, triggerType, triggerConditions,
@@ -18556,6 +18565,7 @@ Be specific, actionable, and concise. Use security terminology.`;
         if (adminOnly && !["admin", "superadmin"].includes(userRole)) {
           return res.status(403).json({ message: `Only admins can import playbooks containing ${adminOnly} steps` });
         } }
+      { const why = triggerProblem(pbData.triggerType, pbData.triggerConditions); if (why) return res.status(400).json({ message: `Invalid import: ${why}` }); }
       const newPlaybook = await storage.createSoarPlaybook({
         ...pbData,
         tenantId,

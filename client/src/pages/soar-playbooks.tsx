@@ -77,6 +77,8 @@ import {
   ThumbsDown,
 } from "lucide-react";
 import { formatDateTime } from "@/lib/clock";
+import { PlaybookScheduleEditor, browserTimeZone } from "@/components/PlaybookScheduleEditor";
+import { describeSchedule, triggerProblem, withSchedule, DEFAULT_SCHEDULE, specToCron } from "@shared/playbookSchedule";
 
 // ─── Interfaces ───────────────────────────────────────────────────────────────
 
@@ -218,6 +220,21 @@ const categoryLabel = (value: string) =>
 
 const triggerLabel = (value: string) =>
   triggerTypes.find((t) => t.value === value)?.label ?? humanizeEnum(value);
+
+/** A playbook's schedule as the form holds it; a new one starts at 08:00 daily in the browser's zone. */
+const scheduleOf = (conditions: unknown) => {
+  const c = conditions && typeof conditions === "object" && !Array.isArray(conditions) ? (conditions as Record<string, unknown>) : {};
+  return typeof c.schedule === "string" && c.schedule.trim()
+    ? { schedule: c.schedule, timezone: typeof c.timezone === "string" && c.timezone ? c.timezone : "UTC" }
+    : { schedule: specToCron(DEFAULT_SCHEDULE), timezone: browserTimeZone() };
+};
+/** What a form sends: the schedule joins the trigger conditions only for a scheduled playbook. */
+const withTrigger = <T extends { triggerType: string; triggerConditions?: unknown; schedule: { schedule: string; timezone: string } }>(form: T) => {
+  const { schedule, ...rest } = form;
+  return form.triggerType === "scheduled"
+    ? { ...rest, triggerConditions: withSchedule(form.triggerConditions, schedule.schedule, schedule.timezone) }
+    : rest;
+};
 
 /** Category badge palette. Every tone carries a dark-mode variant. */
 const CATEGORY_TONE_CLASS: Record<string, string> = {
@@ -1723,12 +1740,15 @@ export default function SoarPlaybooksPage() {
     icon: null as string | null,
     appliesToChildren: false,
     childMayDisable: false,
+    triggerConditions: undefined as unknown,
+    schedule: scheduleOf(null),
   });
   // The two propagation flags are optional on the form: a template copy and
   // the reset leave them unset (= off), the create dialog's switches set them.
   const [newPlaybook, setNewPlaybook] = useState<{
     name: string; description: string; category: string; triggerType: string; isEnabled: boolean; requiresApproval: boolean;
     priority: number; tags: string[]; icon: string | null; appliesToChildren?: boolean; childMayDisable?: boolean;
+    triggerConditions?: unknown; schedule: { schedule: string; timezone: string };
   }>({
     name: "",
     description: "",
@@ -1739,6 +1759,7 @@ export default function SoarPlaybooksPage() {
     priority: 5,
     tags: [] as string[],
     icon: null as string | null,
+    schedule: scheduleOf(null),
   });
   // The propagation switches are offered only where they can reach something.
   const { hasDescendants } = usePropagationScope();
@@ -1847,12 +1868,12 @@ export default function SoarPlaybooksPage() {
   }, [stepsData, builderPlaybook]);
 
   const createMutation = useMutation({
-    mutationFn: async (data: typeof newPlaybook) => apiJson("/api/soar/playbooks", "POST", data),
+    mutationFn: async (data: typeof newPlaybook) => apiJson("/api/soar/playbooks", "POST", withTrigger(data)),
     onSuccess: () => {
       toast({ title: "Playbook Created", description: "New playbook has been created successfully" });
       queryClient.invalidateQueries({ queryKey: ["/api/soar/playbooks"] });
       setIsCreateOpen(false);
-      setNewPlaybook({ name: "", description: "", category: "incident_response", triggerType: "manual", isEnabled: true, requiresApproval: false, priority: 5, tags: [], icon: null });
+      setNewPlaybook({ name: "", description: "", category: "incident_response", triggerType: "manual", isEnabled: true, requiresApproval: false, priority: 5, tags: [], schedule: scheduleOf(null), icon: null });
     },
     onError: (error: any) => {
       toast({ title: "Error", description: error?.message || "Operation failed", variant: "destructive" });
@@ -1949,7 +1970,7 @@ export default function SoarPlaybooksPage() {
 
   const updateMutation = useMutation({
     mutationFn: async ({ id, data }: { id: string; data: typeof editPlaybook }) =>
-      apiJson(`/api/soar/playbooks/${id}`, "PATCH", data),
+      apiJson(`/api/soar/playbooks/${id}`, "PATCH", withTrigger(data)),
     onSuccess: () => {
       toast({ title: "Playbook Updated", description: "Playbook saved successfully" });
       queryClient.invalidateQueries({ queryKey: ["/api/soar/playbooks"] });
@@ -2202,6 +2223,10 @@ export default function SoarPlaybooksPage() {
                     />
                   </div>
                 </div>
+                {newPlaybook.triggerType === "scheduled" && (
+                  <PlaybookScheduleEditor idPrefix="new-playbook" value={newPlaybook.schedule}
+                    onChange={(schedule) => setNewPlaybook({ ...newPlaybook, schedule })} />
+                )}
                 <div className="flex items-center space-x-4">
                   <div className="flex items-center space-x-2">
                     <Switch
@@ -2224,7 +2249,7 @@ export default function SoarPlaybooksPage() {
                 )}
                 <Button
                   onClick={() => createMutation.mutate(newPlaybook)}
-                  disabled={!newPlaybook.name || createMutation.isPending}
+                  disabled={!newPlaybook.name || createMutation.isPending || triggerProblem(newPlaybook.triggerType, newPlaybook.schedule) !== null}
                   className="w-full"
                 >
                   {createMutation.isPending ? <Loader2 className="h-4 w-4 mr-2 animate-spin" /> : <Plus className="h-4 w-4 mr-2" />}
@@ -2299,6 +2324,10 @@ export default function SoarPlaybooksPage() {
                   />
                 </div>
               </div>
+              {editPlaybook.triggerType === "scheduled" && (
+                <PlaybookScheduleEditor idPrefix="edit-playbook" value={editPlaybook.schedule}
+                  onChange={(schedule) => setEditPlaybook({ ...editPlaybook, schedule })} />
+              )}
               <div className="flex items-center space-x-4">
                 <div className="flex items-center space-x-2">
                   <Switch
@@ -2321,7 +2350,7 @@ export default function SoarPlaybooksPage() {
               )}
               <Button
                 onClick={() => selectedPlaybook && updateMutation.mutate({ id: selectedPlaybook.id, data: editPlaybook })}
-                disabled={!editPlaybook.name || updateMutation.isPending}
+                disabled={!editPlaybook.name || updateMutation.isPending || triggerProblem(editPlaybook.triggerType, editPlaybook.schedule) !== null}
                 className="w-full"
               >
                 {updateMutation.isPending ? <Loader2 className="h-4 w-4 mr-2 animate-spin" /> : <Edit className="h-4 w-4 mr-2" />}
@@ -2610,6 +2639,16 @@ export default function SoarPlaybooksPage() {
                           <span className="whitespace-nowrap text-[11px] text-muted-foreground">
                             {triggerLabel(playbook.triggerType)}
                           </span>
+                          {playbook.triggerType === "scheduled" && (() => {
+                            const c = (playbook.triggerConditions ?? {}) as { schedule?: string; timezone?: string };
+                            const missing = triggerProblem("scheduled", c) !== null;
+                            return (
+                              <span data-testid={`playbook-schedule-${playbook.id}`} title={missing ? "This playbook will not run until it is given a schedule: edit it and choose one." : c.schedule}
+                                className={`whitespace-nowrap text-[11px] ${missing ? "font-medium text-destructive" : "text-muted-foreground"}`}>
+                                {missing ? "No schedule — will not run" : describeSchedule(c.schedule, c.timezone)}
+                              </span>
+                            );
+                          })()}
                           {playbook.requiresApproval && (
                             <span
                               className="inline-flex items-center gap-1 whitespace-nowrap rounded border border-amber-500/30 bg-amber-500/10 px-1.5 py-0 text-[10px] font-medium text-amber-600 dark:text-amber-400"
@@ -2742,6 +2781,8 @@ export default function SoarPlaybooksPage() {
                                   icon: playbook.icon ?? null,
                                   appliesToChildren: playbook.appliesToChildren === true,
                                   childMayDisable: playbook.childMayDisable === true,
+                                  triggerConditions: playbook.triggerConditions,
+                                  schedule: scheduleOf(playbook.triggerConditions),
                                 });
                                 setSelectedPlaybook(playbook);
                                 setIsEditOpen(true);
@@ -2928,6 +2969,8 @@ export default function SoarPlaybooksPage() {
                             priority: template.priority || 5,
                             tags: [],
                             icon: (template as any).icon ?? null,
+                            triggerConditions: template.triggerConditions,
+                            schedule: scheduleOf(template.triggerConditions),
                           });
                           setIsCreateOpen(true);
                         }}

@@ -33,6 +33,7 @@ import { aiModelProvider } from "./aiModelProvider";
 import { compileSoarLogQuery } from "./lib/soarLogQuery";
 import { allowedTriggerFields, TRIGGER_FIELD_ALIASES, OFFENSE_TRIGGER_FIELDS } from "./lib/soarTriggerContract";
 import { applyExecutionPolicy, isActionAllowed, isRestrictive, surfaceOf, type ExecutionPolicy, type DroppedAction, type ExecutionSurface } from "./soarExecutionSurface";
+import { triggerProblem } from "@shared/playbookSchedule";
 
 // ── Engine action catalog ────────────────────────────────────────────────────
 // Mirrors the executeStep switch in server/soarEngine.ts. `config` documents
@@ -236,7 +237,7 @@ EXECUTION MODEL:
 - Steps run strictly in order (stepOrder 1..N). Each step has onSuccess ("continue", "skip_next", "end") and onFailure ("stop", "continue", "retry").
 - {{triggerData.<field>}} placeholders interpolate fields from the triggering entity. For an OFFENSE-triggered playbook use ONLY: ${OFFENSE_TRIGGER_FIELDS.join(", ")} (note: there is NO triggerData.message on an offense — use triggerData.description). For alert-triggered: id, alertId, title, description, severity, category. {{<var>}} reads variables from set_variable or prior step outputs (enrichmentResult, queryResults).
 - A "condition" step with trueAction/falseAction is how you branch: e.g. enrich first, then condition on "enrichmentResult.found == true" before containment.
-- Trigger types: ${TRIGGER_TYPES.join(", ")}. For alert_based/offense_based, triggerConditions is an object describing when to fire, using ONLY these keys: "alertSeverities" (list of low|medium|high|critical), "minSeverity" (one of those), "category" or "alertCategories" (list), "alertTitle" (substring), "ruleNames" (list). Example: { "alertSeverities": ["critical","high"], "category": "malware" }.
+- Trigger types: ${TRIGGER_TYPES.join(", ")}. For alert_based/offense_based, triggerConditions is an object describing when to fire, using ONLY these keys: "alertSeverities" (list of low|medium|high|critical), "minSeverity" (one of those), "category" or "alertCategories" (list), "alertTitle" (substring), "ruleNames" (list). Example: { "alertSeverities": ["critical","high"], "category": "malware" }. For scheduled, triggerConditions MUST be { "schedule": "<five-field cron: minute hour day-of-month month day-of-week>", "timezone": "<IANA zone, e.g. America/New_York; UTC when the request names none>" } — e.g. "every Monday at 8am" is { "schedule": "0 8 * * 1", "timezone": "UTC" }, "weekdays at 6:30pm New York time" is { "schedule": "30 18 * * 1-5", "timezone": "America/New_York" }. Never more often than every five minutes. A scheduled playbook with no schedule never runs.
 - Categories: ${CATEGORIES.join(", ")}.
 
 DESIGN PRINCIPLES:
@@ -600,6 +601,8 @@ export function validateDraft(raw: any, modelUsed?: string, seedEntityType?: "of
   }
 
   const triggerConditions = normalizeTriggerConditions(raw.triggerConditions);
+  // A scheduled draft with no usable schedule would save and then never run.
+  { const why = triggerProblem(triggerType, triggerConditions); if (why) blockingErrors.push(`${why} Say when it should run — for example "every weekday at 8am Eastern".`); }
 
   return {
     playbook: {
