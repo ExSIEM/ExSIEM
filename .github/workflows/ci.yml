@@ -5165,6 +5165,10 @@ jobs:
         run: npx tsx tests/out-of-the-box-tier-windows.test.ts
         timeout-minutes: 10
       - if: *j10s6
+        name: 'Every shipped scheduled playbook has a schedule, on old installs too (three of the four shipped with none and never ran on any tenant; the definitions are read here so a fifth cannot ship without one, and a seeded copy with no schedule is given the shipped one while an operator-set schedule is kept)'
+        run: npx tsx tests/every-shipped-scheduled-playbook-has-a-schedule.test.ts
+        timeout-minutes: 10
+      - if: *j10s6
         name: 'The fleet says what it needs (every node''s capacity figures read together: most nodes short of CPU is more nodes, a few is uneven load, memory short is bigger nodes and never more of them, ingest behind with CPU to spare is the database; a node silent for two hours has left the fleet; one node speaks as this server)'
         run: npx tsx tests/the-fleet-says-what-it-needs.test.ts
         timeout-minutes: 10

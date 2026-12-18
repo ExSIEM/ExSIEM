@@ -4608,6 +4608,7 @@ const OUT_OF_BOX_PLAYBOOKS: SeedPlaybook[] = [
     description: "Generates a weekly executive summary of security posture: top threats, open incidents, SLA compliance, and trend analysis. Delivered every Monday.",
     category: "reporting",
     triggerType: "scheduled",
+    triggerConditions: { schedule: "0 8 * * 1", timezone: "UTC" },   // Mondays 08:00 — the description says Monday
     priority: 3,
     requiresApproval: false,
     estimatedDuration: 300,
@@ -4679,6 +4680,7 @@ const OUT_OF_BOX_PLAYBOOKS: SeedPlaybook[] = [
     description: "Daily scheduled check of threat intelligence feed health: verifies IOC freshness, sweep for stale entries, and alerts if feeds are failing.",
     category: "threat_intelligence",
     triggerType: "scheduled",
+    triggerConditions: { schedule: "0 6 * * *", timezone: "UTC" },   // daily 06:00
     priority: 2,
     requiresApproval: false,
     estimatedDuration: 120,
@@ -5193,6 +5195,7 @@ const OUT_OF_BOX_PLAYBOOKS: SeedPlaybook[] = [
     description: "Monthly report covering MTTR, MTTD, alert volume trends, top attack vectors, and SOAR automation effectiveness for board-level reporting.",
     category: "reporting",
     triggerType: "scheduled",
+    triggerConditions: { schedule: "0 8 1 * *", timezone: "UTC" },   // the 1st of the month, 08:00
     priority: 2,
     requiresApproval: false,
     estimatedDuration: 600,
@@ -5368,6 +5371,39 @@ const OUT_OF_BOX_PLAYBOOKS: SeedPlaybook[] = [
 
 export const CONTAINMENT_ACTIONS = new Set(["isolate_host", "block_ip", "disable_user", "run_script", "rate_limit"]);
 
+/**
+ * Three of the four shipped scheduled playbooks were shipped without a
+ * schedule — the weekly executive report, the daily threat-feed health check
+ * and the monthly metrics report — so the scheduler skipped them on every
+ * tenant, forever, and nothing said the reports were not coming. The seeder
+ * never revisits a tenant that already has playbooks, so giving the
+ * definitions a schedule would only have fixed tenants created afterwards.
+ *
+ * This fills the shipped schedule into a seeded copy (is_template) that still
+ * has NONE. A copy with any schedule of its own — an operator's — is not
+ * touched, and neither is a playbook the operator wrote themselves.
+ */
+export async function fillMissingShippedSchedules(): Promise<number> {
+  const { db } = await import("./db");
+  let filled = 0;
+  for (const pb of OUT_OF_BOX_PLAYBOOKS as any[]) {
+    const schedule = pb.triggerType === "scheduled" ? pb.triggerConditions?.schedule : undefined;
+    if (typeof schedule !== "string" || !schedule.trim()) continue;
+    const r: any = await db.execute(sql`
+      UPDATE soar_playbooks
+         SET trigger_conditions = COALESCE(trigger_conditions, '{}'::jsonb) || ${JSON.stringify({ schedule, timezone: pb.triggerConditions?.timezone ?? "UTC" })}::jsonb,
+             updated_at = now()
+       WHERE name = ${pb.name}
+         AND trigger_type = 'scheduled'
+         AND is_template = true
+         AND (trigger_conditions IS NULL OR jsonb_typeof(trigger_conditions) <> 'object'
+              OR COALESCE(btrim(trigger_conditions->>'schedule'), '') = '')
+    `);
+    filled += r?.rowCount ?? 0;
+  }
+  return filled;
+}
+
 export async function seedOutOfBoxPlaybooks(): Promise<{ seeded: number; skipped: number }> {
   const { db } = await import("./db");
   const { createChildLogger } = await import("./logger");
@@ -5406,6 +5442,9 @@ export async function seedOutOfBoxPlaybooks(): Promise<{ seeded: number; skipped
     }
 
     try {
+      const filled = await fillMissingShippedSchedules();
+      if (filled > 0) pbLog.info(`[Seed] ${filled} shipped scheduled playbook(s) had no schedule and could never run; each now has its shipped one`);
+
       const allTenants = takeCapped(
         await db.select({ id: tenants.id }).from(tenants).limit(probe(5000)),
         5000, "out-of-box-playbooks:tenants", "tenant",

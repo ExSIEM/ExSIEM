@@ -102,8 +102,9 @@ function scheduleConfig(playbook: any): { expression: string; timezone: string }
 
   if (!scheduleCadenceOk(expression)) {
     // Said once per playbook and expression, not on every reconcile: three of
-    // the shipped scheduled playbooks have no schedule, every tenant holds a
-    // copy, and at 100 tenants this was 600 warnings a minute saying the same thing.
+    // the shipped scheduled playbooks once had no schedule (they have one now —
+    // outOfBoxPlaybooks.fillMissingShippedSchedules), every tenant held a copy,
+    // and at 100 tenants this was 600 warnings a minute saying the same thing.
     const key = `${playbook?.id}\u0000${expression}`;
     if (!warnedUnusable.has(key)) {
       if (warnedUnusable.size >= 20_000) warnedUnusable.clear();
