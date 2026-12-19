@@ -10,7 +10,7 @@ import type { Express, Request, Response } from "express";
 import { asyncHandler } from "../lib/asyncHandler";
 import { isAuthenticated } from "../auth";
 import { requireAnalyst, requireContentDev } from "../rbac";
-import { aiSearchLimiter, apiLimiter, enforceTenantIsolation } from "../security";
+import { aiSearchLimiter, apiLimiter, enforceTenantIsolation, requestTenantId } from "../security";
 import { createChildLogger } from "../logger";
 import { generateDraft, NoModelError, type DraftKind } from "../aiDrafts";
 
@@ -22,7 +22,8 @@ export const ANALYST_DRAFT_KINDS: readonly DraftKind[] = ["scheduled_report", "s
 function draftHandler(kind: DraftKind) {
   return asyncHandler(async (request: Request, res: Response) => {
     const req = request as any;
-    const tenantId = req.tenantId;
+    // The caller's own tenant, also in a superadmin's all-tenants view (where req.tenantId is deliberately null).
+    const tenantId = requestTenantId(req);
     if (!tenantId) return res.status(400).json({ message: "Tenant context required" });
     const description = typeof req.body?.description === "string" ? req.body.description.trim() : "";
     if (description.length < 10) return res.status(400).json({ message: "Describe what you want in a sentence or two (at least 10 characters)." });
