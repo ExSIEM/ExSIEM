@@ -165,6 +165,24 @@ through a token-authenticated webhook (or a poll fallback), and resolving the
 case posts the resolution to the ticket
 ([two-way ticketing](docs/CONFIGURATION.md#two-way-ticketing-jira--servicenow)).
 
+**Build it by hand or describe it:** every kind of content has both ways in.
+Correlation rules, parsers, playbooks and dashboards already could be written
+from a sentence; detection rules, suppression rules, Sigma rules, file-scan
+rules, log pipeline rules, agent detection rules, scheduled reports and saved
+searches now have a **Describe it** button beside their form too. A description
+becomes a draft *in that form* — nothing is saved until you read it and press
+the page's own Save, which runs the same checks as a rule typed by hand. The
+draft is rebuilt from the choices the form offers, so a field, operator or
+action the engine does not have cannot reach it, and what Save would refuse is
+listed before you open the form. Two kinds can cost data and say so every time:
+a suppression draft states that it hides alerts and lapses in 30 days unless you
+ask otherwise, and a pipeline draft that drops or samples logs states that those
+logs cannot be recovered — one with nothing to match (every log) is refused as a
+draft. A scheduled report is only ever addressed to mailboxes you typed. Saved
+searches are written by the same translator as Ask AI, so they work with no
+model assigned; the others need a model on *Rule Generation* (Settings → AI
+Models → Task Assignments).
+
 **AI playbooks obey the boundary you set:** ask the generator for something
 local-only — "do not contact external systems", "no containment", "read-only" —
 and that becomes an enforced policy, not a sentence in a prompt. Steps that would

@@ -4,6 +4,7 @@ import { formatDateTime } from "@/lib/clock";
 import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Button } from "@/components/ui/button";
+import { AiDraftButton } from "@/components/AiDraftButton";
 import { Input } from "@/components/ui/input";
 import { Badge } from "@/components/ui/badge";
 import { Label } from "@/components/ui/label";
@@ -118,6 +119,14 @@ function NewScheduleDialog({ open, onClose, onSave, isSaving }: NewScheduleDialo
             New Scheduled Report
           </DialogTitle>
         </DialogHeader>
+        <div>
+          <AiDraftButton kind="scheduled_report" what="scheduled report" size="sm"
+            example="A PCI DSS compliance report every Monday morning to ciso@example.com"
+            onApply={(d) => {
+              setName(String(d.name ?? "")); setReportType(String(d.reportType ?? "executive")); setFramework(String(d.framework ?? ""));
+              setSchedulePreset(String(d.schedulePreset ?? "weekly")); setCustomCron(String(d.customCron ?? "0 8 * * 1")); setRecipientsRaw(String(d.recipientsRaw ?? ""));
+            }} />
+        </div>
 
         <div className="space-y-4 py-2">
           {/* Name */}

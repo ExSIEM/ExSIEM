@@ -3,6 +3,7 @@ import { RoleGuard } from "@/components/RoleGuard";
 import { useQuery, useMutation } from "@tanstack/react-query";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
 import { Button } from "@/components/ui/button";
+import { AiDraftButton } from "@/components/AiDraftButton";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
@@ -308,6 +309,16 @@ export default function LogPipelineRules() {
               <CardDescription>Match (all fields optional — empty match = every event) then choose an action.</CardDescription>
             </CardHeader>
             <CardContent className="space-y-4">
+              <AiDraftButton kind="pipeline_rule" what="pipeline rule" size="sm"
+                example="Mask e-mail addresses and API keys in logs from the web proxy"
+                onApply={(d) => {
+                  setName(String(d.name ?? "")); setPriority(String(d.priority ?? "100")); setActionType(d.actionType as ActionType);
+                  setMSource(String(d.source ?? "")); setMCategory(String(d.category ?? "")); setMLevel(String(d.level ?? ""));
+                  setMMessageRegex(String(d.messageRegex ?? "")); setMFieldName(String(d.fieldName ?? "")); setMFieldRegex(String(d.fieldRegex ?? ""));
+                  setSampleRate(String(d.sampleRate ?? "0.1")); setRedactSets(Array.isArray(d.redactSets) ? d.redactSets : []);
+                  setRedactCustom(String(d.redactCustom ?? "")); setRedactReplacement(String(d.redactReplacement ?? "***"));
+                  setEnrichTags(String(d.enrichTags ?? "")); setEnrichFields(String(d.enrichFields ?? "")); setFormError(null);
+                }} />
               <div className="grid md:grid-cols-3 gap-3">
                 <div>
                   <Label htmlFor="pr-name">Name</Label>

@@ -3,6 +3,7 @@ import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
 import { PageContainer } from "@/components/layout/PageContainer";
 import { Button } from "@/components/ui/button";
+import { AiDraftButton } from "@/components/AiDraftButton";
 import { Textarea } from "@/components/ui/textarea";
 import { Badge } from "@/components/ui/badge";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
@@ -294,6 +295,9 @@ export default function SigmaRulesPage({ embedded = false }: { embedded?: boolea
               </CardDescription>
             </CardHeader>
             <CardContent className="space-y-4">
+              <AiDraftButton kind="sigma_rule" what="Sigma rule" size="sm"
+                example="PowerShell started with an encoded command on a Windows host"
+                onApply={(d) => { setYamlInput(String(d.yaml ?? "")); setPreviewRules(null); }} />
               <Textarea
                 className="font-mono text-xs min-h-[280px] resize-y"
                 // A SHORT hint, not the whole example. Rendering the full 22-line

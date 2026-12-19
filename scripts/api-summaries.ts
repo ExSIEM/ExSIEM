@@ -185,6 +185,16 @@ export const OVERRIDES: Record<string, string> = {
   "POST /api/auth/mfa-step-up": "Prove the second factor for the current session (tenant MFA step-up)",
   "POST /api/tenants/:id/forwarder-legacy-window": "Grant a dated legacy window (identifier-only forwarder ingest, max 90 days)",
   "DELETE /api/tenants/:id/forwarder-legacy-window": "Close a legacy window early",
+  // Describe it — a draft for a page's own form from a sentence; stores nothing
+  // (server/routes/aiDraftRoutes.ts).
+  "POST /api/ai/drafts/detection_rule": "Draft a detection rule from { description }: returns { draft, explanation, issues, warnings } for the page's form; stores nothing (content developer)",
+  "POST /api/ai/drafts/suppression_rule": "Draft a suppression rule (always warns that it hides alerts) from { description }: returns { draft, explanation, issues, warnings } for the page's form; stores nothing (content developer)",
+  "POST /api/ai/drafts/sigma_rule": "Draft a Sigma rule as YAML, checked by the importer's parser from { description }: returns { draft, explanation, issues, warnings } for the page's form; stores nothing (content developer)",
+  "POST /api/ai/drafts/threat_rule": "Draft a file-scan (YARA-subset) rule from { description }: returns { draft, explanation, issues, warnings } for the page's form; stores nothing (content developer)",
+  "POST /api/ai/drafts/pipeline_rule": "Draft a log pipeline rule (a drop or sample rule with nothing to match comes back as an issue) from { description }: returns { draft, explanation, issues, warnings } for the page's form; stores nothing (content developer)",
+  "POST /api/ai/drafts/agent_detection_rule": "Draft a agent detection rule from { description }: returns { draft, explanation, issues, warnings } for the page's form; stores nothing (content developer)",
+  "POST /api/ai/drafts/scheduled_report": "Draft a scheduled report (recipients are only addresses in the description) from { description }: returns { draft, explanation, issues, warnings } for the page's form; stores nothing (analyst)",
+  "POST /api/ai/drafts/saved_search": "Draft a saved search, written by the plain-English search translator from { description }: returns { draft, explanation, issues, warnings } for the page's form; stores nothing (analyst)",
   // Agent query packs — scheduled live queries whose differences become events
   // (server/routes/agentQueryPackRoutes.ts). Admin, tenant-isolated.
   "GET /api/agent-query-packs": "The tenant's agent query packs, newest first (admin)",

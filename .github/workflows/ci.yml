@@ -5173,6 +5173,10 @@ jobs:
         run: npx tsx tests/a-scheduled-playbook-says-when-it-runs.test.ts
         timeout-minutes: 10
       - if: *j10s6
+        name: 'Every form can also be described (eight kinds of content had a form and no AI path: a description becomes a draft in the page''s own form, rebuilt from the form''s choices and checked by the save validator; nothing is saved; a suppression draft says it hides alerts and a drop-everything pipeline draft is refused)'
+        run: npx tsx tests/describe-it-drafts-every-form.test.ts
+        timeout-minutes: 10
+      - if: *j10s6
         name: 'The database disk says when it will be full (free space on the disk PostgreSQL writes to, divided by the measured growth of the database: warning under 30 days, critical under 7; a disk on another host is reported as not seen, never as this host having room)'
         run: npx tsx tests/the-database-disk-says-when-it-will-be-full.test.ts
         timeout-minutes: 10

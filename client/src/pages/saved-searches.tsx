@@ -3,6 +3,7 @@ import { RoleGuard } from "@/components/RoleGuard";
 import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
 import { Button } from "@/components/ui/button";
+import { AiDraftButton } from "@/components/AiDraftButton";
 import { Input } from "@/components/ui/input";
 import { NumberInput } from "@/components/ui/number-input";
 import { Textarea } from "@/components/ui/textarea";
@@ -298,6 +299,10 @@ export default function SavedSearchesPage({ embedded = false }: { embedded?: boo
               </h1>
               <p className="text-muted-foreground">Schedule ExQL queries and get alerted when results match</p>
             </div>
+            <div className="flex flex-wrap items-center gap-2">
+            <AiDraftButton kind="saved_search" what="saved search"
+              example="Failed admin logins from outside the country, checked every hour, alert me when there are any"
+              onApply={(d) => { setEditingSearch(null); setFormData((f) => ({ ...f, appliesToChildren: false, childMayDisable: false, ...d })); setIsCreateOpen(true); }} />
             <Dialog open={isCreateOpen} onOpenChange={(o) => { setIsCreateOpen(o); if (!o) resetForm(); }}>
               <DialogTrigger asChild>
                 <Button data-testid="btn-new-search"><Plus className="h-4 w-4 mr-2" /> New Saved Search</Button>
@@ -392,6 +397,7 @@ export default function SavedSearchesPage({ embedded = false }: { embedded?: boo
                 </DialogFooter>
               </DialogContent>
             </Dialog>
+            </div>
           </div>
 
           {/* Saved search list */}

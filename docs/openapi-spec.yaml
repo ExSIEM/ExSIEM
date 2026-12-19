@@ -3097,6 +3097,238 @@ paths:
           cookieAuth: []
         -
           apiKeyAuth: []
+  /api/ai/drafts/agent_detection_rule:
+    post:
+      tags:
+        - ai
+      summary: "Draft a agent detection rule from { description }: returns { draft, explanation, issues, warnings } for the page's form; stores nothing (content developer)"
+      operationId: post_api_ai_drafts_agent_detection_rule
+      responses:
+        200:
+          description: Success
+        400:
+          description: Bad request
+        401:
+          description: Authentication required
+        403:
+          description: Forbidden (insufficient role / tenant)
+        404:
+          description: Not found
+        500:
+          description: Server error
+      requestBody:
+        content:
+          application/json:
+            schema:
+              type: object
+      security:
+        -
+          cookieAuth: []
+        -
+          apiKeyAuth: []
+  /api/ai/drafts/detection_rule:
+    post:
+      tags:
+        - ai
+      summary: "Draft a detection rule from { description }: returns { draft, explanation, issues, warnings } for the page's form; stores nothing (content developer)"
+      operationId: post_api_ai_drafts_detection_rule
+      responses:
+        200:
+          description: Success
+        400:
+          description: Bad request
+        401:
+          description: Authentication required
+        403:
+          description: Forbidden (insufficient role / tenant)
+        404:
+          description: Not found
+        500:
+          description: Server error
+      requestBody:
+        content:
+          application/json:
+            schema:
+              type: object
+      security:
+        -
+          cookieAuth: []
+        -
+          apiKeyAuth: []
+  /api/ai/drafts/pipeline_rule:
+    post:
+      tags:
+        - ai
+      summary: "Draft a log pipeline rule (a drop or sample rule with nothing to match comes back as an issue) from { description }: returns { draft, explanation, issues, warnings } for the page's form; stores nothing (content developer)"
+      operationId: post_api_ai_drafts_pipeline_rule
+      responses:
+        200:
+          description: Success
+        400:
+          description: Bad request
+        401:
+          description: Authentication required
+        403:
+          description: Forbidden (insufficient role / tenant)
+        404:
+          description: Not found
+        500:
+          description: Server error
+      requestBody:
+        content:
+          application/json:
+            schema:
+              type: object
+      security:
+        -
+          cookieAuth: []
+        -
+          apiKeyAuth: []
+  /api/ai/drafts/saved_search:
+    post:
+      tags:
+        - ai
+      summary: "Draft a saved search, written by the plain-English search translator from { description }: returns { draft, explanation, issues, warnings } for the page's form; stores nothing (analyst)"
+      operationId: post_api_ai_drafts_saved_search
+      responses:
+        200:
+          description: Success
+        400:
+          description: Bad request
+        401:
+          description: Authentication required
+        403:
+          description: Forbidden (insufficient role / tenant)
+        404:
+          description: Not found
+        500:
+          description: Server error
+      requestBody:
+        content:
+          application/json:
+            schema:
+              type: object
+      security:
+        -
+          cookieAuth: []
+        -
+          apiKeyAuth: []
+  /api/ai/drafts/scheduled_report:
+    post:
+      tags:
+        - ai
+      summary: "Draft a scheduled report (recipients are only addresses in the description) from { description }: returns { draft, explanation, issues, warnings } for the page's form; stores nothing (analyst)"
+      operationId: post_api_ai_drafts_scheduled_report
+      responses:
+        200:
+          description: Success
+        400:
+          description: Bad request
+        401:
+          description: Authentication required
+        403:
+          description: Forbidden (insufficient role / tenant)
+        404:
+          description: Not found
+        500:
+          description: Server error
+      requestBody:
+        content:
+          application/json:
+            schema:
+              type: object
+      security:
+        -
+          cookieAuth: []
+        -
+          apiKeyAuth: []
+  /api/ai/drafts/sigma_rule:
+    post:
+      tags:
+        - ai
+      summary: "Draft a Sigma rule as YAML, checked by the importer's parser from { description }: returns { draft, explanation, issues, warnings } for the page's form; stores nothing (content developer)"
+      operationId: post_api_ai_drafts_sigma_rule
+      responses:
+        200:
+          description: Success
+        400:
+          description: Bad request
+        401:
+          description: Authentication required
+        403:
+          description: Forbidden (insufficient role / tenant)
+        404:
+          description: Not found
+        500:
+          description: Server error
+      requestBody:
+        content:
+          application/json:
+            schema:
+              type: object
+      security:
+        -
+          cookieAuth: []
+        -
+          apiKeyAuth: []
+  /api/ai/drafts/suppression_rule:
+    post:
+      tags:
+        - ai
+      summary: "Draft a suppression rule (always warns that it hides alerts) from { description }: returns { draft, explanation, issues, warnings } for the page's form; stores nothing (content developer)"
+      operationId: post_api_ai_drafts_suppression_rule
+      responses:
+        200:
+          description: Success
+        400:
+          description: Bad request
+        401:
+          description: Authentication required
+        403:
+          description: Forbidden (insufficient role / tenant)
+        404:
+          description: Not found
+        500:
+          description: Server error
+      requestBody:
+        content:
+          application/json:
+            schema:
+              type: object
+      security:
+        -
+          cookieAuth: []
+        -
+          apiKeyAuth: []
+  /api/ai/drafts/threat_rule:
+    post:
+      tags:
+        - ai
+      summary: "Draft a file-scan (YARA-subset) rule from { description }: returns { draft, explanation, issues, warnings } for the page's form; stores nothing (content developer)"
+      operationId: post_api_ai_drafts_threat_rule
+      responses:
+        200:
+          description: Success
+        400:
+          description: Bad request
+        401:
+          description: Authentication required
+        403:
+          description: Forbidden (insufficient role / tenant)
+        404:
+          description: Not found
+        500:
+          description: Server error
+      requestBody:
+        content:
+          application/json:
+            schema:
+              type: object
+      security:
+        -
+          cookieAuth: []
+        -
+          apiKeyAuth: []
   /api/ai/harness/config:
     get:
       tags:

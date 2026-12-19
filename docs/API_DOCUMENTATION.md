@@ -1,6 +1,6 @@
 # ExSIEM API Reference
 
-> Version 2.1406.0 · 1289 endpoints · generated from the live route table.
+> Version 2.1406.0 · 1297 endpoints · generated from the live route table.
 
 > Two kinds of endpoint are deliberately absent, because a walk of the router stack cannot see them. The `/api/detection-coverage/*` routes are reached through a closure that forwards to their router (server/routes.ts mounts them that way on purpose, so the router's blanket `isAuthenticated` does not gate all of `/api`), and nothing can enumerate a router held inside a closure. `/api/login`, `/api/callback` and `/api/logout` exist only when OIDC SSO is configured, so they are absent from a default install's table. Said here rather than left for a reader to discover.
 
@@ -28,7 +28,7 @@ Auth: session cookie (`POST /api/auth/login`) or `X-API-Key` header. All endpoin
 - [agent-query-packs](#agent-query-packs) (6)
 - [agent-version](#agent-version) (1)
 - [agents](#agents) (48)
-- [ai](#ai) (22)
+- [ai](#ai) (30)
 - [ai-agent](#ai-agent) (8)
 - [ai-analyses](#ai-analyses) (2)
 - [ai-analyst](#ai-analyst) (2)
@@ -57,7 +57,7 @@ Auth: session cookie (`POST /api/auth/login`) or `X-API-Key` header. All endpoin
 - [calculated-roi-metrics](#calculated-roi-metrics) (1)
 - [cases](#cases) (26)
 - [causality](#causality) (2)
-- [certificates](#certificates) (10)
+- [certificates](#certificates) (12)
 - [chart](#chart) (1)
 - [clickhouse](#clickhouse) (3)
 - [cloudtrail-collectors](#cloudtrail-collectors) (8)
@@ -325,6 +325,14 @@ Auth: session cookie (`POST /api/auth/login`) or `X-API-Key` header. All endpoin
 |--------|------|-------------|
 | `GET` | `/api/ai/access-matrix` | List access matrixs |
 | `GET` | `/api/ai/discover-local` | List discover locals |
+| `POST` | `/api/ai/drafts/agent_detection_rule` | Draft a agent detection rule from { description }: returns { draft, explanation, issues, warnings } for the page's form; stores nothing (content developer) |
+| `POST` | `/api/ai/drafts/detection_rule` | Draft a detection rule from { description }: returns { draft, explanation, issues, warnings } for the page's form; stores nothing (content developer) |
+| `POST` | `/api/ai/drafts/pipeline_rule` | Draft a log pipeline rule (a drop or sample rule with nothing to match comes back as an issue) from { description }: returns { draft, explanation, issues, warnings } for the page's form; stores nothing (content developer) |
+| `POST` | `/api/ai/drafts/saved_search` | Draft a saved search, written by the plain-English search translator from { description }: returns { draft, explanation, issues, warnings } for the page's form; stores nothing (analyst) |
+| `POST` | `/api/ai/drafts/scheduled_report` | Draft a scheduled report (recipients are only addresses in the description) from { description }: returns { draft, explanation, issues, warnings } for the page's form; stores nothing (analyst) |
+| `POST` | `/api/ai/drafts/sigma_rule` | Draft a Sigma rule as YAML, checked by the importer's parser from { description }: returns { draft, explanation, issues, warnings } for the page's form; stores nothing (content developer) |
+| `POST` | `/api/ai/drafts/suppression_rule` | Draft a suppression rule (always warns that it hides alerts) from { description }: returns { draft, explanation, issues, warnings } for the page's form; stores nothing (content developer) |
+| `POST` | `/api/ai/drafts/threat_rule` | Draft a file-scan (YARA-subset) rule from { description }: returns { draft, explanation, issues, warnings } for the page's form; stores nothing (content developer) |
 | `GET` | `/api/ai/harness/config` | Get config config |
 | `POST` | `/api/ai/harness/feedback` | Feedback feedback |
 | `GET` | `/api/ai/harness/feedback/by-subject` | This tenant's analyst ratings of the given agent runs or AI playbook steps (`type` of agent_run | ai_triage | ai_investigate, `id` comma-separated: a runId, or <executionId>:<stepIndex>), newest first |

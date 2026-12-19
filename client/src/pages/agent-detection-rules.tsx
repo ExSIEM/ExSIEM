@@ -3,6 +3,7 @@ import { RoleGuard } from "@/components/RoleGuard";
 import { useQuery, useMutation } from "@tanstack/react-query";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
 import { Button } from "@/components/ui/button";
+import { AiDraftButton } from "@/components/AiDraftButton";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
@@ -160,6 +161,9 @@ export default function AgentDetectionRules({ embedded = false }: { embedded?: b
               <CardDescription>Compact JSON rule (id, name, target, match, optional threshold + mitre). Validated on save.</CardDescription>
             </CardHeader>
             <CardContent className="space-y-3">
+              <AiDraftButton kind="agent_detection_rule" what="agent detection rule" size="sm"
+                example="A Word or Excel process starting PowerShell or cmd on a workstation"
+                onApply={(d) => { setName(String(d.name ?? "")); setTarget(d.target === "log" ? "log" : "process"); setSeverity(String(d.severity ?? "high")); setMitre(String(d.mitre ?? "")); setJson(String(d.json ?? "")); setError(null); }} />
               <div className="grid md:grid-cols-4 gap-3">
                 <div>
                   <Label htmlFor="ruleName">Name</Label>

@@ -4,6 +4,7 @@ import { RULE_DRAFT_STORAGE_KEY, draftFromDetectionRule } from "@shared/ruleDraf
 import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
 import { Button } from "@/components/ui/button";
+import { AiDraftButton } from "@/components/AiDraftButton";
 import { Input } from "@/components/ui/input";
 import { NumberInput } from "@/components/ui/number-input";
 import { Textarea } from "@/components/ui/textarea";
@@ -531,6 +532,9 @@ export default function DetectionRules({ embedded = false }: { embedded?: boolea
               </Button>
               {/* A draft saved here detects nothing, so the page's main button no
                   longer makes one: it goes to the editor whose rules run. */}
+                <AiDraftButton kind="detection_rule" what="detection rule"
+                  example="More than 10 failed logins for one user from the same source IP within five minutes"
+                  onApply={(d) => { setSelectedRule(null); setFormData({ ...defaultForm(), ...d } as ReturnType<typeof defaultForm>); setIsCreateOpen(true); }} />
               <Button onClick={() => setLocation("/correlation-rules?new=1")} data-testid="button-create-live-rule">
                 <Plus className="h-4 w-4 mr-2" />
                 Create a live rule

@@ -2,6 +2,7 @@ import { useState } from "react";
 import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Button } from "@/components/ui/button";
+import { AiDraftButton } from "@/components/AiDraftButton";
 import { Input } from "@/components/ui/input";
 import { NumberInput } from "@/components/ui/number-input";
 import { Badge } from "@/components/ui/badge";
@@ -280,6 +281,15 @@ export default function SuppressionRules({ embedded = false }: { embedded?: bool
               </Button>
               {/* Create/delete require content_developer server-side
                   (POST/DELETE /suppression-rules); analysts view + suggest only. */}
+              <ContentDevOnly>
+                <AiDraftButton kind="suppression_rule" what="suppression rule"
+                  example="Hide port-scan alerts from our vulnerability scanner at 10.0.5.20 for the next 30 days"
+                  onApply={(d) => {
+                    const rows = (Array.isArray(d.conditions) ? d.conditions : []).map((c: SuppressionCondition) => ({ ...c, _key: nextConditionKey() }));
+                    setFormData({ ...defaultForm(), ...d, conditions: rows.length ? rows : [defaultCondition()] });
+                    setIsCreateOpen(true);
+                  }} />
+              </ContentDevOnly>
               <ContentDevOnly>
                 <Button onClick={() => { setFormData(defaultForm()); setIsCreateOpen(true); }}>
                   <Plus className="h-4 w-4 mr-2" />

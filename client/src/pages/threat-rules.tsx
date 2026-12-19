@@ -3,6 +3,7 @@ import { RoleGuard } from "@/components/RoleGuard";
 import { useQuery, useMutation } from "@tanstack/react-query";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
 import { Button } from "@/components/ui/button";
+import { AiDraftButton } from "@/components/AiDraftButton";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
@@ -191,6 +192,9 @@ export default function ThreatRules({ embedded = false }: { embedded?: boolean }
                 <CardDescription>Compact JSON rule (id, name, strings[], condition). Validated on save.</CardDescription>
               </CardHeader>
               <CardContent className="space-y-3">
+                <AiDraftButton kind="threat_rule" what="file-scan rule" size="sm"
+                  example="Flag PowerShell scripts that download a file and run it with Invoke-Expression"
+                  onApply={(d) => { setYaraName(String(d.name ?? "")); setYaraSeverity(String(d.severity ?? "high")); setYaraJson(String(d.json ?? "")); setYaraError(null); }} />
                 <div className="grid grid-cols-2 gap-3">
                   <div>
                     <Label htmlFor="yaraName">Name (optional override)</Label>

@@ -273,6 +273,7 @@ import { offenseSlaDeadline } from './offenseSla';
 import { recordInvestigationInsight } from './routes/investigationInsight';
 import { registerAiAgentRoutes } from './routes/aiAgent';
 import { registerScheduledReportRoutes } from './routes/scheduledReports';
+import { registerAiDraftRoutes } from './routes/aiDraftRoutes';
 import { registerLdapRoutes } from './routes/ldap';
 import { detectionRules } from '@shared/schema';
 import { updateAgentConfigSchema, updateAgentHealthPolicySchema, THREAT_RULE_KINDS, AGENT_DETECTION_TARGETS, agentEnrollRequestSchema, createAgentEnrollmentTokenSchema } from '@shared/schema';
@@ -20707,6 +20708,7 @@ ${briefCtx}
   // Extracted to server/routes/scheduledReports.ts. Registered HERE, at the exact
   // position the inline block occupied — Express matches in registration order.
   registerScheduledReportRoutes(app);
+  registerAiDraftRoutes(app);
 
   // GET /api/network/baseline/:ip — compute baseline for an IP
   app.get("/api/network/baseline/:ip", apiLimiter, isAuthenticated, enforceTenantIsolation, async (req: any, res) => {

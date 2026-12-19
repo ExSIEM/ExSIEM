@@ -1829,6 +1829,14 @@ Search across multiple ExSIEM instances from one query.
 | `PATCH` | `/api/custom-dashboards/:id` | Update dashboard |
 | `DELETE` | `/api/custom-dashboards/:id` | Delete dashboard |
 | `POST` | `/api/custom-dashboards/ai-generate` | AI-generate dashboard from natural language description |
+| `POST` | `/api/ai/drafts/detection_rule` | Body `{ description }` → `{ draft, explanation, issues, warnings }`: a draft detection rule for the page's form. Stores nothing. Role: content developer |
+| `POST` | `/api/ai/drafts/suppression_rule` | Body `{ description }` → `{ draft, explanation, issues, warnings }`: a draft suppression rule (always warns that it hides alerts) for the page's form. Stores nothing. Role: content developer |
+| `POST` | `/api/ai/drafts/sigma_rule` | Body `{ description }` → `{ draft, explanation, issues, warnings }`: a draft Sigma rule as YAML, checked by the importer's parser for the page's form. Stores nothing. Role: content developer |
+| `POST` | `/api/ai/drafts/threat_rule` | Body `{ description }` → `{ draft, explanation, issues, warnings }`: a draft file-scan (YARA-subset) rule for the page's form. Stores nothing. Role: content developer |
+| `POST` | `/api/ai/drafts/pipeline_rule` | Body `{ description }` → `{ draft, explanation, issues, warnings }`: a draft log pipeline rule (a drop or sample rule with nothing to match is returned as an issue) for the page's form. Stores nothing. Role: content developer |
+| `POST` | `/api/ai/drafts/agent_detection_rule` | Body `{ description }` → `{ draft, explanation, issues, warnings }`: a draft agent detection rule for the page's form. Stores nothing. Role: content developer |
+| `POST` | `/api/ai/drafts/scheduled_report` | Body `{ description }` → `{ draft, explanation, issues, warnings }`: a draft scheduled report (recipients are only addresses in the description) for the page's form. Stores nothing. Role: analyst |
+| `POST` | `/api/ai/drafts/saved_search` | Body `{ description }` → `{ draft, explanation, issues, warnings }`: a draft saved search, written by the plain-English search translator for the page's form. Stores nothing. Role: analyst |
 | `POST` | `/api/custom-dashboards/:id/ai-regenerate` | Rebuild a dashboard's widgets from a plain-English instruction — keyword templates, no model call; an instruction that says add / include / show adds widgets, anything else replaces the layout, and the response says `generatedBy: "keyword-template"` |
 | `POST` | `/api/custom-dashboards/:dashboardId/share` | Create share link |
 
