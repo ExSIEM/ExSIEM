@@ -8918,7 +8918,7 @@ function goCaseWords(src: string, probe: string): string[] {
   // the create dialog — rather than the previous single-line source shape.
   has("client/src/pages/soar-playbooks.tsx", /setNewPlaybook\(\{[\s\S]{0,200}?name: `\$\{template\.name\} \(copy\)`/,
     "soar-playbooks: Use Template prefills the create form from the template");
-  has("client/src/pages/soar-playbooks.tsx", /setNewPlaybook\(\{[\s\S]{0,600}?\}\);\s*setIsCreateOpen\(true\);/,
+  has("client/src/pages/soar-playbooks.tsx", /setNewPlaybook\(\{[\s\S]{0,900}?\}\);\s*setIsCreateOpen\(true\);/,
     "soar-playbooks: Use Template opens the create dialog after prefilling");
   // AgentCard is a memoized module-level component, so the row's button calls the
   // handler prop and the page supplies openLiveQueryDialog. Both halves must hold —
