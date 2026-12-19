@@ -94,6 +94,14 @@ async function main(): Promise<void> {
       const before = await one(`SELECT pg_relation_size('public."${t}"')::float8 AS heap, pg_total_relation_size('public."${t}"')::float8 AS total, (SELECT count(*)::int FROM public."${t}") AS n, (SELECT md5(string_agg(id || ':' || ts || ':' || message, '|' ORDER BY id)) FROM public."${t}") AS sum`);
       ok(before.n === 5000 && before.heap > 20 * 1024 * 1024, `the table is left as retention leaves one: 5,000 rows in a ${(before.heap / 1048576).toFixed(0)} MB file an ordinary VACUUM could not shrink`);
 
+      // The reclaim decides "still being written" from the table's statistics
+      // counters, which PostgreSQL reports up to a second late. Unflushed, the
+      // DELETE above could land BETWEEN the first pass and the second and read
+      // as new writes — the likely reason the second pass gave up in 0.0 s without
+      // trying the lock on one CI run (2026-12-19). The reason is now printed.
+      await client.query("SELECT pg_stat_force_next_flush()");
+      await new Promise((r) => setTimeout(r, 1200));
+      await client.query("SELECT pg_stat_clear_snapshot()");
       R._resetTableReclaimForTests();
       const pass = (extra: Record<string, unknown> = {}) => R.reclaimPass({ client, mode: "auto", hour: 14, spoolEnabled: true, minHeapBytes: MIN, lockWaitMs: 1500, ...extra } as any);
       const mine = (rs: any[]) => rs.find((r) => r.table === t);
@@ -110,7 +118,7 @@ async function main(): Promise<void> {
       const waited = Date.now() - t0;
       await other.query("ROLLBACK"); other.release();
       const mid = await one(`SELECT pg_relation_size('public."${t}"')::float8 AS heap, (SELECT count(*)::int FROM public."${t}") AS n`);
-      ok(blocked?.decision.action === "wait" && /lock/i.test(blocked.decision.reason) && waited < 15_000, `the table is locked by another session: the rewrite gives up in ${(waited / 1000).toFixed(1)} s instead of queueing every query behind it`);
+      ok(blocked?.decision.action === "wait" && /lock/i.test(blocked.decision.reason) && waited < 15_000, `the table is locked by another session: the rewrite gives up in ${(waited / 1000).toFixed(1)} s instead of queueing every query behind it  [${blocked?.decision.action}: ${String(blocked?.decision.reason).slice(0, 120)}]`);
       ok(mid.heap === before.heap && mid.n === 5000, "…and the table is exactly as it was");
 
       // Rows arrive between checks, in the afternoon: wait.
