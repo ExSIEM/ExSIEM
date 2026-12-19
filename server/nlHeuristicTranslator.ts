@@ -513,7 +513,10 @@ export function extractTimeToken(question: string): { token: string | null; rest
   // `between` includes its end day: Saturday to Sunday, not to Monday (2026-12-16).
   if (WEEKEND_RE.test(q)) {
     const dow = new Date().getUTCDay();
-    const token = dow === 6 ? `after ${utcDay(0)}` : dow === 0 ? `after ${utcDay(1)}` : `between ${utcDay(dow + 1)} and ${utcDay(dow)}`;
+    // Always both days, also while the weekend is still running: asked on a
+    // Saturday this was "after today" with no end, so the range had one side.
+    const back = dow === 6 ? 0 : dow + 1;
+    const token = `between ${utcDay(back)} and ${utcDay(back - 1)}`;
     return { token, rest: q.replace(WEEKEND_RE, " ") };
   }
   const compact = q.match(COMPACT_TIME_RE);
