@@ -183,6 +183,18 @@ searches are written by the same translator as Ask AI, so they work with no
 model assigned; the others need a model on *Rule Generation* (Settings → AI
 Models → Task Assignments).
 
+**Tenant Health — which customers need a look this morning:** a scheduled
+report type (Reports → Scheduled Reports → *Tenant Health*) that puts this
+tenant and every tenant below it on one page, the ones that need attention
+first with the reason beside each: logs dropped, no logs in a day, a log source
+that sent nothing for over an hour (named), log volume down more than 80% on the
+day before, a critical offense open. It is e-mailed on the schedule and to the
+people the report names, so an MSSP hears that a customer's firewall went quiet
+from its own morning mail rather than from the customer. It reads what is
+already kept — source last-seen times, the ingest ledger, open offenses — and if
+any of those cannot be read the report is withheld, never sent as "all healthy".
+Run for a customer tenant, it covers that tenant alone.
+
 **AI playbooks obey the boundary you set:** ask the generator for something
 local-only — "do not contact external systems", "no containment", "read-only" —
 and that becomes an enforced policy, not a sentence in a prompt. Steps that would

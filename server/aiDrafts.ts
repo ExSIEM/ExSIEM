@@ -62,7 +62,7 @@ export const SUPPRESSION_OPERATOR_NAMES = ["equals", "notEquals", "contains", "n
 /** Days a suppression may run before it lapses; null is "never", chosen on purpose. */
 export const SUPPRESSION_EXPIRY_DAYS = [7, 30, 90, null] as const;
 export const PIPELINE_ACTIONS = ["drop", "sample", "redact", "enrich"] as const;
-export const REPORT_TYPES = ["compliance", "executive", "threat", "vulnerability"] as const;
+export const REPORT_TYPES = ["compliance", "executive", "threat", "vulnerability", "tenant_health"] as const;
 export const REPORT_FRAMEWORKS = ["SOC2", "PCI_DSS", "HIPAA", "ISO27001", "NIST_CSF"] as const;
 export const REPORT_PRESETS: Record<string, string> = { daily: "0 8 * * *", weekly: "0 8 * * 1", monthly: "0 8 1 * *" };
 export const SAVED_SEARCH_SCHEDULES = ["*/5 * * * *", "*/15 * * * *", "*/30 * * * *", "0 * * * *", "0 */6 * * *", "0 9 * * *", ""] as const;
@@ -378,7 +378,7 @@ JSON: { "name", "priority": 100, "match": { ... }, "action": { "type": ..., ... 
 "mitre": ONE technique id like "T1059.004", only when sure; otherwise omit.
 JSON: { "name", "target", "severity": "${SEVERITIES.join("|")}", "mitre", "match": { "any": [...] }, "threshold": { ... } }${TAIL}`;
     case "scheduled_report": return `You set up a scheduled report for a SIEM from the description.
-"reportType": ${REPORT_TYPES.join("|")}. For "compliance", "framework" is one of ${REPORT_FRAMEWORKS.join(", ")}.
+"reportType": ${REPORT_TYPES.join("|")}. For "compliance", "framework" is one of ${REPORT_FRAMEWORKS.join(", ")}. "tenant_health" is the one-page summary of which tenants (customers) need attention: silent log sources, dropped or missing logs, open critical offenses — use it for "tenant health", "customer health", "which customers stopped sending logs" and the like.
 "schedule": a five-field cron expression in UTC (minute hour day-of-month month day-of-week). Daily 8am is "0 8 * * *", Mondays 8am "0 8 * * 1", the 1st of the month "0 8 1 * *". Use Mondays 8am when the description names no time.
 "recipients": ONLY e-mail addresses that appear in the description, exactly as written. Never add or guess an address.
 JSON: { "name", "reportType", "framework", "schedule", "recipients": [] }${TAIL}`;

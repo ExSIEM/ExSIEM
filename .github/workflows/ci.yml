@@ -5161,6 +5161,10 @@ jobs:
         run: npx tsx tests/log-management-reads-the-cold-tier.test.ts
         timeout-minutes: 10
       - if: *j10s6
+        name: 'Tenant health says who needs a look (an MSSP heard that a customer went quiet from the customer: a scheduled report now lists this tenant and every tenant below it, worst first with the reason - dropped logs, no logs, dead sources, a volume collapse, critical offenses; never an unrelated tenant; withheld when a read fails)'
+        run: npx tsx tests/tenant-health-report-says-who-needs-a-look.test.ts
+        timeout-minutes: 10
+      - if: *j10s6
         name: 'Out of the box a log is hot for 7 days, warm for the next 30 and cold after that (the defaults were 24 hours and 7 days, stated separately in four places; they read one file now, a tenant with no policy gets them, and an install whose default policy is provably untouched adopts them on upgrade — an edited one never)'
         run: npx tsx tests/out-of-the-box-tier-windows.test.ts
         timeout-minutes: 10

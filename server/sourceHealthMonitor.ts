@@ -29,8 +29,8 @@ const log = createChildLogger("source-health-monitor");
 const SOURCE_SWEEP_CAP = Math.max(100, parseInt(process.env.SOURCE_HEALTH_SOURCE_CAP ?? "5000", 10) || 5000);
 
 const CHECK_INTERVAL_MS = 5 * 60 * 1000;         // 5 minutes
-const SILENT_THRESHOLD_MS = 15 * 60 * 1000;      // 15 min = silent warning
-const DEAD_THRESHOLD_MS = 60 * 60 * 1000;        // 1 hour = dead alert
+export const SILENT_THRESHOLD_MS = 15 * 60 * 1000;      // 15 min = silent warning
+export const DEAD_THRESHOLD_MS = 60 * 60 * 1000;        // 1 hour = dead alert
 
 // Track sources we've already alerted on to avoid duplicate alerts
 const alertedSources = new Map<string, { status: string; alertedAt: number }>();

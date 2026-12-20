@@ -17,6 +17,7 @@ import { COMPLIANCE_FRAMEWORKS, normalizeComplianceFramework, renderComplianceRe
 import { storage } from "./storage";
 import { nextCronRun } from "./cronNextRun";
 import type { ScheduledReportEmailResult } from "./emailService";
+import { buildTenantHealthReport, renderTenantHealthPdf, isTenantHealthType } from "./tenantHealthReport";
 
 export { nextCronRun };
 
@@ -56,6 +57,10 @@ async function renderScheduledPdf(sched: any, tenantId: string, tenantName: stri
     const model = await buildVulnerabilityReport(storage, { tenantId, tenantName, periodDays, generatedBy });
     return renderVulnerabilityReportPdf(model);
   }
+  if (isTenantHealthType(sched?.report_type)) {
+    // This tenant and every tenant below it, as of now: the period does not apply.
+    return renderTenantHealthPdf(await buildTenantHealthReport(tenantId, { generatedBy }));
+  }
   if (isComplianceSchedule(sched)) {
     const framework = normalizeComplianceFramework(sched?.framework);
     if (!framework) {
@@ -72,7 +77,9 @@ async function persistReportArtifact(sched: any, periodDays: number, generatedBy
     const start = new Date(now.getTime() - periodDays * 24 * 60 * 60 * 1000);
     // csv/json/pdf are all served now (the /download routes render PDF via
     // reportGenerator); default to csv for an unrecognized configured format.
-    const fmt = ["csv", "json", "pdf"].includes(String(sched.format || "").toLowerCase())
+    // Tenant health is a document, not a table of rows: its link is always the PDF.
+    const fmt = isTenantHealthType(sched.report_type) ? "pdf"
+      : ["csv", "json", "pdf"].includes(String(sched.format || "").toLowerCase())
       ? String(sched.format).toLowerCase()
       : "csv";
     const report = await storage.createReport({

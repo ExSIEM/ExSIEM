@@ -274,6 +274,7 @@ import { recordInvestigationInsight } from './routes/investigationInsight';
 import { registerAiAgentRoutes } from './routes/aiAgent';
 import { registerScheduledReportRoutes } from './routes/scheduledReports';
 import { registerAiDraftRoutes } from './routes/aiDraftRoutes';
+import { isTenantHealthType, sendTenantHealthPdf } from './tenantHealthReport';
 import { registerLdapRoutes } from './routes/ldap';
 import { detectionRules } from '@shared/schema';
 import { updateAgentConfigSchema, updateAgentHealthPolicySchema, THREAT_RULE_KINDS, AGENT_DETECTION_TARGETS, agentEnrollRequestSchema, createAgentEnrollmentTokenSchema } from '@shared/schema';
@@ -9833,6 +9834,7 @@ Be specific, actionable, and concise. Use security terminology.`;
           if (model.truncated) res.setHeader("X-Export-Truncated", "true");
           return res.send(vpdf);
         }
+        if (isTenantHealthType((report as any).type)) return sendTenantHealthPdf(res, tenantId, req.user?.claims?.sub ?? req.user?.id ?? "system");
         if (complianceFw) return sendComplianceReport(res, "pdf", await buildComplianceReport(tenantId, complianceFw), { tenantName: (tenant as any)?.name || tenantId, generatedBy: req.user?.claims?.sub ?? req.user?.id ?? "system" });
         const pdfKey = `${tenantId}:${id}`;
         const cachedPdf = reportPdfCache.get(pdfKey);

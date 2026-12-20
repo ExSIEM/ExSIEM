@@ -54,6 +54,9 @@ async function main() {
     VULN_REPORT_CSV_COLUMNS: ["id"],
     buildComplianceReport: async () => { reads.push("compliance-report"); return {}; },
     sendComplianceReport: (res: any) => res.status(200).send(Buffer.from("%PDF-compliance")),
+    // Tenant health (server/tenantHealthReport.ts): the real type test, a recording render.
+    isTenantHealthType: (t: unknown) => /^tenant[_ -]?health$/i.test(String(t ?? "").trim()),
+    sendTenantHealthPdf: async (res: any) => { reads.push("tenant-health"); res.status(200).send(Buffer.from("%PDF-tenant-health")); },
     reportPdfCache,
     REPORT_PDF_TTL_MS: 3_600_000,
     REPORT_PDF_CACHE_MAX: 100,
@@ -116,6 +119,11 @@ async function main() {
     ok(r3.status === 200 && r3.pdf && r3.reads.includes("executive-briefing"), "read:offenses key → incident PDF");
     const r4 = await dl({ type: "compliance" }, ".pdf", ["read:compliance"], { framework: "soc2" });
     ok(r4.status === 200 && r4.reads.includes("compliance-report"), "read:compliance key → compliance-framework PDF");
+    // Tenant health names customers, their log sources and their open offenses: the offense scope, like the briefing.
+    const th = await dl({ type: "tenant_health" }, ".pdf", ["read:offenses"]);
+    ok(th.status === 200 && th.pdf && th.reads.join() === "tenant-health", "read:offenses key → tenant health PDF (and not the executive briefing)");
+    const thNo = await dl({ type: "tenant_health" }, ".pdf", ANALYTICS);
+    ok(thNo.status === 403 && thNo.reads.length === 0, "read:analytics key → tenant health PDF refused before anything is read");
     const r5 = await dl({ type: "vulnerability" }, ".pdf", null);
     ok(r5.status === 200 && r5.pdf, "session request (no API key, role-governed) → vulnerability PDF");
     const r6 = await dl({ type: "vulnerability" }, ".pdf", []);
