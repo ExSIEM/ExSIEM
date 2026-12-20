@@ -820,6 +820,15 @@ export function translateNaturalLanguageToExQL(query: string, filters: NlTransla
     if (m) { base.push(`NOT ${key}:${m[1]}`); rest = rest.replace(m[0], " "); if (key === "user") haveUser = true; }
   }
   const negated = new Set<string>();
+  // "from outside 10.0.0.0/8", "outside of the 192.168.1.0/24 network": the
+  // address is named to be excluded. It was read as the network itself — the
+  // opposite of the question. Read before the general pass, which would take
+  // the "not" of "not within". Only an address or range follows this rule, so
+  // "outside business hours" is untouched.
+  rest = rest.replace(/\b(?:outside(?:\s+of)?|external\s+to|not\s+(?:within|inside))\s+((?:(?:the|our|network|subnet|range)\s+){0,3})(\d{1,3}(?:\.\d{1,3}){3}(?:\/\d{1,2})?)/gi, (_m, glue: string, tok: string) => {
+    negated.add(tok.toLowerCase());
+    return ` ${glue}${tok} `;
+  });
   rest = rest.replace(NEGATION_RE, (_m, glue: string, tok: string) => {
     negated.add(tok.replace(/^[."']+|[."']+$/g, "").replace(/\s+/g, " ").toLowerCase());
     return ` ${glue}${tok} `;

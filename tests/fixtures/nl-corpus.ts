@@ -102,6 +102,10 @@ export const CASES: Array<[string, Want]> = [
   // ── Negation: the analyst excluding something ──
   ["failed logins except from 10.0.0.5", { src: "auth", has: [["sourceIp", "10.0.0.5", "!="], ["message", "fail"]], lacks: [["sourceIp", "="]] }],
   ["all traffic not from 10.0.0.0/8", { has: [["_cidr", "10.0.0.0/8", "!="]] }],
+  // "outside" names the network to leave out; it was read as the network itself.
+  ["failed ssh logins from outside 10.0.0.0/8", { has: [["_cidr", "10.0.0.0/8", "!="], ["message", "fail"]], lacks: [["_cidr", "="]] }],
+  ["connections outside of the 192.168.1.0/24 network", { has: [["_cidr", "192.168.1.0/24", "!="]], lacks: [["_cidr", "="]] }],
+  ["logins not within 172.16.0.0/12", { src: "auth", has: [["_cidr", "172.16.0.0/12", "!="]], lacks: [["_cidr", "="]] }],
   ["logins by user jdoe excluding host dc01", { src: "auth", has: [["user", "jdoe", "="], ["_hostname", "dc01", "not_contains"]] }],
   ["ssh logins not from china", { src: "ssh", has: [["message", "china", "not_contains"]] }],
   ["firewall traffic that was not blocked", { src: "firewall", has: [["action", "allow"]], lacks: [["action", "block"]] }],
