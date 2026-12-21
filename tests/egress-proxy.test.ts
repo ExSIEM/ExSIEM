@@ -33,7 +33,7 @@ import { createRequire } from "module";
 
 let passed = 0, failed = 0;
 const fails: string[] = [];
-function ok(cond: any, msg: string) { if (cond) passed++; else { failed++; fails.push(msg); console.log("  ❌ " + msg); } }
+function ok(cond: any, msg: string) { if (cond) passed++; else { failed++; fails.push(msg); console.log("  ❌ " + (/socket hang up|ECONNRESET|ETIMEDOUT/.test(msg) ? traced(msg) : msg)); } }
 const ROOT = join(dirname(fileURLToPath(import.meta.url)), "..");
 // tsx's real entry file, resolved through the package, not node_modules/.bin/tsx.
 // Under pnpm that .bin entry is a POSIX shell shim, and `node <shim>` dies on
@@ -81,6 +81,13 @@ console.log("\n1. the proxy is chosen the way everything else on the box chooses
 // ───────────────────────── 2. real processes, real proxy, real TLS
 console.log("\n2. every outbound path the server has reaches a real target through a real proxy");
 
+// What each stand-in saw, in order, printed only when an assertion fails: this
+// gate has failed CI with a bare "socket hang up" on a different request each
+// time and nothing to say which side closed the connection (2026-12-21).
+const T0 = Date.now();
+const trace: string[] = [];
+const note = (what: string) => { if (trace.length < 600) trace.push(`+${Date.now() - T0}ms ${what}`); };
+const traced = (msg: string) => `${msg}\n      trace: ${trace.join(" | ") || "(nothing recorded)"}`;
 interface Seen { connects: string[]; absolute: string[]; auth: string[] }
 function startProxy(seen: Seen) {
   const srv = createHttpServer((req: IncomingMessage, res: ServerResponse) => {
@@ -98,9 +105,12 @@ function startProxy(seen: Seen) {
     seen.connects.push(req.url ?? "");
     if (req.headers["proxy-authorization"]) seen.auth.push(String(req.headers["proxy-authorization"]));
     const [host, port] = String(req.url).split(":");
-    const up = netConnect(Number(port) || 443, host, () => { sock.write("HTTP/1.1 200 Connection Established\r\n\r\n"); if (head?.length) up.write(head); up.pipe(sock); sock.pipe(up); });
-    up.on("error", (e: any) => { try { sock.end(`HTTP/1.1 502 ${e.code}\r\n\r\n`); } catch { /* closed */ } });
-    sock.on("error", () => { try { up.destroy(); } catch { /* closed */ } });
+    note(`proxy CONNECT ${req.url}`);
+    const up = netConnect(Number(port) || 443, host, () => { note(`proxy upstream-open ${req.url}`); sock.write("HTTP/1.1 200 Connection Established\r\n\r\n"); if (head?.length) up.write(head); up.pipe(sock); sock.pipe(up); });
+    up.on("error", (e: any) => { note(`proxy upstream-error ${e.code || e.message}`); try { sock.end(`HTTP/1.1 502 ${e.code}\r\n\r\n`); } catch { /* closed */ } });
+    sock.on("error", (e: any) => { note(`proxy client-error ${e.code || e.message}`); try { up.destroy(); } catch { /* closed */ } });
+    up.on("close", (hadErr: boolean) => note(`proxy upstream-close${hadErr ? " (error)" : ""}`));
+    sock.on("close", (hadErr: boolean) => note(`proxy client-close${hadErr ? " (error)" : ""}`));
   });
   return new Promise<{ port: number; close: () => void }>((r) => srv.listen(0, "127.0.0.1", () => r({ port: (srv.address() as any).port, close: () => srv.close() })));
 }
@@ -119,6 +129,10 @@ const handler = (req: IncomingMessage, res: ServerResponse) => {
   res.writeHead(404); res.end();
 };
 const tlsSrv = createHttpsServer({ key: readFileSync(key), cert: readFileSync(cert) }, handler);
+tlsSrv.on("connection", (c) => { note("target-tls tcp-open"); c.on("close", (hadErr: boolean) => note(`target-tls tcp-close${hadErr ? " (error)" : ""}`)); c.on("error", (e: any) => note(`target-tls tcp-error ${e.code || e.message}`)); });
+tlsSrv.on("secureConnection", () => note("target-tls handshake-done"));
+tlsSrv.on("tlsClientError", (e: any) => note(`target-tls tlsClientError ${e.code || e.message}`));
+tlsSrv.on("clientError", (e: any) => note(`target-tls clientError ${e.code || e.message}`));
 const plainSrv = createHttpServer(handler);
 const TP: number = await new Promise((r) => tlsSrv.listen(0, "127.0.0.1", () => r((tlsSrv.address() as any).port)));
 const HP: number = await new Promise((r) => plainSrv.listen(0, "127.0.0.1", () => r((plainSrv.address() as any).port)));

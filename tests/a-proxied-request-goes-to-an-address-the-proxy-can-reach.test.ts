@@ -59,6 +59,13 @@ execFileSync("openssl", ["req", "-x509", "-newkey", "rsa:2048", "-nodes", "-keyo
   "-subj", `/CN=${NAME}`, "-addext", `subjectAltName=DNS:${NAME}`], { stdio: "ignore" });
 
 const hits: string[] = [];
+// What each stand-in saw, in order, printed only when an assertion fails. Three
+// CI runs failed here with a bare "socket hang up" on a different request each
+// time and nothing to say which side closed the connection (2026-12-21).
+const T0 = Date.now();
+const trace: string[] = [];
+const note = (what: string) => { if (trace.length < 400) trace.push(`+${Date.now() - T0}ms ${what}`); };
+const traced = (msg: string) => `${msg}\n      trace: ${trace.join(" | ") || "(nothing recorded)"}`;
 const handler = (req: IncomingMessage, res: ServerResponse) => {
   hits.push(`${req.method} ${req.url} host=${req.headers.host}`);
   if (req.url === "/ok") { res.writeHead(200, { "content-type": "text/plain" }); res.end("hello from the target"); return; }
@@ -67,6 +74,10 @@ const handler = (req: IncomingMessage, res: ServerResponse) => {
 };
 const tlsSrv = createHttpsServer({ key: readFileSync(key), cert: readFileSync(cert) }, handler);
 const plainSrv = createHttpServer(handler);
+tlsSrv.on("connection", (c) => { note("target-tls tcp-open"); c.on("close", (hadErr: boolean) => note(`target-tls tcp-close${hadErr ? " (error)" : ""}`)); c.on("error", (e: any) => note(`target-tls tcp-error ${e.code || e.message}`)); });
+tlsSrv.on("secureConnection", () => note("target-tls handshake-done"));
+tlsSrv.on("tlsClientError", (e: any) => note(`target-tls tlsClientError ${e.code || e.message}`));
+tlsSrv.on("clientError", (e: any) => note(`target-tls clientError ${e.code || e.message}`));
 const TP: number = await new Promise((r) => tlsSrv.listen(0, "127.0.0.1", () => r((tlsSrv.address() as any).port)));
 const HP: number = await new Promise((r) => plainSrv.listen(0, "127.0.0.1", () => r((plainSrv.address() as any).port)));
 
@@ -86,13 +97,17 @@ proxy.on("connect", (req, sock, head) => {
   const target = String(req.url);
   connects.push(target);
   const m = /^\[?([^\]]+?)\]?:(\d+)$/.exec(target);
+  note(`proxy CONNECT ${target}`);
   const up = netConnect(Number(m?.[2]) || 443, m?.[1] ?? target, () => {
+    note(`proxy upstream-open ${target}`);
     sock.write("HTTP/1.1 200 Connection Established\r\n\r\n");
     if (head?.length) up.write(head);
     up.pipe(sock); sock.pipe(up);
   });
-  up.on("error", (e: any) => { try { sock.end(`HTTP/1.1 502 ${e.code}\r\n\r\n`); } catch { /* closed */ } });
-  sock.on("error", () => { try { up.destroy(); } catch { /* closed */ } });
+  up.on("error", (e: any) => { note(`proxy upstream-error ${e.code || e.message}`); try { sock.end(`HTTP/1.1 502 ${e.code}\r\n\r\n`); } catch { /* closed */ } });
+  sock.on("error", (e: any) => { note(`proxy client-error ${e.code || e.message}`); try { up.destroy(); } catch { /* closed */ } });
+  up.on("close", (hadErr: boolean) => note(`proxy upstream-close${hadErr ? " (error)" : ""}`));
+  sock.on("close", (hadErr: boolean) => note(`proxy client-close${hadErr ? " (error)" : ""}`));
 });
 const PP: number = await new Promise((r) => proxy.listen(0, "127.0.0.1", () => r((proxy.address() as any).port)));
 
@@ -140,9 +155,9 @@ const r: any = await new Promise((resolve) => {
 });
 
 ok(!r.crash, `the child ran (${r.crash ? r.crash.slice(0, 300) : "ok"})`);
-ok(r.guardedFetch?.status === 200 && r.guardedFetch?.text === "hello from the target", `guardedFetch (https) reached the target (${JSON.stringify(r.guardedFetch)})`);
+ok(r.guardedFetch?.status === 200 && r.guardedFetch?.text === "hello from the target", traced(`guardedFetch (https) reached the target (${JSON.stringify(r.guardedFetch)})`));
 ok(r.safeFetchJson?.ok === true && r.safeFetchJson?.json?.a === 1, `safeFetchJson (http) reached the target (${JSON.stringify(r.safeFetchJson)})`);
-ok(r.agent?.status === 200 && r.agent?.text === "hello from the target", `the guarded https.Agent reached the target (${JSON.stringify(r.agent)})`);
+ok(r.agent?.status === 200 && r.agent?.text === "hello from the target", traced(`the guarded https.Agent reached the target (${JSON.stringify(r.agent)})`));
 ok(connects.length >= 2 && connects.every((c) => c === `127.0.0.1:${TP}`), `every CONNECT named the approved IPv4 address (${JSON.stringify(connects)})`);
 ok(absolute.some((u) => u === `http://127.0.0.1:${HP}/json`), `the http request went to the approved IPv4 address (${JSON.stringify(absolute)})`);
 ok(!connects.some((c) => c.includes("::1")) && !absolute.some((u) => u.includes("[::1]")), "the proxy was never sent to ::1");
