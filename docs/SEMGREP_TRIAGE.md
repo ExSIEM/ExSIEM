@@ -448,6 +448,15 @@ on two cores.
 | `exsiem-request-data-in-raw-response` | `server/lib/ssrfGuard.ts` | `else if (b instanceof Uint8Array) req.end(Buffer.from(b));` | false-positive | An OUTBOUND ClientRequest (the SSRF-pinned fetch) writing its request body — not an HTTP response. |
 | `exsiem-request-data-in-raw-response` | `server/lib/ssrfGuard.ts` | `else req.end(String(b));` | false-positive | An OUTBOUND ClientRequest (the SSRF-pinned fetch) writing its request body — not an HTTP response. |
 | `exsiem-request-data-in-raw-response` | `server/lib/ssrfGuard.ts` | `if (typeof b === "string" \|\| Buffer.isBuffer(b)) req.end(b);` | false-positive | An OUTBOUND ClientRequest (the SSRF-pinned fetch) writing its request body — not an HTTP response. |
+
+**Suppressed inline, not baselined — `server/routes/productionSiem.ts`, the two Sigma exports (`res.send(out.yaml);`).**
+`GET /correlation-rules/export.sigma` and `GET /correlation-rules/:id/sigma` send Sigma YAML generated from the tenant's
+own stored rules, as `application/x-yaml` with helmet's `nosniff`, never as HTML; the request only selects which rules.
+Semgrep reports the taint path (`req.params.id` → the lookup → the YAML) when the file is scanned alone, and in a
+full-scope scan sometimes does and sometimes does not: the run for `bcd3dc9` was clean, the run for `d5a2dc1` reported
+it with no change to the file, and a full local scan with the same pinned version does not. A baseline entry cannot
+hold a finding that comes and goes (absent, it is "stale" and fails; present and unlisted, it is "new" and fails), so
+both sinks carry `// nosemgrep: exsiem-request-data-in-raw-response`, which is the same answer on every run.
 | `exsiem-request-keyed-property-write` | `server/cloudTrailPoller.ts` | `data.extraConfig[k] = stored[k];` | safe-by-construction | Single-level write onto a local copy ({...x}) or onto a key that already exists on the same object, under keys from Object.keys of that object; sanitizeBody (securityHardening.ts) removes __proto__/constructor/prototype keys from request bodies before any handler. No nested write, so no shared prototype can be reached. |
 | `exsiem-request-keyed-property-write` | `server/integrationRoutes.ts` | `if (prev !== undefined) h[name] = prev; else delete h[name];` | safe-by-construction | Single-level write onto a local copy ({...x}) or onto a key that already exists on the same object, under keys from Object.keys of that object; sanitizeBody (securityHardening.ts) removes __proto__/constructor/prototype keys from request bodies before any handler. No nested write, so no shared prototype can be reached. |
 | `exsiem-request-keyed-property-write` | `server/integrationRoutes.ts` | `if (typeof h[name] === 'string' && h[name] && isSensitiveHeaderName(name)) h[name] = '••••` | safe-by-construction | Single-level write onto a local copy ({...x}) or onto a key that already exists on the same object, under keys from Object.keys of that object; sanitizeBody (securityHardening.ts) removes __proto__/constructor/prototype keys from request bodies before any handler. No nested write, so no shared prototype can be reached. |

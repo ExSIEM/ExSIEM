@@ -2543,7 +2543,7 @@ router.post("/correlation-rules/sigma-export", isAuthenticated, enforceTenantIso
     res.set("Content-Disposition", `attachment; filename="exsiem-rules-${stamp}.yml"`);
     res.set("X-ExSIEM-Rule-Count", String(out.count));
     res.set("Cache-Control", "no-store");
-    res.send(out.yaml);
+    res.send(out.yaml); // nosemgrep: exsiem-request-data-in-raw-response -- stored rules as x-yaml with nosniff, never HTML (docs/SEMGREP_TRIAGE.md)
   } catch (error: any) {
     siemLog.error(`POST /correlation-rules/sigma-export failed: ${error?.message ?? String(error)}`, { stack: error?.stack });
     res.status(500).json({ error: "Failed to export rules as Sigma" });
@@ -2566,7 +2566,7 @@ router.get("/correlation-rules/:id/sigma", isAuthenticated, enforceTenantIsolati
     if (req.query.download === "1") res.set("Content-Disposition", `attachment; filename="${sigmaExportFilename(rule.name)}"`);
     if (out.notes.length) res.set("X-ExSIEM-Export-Notes", String(out.notes.length));
     res.set("Cache-Control", "no-store");
-    res.send(out.yaml);
+    res.send(out.yaml); // nosemgrep: exsiem-request-data-in-raw-response -- stored rules as x-yaml with nosniff, never HTML (docs/SEMGREP_TRIAGE.md)
   } catch (error: any) {
     siemLog.error(`GET /correlation-rules/:id/sigma failed: ${error?.message ?? String(error)}`, { stack: error?.stack });
     res.status(500).json({ error: "Failed to export rule as Sigma" });
