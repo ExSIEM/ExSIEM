@@ -2958,6 +2958,9 @@ jobs:
         name: Through an egress proxy, a request goes to an address the proxy can reach (the guard-approved IPv4 address when the name has one, never the resolver's ::1-first answer)
         run: npx tsx tests/a-proxied-request-goes-to-an-address-the-proxy-can-reach.test.ts
       - if: *j4s4
+        name: A request through a proxy gets its socket after the TLS handshake (handed over mid-handshake it failed with socket hang up about one time in ten on Node 22.24, 24.24 and 26.15)
+        run: npx tsx tests/a-tunnelled-request-gets-its-socket-after-the-handshake.test.ts
+      - if: *j4s4
         name: A refresh asked for after a write reads the write (custom parsers and export drains never hand a writer the stale refresh already running)
         run: npx tsx tests/a-refresh-asked-for-after-a-write-reads-the-write.test.ts
       - if: *j4s4
@@ -5161,7 +5164,7 @@ jobs:
         run: npx tsx tests/log-management-reads-the-cold-tier.test.ts
         timeout-minutes: 10
       - if: *j10s6
-        name: 'Tenant health says who needs a look (an MSSP heard that a customer went quiet from the customer: a scheduled report now lists this tenant and every tenant below it, worst first with the reason - dropped logs, no logs, dead sources, a volume collapse, critical offenses; never an unrelated tenant; withheld when a read fails)'
+        name: 'Tenant health says who needs a look (this tenant and those below it, worst first with the reason; never an unrelated tenant; withheld when a read fails)'
         run: npx tsx tests/tenant-health-report-says-who-needs-a-look.test.ts
         timeout-minutes: 10
       - if: *j10s6
@@ -5173,11 +5176,11 @@ jobs:
         run: npx tsx tests/every-shipped-scheduled-playbook-has-a-schedule.test.ts
         timeout-minutes: 10
       - if: *j10s6
-        name: 'A scheduled playbook says when it runs (the form had a Scheduled trigger and no field for the time, the AI generator was not told the format, and the API took any shape: such a playbook saved and was skipped forever. A schedule picker, the same rules on every save path, and the schedule in the list)'
+        name: 'A scheduled playbook says when it runs (a schedule picker, the same rules on every save path, and the schedule in the list; one without a schedule is refused)'
         run: npx tsx tests/a-scheduled-playbook-says-when-it-runs.test.ts
         timeout-minutes: 10
       - if: *j10s6
-        name: 'Every form can also be described (eight kinds of content had a form and no AI path: a description becomes a draft in the page''s own form, rebuilt from the form''s choices and checked by the save validator; nothing is saved; a suppression draft says it hides alerts and a drop-everything pipeline draft is refused)'
+        name: 'Every form can also be described (a draft in the page''s own form, checked by the save validator; nothing is saved; drafts that hide alerts or discard logs say so)'
         run: npx tsx tests/describe-it-drafts-every-form.test.ts
         timeout-minutes: 10
       - if: *j10s6

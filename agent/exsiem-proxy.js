@@ -132,6 +132,9 @@ function createTunnelAgent(proxyUrl, tlsOptions) {
 
     let settled = false;
     let deadline = null;
+    // True once the proxy has answered 200: from then on the wait is for the
+    // target's TLS handshake, and a failure is the tunnel's, not the proxy's.
+    let answered = false;
     const settle = () => {
       if (settled) return false;
       settled = true;
@@ -152,21 +155,23 @@ function createTunnelAgent(proxyUrl, tlsOptions) {
     // a firewall) therefore hung every request behind it FOREVER: no error, no
     // 'timeout', so no retry, and each heartbeat, flush and action poll stalled
     // in turn with nothing in the log. The deadline covers the hop's own
-    // connect (TCP, plus TLS for an https:// proxy) and the wait for the CONNECT
-    // status line; the request's own timeout takes over from there. It reuses
+    // connect (TCP, plus TLS for an https:// proxy), the wait for the CONNECT
+    // status line, and the target's TLS handshake through the tunnel; the
+    // request's own timeout takes over from there. It reuses
     // that timeout, so a caller that asked for 10 s gets 10 s here too.
     const connectTimeoutMs = Number(options.timeout) > 0 ? Number(options.timeout) : DEFAULT_CONNECT_TIMEOUT_MS;
     deadline = setTimeout(() => {
-      const err = new Error(
-        `proxy ${proxyUrl.hostname}:${proxyPort} did not answer CONNECT to ${connectHost} within ${connectTimeoutMs} ms`,
+      const err = new Error(answered
+        ? `${connectHost} did not finish the TLS handshake through proxy ${proxyUrl.hostname}:${proxyPort} within ${connectTimeoutMs} ms`
+        : `proxy ${proxyUrl.hostname}:${proxyPort} did not answer CONNECT to ${connectHost} within ${connectTimeoutMs} ms`,
       );
       err.code = "ETIMEDOUT";
       fail(err);
     }, connectTimeoutMs);
 
-    hop.once("error", (e) => fail(new Error(`proxy ${proxyUrl.hostname}:${proxyPort} unreachable: ${e.message}`)));
+    hop.once("error", (e) => { if (!answered) fail(new Error(`proxy ${proxyUrl.hostname}:${proxyPort} unreachable: ${e.message}`)); });
     // A proxy that hangs up without answering is the same failure, known sooner.
-    hop.once("close", () => fail(new Error(`proxy ${proxyUrl.hostname}:${proxyPort} closed the connection before answering CONNECT to ${connectHost}`)));
+    hop.once("close", () => { if (!answered) fail(new Error(`proxy ${proxyUrl.hostname}:${proxyPort} closed the connection before answering CONNECT to ${connectHost}`)); });
     hop.once("connect", onHopReady);
     hop.once("secureConnect", onHopReady);
 
@@ -201,7 +206,8 @@ function createTunnelAgent(proxyUrl, tlsOptions) {
           : `proxy ${proxyUrl.hostname}:${proxyPort} refused CONNECT to ${connectHost} (HTTP ${code || "?"})`));
         return;
       }
-      if (!settle()) return;
+      if (settled) return;
+      answered = true;
       // TLS to the REAL server, over the tunnel. Every verification option the
       // caller set is passed straight through. `host` is the name the server's
       // certificate is checked against; SNI carries it too unless it is an IP
@@ -213,8 +219,30 @@ function createTunnelAgent(proxyUrl, tlsOptions) {
         host: targetHost,
         servername: options.servername || (net.isIP(targetHost) ? "" : targetHost),
       });
-      secure.once("error", (e) => { try { hop.destroy(); } catch {} callback(e); });
-      callback(null, secure);
+      // THE REQUEST GETS ITS SOCKET WHEN THE HANDSHAKE IS DONE, NOT BEFORE.
+      // This used to hand `secure` over at once, mid-handshake. Node 22.24,
+      // 24.24 and 26.15 fail a request with a bare "socket hang up" when bytes
+      // from the peer are already waiting on the socket it is given (a guard
+      // against response-queue poisoning; nodejs/node#68144) — and on a socket
+      // that is mid-handshake the server's half of the handshake is exactly
+      // that. Whether those bytes had arrived by the next tick was a race, so
+      // on those versions roughly one HTTPS request in ten through a proxy
+      // failed, on any proxy, with nothing in the error to say why.
+      //
+      // The connect deadline above keeps running until the handshake ends: a
+      // server that accepts the tunnel and never finishes TLS would otherwise
+      // hang the request forever, since a request with no socket has no timeout.
+      const onSecure = () => {
+        if (!settle()) return;
+        secure.removeListener("error", onTlsError);
+        secure.removeListener("close", onTlsClose);
+        callback(null, secure);
+      };
+      const onTlsError = (e) => { if (!settle()) return; try { hop.destroy(); } catch {} callback(e); };
+      const onTlsClose = () => fail(new Error(`proxy ${proxyUrl.hostname}:${proxyPort} closed the tunnel to ${connectHost} before the TLS handshake finished`));
+      secure.once("secureConnect", onSecure);
+      secure.once("error", onTlsError);
+      secure.once("close", onTlsClose);
     };
     hop.on("data", onData);
     return undefined;
