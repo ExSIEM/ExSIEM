@@ -127,6 +127,32 @@ async function main(): Promise<void> {
     const manyPdf = await H.renderTenantHealthPdf(many, { compress: false });
     const manyPages = (manyPdf.toString("latin1").match(/\/Type \/Page(?![s])/g) || []).length;
     ok(manyPages >= 4 && manyPages <= 6, `120 tenants run onto more pages, each with the table's heading  [${manyPages}]`);
+
+    console.log("\n── 4b. the e-mail says it too ──");
+    const sum = H.tenantHealthSummary(m);
+    ok(sum.headline === "3 tenants of 5 need attention" && sum.lines.length === 3 && sum.lines[0].startsWith("Dark Co: 3 logs dropped in the last 24 hours") && sum.more === null, `the summary is the headline and the tenants that need a look, worst first, with their reasons  [${sum.headline}; ${sum.lines[0].slice(0, 60)}…]`);
+    ok(H.tenantHealthSummaryOf(pdf) !== undefined && JSON.stringify(H.tenantHealthSummaryOf(pdf)) === JSON.stringify(sum) && H.tenantHealthSummaryOf(Buffer.from("other")) === undefined, "a rendered PDF carries the summary of the very model it shows — the mail and its attachment cannot disagree");
+    const crowd = H.tenantHealthSummary({ ...m, rows: Array.from({ length: 14 }, (_, i) => ({ ...m.rows[0], tenantName: `T${i}` })), totals: { ...m.totals, tenants: 14, needAttention: 14 } });
+    ok(crowd.lines.length === H.SUMMARY_MAX_TENANTS && crowd.more === "4 more tenants in the attached report", "past ten tenants the mail counts the rest and leaves them to the attachment");
+    const calm = H.tenantHealthSummary({ ...m, rows: m.rows.filter((r) => !r.attention.length), totals: { ...m.totals, tenants: 2, needAttention: 0 } });
+    ok(calm.headline === "all 2 tenants healthy" && calm.lines.length === 0, "with nothing wrong the headline says so");
+    const { scheduledReportWords } = await import("../server/emailService");
+    const w = scheduledReportWords({ reportName: "Morning tenant health", downloadUrl: "https://siem.example/x.pdf", summary: sum });
+    ok(w.subject === "ExSIEM Morning tenant health: 3 tenants of 5 need attention" && w.text.includes("- Dark Co: 3 logs dropped") && w.text.includes("Download: https://siem.example/x.pdf") && /<li[^>]*>Dark Co: 3 logs dropped/.test(w.summaryHtml), `the subject carries the headline; the body lists who and why  [${w.subject}]`);
+    const hostile = scheduledReportWords({ reportName: "Health\r\nBcc: evil@example.com", summary: { headline: "1 tenant of 1 needs attention", lines: ["<img src=x onerror=alert(1)>\r\nX-Injected: 1: no logs"], more: null } });
+    ok(!/[\r\n]/.test(hostile.subject) && !hostile.summaryHtml.includes("<img") && hostile.summaryHtml.includes("&lt;img") && !/\nX-Injected/.test(hostile.text), "a tenant or report name cannot add a header to the mail or markup to its body");
+    const plainWords = scheduledReportWords({ reportName: "Weekly exec" });
+    ok(plainWords.subject === "ExSIEM Scheduled Report: Weekly exec" && plainWords.summaryHtml === "" && plainWords.text === 'Your scheduled report "Weekly exec" is ready.', "a report with no summary is worded as before");
+    // The scheduled run hands the summary to the mailer.
+    const { executeSchedule, renderScheduledPdf } = await import("../server/reportScheduler");
+    const schedId = "7a1e0000-0000-4000-8000-00000000c10c";
+    await pool.query(`DELETE FROM scheduled_reports WHERE id = $1`, [schedId]);
+    await pool.query(`INSERT INTO scheduled_reports (id, tenant_id, name, report_type, framework, schedule, recipients, format) VALUES ($1,$2,'Gate tenant health','tenant_health',NULL,'0 7 * * *',ARRAY['ops@local.test'],'pdf')`, [schedId, T.parent]);
+    const [schedRow] = (await pool.query(`SELECT * FROM scheduled_reports WHERE id = $1`, [schedId])).rows;
+    let mailed: any = null;
+    const run = await executeSchedule(schedRow, "on-demand", { render: renderScheduledPdf, persist: async () => null, mail: async (_to: string[], opts: any) => { mailed = opts; return { sent: true, reason: null }; } });
+    await pool.query(`DELETE FROM scheduled_reports WHERE id = $1`, [schedId]);
+    ok(run.success && mailed?.summary?.headline === "3 tenants of 5 need attention" && mailed.summary.lines.some((l: string) => l.startsWith("Dark Co:")) && mailed.pdfBuffer?.subarray(0, 5).toString() === "%PDF-", `a scheduled run mails the PDF with its summary  [${mailed?.summary?.headline ?? run.message}]`);
   } finally {
     await wipe().catch(() => {});
   }

@@ -61,6 +61,12 @@ async function main(): Promise<void> {
   // 02:00 UTC Saturday is 21:00 Friday in New York.
   ok(at("2026-12-19T02:00:00Z", [F("_when_day", "sat")]) && !at("2026-12-19T02:00:00Z", [F("_when_day", "sat"), F("_when_tz", "America/New_York")]) && at("2026-12-19T02:00:00Z", [F("_when_hour", "21"), F("_when_day", "fri"), F("_when_tz", "America/New_York")]), "tz: moves the clock: the same instant is Saturday in UTC and Friday evening in New York");
   ok(throws(() => W.resolveWhen([F("_when_hour", "9-17"), F("_when_tz", "Mars/Phobos")]), /not a time zone/) && throws(() => W.resolveWhen([F("_when_tz", "UTC")]), /this search has neither/) && throws(() => W.resolveWhen([F("_when_hour", "9-17"), F("_when_tz", ["UTC", "Asia/Tokyo"], "in")]), /one clock/), "an unknown zone, a zone with nothing to apply to, and two zones are refused");
+  // Wed 16 Dec 2026, the day before and the day after.
+  const wed = { start: new Date("2026-12-15T12:00:00Z"), end: new Date("2026-12-16T12:00:00Z") };
+  const note = (filters: any[], range: any) => W.whenNote(W.resolveWhen(filters), range) ?? "";
+  ok(/date range has no Saturday or Sunday in it \(UTC time\), so nothing can match\. Widen the range/.test(note([F("_when_day", "weekend")], wed)), `a day filter the date range cannot contain is said, not answered with silence  [${note([F("_when_day", "weekend")], wed).slice(0, 110)}]`);
+  ok(!/nothing can match/.test(note([F("_when_day", "tue")], wed)) && !/nothing can match/.test(note([F("_when_day", "weekend", "!=")], wed)) && !/nothing can match/.test(note([F("_when_day", "weekend")], { start: new Date("2026-12-10T00:00:00Z"), end: new Date("2026-12-17T00:00:00Z") })) && !/nothing can match/.test(note([F("_when_day", "weekend")], undefined)), "…but not when the range contains such a day, the filter is negated, the range is a week or more, or there is no range");
+  ok(/no Saturday in it \(America\/New_York time\)/.test(note([F("_when_day", "sat"), F("_when_tz", "America/New_York")], { start: new Date("2026-12-19T01:00:00Z"), end: new Date("2026-12-19T04:00:00Z") })), "the days are counted on the search's own clock: 01:00–04:00 UTC on Saturday is still Friday in New York");
   ok(W.resolveWhen([F("level", "error")]) === null && !W.whenMatches(W.resolveWhen([F("_when_hour", "9-17")])!, "not a date"), "a search with no clock filter has none; a row with no readable time passes none");
 
   if (!live) { await finish(); return; }
@@ -165,6 +171,10 @@ async function main(): Promise<void> {
     const both = await Promise.all(Array.from({ length: 30 }, (_, i) => executeExQL(shared, i % 2 ? T.b : T.a)));
     const aRows = both.filter((_, i) => i % 2 === 0).map((r) => (r.rows ?? []).length), bRows = both.filter((_, i) => i % 2 === 1).map((r) => (r.rows ?? []).map((x: any) => x.message).join());
     ok(aRows.every((n) => n === expectSla.size) && bRows.every((m) => m === "b two"), `run for both tenants at once, each still gets its own clock  [A: ${[...new Set(aRows)].join("/")} rows, B: ${[...new Set(bRows)].join("/")}]`);
+
+    const far = ["mon", "tue", "wed", "thu", "fri", "sat", "sun"][(new Date().getUTCDay() + 6 + 3) % 7]; // three days from today
+    const none = await executeExQL(`logs source:clockgate day:${far} tz:UTC last 1h | fields id | limit 10`, T.b);
+    ok(none.success && (none.rows ?? []).length === 0 && (none.warnings ?? []).some((w: string) => /date range has no \w+day in it \(UTC time\), so nothing can match/.test(w)), `a day the search's range cannot contain: no rows, and the result says why  [${(none.warnings ?? []).find((w: string) => /Time of day/.test(w)) ?? "no note"}]`);
 
     console.log("\n── 4. refused at run time ──");
     for (const [q, re] of [["logs hour:25-3 last 1d", /not a time of day/], ["logs hour:9-17 tz:Mars/Phobos last 1d", /not a time zone/], ["logs tz:UTC last 1d", /this search has neither/], ["logs day:funday last 1d", /not a day of the week/], ["alerts hour:9-17 last 1d", /filter log searches by the clock; this search reads "alerts"/]] as Array<[string, RegExp]>) {

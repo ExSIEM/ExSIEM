@@ -17,7 +17,7 @@ import { COMPLIANCE_FRAMEWORKS, normalizeComplianceFramework, renderComplianceRe
 import { storage } from "./storage";
 import { nextCronRun } from "./cronNextRun";
 import type { ScheduledReportEmailResult } from "./emailService";
-import { buildTenantHealthReport, renderTenantHealthPdf, isTenantHealthType } from "./tenantHealthReport";
+import { buildTenantHealthReport, renderTenantHealthPdf, isTenantHealthType, tenantHealthSummaryOf } from "./tenantHealthReport";
 
 export { nextCronRun };
 
@@ -51,7 +51,7 @@ export function isComplianceSchedule(sched: any): boolean {
  * the Compliance page shows — or is withheld when the framework it names is
  * one nothing can render.
  */
-async function renderScheduledPdf(sched: any, tenantId: string, tenantName: string, periodDays: number, generatedBy: string): Promise<Buffer> {
+export async function renderScheduledPdf(sched: any, tenantId: string, tenantName: string, periodDays: number, generatedBy: string): Promise<Buffer> {
   if (/vulnerab/i.test(String(sched?.report_type ?? ""))) {
     const { buildVulnerabilityReport, renderVulnerabilityReportPdf } = await import("./vulnerabilityReport");
     const model = await buildVulnerabilityReport(storage, { tenantId, tenantName, periodDays, generatedBy });
@@ -186,7 +186,7 @@ async function recordRunOutcome(
 export interface ScheduleRunDeps {
   render: (sched: any, tenantId: string, tenantName: string, periodDays: number, generatedBy: string) => Promise<Buffer>;
   persist: (sched: any, periodDays: number, generatedBy: string) => Promise<string | null>;
-  mail: (recipients: string[], opts: { reportName: string; tenantName?: string; format?: string | null; pdfBuffer?: Buffer; downloadUrl?: string | null; periodDays?: number }) => Promise<ScheduledReportEmailResult>;
+  mail: (recipients: string[], opts: { reportName: string; tenantName?: string; format?: string | null; pdfBuffer?: Buffer; downloadUrl?: string | null; periodDays?: number; summary?: { headline: string; lines: string[]; more: string | null } }) => Promise<ScheduledReportEmailResult>;
 }
 
 const defaultDeps: ScheduleRunDeps = {
@@ -249,6 +249,8 @@ export async function executeSchedule(sched: any, trigger: "cron" | "on-demand",
       try {
         const sent = await deps.mail(recipients, {
           reportName: sched.name, tenantName, format: sched.format, pdfBuffer, downloadUrl, periodDays,
+          // Tenant health: the mail itself says who needs a look — the reader should not have to open a PDF to learn that nobody does.
+          summary: tenantHealthSummaryOf(pdfBuffer),
         });
         emailed = sent.sent;
         reason = sent.sent ? null : (sent.reason ?? "e-mail not sent");

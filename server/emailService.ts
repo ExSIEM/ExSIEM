@@ -490,9 +490,31 @@ export interface ScheduledReportEmailResult {
  * did not go out as FAILED with this reason; the boolean form above could
  * only say "false", which the scheduler then logged and recorded as "ok".
  */
+/**
+ * The words of a scheduled report's e-mail. A report that carries a summary
+ * (Tenant Health) says it in the subject and the body, so the reader learns
+ * who needs a look — or that nobody does — without opening the attachment.
+ * Everything from the report is escaped for the HTML part.
+ */
+export function scheduledReportWords(opts: { reportName: string; downloadUrl?: string | null; summary?: { headline: string; lines: string[]; more: string | null } }): { subject: string; text: string; summaryHtml: string } {
+  const link = opts.downloadUrl ? ` Download: ${opts.downloadUrl}` : "";
+  const sum = opts.summary;
+  if (!sum) return { subject: `ExSIEM Scheduled Report: ${opts.reportName}`, text: `Your scheduled report "${opts.reportName}" is ready.${link}`, summaryHtml: "" };
+  const oneLine = (v: string, max: number) => String(v).replace(/[\r\n]+/g, " ").slice(0, max);
+  const lines = sum.lines.map((l) => oneLine(l, 600));
+  return {
+    // No line breaks: a tenant's name must not be able to add a header to the message.
+    subject: oneLine(`ExSIEM ${opts.reportName}: ${sum.headline}`, 200),
+    text: [`${opts.reportName}: ${sum.headline}.`, ...lines.map((l) => `- ${l}`), ...(sum.more ? [sum.more] : []), `The full report is attached.${link}`].join("\n"),
+    summaryHtml: `<p style="font-size:15px;font-weight:bold;color:${lines.length ? "#b91c1c" : "#166534"};">${escapeHtml(sum.headline.charAt(0).toUpperCase() + sum.headline.slice(1))}</p>`
+      + (lines.length ? `<ul style="color:#374151;padding-left:18px;">${lines.map((l) => `<li style="margin-bottom:6px;">${escapeHtml(l)}</li>`).join("")}</ul>` : "")
+      + (sum.more ? `<p style="color:#6b7280;">${escapeHtml(sum.more)}</p>` : ""),
+  };
+}
+
 export async function sendScheduledReportEmailDetailed(
   recipients: string[],
-  opts: { reportName: string; tenantName?: string; format?: string | null; pdfBuffer?: Buffer; downloadUrl?: string | null; periodDays?: number },
+  opts: { reportName: string; tenantName?: string; format?: string | null; pdfBuffer?: Buffer; downloadUrl?: string | null; periodDays?: number; summary?: { headline: string; lines: string[]; more: string | null } },
 ): Promise<ScheduledReportEmailResult> {
   const to = (recipients || []).map((r) => String(r).trim()).filter(Boolean);
   if (to.length === 0) return { sent: false, reason: "no recipients" };
@@ -509,6 +531,7 @@ export async function sendScheduledReportEmailDetailed(
     const linkHtml = opts.downloadUrl
       ? `<p style="margin-top:16px;"><a href="${escapeHtml(opts.downloadUrl)}" style="background:#2563eb;color:#fff;padding:10px 20px;text-decoration:none;border-radius:6px;display:inline-block;">Download report</a></p>`
       : "";
+    const { subject, text, summaryHtml } = scheduledReportWords(opts);
     const html = `
       <div style="font-family:Arial,sans-serif;max-width:600px;margin:0 auto;">
         <div style="background:#111827;color:#fff;padding:20px;border-radius:8px 8px 0 0;">
@@ -516,6 +539,7 @@ export async function sendScheduledReportEmailDetailed(
         </div>
         <div style="padding:20px;border:1px solid #e5e7eb;border-top:none;border-radius:0 0 8px 8px;">
           <p style="font-size:16px;">Your ${escapeHtml(period)} report <strong>${escapeHtml(opts.reportName)}</strong>${opts.tenantName ? ` for ${escapeHtml(opts.tenantName)}` : ""} is ready.</p>
+          ${summaryHtml}
           ${attachments ? `<p style="color:#374151;">The full report is attached as a PDF.</p>` : `<p style="color:#374151;">Open it from your ExSIEM dashboard.</p>`}
           ${linkHtml}
         </div>
@@ -531,8 +555,8 @@ export async function sendScheduledReportEmailDetailed(
     await mailService.send({
       ...envelope,
       from,
-      subject: `ExSIEM Scheduled Report: ${opts.reportName}`,
-      text: `Your scheduled report "${opts.reportName}" is ready.${opts.downloadUrl ? ` Download: ${opts.downloadUrl}` : ""}`,
+      subject,
+      text,
       html,
       ...(attachments ? { attachments } : {}),
     });

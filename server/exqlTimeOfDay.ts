@@ -212,12 +212,38 @@ export async function loadWhenSettings(tenantId: string | null | undefined): Pro
   } catch { return DEFAULT_WHEN; }
 }
 
+const DAY_FULL = ["", "Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday", "Sunday"];
+/**
+ * "RDP on weekends" asked on a Wednesday over the last 24 hours finds nothing —
+ * correctly, and without a word it reads as "there were none". When a day
+ * filter names only days the search's own date range does not contain, say so.
+ */
+export function daysMissingFromRange(resolved: ResolvedWhen, range?: { start?: Date; end?: Date }): string | null {
+  const start = range?.start, end = range?.end ?? new Date();
+  if (!start || !(end.getTime() > start.getTime()) || end.getTime() - start.getTime() >= 7 * 86_400_000) return null;
+  const present = new Set<number>();
+  for (let t = start.getTime(); t < end.getTime(); t += 3_600_000) present.add(localClock(new Date(t), resolved.settings.timezone).day);
+  present.add(localClock(new Date(end.getTime() - 1), resolved.settings.timezone).day);
+  for (const test of resolved.tests) {
+    if (test.negated || !test.days.length) continue;
+    const wanted = [...new Set(test.days.flatMap((d) => (d.kind === "business" ? resolved.settings.businessDays : d.days)))];
+    if (wanted.length && !wanted.some((d) => present.has(d))) {
+      const names = wanted.map((d) => DAY_FULL[d]);
+      const list = names.length === 1 ? names[0] : `${names.slice(0, -1).join(", ")} or ${names[names.length - 1]}`;
+      return `this search's date range has no ${list} in it (${resolved.settings.timezone} time), so nothing can match. Widen the range — for example "last 7d".`;
+    }
+  }
+  return null;
+}
+
 const t2 = (m: number) => `${String(Math.floor(m / 60)).padStart(2, "0")}:${String(m % 60).padStart(2, "0")}`;
 const DAY_NAME = ["", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"];
 
 /** What the reader needs to know about how the clock filters were read, or null when nothing needs saying. */
-export function whenNote(resolved: ResolvedWhen | null): string | null {
+export function whenNote(resolved: ResolvedWhen | null, range?: { start?: Date; end?: Date }): string | null {
   if (!resolved) return null;
+  const empty = daysMissingFromRange(resolved, range);
+  if (empty) return `Time of day: ${empty}`;
   const s = resolved.settings;
   const usesBusiness = resolved.tests.some((t) => t.hours.some((h) => h.kind !== "range") || t.days.some((d) => d.kind === "business"));
   const parts: string[] = [];

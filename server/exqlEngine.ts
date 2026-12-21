@@ -3287,7 +3287,7 @@ export async function executeExQL(query: string, tenantId: string | null, offset
     // warning and dropped the partial-tier undercount notice (a typo cost it).
     const engineWarnings = res.warnings ?? [];
     const emptyBucket = res.success ? emptyBucketWarning(res.rows ?? [], new Set(v.ungroupableGroupKeys)) : null;
-    const clockNote = res.success && /\b(?:hours?|days?):/i.test(query) ? whenNote((await whenForQuery(parseExQL(query), tenantId)).when) : null;
+    const clockNote = res.success && /\b(?:hours?|days?):/i.test(query) ? await whenForQuery(parseExQL(query), tenantId).then((w) => whenNote(w.when, w.parsed.timeRange)) : null;
     const all = [...engineWarnings, ...v.warnings, ...(emptyBucket ? [emptyBucket] : []), ...(clockNote ? [clockNote] : [])];
     if (all.length) res.warnings = [...new Set(all)];
   }

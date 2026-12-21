@@ -189,7 +189,9 @@ of the week, not only a span of dates — `hour:22-6` (wraps midnight),
 `hour:business` and `hour:off` use the tenant's own business hours, days and
 time zone from its SLA settings (09:00–17:00 Monday to Friday, UTC, when it has
 none), and `tz:America/New_York` names another clock. The result says which
-clock was used whenever the search did not name one. In plain English: "logins
+clock was used whenever the search did not name one, and says so when a day
+filter names days the search's date range does not contain ("on weekends" over
+the last 24 hours, asked on a Wednesday). In plain English: "logins
 outside business hours", "RDP sessions on weekends", "VPN connections between
 10pm and 6am" — phrases the translator used to drop, searching the whole day
 without saying so. The same definition runs on every storage tier, daylight
@@ -201,7 +203,9 @@ tenant and every tenant below it on one page, the ones that need attention
 first with the reason beside each: logs dropped, no logs in a day, a log source
 that sent nothing for over an hour (named), log volume down more than 80% on the
 day before, a critical offense open. It is e-mailed on the schedule and to the
-people the report names, so an MSSP hears that a customer's firewall went quiet
+people the report names — the subject line carries the verdict ("3 tenants of
+41 need attention", or "all 41 tenants healthy") and the body names who and why,
+so nobody has to open the attachment to learn that all is well — so an MSSP hears that a customer's firewall went quiet
 from its own morning mail rather than from the customer. It reads what is
 already kept — source last-seen times, the ingest ledger, open offenses — and if
 any of those cannot be read the report is withheld, never sent as "all healthy".
