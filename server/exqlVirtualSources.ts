@@ -44,6 +44,12 @@ export const VIRTUAL_SOURCE_FAMILIES: Readonly<Record<string, readonly FamilyTer
     ilike("source", "%iptables%"), ilike("source", "%pf%"),
     ilike("source", "%nftables%"), ilike("source", "%fortinet%"),
     ilike("source", "%palo%"), ilike("source", "%cisco%"),
+    // Parsers that name the product, under category "network": FortiGate logs
+    // (source "fortigate") were not firewall logs to "firewall blocked".
+    ilike("source", "%fortigate%"), ilike("source", "checkpoint"),
+    ilike("source", "%juniper-srx%"), ilike("source", "%sonicwall%"),
+    ilike("source", "%sophos-xg%"), ilike("source", "%watchguard%"),
+    ilike("source", "%firepower%"), ilike("source", "%opnsense%"),
   ],
   _virtual_web: [
     ilike("source", "%proxy%"), ilike("category", "%web%"),

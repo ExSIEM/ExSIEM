@@ -2169,12 +2169,21 @@ became an authentication search). Now every word no rule claims must appear
 in the event, unless you joined two with "or". Filler such as "events",
 "commands" and "attempts" is ignored, unless the whole search is a few words
 typed as keywords ("Connection refused", "jsmith failed"): those are searched
-exactly as typed. Flags, paths, hex codes and `a::b` names stay whole. 66 keyword searches run against real events, each with decoys one
+exactly as typed. Flags, paths, hex codes and `a::b` names stay whole, and
+what a program writes word for word ("out of memory", "bad gateway", "golden
+ticket") is searched as one phrase. A word after "user" or "from" is a name
+only when it looks like one: "event id 4720 user created" is the event, not an
+account called `created`; "emails from paypa1.com" searches the domain;
+"from fileserver01" is where the events came from. A behaviour and the
+platform it ran on are both kept ("kubernetes pods running as privileged").
+"Firewall" now includes FortiGate, Check Point, Juniper SRX, SonicWall, Sophos
+XG, WatchGuard, Firepower and OPNsense logs, whose parsers file them under
+"network". 86 keyword searches run against real events, each with decoys one
 word away, find the right ones both without a model and through Ask AI
 (`tests/nl-keyword-searches-find-the-right-events.test.ts`).
 
 **Ask AI learns from checked examples.** For each question, the model is shown
-the closest of 284 plain-English searches whose ExQL was checked to read them
+the closest of 312 plain-English searches whose ExQL was checked to read them
 right: the 224-phrasing benchmark, and the keyword searches run against real
 events. Every deployment gets them, with no search history of its own. To
 fine-tune a model on the same set, run

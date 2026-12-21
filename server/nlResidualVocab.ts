@@ -40,6 +40,11 @@ tunnel tunnels tunneling tunnelling dump dumps dumping attachment attachments ab
 persistence movement exploitation beacon beacons beaconing
 spike spikes spiking surge surges burst bursts hitting sent send sends sending received receive receives receiving
 plug plugs plugged plugging unplugged ticket tickets repo repos repository repositories
+piped piping edit edits editing call calls response responses reply replies page pages
+child children app apps laptop laptops workstation workstations desktop desktops collection collections
+filter filters filtering externally internally longer shorter greater fewer higher lower above below over under
+against across toward towards through targeting targeted strings indicator indicators sign signs evidence
+trace traces attack attacks attacker attackers reports copy copies copied renamed renaming
 isn't aren't wasn't weren't don't doesn't didn't haven't hasn't hadn't won't wouldn't can't cannot couldn't shouldn't
 `.trim().split(/\s+/));
 
@@ -47,6 +52,8 @@ isn't aren't wasn't weren't don't doesn't didn't haven't hasn't hadn't won't wou
 export function keywordDocumentWord(w: string): boolean {
   const lower = w.toLowerCase();
   if (NOT_A_KEYWORD.has(lower)) return false;
+  // "numbers", "strings": the plural of a word that is not a keyword is not one either.
+  if (/s$/.test(lower) && (NOT_A_KEYWORD.has(lower.slice(0, -1)) || (/es$/.test(lower) && NOT_A_KEYWORD.has(lower.slice(0, -2))))) return false;
   if (/^\d{1,2}$/.test(w)) return false;            // "top 10", "last 3"
   if (/^[a-z]$/i.test(w)) return false;
   if (/^non-[a-z]+$/i.test(w)) return false;         // "non-admins": who is NOT something, which no log spells

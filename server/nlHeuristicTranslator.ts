@@ -57,7 +57,7 @@
  * its filters object (time-range dropdown, custom bounds, level dropdown).
  */
 import { normalizeCalendarDates } from "./nlDates";
-import { residualKeywords, isCommandLiteral } from "./nlResidualWords";
+import { residualKeywords, isCommandLiteral, singularForSearch } from "./nlResidualWords";
 import { typedKeywords } from "./aiLogSearchFallback";
 import { isRecordNoun } from "./nlResidualVocab";
 import { isHighValueLiteral } from "./aiLogSearchFallback";
@@ -140,7 +140,7 @@ export const NL_TOPIC_RULES: readonly NlTopicRule[] = [
   // ── Protocols and auth systems ──
   { re: /\bssh[d]?\b/, lead: "ssh" },
   { re: /\brdp\b|\bremote\s*desktop|\bterminal\s*services/, lead: "rdp" },
-  { re: /\bsmb\b|\bcifs\b|\bfile\s*share/, lead: "smb" },
+  { re: /\bsmb\b|\bcifs\b|\bfile\s*shares?\b/, lead: "smb" },
   { re: /\bs?ftp\b/, lead: "ftp" },
   { re: /\btelnet\b/, lead: "telnet" },
   { re: /\bkerberos|\bkerberoast|\bticket\s*granting/, lead: "kerberos" },
@@ -282,9 +282,14 @@ const HTTP_STATUS_RE = /\b(?:status(?:\s+code)?\s*[:=]?\s*|http\s+)([1-5]\d{2})\
  * with a digit, dot, underscore, @, backslash or $ is account-shaped already.
  */
 const WELL_KNOWN_ACCOUNTS = /^(?:root|admin|administrator|system|guest|sa|nobody|daemon|postgres|oracle|krbtgt)$/i;
+const DOMAIN_SHAPED = /^[a-z0-9-]+(?:\.[a-z0-9-]+)*\.(?:com|net|org|io|gov|edu|mil|co|uk|de|ru|cn|info|biz|xyz|top|me|nz|au|ca|us|app|dev|cloud|online|site|ly|tk|cc|ws|in|fr|jp|br|onion)$/i;
 const ACCOUNT_SHAPED = /^(?=[^\s]*[._@\\$\d])[a-z][\w.@\\$-]*$/i;
 /** Words that follow "by" / "for" / "as" in a sentence and are never an account. */
 const NOT_AN_ACCOUNT = /^(?:me|us|them|you|everyone|anyone|someone|nobody|any|all|each|every|the|a|an|this|that|these|those|now|then|today|yesterday|default|time|date|hour|hours|day|days|week|weeks|month|months|minute|minutes|count|volume|name|type|severity|status|priority|level|table|chart|list|json|csv|example|instance|far|ip|ips|host|hosts|users?|accounts?|admins|non-?[\w-]+|unknown|external|internal|outside|inside|whom|which|what|who|how|please|thanks)$/i;
+
+/** What was done ("privileged", "ransomware") and where it ran ("kubernetes", "crowdstrike"): both are kept. */
+const BEHAVIOUR_FAMILY = new Set(["privileged", "ransomware", "bruteforce", "c2", "lateral", "exfil", "scanning", "exploit", "malware"]);
+const PLATFORM_FAMILY = new Set(["container", "endpoint"]);
 
 /** Sources whose "failures" are failed authentications, narrowed to messages that say so. */
 const AUTH_FAMILY = new Set(["auth", "ssh", "rdp", "kerberos", "ldap", "vpn", "okta", "saml", "oauth", "smb", "ftp", "telnet", "iam"]);
@@ -571,8 +576,10 @@ export function extractTimeToken(question: string): { token: string | null; rest
 }
 
 /** Words the reader's rules read (levels, rankings, failure and family words): never a residual keyword. */
-const RESIDUAL_CLAIMED = /^(?:errors?|warn(?:ing)?s?|critical|high|medium|low|severity|info|debug|fatal|top|rare|rarest|count|counts|counted|unique|distinct|different|average|avg|mean|sum|total|max|maximum|min|minimum|median|chart|timechart|graph|plot|trend|histogram|timeline|sort|sorted|oldest|newest|order|ordered|ascending|descending|asc|desc|hourly|daily|weekly|monthly|most|least|noisiest|loudest|busiest|frequent|common|many|much|fail|fails|failed|failure|failures|failing|success|successful|successes|blocked|block|blocks|denied|deny|denies|denial|denials|dropped|drop|drops|rejected|allowed|allow|login|logins|logon|logons|log-?ins?|sign-?ins?|signin|signins|authentication|authentications|auth|lockout|lockouts|locked|bytes?|byte|data|volume|size|mb|gb|kb|tb|outbound|inbound|internal|external|outside|inside|source|destination|dest|src|dst|port|ports|country|countries|status|open|closed|resolved|risk|score|threat|private|public)$/;
+const RESIDUAL_CLAIMED = /^(?:errors?|warn(?:ing)?s?|critical|high|medium|low|severity|info|debug|fatal|top|rare|rarest|count|counts|counted|unique|distinct|different|average|avg|mean|sum|total|max|maximum|min|minimum|median|chart|timechart|graph|plot|trend|histogram|timeline|sort|sorted|oldest|newest|order|ordered|ascending|descending|asc|desc|hourly|daily|weekly|monthly|most|least|noisiest|loudest|busiest|frequent|common|many|much|fail|fails|failed|failure|failures|failing|success|successful|successes|blocked|block|blocks|denied|deny|denies|denial|denials|dropped|drop|drops|dropping|rejected|reject|rejects|allowed|allow|login|logins|logon|logons|log-?ins?|sign-?ins?|signin|signins|authentication|authentications|auth|lockout|lockouts|locked|bytes?|byte|data|volume|size|mb|gb|kb|tb|outbound|inbound|internal|external|outside|inside|source|destination|dest|src|dst|port|ports|country|countries|status|open|closed|resolved|risk|score|threat|private|public)$/;
 const USER_STOPWORDS = /^(today|yesterday|last|this|week|month|year|day|hour|by|and|or|the|from|with|in|on|of|all|any|name|named|account|accounts|activity|logins?|behavior|agents?|who|that|which|was|is|had|has|did|sessions?|list|count|per|each|every|is|are|not|failed|failing|successful|successfully|unsuccessful|blocked|denied|rejected|invalid|interactive|remote|local)$/i;
+/** "user created", "user added to domain admins": what happened to an account, never its name. */
+const NOT_A_USERNAME = /^(?:created|added|removed|deleted|disabled|enabled|changed|modified|locked|unlocked|renamed|reset|logged|granted|revoked)$/i;
 /** Possessives that are grammar, not an account: "today's", "it's", "what's", "the host's". */
 const POSSESSIVE_NOISE = new Set(["today", "yesterday", "week", "month", "year", "tonight", "it", "let", "what", "who", "that", "there", "here", "where", "how", "she", "he", "one", "everyone", "someone", "anyone", "host", "server", "user", "account", "tenant", "company", "team", "world", "system", "network", "firewall", "domain", "machine", "device", "admin"]);
 
@@ -581,6 +588,8 @@ function hostCued(text: string, tok: string): boolean {
   if (!/^[a-z][\w-]*\d[\w-]*$/i.test(tok) || /\./.test(tok) || tok.length < 3) return false;
   const cue = new RegExp(String.raw`\b(?:on|into|onto|to|host|hostname|server|machine|device|workstation|computer|endpoint|box|node)\s+${tok.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}(?=$|[\s,;.!?])`, "i");
   // "related to log4shell" is a topic, not a host.
+  // "on k8s nodes", "on win10 laptops": a kind of machine, not one named.
+  if (new RegExp(String.raw`\b${tok.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}\s+(?:nodes|servers|hosts|machines|clusters|pods|boxes|workstations|laptops|desktops|devices|endpoints|vms|instances)\b`, "i").test(text)) return false;
   return cue.test(text) && !new RegExp(String.raw`\b(?:related|relating|referring|similar|linked|tied)\s+to\s+${tok.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}\b`, "i").test(text);
 }
 
@@ -904,7 +913,9 @@ export function translateNaturalLanguageToExQL(query: string, filters: NlTransla
   take(/\bCVE-\d{4}-\d{4,7}\b/gi, (m) => `cve:${m[0].toUpperCase()}`);
   take(/\bT\d{4}(?:\.\d{3})?\b/g, (m) => `mitre:${m[0].toUpperCase()}`);
   take(/\b([a-f0-9]{64}|[a-f0-9]{40}|[a-f0-9]{32})\b/gi, (m) => `hash:${m[1].toLowerCase()}`);
-  take(/\bevent\s*id\s*[:=#]?\s*(\d{3,5})\b/gi, (m) => `eventid:${m[1]}`);
+  take(/\bevent\s*(?:id\s*)?[:=#]?\s*(\d{3,5})\b/gi, (m) => `eventid:${m[1]}`);
+  // Sysmon numbers its events from 1 ("sysmon event 3" is a network connection).
+  take(/(?<=\bsysmon\s+)events?\s*(?:id\s*)?[:=#]?\s*(\d{1,2})\b/gi, (m) => `eventid:${m[1]}`);
   take(/\b(4624|4625|4648|4672|4688|4697|4698|4720|4722|4724|4726|4728|4732|4740|4756|4768|4769|4771|4776|1102|7045|4104)\b/g, (m) => `eventid:${m[1]}`);
   {
     const snapshot = rest;
@@ -952,7 +963,7 @@ export function translateNaturalLanguageToExQL(query: string, filters: NlTransla
     ?? rest.match(/\b(?:did|has|have|had|was|for|by|as|account)\s+([a-z][\w.@-]*)(?=\s+(?:log|logged|sign|signed|authenticat))/i)
     // A possessive names its owner: "jdoe's logins", "svc_backup's sessions".
     ?? (() => { const m = rest.match(/\b([a-z][\w.-]{2,})'s\b/i); return m && !POSSESSIVE_NOISE.has(m[1].toLowerCase()) ? m : null; })();
-  if (userMatch && !USER_STOPWORDS.test(userMatch[1]) && !NL_TOPIC_RULES.some((r) => r.re.test(userMatch[1].toLowerCase()))) {
+  if (userMatch && !USER_STOPWORDS.test(userMatch[1]) && !NOT_A_USERNAME.test(userMatch[1]) && !NL_TOPIC_RULES.some((r) => r.re.test(userMatch[1].toLowerCase()))) {
     base.push(not(userMatch[1], `user:${userMatch[1]}`));
     rest = rest.replace(userMatch[0], " ");
     haveUser = true;
@@ -1036,11 +1047,17 @@ export function translateNaturalLanguageToExQL(query: string, filters: NlTransla
   if (!haveUser) {
     for (const m of Array.from(rest.matchAll(/\b(by|as|for|from)\s+(?:the\s+)?(?:user|account|username)?\s*([a-z][\w.@\\$-]*)(?=$|[\s,;!?])/gi))) {
       const cand = m[2].replace(/[.]+$/, "");
-      if (NOT_AN_ACCOUNT.test(cand) || USER_STOPWORDS.test(cand) || FIELD_PHRASE_NOISE.has(cand.toLowerCase())) continue;
+      if (NOT_AN_ACCOUNT.test(cand) || USER_STOPWORDS.test(cand) || NOT_A_USERNAME.test(cand) || FIELD_PHRASE_NOISE.has(cand.toLowerCase())) continue;
       if (BINARY_TOKEN.test(cand) || isCommandLiteral(cand) || hostCued(rest, cand) || NL_TOPIC_RULES.some((r) => r.re.test(cand.toLowerCase()))) continue;
       // "search for invoice.pdf", "look for jsmith": what is searched for, not an account cue.
       if (/^for$/i.test(m[1]) && /\b(?:search(?:ing)?|look(?:ing)?|hunt(?:ing)?|grep|scan|check)\s*$/i.test(rest.slice(0, m.index ?? 0))) continue;
       if (fieldNamed(cand)) continue;
+      // A domain ("emails from paypa1.com") is evidence, not an account.
+      if (DOMAIN_SHAPED.test(cand) && !cand.includes("@")) continue;
+      // A digit inside a word names a technology ("for log4j", "for win10x"), and
+      // after "from" a word with digits is where events come from ("from
+      // fileserver01"): matched anywhere as literal evidence.
+      if (!/[._@\\$]/.test(cand) && !WELL_KNOWN_ACCOUNTS.test(cand) && (/[a-z]\d+[a-z]/i.test(cand) || (/^from$/i.test(m[1]) && /\d/.test(cand)))) continue;
       // A host- or identifier-shaped literal ("WIN-7HJKL2", "fin-db-07") stays
       // literal evidence, matched anywhere in the event: a digit and a hyphen
       // do not make an account. A dot, underscore, @, backslash or $ does.
@@ -1078,6 +1095,13 @@ export function translateNaturalLanguageToExQL(query: string, filters: NlTransla
       const w = q.match(rule.re)?.[0].trim();
       if (w && w.length > 2) topicFilters.push(keywordLiteral(w));
     }
+    // A second family named beside the first ("kubernetes pods running as
+    // privileged", "docker containers started with --privileged") narrows it:
+    // its word is kept, matched as that family or as the word.
+    else if (lead && BEHAVIOUR_FAMILY.has(lead) && rule.lead && PLATFORM_FAMILY.has(rule.lead) && !rule.filters && !rule.literal) {
+      const w = q.match(rule.re)?.[0].trim().toLowerCase();
+      if (w && /^[a-z0-9]{3,}$/.test(w) && w !== lead && !topicFilters.includes(w)) topicFilters.push(w);
+    }
     if (!lead) lead = rule.lead;
     if (rule.filters) topicFilters.push(...rule.filters);
     if (rule.literal) for (const m of q.matchAll(new RegExp(rule.re.source, "g"))) topicFilters.push(keywordLiteral(m[0].trim()));
@@ -1111,9 +1135,10 @@ export function translateNaturalLanguageToExQL(query: string, filters: NlTransla
   // "not blocked" is what got through.
   const negAction = [...negated].some((t) => /^(?:blocked|denied|dropped)$/.test(t));
   if (negAction) base.push("action=allow");
-  else if (/\b(?:blocked|blocks?|blocking)\b/i.test(q)) actionOrFamily("block", "blocked");
+  // "script block logs" are PowerShell's, not a firewall's decision.
+  else if (/\b(?:blocked|blocks?|blocking)\b/i.test(q.replace(/\bscript\s*blocks?\b/g, " "))) actionOrFamily("block", "blocked");
   else if (/\b(?:denied|den(?:y|ies|ials?)|rejected|rejects?)\b/i.test(q)) actionOrFamily("deny", "denied");
-  else if (/\b(?:dropped|drops?)\b/i.test(q)) actionOrFamily("drop", "dropped");
+  else if (/\b(?:dropped|drops?|dropping)\b/i.test(q)) actionOrFamily("drop", "dropped");
   else if (/\b(?:allowed|allows?|permitted|accepted)\b/i.test(q)) base.push("action=allow");
 
   if (lead === "alerts") {
@@ -1337,6 +1362,9 @@ export function translateNaturalLanguageToExQL(query: string, filters: NlTransla
       const word = kw.replace(/^"|"$/g, "").toLowerCase();
       base.push(negated.has(word) ? `NOT ${kw}` : kw);
     }
+    // A failure word no rule read ("ntp failures") is the failed family, which
+    // matches "failed", "failure" and the events a parser marked as failures.
+    if (/\bfail(?:ed|ure|ures|ing|s)?\b/.test(q) && !/fail/.test(`${lead ?? ""} ${base.join(" ")}`.toLowerCase())) base.push("failed");
   }
   // Words typed as keywords and read by no rule ("failed", "Connection refused",
   // "jsmith failed") are searched exactly as typed: the residual pass would drop
@@ -1345,7 +1373,13 @@ export function translateNaturalLanguageToExQL(query: string, filters: NlTransla
     const words = extractTimeToken(trimmed).rest.split(/[\s,;!?()[\]{}<>]+/)
       .map((t) => t.replace(/^[."']+|[."']+$/g, "")).filter(Boolean);
     // A two-letter word ("bcdedit recoveryenabled no") would match nearly every event.
-    const typed = words.some((w) => isRecordNoun(w) || (w.length < 3 && !/\d/.test(w))) ? null : typedKeywords(words);
+    // Only a word the residual pass drops as an outcome or a connection is rescued:
+    // "golden ticket indicators" is prose, "Connection refused" is what a log says.
+    const kept = base.slice(residualFrom).join(" ").toLowerCase();
+    const dropped = words.filter((w) => !kept.includes(singularForSearch(w).toLowerCase()));
+    const typed = words.some((w) => isRecordNoun(w) || (w.length < 3 && !/\d/.test(w)))
+      || !dropped.every((w) => /^(?:connection|connections|failed|failure|refused|denied|rejected|timeout|success|succeeded|successful)$/i.test(w))
+      ? null : typedKeywords(words);
     if (typed) base.splice(residualFrom, base.length - residualFrom, typed);
   }
   const parts: string[] = [];
