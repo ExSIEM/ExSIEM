@@ -102,6 +102,12 @@ export const CASES: Array<[string, Want]> = [
   // ── Negation: the analyst excluding something ──
   ["failed logins except from 10.0.0.5", { src: "auth", has: [["sourceIp", "10.0.0.5", "!="], ["message", "fail"]], lacks: [["sourceIp", "="]] }],
   ["all traffic not from 10.0.0.0/8", { has: [["_cidr", "10.0.0.0/8", "!="]] }],
+  // ── The clock: phrases that were dropped, searching the whole day ──
+  ["logins outside business hours", { src: "auth", has: [["_when_hour", "off"]] }],
+  ["failed logins after hours", { src: "auth", has: [["_when_hour", "off"], ["message", "fail"]] }],
+  ["rdp sessions on weekends", { src: "rdp", has: [["_when_day", "weekend"]] }],
+  ["vpn connections between 10pm and 6am", { src: "vpn", has: [["_when_hour", "22-6"]] }],
+  ["logins not on weekends", { src: "auth", has: [["_when_day", "weekend", "!="]], lacks: [["_when_day", "="]] }],
   // "outside" names the network to leave out; it was read as the network itself.
   ["failed ssh logins from outside 10.0.0.0/8", { has: [["_cidr", "10.0.0.0/8", "!="], ["message", "fail"]], lacks: [["_cidr", "="]] }],
   ["connections outside of the 192.168.1.0/24 network", { has: [["_cidr", "192.168.1.0/24", "!="]], lacks: [["_cidr", "="]] }],

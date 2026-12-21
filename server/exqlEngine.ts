@@ -37,7 +37,7 @@
  *   app:nginx        domain:evil.com   email:user@x.com  process:cmd.exe
  *   asn:AS15169      tag:critical      rule:rule-name    country:US
  *   org:finance      os:windows        actor:APT28       ttp:T1078
- *   sig:sigma-id     score:>80         A OR B  A AND B
+ *   sig:sigma-id     score:>80         hour:22-6 day:weekend tz:Zone      A OR B  A AND B
  *
  * PIPES:
  *   where <field> <op> <value>    top N <field>         rare N <field>
@@ -91,6 +91,8 @@ import { applyUrldecode, applyBase64decode, applyLen, applySplit, applyCoalesce,
 import { pipelineComputedFieldNames } from "./exqlComputedFields";
 import { SECURITY_LOG_DB_FIELDS, LOG_GROUPABLE_FIELDS } from "./exqlLogColumns";
 import { virtualSourceCondition } from "./exqlVirtualSources";
+import { ExQLUnsupportedNegationError } from "./exqlErrors";
+import { WHEN_FIELDS, whenForQuery, whenSql, applyWhen, whenNote } from "./exqlTimeOfDay";
 import { planKeywordSearch, familyAfterLogs, keywordResidueTerms, keywordFilterCondition, familyKeywordCondition, isAnywhereKeyword, keywordFilterMatches, virtualFiltersMatch, type KeywordWordRole } from "./exqlKeywordSearch";
 import { keywordDocument } from "./lib/keywordText";
 import { documentTierFilters, tierDocument, noteDocumentRefusals, whereOrResidual, residualLegs, whereOrVerdict, countUndecidedRow, countUnevaluatedRow, aggregateReceipt, noteColdTierFailure, coldOnlyFailurePlan, noteColdReadShortfall, WHERE_OR_RESIDUAL, type TierDocumentStats } from "./exqlTierResidual";
@@ -436,6 +438,10 @@ export const EXQL_SHORTCUT_SPECS: readonly ExqlShortcutSpec[] = Object.freeze([
   { id: "source",      names: ["source"],                              pattern: /\bsource:(?:"([^"]+)"|'([^']+)'|([\w.\-]+))/gi,     field: "source",    mode: "contains", capture: (m) => m[1] || m[2] || m[3] },
   { id: "message",     names: ["message", "msg", "log", "logtext"],    pattern: /\b(?:message|msg|log(?:text)?):(?:"([^"]+)"|'([^']+)'|([\w.\-]+))/gi, field: "message", mode: "contains", capture: (m) => m[1] || m[2] || m[3] },
 
+  { id: "hour", names: ["hour", "hours"], pattern: /\bhours?:([\w:,-]+)/gi, field: "_when_hour", mode: "equals", expand: (raw) => raw.split(",") }, // the clock: server/exqlTimeOfDay.ts
+  { id: "day", names: ["day", "days"], pattern: /\bdays?:([\w,-]+)/gi, field: "_when_day", mode: "equals" },
+  { id: "tz", names: ["tz"], pattern: /\btz:([\w\/+-]+)/gi, field: "_when_tz", mode: "equals", negatable: false },
+
   // Network
   { id: "net",         names: ["net", "cidr"],                         pattern: /\b(?:net|cidr):(\d{1,3}\.\d{1,3}\.\d{1,3}\.\d{1,3}\/\d{1,2})/g, field: "_cidr", mode: "equals" },
   { id: "src",         names: ["src", "src_ip", "srcip", "sourceIp", "source_ip"], pattern: /\b(?:src|src_ip|srcip|sourceIp|source_ip):([\d.\/]+)/gi, field: "sourceIp", mode: "equals" },
@@ -537,18 +543,7 @@ export function stripDeclaredShortcuts(text: string): string {
   return out;
 }
 
-/**
- * A `NOT <alias>:` form the parser cannot express. Thrown rather than degraded so
- * the analyst is told their exclusion was not applied — silently answering the
- * positive query is the V89-001 defect this replaces.
- */
-export class ExQLUnsupportedNegationError extends Error {
-  readonly code = "EXQL_UNSUPPORTED_NEGATION";
-  constructor(readonly shortcut: string, readonly exqlSource: string = "logs") {
-    super(`The "${shortcut}:" shortcut has no negated form — it selects a data source rather than comparing a value. Remove NOT, or exclude with an explicit "| where <field> != …" clause.`);
-    this.name = "ExQLUnsupportedNegationError";
-  }
-}
+export { ExQLUnsupportedNegationError };
 
 // ── Reference-set membership (`in_referenceset` / `not_in_referenceset`) ─────
 //
@@ -1860,7 +1855,7 @@ function _parseExQLRaw(rawQuery: string): ParsedQuery {
   applyShortcut("country");
 
   // org:finance / dept:hr — user department or category filter
-  applyShortcut("org");
+  applyShortcut("org"); applyShortcut("hour"); applyShortcut("day"); applyShortcut("tz");
 
   // os:windows / os:linux — operating system in message
   applyShortcut("os");
@@ -3292,7 +3287,8 @@ export async function executeExQL(query: string, tenantId: string | null, offset
     // warning and dropped the partial-tier undercount notice (a typo cost it).
     const engineWarnings = res.warnings ?? [];
     const emptyBucket = res.success ? emptyBucketWarning(res.rows ?? [], new Set(v.ungroupableGroupKeys)) : null;
-    const all = [...engineWarnings, ...v.warnings, ...(emptyBucket ? [emptyBucket] : [])];
+    const clockNote = res.success && /\b(?:hours?|days?):/i.test(query) ? whenNote((await whenForQuery(parseExQL(query), tenantId)).when) : null;
+    const all = [...engineWarnings, ...v.warnings, ...(emptyBucket ? [emptyBucket] : []), ...(clockNote ? [clockNote] : [])];
     if (all.length) res.warnings = [...new Set(all)];
   }
   return res;
@@ -3335,13 +3331,15 @@ async function _executeExQLCore(query: string, tenantId: string | null, offset =
   try {
     // Reference-set filters are resolved here, for THIS tenant, on a clone of
     // the (cross-tenant, cached) parse — see withReferenceSetsResolved.
-    const parsed = await withReferenceSetsResolved(parseExQL(query), tenantId);
+    const clock = await whenForQuery(await withReferenceSetsResolved(parseExQL(query), tenantId), tenantId);
+    const parsed = clock.parsed; // a private copy when the query has hour:/day: — the parse is cached across tenants
     if (parsed.parseErrors && parsed.parseErrors.length > 0) {
       return {
         success: false, query, rows: [], totalCount: 0, executionMs: 0, columns: [],
         error: `filter clause cannot be parsed: ${parsed.parseErrors.map((l) => `"${l}"`).join(", ")} — AND binds tighter than OR, so group alternatives in parentheses; a field path may contain only letters, digits, "_" and "." (a leading @ as in @timestamp is allowed; a "-" only inside a spelling ExNorm defines, such as fw-action). The query was refused rather than run without the clause.`,
       };
     }
+    if (clock.error) return { success: false, query, rows: [], totalCount: 0, executionMs: 0, columns: [], error: clock.error };
     let rows: any[] = [];
     let totalCount = 0;
     let fanoutMeta: { enabled: boolean; pgRows: number; chRows: number } | undefined;
@@ -3372,7 +3370,8 @@ async function _executeExQLCore(query: string, tenantId: string | null, offset =
         const ruleFilters = parsed.filters.filter(f => f.field === "_rule");
         const orgFilters = parsed.filters.filter(f => f.field === "_org");
         const processFilters = parsed.filters.filter(f => f.field === "_process");
-        const specialFields = new Set(["_cidr", "_domain", "_hostname", "_email", "_rule", "_org", "_process", ...virtualFilters.map(f => f.field)]);
+        const specialFields = new Set(["_cidr", "_domain", "_hostname", "_email", "_rule", "_org", "_process", ...WHEN_FIELDS, ...virtualFilters.map(f => f.field)]);
+        if (clock.when) conditions.push(...whenSql(clock.when, securityLogs.timestamp));
         /**
          * One multi-target shortcut as SQL: "value appears in ANY of these
          * columns", negated as a whole when the token carried NOT.
@@ -7505,6 +7504,7 @@ const TIER_SHORTCUT_SPANS: Record<string, Array<(r: any) => unknown>> = {
 // `| where … OR …` is an OR here too (exqlTierResidual.ts) — EXSIEM-109-008/009.
 // Exported for tests (tests/exql-custom-field-fanout.test.ts).
 export function filterTierRows(rows: any[], filters: Filter[], documentStats?: TierDocumentStats): any[] {
+  [rows, filters] = applyWhen(rows, filters); // hour:/day: on the historical tiers, the hot tier's definition
   // `_cidr` (net:/cidr:/ip:X/N) isn't a verbatim row field — applied below as an
   // in-memory subnet containment over either IP. Without this a long-range
   // `net:10.0.0.0/24` returned every historical row regardless of subnet.

@@ -500,6 +500,9 @@ ip:1.2.3.4            match sourceIp OR destinationIp (either direction)
 src:1.2.3.4           source IP only
 dst:1.2.3.4           destination IP only
 net:10.0.0.0/24       CIDR range on source or destination
+hour:22-6             time of day (wraps midnight); hour:business / hour:off use the tenant's SLA hours
+day:weekend           day of the week: day:mon-fri, day:sat,sun, day:weekday, day:business
+tz:America/New_York   the clock hour: and day: are read on (default: the tenant's SLA zone, else UTC)
 ```
 
 **Identity**

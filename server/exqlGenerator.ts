@@ -472,7 +472,7 @@ export function looksLikeExQL(query: string): boolean {
   // performAiLogSearch injects the Source dropdown as a `source:<x>` base filter,
   // so the dropdown alone could push an otherwise-structured query onto the NL
   // path. The value may be quoted — `\S` covers the opening quote.
-  if (/\b(port|net|cidr|cve|hash|md5|sha1|sha256|asn|process|hostname|user|ip|src|dst|source_ip|src_ip|dest_ip|dst_ip|destination_ip|sourceip|destinationip|severity|category|action|domain|proto|host|file|filename|cmd|url|status|method|mitre|technique|tactic|message|msg|logtext|log|source):\S/i.test(q)) return true;
+  if (/\b(port|net|cidr|cve|hash|md5|sha1|sha256|asn|process|hostname|user|ip|src|dst|source_ip|src_ip|dest_ip|dst_ip|destination_ip|sourceip|destinationip|severity|category|action|domain|proto|host|file|filename|cmd|url|status|method|mitre|technique|tactic|message|msg|logtext|log|source|hour|hours|day|days|tz):\S/i.test(q)) return true;
   if (/^blade:(anomalies|profiles|\w+)\b/i.test(q)) return true; // BLADE/UEBA + vendor shortcuts
   // Starts with a source — `firewall last 1h`, `dns evil.com`, `auth user:bob`.
   // Only when what follows is structured. A sentence that happens to open

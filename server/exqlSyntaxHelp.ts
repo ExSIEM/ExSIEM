@@ -20,6 +20,8 @@ export const EXQL_SYNTAX_HELP = {
     { category: "Threat Hunting", query: "cve:CVE-2024 last 7d | count by sourceIp | head 10", description: "IPs attempting known CVE exploits this week" },
     { category: "Threat Hunting", query: "ssh OR sftp last 24h | where level = error | count by sourceIp | head 10", description: "Top SSH/SFTP brute-force sources" },
     { category: "Threat Hunting", query: "port:22 last 24h | where level = error | count by sourceIp | head 10", description: "SSH brute-force by source IP" },
+    { category: "Threat Hunting", query: "auth hour:off last 7d | count by user | head 20", description: "Logins outside business hours, by user" },
+    { category: "Threat Hunting", query: "port:3389 day:weekend hour:22-6 last 30d | count by sourceIp", description: "RDP on weekend nights, by source" },
     { category: "Threat Hunting", query: "port:3389 last 12h | dedup sourceIp | table sourceIp,user,timestamp,level", description: "Unique RDP connection sources" },
     { category: "Threat Hunting", query: "dns last 1h | where message contains txt | count by sourceIp", description: "Potential DNS TXT record exfiltration" },
     { category: "Threat Hunting", query: "net:10.0.0.0/8 | where level = critical last 4h | timeline", description: "Critical internal network events (CIDR hunt)" },
@@ -510,6 +512,9 @@ export const EXQL_SYNTAX_HELP = {
   shortcuts: [
     { shortcut: "ip:X.X.X.X",            description: "Filter sourceIp OR destinationIp (any direction)" },
     { shortcut: "net:10.0.0.0/24",       description: "CIDR filter — source or destination in subnet" },
+    { shortcut: "hour:22-6",             description: "Time of day (wraps midnight): hour:9-17, hour:9:30-17:45, hour:14; hour:business / hour:off use the tenant's business hours and days. NOT hour:… is the complement. Logs only" },
+    { shortcut: "day:weekend",           description: "Day of the week: day:mon-fri, day:sat,sun, day:weekday, day:business. NOT day:… is the complement. Logs only" },
+    { shortcut: "tz:America/New_York",   description: "The clock hour: and day: are read on (default: the tenant's SLA time zone, else UTC)" },
     { shortcut: "user:name",              description: "Filter by user/username field (user:* = any user; user:adm* = wildcard prefix)" },
     { shortcut: "hostname:name",          description: "Filter by hostname (partial match)" },
     { shortcut: "port:N",                 description: "Filter by destination port number; port:80-443 = port range" },

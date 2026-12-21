@@ -5168,6 +5168,10 @@ jobs:
         run: npx tsx tests/tenant-health-report-says-who-needs-a-look.test.ts
         timeout-minutes: 10
       - if: *j10s6
+        name: A search can ask about the clock (hour, day, tz)
+        run: npx tsx tests/a-search-can-ask-about-the-clock.test.ts
+        timeout-minutes: 10
+      - if: *j10s6
         name: 'Out of the box a log is hot for 7 days, warm for the next 30 and cold after that (the defaults were 24 hours and 7 days, stated separately in four places; they read one file now, a tenant with no policy gets them, and an install whose default policy is provably untouched adopts them on upgrade — an edited one never)'
         run: npx tsx tests/out-of-the-box-tier-windows.test.ts
         timeout-minutes: 10

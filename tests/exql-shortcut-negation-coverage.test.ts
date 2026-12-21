@@ -68,6 +68,7 @@ const SAMPLES: Record<string, string> = {
   process: "process:cmd.exe", org: "org:finance", rule: "rule:myrule", agent: "agent:collector1",
   sensor: "sensor:sensor1", source: "source:firewalld", message: "message:denied",
   net: "net:10.0.0.0/24", src: "src:10.0.0.9", dst: "dst:10.0.0.9",
+  hour: "hour:9-17", day: "day:mon-fri", tz: "tz:UTC",
   mitre: "mitre:T1059", mitre_tactic: "mitre:TA0001", ttp: "ttp:T1078",
   tactic: "tactic:TA0002", technique: "technique:T1003",
   hash: "hash:d41d8cd98f00b204e9800998ecf8427e", cve: "cve:CVE-2024-1234",

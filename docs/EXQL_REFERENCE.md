@@ -386,6 +386,9 @@ Shortcuts are `keyword:value` filters resolved by a dedicated registry
 |---|---|
 | `ip:X.X.X.X` | Filter sourceIp OR destinationIp (any direction) |
 | `net:10.0.0.0/24` | CIDR filter — source or destination in subnet |
+| `hour:9-17` | Time of day: 09:00 up to (not including) 17:00. `hour:22-6` wraps midnight; `hour:9:30-17:45` takes minutes; `hour:14` is the hour from 14:00; `hour:0-6,18-24` is either span. `hour:business` is the tenant's business hours on its business days and `hour:off` every other moment (both from the tenant's SLA settings; 09:00–17:00 Monday to Friday when there are none). `NOT hour:…` is the complement. Logs only |
+| `day:mon-fri` | Day of the week: names, lists and spans (`day:sat,sun`, `day:fri-mon`), `day:weekend`, `day:weekday`, `day:business`. `NOT day:…` is the complement. Logs only |
+| `tz:America/New_York` | The clock `hour:` and `day:` are read on. Without it: the tenant's SLA time zone, else UTC — and the result says which was used |
 | `user:name` | Filter by user/username (`user:*` = any user; `user:adm*` = prefix wildcard) |
 | `hostname:name` / `host:server01` | Filter by hostname (partial match) — the event's source, its message, or its normalized `host.name` / `host.hostname` (an agent's events carry the product in `source` and the machine in `host.name`) |
 | `port:N` | Filter by destination port; `port:80-443` = range |

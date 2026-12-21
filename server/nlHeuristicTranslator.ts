@@ -62,6 +62,7 @@ import { typedKeywords } from "./aiLogSearchFallback";
 import { isRecordNoun } from "./nlResidualVocab";
 import { isHighValueLiteral } from "./aiLogSearchFallback";
 import { resolveExNormField } from "@shared/exnorm";
+import { readClockPhrases } from "./nlClockPhrases";
 
 export interface NlTranslateFilters {
   timeRange?: string;
@@ -806,6 +807,11 @@ export function translateNaturalLanguageToExQL(query: string, filters: NlTransla
     if (phrase) base.push(keywordLiteral(phrase));
     rest = rest.replace(m[0], " ");
   }
+
+  // ── The clock: "outside business hours", "on weekends", "between 10pm and
+  // 6am". Read before negation, which would take the "not" of "not during
+  // business hours", and before dates, which have their own "between". ──
+  { const clock = readClockPhrases(rest); base.push(...clock.tokens); rest = clock.rest; }
 
   // ── Negation: "except from 10.0.0.5", "not on dc01", "excluding user bob".
   // The word that follows is evidence like any other and is extracted below;

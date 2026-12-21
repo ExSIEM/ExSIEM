@@ -183,6 +183,18 @@ searches are written by the same translator as Ask AI, so they work with no
 model assigned; the others need a model on *Rule Generation* (Settings → AI
 Models → Task Assignments).
 
+**Search by the clock:** a log search can ask about the time of day and the day
+of the week, not only a span of dates — `hour:22-6` (wraps midnight),
+`hour:9-17`, `day:weekend`, `day:mon-fri`, and their `NOT` forms.
+`hour:business` and `hour:off` use the tenant's own business hours, days and
+time zone from its SLA settings (09:00–17:00 Monday to Friday, UTC, when it has
+none), and `tz:America/New_York` names another clock. The result says which
+clock was used whenever the search did not name one. In plain English: "logins
+outside business hours", "RDP sessions on weekends", "VPN connections between
+10pm and 6am" — phrases the translator used to drop, searching the whole day
+without saying so. The same definition runs on every storage tier, daylight
+saving included; a value that cannot be read is an error, never the whole day.
+
 **Tenant Health — which customers need a look this morning:** a scheduled
 report type (Reports → Scheduled Reports → *Tenant Health*) that puts this
 tenant and every tenant below it on one page, the ones that need attention
