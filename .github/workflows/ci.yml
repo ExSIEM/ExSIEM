@@ -5102,7 +5102,7 @@ jobs:
         run: npx tsx tests/a-burst-over-the-source-rate-is-held-not-dropped.test.ts
         timeout-minutes: 18
       - if: *j10s6
-        name: 'A deferred burst is stored in minutes, not hours, live at the DEFAULT retry interval (60,000 lines from one source, twelve times its cap, all stored once each within 200 s; the retry used to hand every deferred line back at once, 5,000 passed the cap, the rest were deferred again and each round doubled the wait to ten minutes)'
+        name: 'A deferred burst is stored in minutes, not hours, live at the DEFAULT retry interval'
         run: npx tsx tests/a-deferred-burst-is-stored-in-minutes-not-hours.test.ts
         timeout-minutes: 15
       - if: *j10s6
@@ -5154,13 +5154,13 @@ jobs:
         run: npx tsx tests/the-server-says-when-it-needs-to-grow.test.ts
         timeout-minutes: 10
       - if: *j10s6
-        name: 'Deleted logs give their disk back (retention deletes rows and PostgreSQL keeps the disk — one instance held 82 GB for 97,086 rows and timed out reading 5,000; a table over 1 GB that is mostly empty is reported, and rewritten compactly with no row changed when that is quick and safe: lock taken only if free, cancelled at 15 minutes, never with the ingest spool off)'
+        name: 'Deleted logs give their disk back (a mostly empty table over 1 GB is reported, and rewritten when that is quick and safe)'
         run: npx tsx tests/deleted-logs-give-their-disk-back.test.ts
       - if: *j10s6
-        name: 'The GeoIP database keeps itself current (MaxMind GeoLite2 was loaded once and never again, and no screen could link a license; it is now checked when a week old and downloaded only if the published checksum changed, never when offline or unlicensed, with its age in System Health and a card to link, test and sync)'
+        name: 'The GeoIP database keeps itself current'
         run: npx tsx tests/the-geoip-database-keeps-itself-current.test.ts
       - if: *j10s6
-        name: 'Log Management reads the cold tier (a log past the warm window is deleted from PostgreSQL and the page asked PostgreSQL only, so a 30-day search came back empty; the real tiering cycle moves 120 rows out and the page must still return every one, once, in order, across pages and under each filter, and say when an archive read was incomplete)'
+        name: 'Log Management reads the cold tier (a search past the warm window came back empty)'
         run: npx tsx tests/log-management-reads-the-cold-tier.test.ts
         timeout-minutes: 10
       - if: *j10s6
@@ -5172,11 +5172,11 @@ jobs:
         run: npx tsx tests/a-search-can-ask-about-the-clock.test.ts
         timeout-minutes: 10
       - if: *j10s6
-        name: 'Out of the box a log is hot for 7 days, warm for the next 30 and cold after that (the defaults were 24 hours and 7 days, stated separately in four places; they read one file now, a tenant with no policy gets them, and an install whose default policy is provably untouched adopts them on upgrade — an edited one never)'
+        name: 'Out of the box a log is hot for 7 days, warm for the next 30 and cold after that'
         run: npx tsx tests/out-of-the-box-tier-windows.test.ts
         timeout-minutes: 10
       - if: *j10s6
-        name: 'Every shipped scheduled playbook has a schedule, on old installs too (three of the four shipped with none and never ran on any tenant; the definitions are read here so a fifth cannot ship without one, and a seeded copy with no schedule is given the shipped one while an operator-set schedule is kept)'
+        name: 'Every shipped scheduled playbook has a schedule, on old installs too'
         run: npx tsx tests/every-shipped-scheduled-playbook-has-a-schedule.test.ts
         timeout-minutes: 10
       - if: *j10s6
@@ -5188,7 +5188,7 @@ jobs:
         run: npx tsx tests/describe-it-drafts-every-form.test.ts
         timeout-minutes: 10
       - if: *j10s6
-        name: 'The database disk says when it will be full (free space on the disk PostgreSQL writes to, divided by the measured growth of the database: warning under 30 days, critical under 7; a disk on another host is reported as not seen, never as this host having room)'
+        name: 'The database disk says when it will be full'
         run: npx tsx tests/the-database-disk-says-when-it-will-be-full.test.ts
         timeout-minutes: 10
       - if: *j10s6
@@ -6854,7 +6854,7 @@ jobs:
         name: 'uninstall.sh removes what install.sh creates (EXSIEM-109-002: the final backup is written where the service account cannot steer it; --keep-data keeps the keys to its data; a database node''s client rules, pg_hba lines and tuning go; nginx''s site log goes; every path install.sh writes is classified)'
         run: npx tsx tests/uninstall-removes-what-install-creates.test.ts
       - if: *j23s3
-        name: 'The installer never stands a fake model in for a real one (it used to start a "mock AI" on port 11435 that answered investigations with canned text as gpt-4o, and point OLLAMA_BASE_URL at it past a real Ollama; install.sh and exsiem-update now retire it)'
+        name: 'The installer never stands a fake model in for a real one'
         run: npx tsx tests/the-installer-never-stands-in-a-fake-ai.test.ts
       # The install itself is proved by booting those systems — the "Installer on
       # RHEL" workflow, which runs when install.sh, uninstall.sh or pg-tune.sh
