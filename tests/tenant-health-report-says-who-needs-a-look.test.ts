@@ -21,6 +21,7 @@
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { sql } from "drizzle-orm";
+import { requireLiveDb } from "./_require-live-db";
 
 let passed = 0, failed = 0;
 const ok = (c: unknown, m: string) => { if (c) { passed++; console.log(`  ✓ ${m}`); } else { failed++; console.log(`  ✗ ${m}`); } };
@@ -30,6 +31,10 @@ const P = "thr-gate";
 const T = { parent: `${P}-parent`, healthy: `${P}-healthy`, dark: `${P}-dark`, shrunk: `${P}-shrunk`, grand: `${P}-grand`, stranger: `${P}-stranger` };
 
 async function main(): Promise<void> {
+  // CI fails here without a database. Locally the pure sections still run, on
+  // a placeholder address that lets the modules load and is never connected to.
+  const live = requireLiveDb("the tenant health report");
+  if (!live) process.env.DATABASE_URL = "postgres://unused:unused@127.0.0.1:1/unused";
   const H = await import("../server/tenantHealthReport");
   const base = { sourcesEnabled: 3, sourcesHealthy: 3, sourcesSilent: 0, sourcesDead: 0, sourcesNever: 0, deadSourceNames: [], lastEventAt: null, received24h: 5000, stored24h: 5000, dropped24h: 0, receivedPrev24h: 5200, openCritical: 0, openHigh: 2, openOther: 9 };
 
@@ -48,7 +53,7 @@ async function main(): Promise<void> {
   const order = H.orderRows([mk("Zed", 1, []), mk("Parent", 0, []), mk("Beta", 1, ["a"]), mk("Alpha", 1, ["a", "b"]), mk("Gamma", 2, ["a"])]).map((r) => r.tenantName).join(",");
   ok(order === "Alpha,Beta,Gamma,Parent,Zed", `needs-attention first, most reasons first; then the rest, the report's own tenant leading  [${order}]`);
 
-  if (!process.env.DATABASE_URL) { console.log("\n  (no DATABASE_URL — database sections skipped)"); finish(); return; }
+  if (!live) { finish(); return; }
   const { db, pool } = await import("../server/db");
   const { invalidateHierarchyCache } = await import("../server/tenantHierarchy");
   const { ensureIngestLedgerTable } = await import("../server/ingestLedger");
