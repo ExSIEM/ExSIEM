@@ -358,7 +358,9 @@ ok(/_srcEq && _dstEq && String\(_srcEq\.value\) === String\(_dstEq\.value\)\) re
   "the ip:X pair — an equal-valued sourceIp+destinationIp meaning source OR destination — still REFUSES the count fan-out: every pushed filter is ANDed, so pushing both halves would count only self-to-self traffic, and stripIfComplete would then present that undercount as exact");
 ok((exqlSrc.match(/_ipEitherPair \? undefined : parsed\.filters\.find\(f => f\.field === "destinationIp"/g) || []).length === 3,
   "…and all three row-path push-down sites (ClickHouse, cold gap-fill, cold main) suppress dest_ip under that same pair, exactly as they already did for source_ip");
-ok(/destination_ip: gDestIp as string \| undefined/.test(exqlSrc) && /destination_ip: destIpFilter as string \| undefined/.test(exqlSrc),
+// Both sites hand their filters to one builder now (exqlTierResidual.coldPushDown), which
+// also pushes user, action and protocol — tests/the-cold-archive-filters-as-it-reads.
+ok(/coldPushDown\(\{[^}]*destination_ip: gDestIp[^}]*\}, _eqPush\)/.test(exqlSrc) && /coldPushDown\(\{[^}]*destination_ip: destIpFilter[^}]*\}, _eqPush\)/.test(exqlSrc),
   "the cold tier gets the push-down too — its Parquet reader has accepted a destination_ip filter all along (ColdQuery.filters); the ExQL call sites simply never passed one");
 
 // ── Work on the ingest path must buy something ─────────────────────────────

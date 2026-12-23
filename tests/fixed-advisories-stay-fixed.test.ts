@@ -98,6 +98,11 @@ const FIXED: Fixed[] = [
   { id: "GHSA-mrhx-c7xc-m3w5", package: "zod", severity: "high", vulnerable: "<4.6.6",
     via: "puppeteer 24 > chromium-bidi (zod 3.25.76); the direct zod was already 4.6.7",
     fixedBy: "puppeteer 24 → 25.16.0 (chromium-bidi asks for zod ^4.6.5)", direct: { name: "puppeteer" } },
+  // Reported by the live production gate on 2026-12-23, after round 3.
+  { id: "GHSA-6746-99mh-37fc", package: "axios", severity: "high", vulnerable: ">=1.7.6 <1.21.0",
+    via: "PRODUCTION: @sendgrid/client, @slack/web-api",
+    fixedBy: "override to ^1.22.0 (1.22.0, 2026-12-02, is the newest fixed release outside the release-age window)",
+    override: { npm: ["axios"], pnpm: "axios", target: "^1.22.0" } },
 ];
 
 // No patched version exists. Recorded, not hidden: the gate fails if this stops

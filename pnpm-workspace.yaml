@@ -156,7 +156,12 @@ overrides:
   # release-age window; 10.7.5 (2026-10-25) does not, and the window keeps it out.
   ip-address: ^10.7.4
   "postcss>nanoid": ^3.3.18
-  axios: ^1.20.0
+  # GHSA-6746-99mh-37fc (high, >=1.7.6 <1.21.0): a prototype-polluted `unsubscribe`
+  # throws uncaught in the fetch adapter's signal cleanup. Reached via
+  # @sendgrid/client and @slack/web-api. 1.22.0 (2026-12-02) carries the fix and
+  # clears the release-age window; 1.23.0 (2026-12-22) does not, and the window
+  # keeps it out.
+  axios: ^1.22.0
   moment: ^2.31.0
   # GHSA-27r3-jxmh-p828 (EXSIEM-109-004): 1.20.9 (2026-10-22) detaches a compressed
   # body's zlib decoder after the read; express 4.22 asks for ~1.20.5. The same pin

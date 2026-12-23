@@ -77,7 +77,9 @@ let enqueueCalls = 0;
   return true;
 };
 const storedMessages = () => [...store.values()].map((e) => e.message);
-const countOf = (needle: string) => storedMessages().filter((m) => String(m).includes(needle)).length;
+// A header-less auth line is stored as the headed form is: the program name becomes
+// the source and the message is the sentence after it. Count by the sentence.
+const countOf = (needle: string) => { const said = needle.replace(/^[\w-]+(?:\[\d+\])?:\s+/, ""); return storedMessages().filter((m) => String(m).includes(said)).length; };
 
 // ── Credential reads ─────────────────────────────────────────────────────────
 const AGENT_KEY = "agent-key-ingest-ack-gate";

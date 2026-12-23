@@ -69,8 +69,8 @@ console.log("\n=== SC-101-01: the npm-side overrides floor at or above the advis
 {
   const overrides = pkg.overrides ?? {};
   const axiosFloor = floor(overrides.axios ?? "");
-  ok(axiosFloor !== null && gte(axiosFloor, "1.20.0"),
-    `npm overrides.axios floors at >= 1.20.0 (the ReDoS/prototype-pollution/SSRF cluster all fixed at 1.20.0; got ${overrides.axios})`);
+  ok(axiosFloor !== null && gte(axiosFloor, "1.21.0"),
+    `npm overrides.axios floors at >= 1.21.0 (the ReDoS/prototype-pollution/SSRF cluster fixed at 1.20.0; GHSA-6746-99mh-37fc, the fetch signal-cleanup crash, at 1.21.0; got ${overrides.axios})`);
 
   const ipAddressFloor = floor(overrides["ip-address"] ?? "");
   ok(ipAddressFloor !== null && gte(ipAddressFloor, "10.7.1"),
