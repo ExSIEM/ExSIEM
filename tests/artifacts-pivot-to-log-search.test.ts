@@ -76,7 +76,7 @@ console.log("\n=== 4. the offense IOC list ===");
   ok(!/\.sort\(\(a, b\) => b\.confidence - a\.confidence\)\.slice\(0, 10\)/.test(od), "…the silent slice in the sort is gone");
   ok(/\{sorted\.length > IOC_PREVIEW && \(/.test(od) && /data-testid="ioc-show-all"/.test(od) && /`Show all \$\{sorted\.length\}`/.test(od),
     "a Show-all control appears only when there is more, and says how many");
-  ok(/onClick=\{\(e\) => \{ e\.stopPropagation\(\); setLocation\(logSearchHref\(art\.value\)\); \}\}/.test(od) && /data-testid="ioc-search"/.test(od),
+  ok(/onClick=\{\(e\) => \{ e\.stopPropagation\(\); setLocation\(logSearchHref\(art\.value, null, span\)\); \}\}/.test(od) && /data-testid="ioc-search"/.test(od),
     "each row has a search button that does not trigger the row's copy");
   ok(/aria-label=\{`Search the logs for \$\{art\.value\}`\}/.test(od), "…labelled for a screen reader");
 }

@@ -5943,7 +5943,9 @@ function goCaseWords(src: string, probe: string): string[] {
     "offenseEvidence: must export recordOffenseLogMappings + drainPendingOffenseMappings");
   ok(/onConflictDoNothing\(\)[\s\S]{0,60}\.returning\(/.test(oe),
     "offenseEvidence: mappings must insert ON CONFLICT DO NOTHING and count only newly-inserted rows");
-  ok(/log_count = COALESCE\(log_count, 0\) \+ \$\{n\}/.test(oe),
+  // The count added is the number of mappings that actually inserted (their ids are
+  // kept now, so the same statement can pull first_seen back to the earliest of them).
+  ok(/log_count = COALESCE\(log_count, 0\) \+ \$\{mapped\.length\}/.test(oe) && /return \(ins as Array<\{ logId: string \| null \}>\)\.map\(\(r\) => r\.logId\)/.test(oe),
     "offenseEvidence: log_count must be incremented only by newly-mapped unique logs");
   // Only map logs that already exist; queue the rest (pre-persist FK race) for reconciliation.
   ok(/existingLogIds/.test(oe) && /pending\.push/.test(oe),

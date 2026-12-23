@@ -31,8 +31,9 @@ import { parseJSON } from "./parsers/jsonDispatch";
 import { _ng3, _ng3Json } from "./parsers/common";
 import { applyIdentityHygiene } from "./parsers/identityHygiene";
 import { applyPostParseBackfills } from "./parsers/postParseBackfills";
+import { authHandoff, bareAuthLine } from "./parsers/authHandoff";
 import {
-  parseAuditd, parseAuthLog, AUTH_PROGRAM_RE, parseCEF, parseCiscoSyslog, 
+  parseAuditd, parseAuthLog, parseCEF, parseCiscoSyslog, 
   parseDHCPLog, parseDNSLog, parseDatabaseLog, parseFortinet, parseHAProxyLog,
   parseIptables, parseJuniper, parseLEEF, parseMcAfeeTrellix, parsePaloAlto, parseRoute53QueryLog,
   parseSyslog3164, parseSyslog5424, parseVPCFlowLog, parseWebAccessLog, parseWindowsEventLog, parseZeek,
@@ -595,33 +596,6 @@ function _retainsLineContent(candidate: string, specific: NormalizedLog): boolea
 // Recursive re-parse wrapper for the syslog envelope branches: inner payloads
 // must never record or consult the per-source memo (the source's format is the
 // OUTER envelope; memoizing the inner vendor fn would hijack non-syslog lines).
-const _BSD_MON = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
-/**
- * If `inner` is `app[pid]: body` from an auth daemon, rebuild the BSD-stamped
- * line parseAuthLog anchors on, parse it, and re-stamp with the envelope's ISO
- * timestamp. Returns null when the program is not an auth daemon or the auth
- * parser declines, so the caller continues with its own dispatch.
- */
-function _authHandoff(inner: string, host: string, isoTs: string, rawLine: string, parserUsed: string): NormalizedLog | null {
-  const m = inner.match(/^(\S+?)(?:\[(\d+)\])?:\s+(.*)$/);
-  if (!m || !AUTH_PROGRAM_RE.test(m[1])) return null;
-  const when = new Date(isoTs);
-  const tsValid = !isNaN(when.getTime());
-  const d = tsValid ? when : new Date();
-  const stamp = `${_BSD_MON[d.getUTCMonth()]} ${String(d.getUTCDate()).padStart(2, " ")} ` +
-    `${String(d.getUTCHours()).padStart(2, "0")}:${String(d.getUTCMinutes()).padStart(2, "0")}:${String(d.getUTCSeconds()).padStart(2, "0")}`;
-  const auth = parseAuthLog(`${stamp} ${host || "-"} ${m[1]}${m[2] ? `[${m[2]}]` : ""}: ${m[3]}`);
-  if (!auth) return null;
-  return {
-    ...auth,
-    timestamp: tsValid ? when : auth.timestamp,
-    source: m[1],
-    hostname: host && host !== "-" ? host : undefined,
-    application: m[1],
-    rawLine,
-    parserUsed,
-  };
-}
 
 function _parseInner(line: string, tenantId?: string): NormalizedLog {
   const savedKey = _currentSourceKey;
@@ -844,7 +818,7 @@ function parseLogLineInternal(line: string, tenantId?: string, sourceKey?: strin
         // parseAuthLog anchors on a BSD stamp, so `sshd: Failed password …`
         // came out as category "syslog" with no user, no action — every
         // brute-force rule keyed on login_failed missed it.
-        const authHand = _authHandoff(inner, host, ts, line, "syslog5424_auth");
+        const authHand = authHandoff(inner, host, ts, line, "syslog5424_auth");
         if (authHand) return authHand;
         const specific = _parseInner(inner, tenantId);
         if (specific && specific.parserUsed !== "raw") {
@@ -1512,6 +1486,15 @@ function parseLogLineInternal(line: string, tenantId?: string, sourceKey?: strin
   if (/^\w{3}\s+\d{1,2}\s+\d{2}:\d{2}:\d{2}\s+\S+\s+(sshd|sudo|su|login|systemd-logind|polkit|pam|gdm|kdm|sddm|lightdm|runuser|passwd|chage|useradd|userdel|usermod|cron|crontab|sshfs|kerberos|krb5kdc|saslauthd|systemd)(?:\[\d+\])?:/i.test(trimmed)) {
     const parsed = parseAuthLog(trimmed);
     if (parsed) return _memoHit(parseAuthLog, parsed);
+  }
+  // 44b. The same daemons with NO syslog header (journald exporters, Fluent Bit,
+  // Vector and JSON shippers send only `sshd[123]: Failed password …`): without
+  // this the line kept its address and lost user, action and outcome, so no
+  // failed-login rule counted it. No memo: the source's format is not this one.
+  {
+    const bare = bareAuthLine(trimmed);
+    const parsed = bare ? authHandoff(bare, "", "", line, "authlog_bare") : null;
+    if (parsed) return parsed;
   }
       return undefined;
     };
@@ -9607,7 +9590,7 @@ function parseLogLineInternal(line: string, tenantId?: string, sourceKey?: strin
   {
     const isoM = trimmed.match(/^(\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?(?:Z|[+\-]\d{2}:?\d{2})?)\s+(\S+)\s+(\S.*)$/);
     if (isoM) {
-      const authHand = _authHandoff(isoM[3], isoM[2], isoM[1], line, "syslog_iso_auth");
+      const authHand = authHandoff(isoM[3], isoM[2], isoM[1], line, "syslog_iso_auth");
       if (authHand) return authHand;
     }
   }

@@ -917,8 +917,13 @@ export const RULES_PACK11: SeedRule[] = [
     name: "Windows EventID 4624 Unusual Logon Type",
     description: "Detects unusual logon types in Event ID 4624 including network clear-text (type 8) and cached interactive (type 11) logons.",
     ruleType: "pattern_match",
+    // THE VALUE OF LogonType, NOT ANY 8 AFTER IT. The first two alternatives read
+    // "LogonType, then up to 100 characters, then an 8" — and a 4624 record goes
+    // on to carry a source port, a logon GUID and a process id, so an ordinary
+    // network logon (type 3) from port 49218 raised a HIGH alert. Measured on a
+    // 90-day replay: it fired on the first benign 4624 it saw.
     conditions: [
-      { field: "message", operator: "regex", value: "(?i)(\\b4624\\b[^\\n]{0,100}LogonType[^\\n]{0,100}8|\\b4624\\b[^\\n]{0,100}LogonType[^\\n]{0,100}11|event[^\\n]{0,100}4624[^\\n]{0,100}network[^\\n]{0,100}cleartext|logon[^\\n]{0,100}type[^\\n]{0,100}8[^\\n]{0,100}cleartext[^\\n]{0,100}network|event[^\\n]{0,100}4624[^\\n]{0,100}cached[^\\n]{0,100}interactive|windows[^\\n]{0,100}logon[^\\n]{0,100}type[^\\n]{0,100}8[^\\n]{0,100}anomaly)" },
+      { field: "message", operator: "regex", value: "(?i)(\\b4624\\b[^\\n]{0,400}Logon[ _]?Type[\"'\\s:=]{1,6}(?:8|11)\\b|event[^\\n]{0,100}4624[^\\n]{0,100}network[^\\n]{0,100}cleartext|logon[^\\n]{0,100}type[^\\n]{0,100}8[^\\n]{0,100}cleartext[^\\n]{0,100}network|event[^\\n]{0,100}4624[^\\n]{0,100}cached[^\\n]{0,100}interactive|windows[^\\n]{0,100}logon[^\\n]{0,100}type[^\\n]{0,100}8[^\\n]{0,100}anomaly)" },
     ],
     ruleLogic: { threshold: 1 },
     timeWindowMinutes: 5,

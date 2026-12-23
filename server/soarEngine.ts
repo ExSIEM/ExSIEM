@@ -1,4 +1,5 @@
 import { createChildLogger } from "./logger";
+import { upgradeLegacyPlaceholders } from "./lib/soarLegacyPlaceholders";
 import { executionTenantFor, triggerablePlaybooksFor } from "./inheritedPlaybooks";
 import { wsManager } from "./websocket";
 import { createHash } from "crypto";
@@ -609,7 +610,9 @@ async function executeStep(
   const t0 = Date.now();
   // Decrypt the step's at-rest secrets BEFORE interpolation so every action
   // handler receives plaintext credentials (apiToken/webhookUrl/auth headers).
-  const resolved = resolveConfig(decryptActionConfigSecrets((step.actionConfig || {}) as Record<string, any>), context);
+  // The first shipped playbooks say `$user` where the engine reads `{{triggerData.user}}`.
+  const authored = upgradeLegacyPlaceholders(step.actionType, decryptActionConfigSecrets((step.actionConfig || {}) as Record<string, any>));
+  const resolved = resolveConfig(authored, context);
   // Reconcile the vocabulary the playbook was AUTHORED in with the keys the
   // executors read, and collect the authored intent nothing here can enforce.
   const { config, declaredNotEnforced } = normalizeActionConfig(step.actionType, resolved);
@@ -619,10 +622,7 @@ async function executeStep(
   // which branch a condition takes — but they still need the alias map (a
   // playbook may author `script:` for `scriptName:`), so they read this rather
   // than step.actionConfig raw.
-  const authoredConfig = normalizeActionConfig(
-    step.actionType,
-    decryptActionConfigSecrets((step.actionConfig || {}) as Record<string, any>),
-  ).config;
+  const authoredConfig = normalizeActionConfig(step.actionType, authored).config;
 
   try {
     let output: any;

@@ -150,7 +150,7 @@ console.log("\n=== 5. the pages actually carry it ===");
   ok(/<ObservablePivots\b/.test(offenseCode), "the offense page renders them too");
 
   const comp = stripComments(read("client/src/components/ObservablePivots.tsx"));
-  ok(/logSearchHref\(o\.value, caseId\)/.test(comp), "a chip click navigates to the log search, carrying the case it came from");
+  ok(/logSearchHref\(o\.value, caseId, span\)/.test(comp), "a chip click navigates to the log search, carrying the case it came from");
   ok(/exqlHref\(o\.value\)/.test(comp), "…and the second button to ExQL");
   ok(/observables\.length === 0\) return null/.test(comp),
     "a record with nothing to pivot on renders NOTHING, not an empty card");

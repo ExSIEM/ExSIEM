@@ -122,7 +122,11 @@ async function main(): Promise<void> {
     ok(e1.port === 22, `destination.port lands in the port column  [got ${e1.port}]`);
     ok(e1.user === "root", `user.name lands  [got ${e1.user}]`);
     ok(e1.source === "bastion-1", `an ECS source object is not the source column; host.name names the source  [got ${JSON.stringify(e1.source)}]`);
-    ok(e1.level === "error", `the parser's higher grade of a failed password wins the level, as on the generic route  [got ${e1.level}]`);
+    // "warn" is the auth parser's own grade for a failed password — what the same
+    // sentence gets behind an RFC 3164 header. Before header-less auth lines were
+    // recognised (tests/an-auth-line-without-a-syslog-header-is-still-a-login) the
+    // bare sentence was graded "error" by its wording alone.
+    ok(e1.level === "warn", `the parser's higher grade of a failed password wins the level, as on the generic route  [got ${e1.level}]`);
     ok(e1.timestamp instanceof Date && e1.timestamp.getUTCFullYear() === 2025, `an epoch-seconds timestamp is not filed in 1970  [got ${e1.timestamp?.toISOString?.()}]`);
     const np = e1.normalizedPayload ?? {};
     ok(np.source?.port === 51515 && np.host?.name === "bastion-1" && np.user?.name === "root",
@@ -150,7 +154,10 @@ async function main(): Promise<void> {
   ok(typeof e2?.message === "string" && e2.message.length > 0 && e2.rawPayload?.raw === "Accepted publickey for alice from 198.51.100.7 port 50000 ssh2", "`raw` is the line parsed and the message when the entry gave only raw");
 
   // (c) Defaults and entries without text.
-  const r3 = await call({ logs: [{ message: "Failed password for invalid user admin from 203.0.113.9 port 2222 ssh2" }, "not an object", { level: "info" }] });
+  // A line no parser claims, so the route's own defaults are what is seen. (A bare
+  // sshd sentence stood here until the auth parser learned to read one: it is now
+  // category "authentication", which is the parser's answer, not the route's default.)
+  const r3 = await call({ logs: [{ message: "the nightly cache rebuild finished in 41 ms" }, "not an object", { level: "info" }] });
   ok(r3.json.total === 3 && r3.json.accepted === 1 && r3.json.dropped === 0, `an entry without text is skipped, not counted dropped  [${JSON.stringify(r3.json)}]`);
   const e3 = captured[2];
   ok(e3?.source === "api-batch" && e3?.category === "general", `the batch route's own defaults hold: source api-batch, category general  [${e3?.source} / ${e3?.category}]`);

@@ -95,7 +95,7 @@ import { ExQLUnsupportedNegationError } from "./exqlErrors";
 import { WHEN_FIELDS, whenForQuery, whenSql, applyWhen, whenNote } from "./exqlTimeOfDay";
 import { planKeywordSearch, familyAfterLogs, keywordResidueTerms, keywordFilterCondition, familyKeywordCondition, isAnywhereKeyword, keywordFilterMatches, virtualFiltersMatch, type KeywordWordRole } from "./exqlKeywordSearch";
 import { keywordDocument } from "./lib/keywordText";
-import { documentTierFilters, tierDocument, noteDocumentRefusals, whereOrResidual, residualLegs, whereOrVerdict, countUndecidedRow, countUnevaluatedRow, aggregateReceipt, noteColdTierFailure, coldOnlyFailurePlan, noteColdReadShortfall, WHERE_OR_RESIDUAL, type TierDocumentStats } from "./exqlTierResidual";
+import { documentTierFilters, tierDocument, noteDocumentRefusals, whereOrResidual, residualLegs, whereOrVerdict, countUndecidedRow, countUnevaluatedRow, aggregateReceipt, noteColdTierFailure, coldOnlyFailurePlan, noteColdReadShortfall, coldPushDown, WHERE_OR_RESIDUAL, type TierDocumentStats } from "./exqlTierResidual";
 export { documentTierFilters, tierDocument, noteDocumentRefusals, type TierDocumentStats } from "./exqlTierResidual";
 import { dbColName, fieldSqlExpr } from "./exqlFieldSql";
 import { documentPathPredicates } from "./exqlDocumentPathSql";
@@ -1970,11 +1970,11 @@ function _parseExQLRaw(rawQuery: string): ParsedQuery {
   applyShortcut("bytes");
 
   // since:YYYY-MM-DD — override time range start
-  const sinceShortcut = maskForeignQuotedSpans(["since"]).match(/\bsince:(\d{4}-\d{2}-\d{2}(?:T[\d:]+Z?)?)/i);
+  const sinceShortcut = maskForeignQuotedSpans(["since"]).match(/\bsince:(\d{4}-\d{2}-\d{2}(?:T[\d:]+(?:\.\d{1,9})?(?:Z|[+-]\d{2}:?\d{2})?)?)/i);
   if (sinceShortcut && !start) { const sd = new Date(sinceShortcut[1]); if (!isNaN(sd.getTime())) start = sd; }
 
   // before:YYYY-MM-DD — override time range end
-  const beforeShortcut = maskForeignQuotedSpans(["before"]).match(/\bbefore:(\d{4}-\d{2}-\d{2}(?:T[\d:]+Z?)?)/i);
+  const beforeShortcut = maskForeignQuotedSpans(["before"]).match(/\bbefore:(\d{4}-\d{2}-\d{2}(?:T[\d:]+(?:\.\d{1,9})?(?:Z|[+-]\d{2}:?\d{2})?)?)/i);
   if (beforeShortcut && !end) { const ed = new Date(beforeShortcut[1]); if (!isNaN(ed.getTime())) end = ed; }
 
   // alert:name — alert name in message
@@ -4272,6 +4272,22 @@ async function _executeExQLCore(query: string, tenantId: string | null, offset =
             queryPlan.incomplete = true;
             queryPlan.reason += `; the ${tier} read stopped at ${cap} rows in time order and \`sort ${sortField}\` ranked only those — rows outside them may rank higher, so this is not the window's true top ${requestedLimit}`;
           };
+          // action / port / protocol / user / category (roadmap item 3): exact
+          // `=` from a base filter or an AND-semantics `| where` pipe, pushed
+          // to ClickHouse so the page it returns is already filtered. Before
+          // this they were residual-only: CH handed back an UNFILTERED newest-N
+          // page and filterTierRows dropped the non-matches in memory, so any
+          // match older than that page did not exist and the total was a
+          // floor on every such query. The residual pass below still runs —
+          // it is what applies the operators that are NOT pushed (!=, >, in,
+          // contains …) and it is harmless on the ones that are.
+          const _eqPush = (field: string): string | undefined => {
+            const base = parsed.filters.find(x => x.field === field && x.operator === "=");
+            const pipe = parsed.pipes.find(p => p.type === "where" && (p.args as any)?.field === field && (p.args as any)?.operator === "=");
+            const f = base ?? (pipe ? pipe.args as unknown as Filter : undefined);
+            const v = f ? normalizeSecLogFilter(f).value : undefined; // as the hot SQL compares it (ClickHouse `=` is exact)
+            return v != null && String(v) !== "" ? String(v) : undefined;
+          };
           if (useFanout) {
             // Extract simple filter values that ClickHouse understands
             const _levelPipe = parsed.pipes.find(p => p.type === "where" && (p.args as any).field === "level" && (p.args as any).operator === "=");
@@ -4290,22 +4306,6 @@ async function _executeExQLCore(query: string, tenantId: string | null, offset =
             const destIpFilter = _ipEitherPair ? undefined : parsed.filters.find(f => f.field === "destinationIp" && f.operator === "=")?.value;
             const searchFilter = parsed.filters.find(f => f.field === "message" && f.operator === "contains" && !f.anywhere)?.value
               ?? parsed.pipes.find(p => p.type === "search")?.args?.term as string | undefined;
-            // action / port / protocol / user / category (roadmap item 3): exact
-            // `=` from a base filter or an AND-semantics `| where` pipe, pushed
-            // to ClickHouse so the page it returns is already filtered. Before
-            // this they were residual-only: CH handed back an UNFILTERED newest-N
-            // page and filterTierRows dropped the non-matches in memory, so any
-            // match older than that page did not exist and the total was a
-            // floor on every such query. The residual pass below still runs —
-            // it is what applies the operators that are NOT pushed (!=, >, in,
-            // contains …) and it is harmless on the ones that are.
-            const _eqPush = (field: string): string | undefined => {
-              const base = parsed.filters.find(x => x.field === field && x.operator === "=");
-              const pipe = parsed.pipes.find(p => p.type === "where" && (p.args as any)?.field === field && (p.args as any)?.operator === "=");
-              const f = base ?? (pipe ? pipe.args as unknown as Filter : undefined);
-              const v = f ? normalizeSecLogFilter(f).value : undefined; // as the hot SQL compares it (ClickHouse `=` is exact)
-              return v != null && String(v) !== "" ? String(v) : undefined;
-            };
             const actionFilter = _eqPush("action");
             const protocolFilter = _eqPush("protocol");
             const userFilter = _eqPush("user");
@@ -4579,13 +4579,7 @@ async function _executeExQLCore(query: string, tenantId: string | null, offset =
                   withRaw: tierNeedsRaw,
                   textContains: gSearch as string | undefined,
                   keywords: tierKeywordPush.length > 0 ? tierKeywordPush : undefined,
-                  filters: {
-                    level: gLevel as string | undefined,
-                    source: gSource as string | undefined,
-                    source_ip: gSourceIp as string | undefined,
-                    destination_ip: gDestIp as string | undefined,
-                    category: gCategory as string | undefined,
-                  },
+                  filters: coldPushDown({ level: gLevel, source: gSource, source_ip: gSourceIp, destination_ip: gDestIp, category: gCategory }, _eqPush),
                 });
                 const mergedIds = new Set(rows.map((r: any) => r.id).filter((v: any) => v != null));
                 const gapNorm = gapCold.rows
@@ -4696,13 +4690,7 @@ async function _executeExQLCore(query: string, tenantId: string | null, offset =
                 withRaw: tierNeedsRaw,
                 textContains: searchFilter as string | undefined,
                 keywords: tierKeywordPush.length > 0 ? tierKeywordPush : undefined,
-                filters: {
-                  level: levelFilter as string | undefined,
-                  source: sourceFilter as string | undefined,
-                  source_ip: sourceIpFilter as string | undefined,
-                  destination_ip: destIpFilter as string | undefined,
-                  category: categoryFilter as string | undefined,
-                },
+                filters: coldPushDown({ level: levelFilter, source: sourceFilter, source_ip: sourceIpFilter, destination_ip: destIpFilter, category: categoryFilter }, _eqPush),
               });
 
               // Normalize snake_case → camelCase so the front-end sees a

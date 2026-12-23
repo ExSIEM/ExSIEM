@@ -54,19 +54,35 @@ async function existingLogIds(ids: string[]): Promise<Set<string>> {
 // Insert mappings for the given (already-persisted) logs; returns the count of rows
 // that ACTUALLY inserted (ON CONFLICT DO NOTHING → duplicates return 0), which is the
 // number of newly-mapped unique source logs.
-async function insertMappings(logIds: string[], offenseId: string, relevance: Relevance, confidence: number): Promise<number> {
-  if (logIds.length === 0) return 0;
+async function insertMappings(logIds: string[], offenseId: string, relevance: Relevance, confidence: number): Promise<string[]> {
+  if (logIds.length === 0) return [];
   const ins = await db
     .insert(logOffenseMapping)
     .values(logIds.map((logId) => ({ logId, offenseId, relevance, confidence })))
     .onConflictDoNothing()
     .returning({ logId: logOffenseMapping.logId });
-  return ins.length;
+  return (ins as Array<{ logId: string | null }>).map((r) => r.logId).filter((v): v is string => !!v);
 }
 
-async function bumpLogCount(offenseId: string, n: number): Promise<void> {
-  if (n <= 0) return;
-  await db.execute(sql`UPDATE offenses SET log_count = COALESCE(log_count, 0) + ${n}, last_updated = NOW() WHERE id = ${offenseId}`);
+// WHEN IT HAPPENED, NOT WHEN WE HEARD. An offense is opened by an alert, and its
+// first_seen was the alert's creation time — the moment the events ARRIVED. For
+// live traffic the two are seconds apart. For anything that arrives late (a
+// source that was offline, a collector draining its spool, a backfill of last
+// quarter) the offense said the attack began today while its own evidence was
+// weeks old, and everything that reads the offense's span to find its logs —
+// the investigation evidence query, the pivot into Log Search — looked at today
+// and found nothing. So each newly mapped log pulls first_seen back to its own
+// event time when that is earlier. LEAST ignores a NULL, so a log already
+// tiered out of the hot table leaves first_seen alone.
+async function bumpLogCount(offenseId: string, mapped: string[]): Promise<void> {
+  if (mapped.length === 0) return;
+  const ids = sql.join(mapped.map((id) => sql`${id}`), sql`, `);
+  await db.execute(sql`
+    UPDATE offenses
+       SET log_count = COALESCE(log_count, 0) + ${mapped.length},
+           last_updated = NOW(),
+           first_seen = LEAST(first_seen, (SELECT MIN(timestamp) FROM security_logs WHERE id IN (${ids})))
+     WHERE id = ${offenseId}`);
 }
 
 /**
@@ -93,7 +109,7 @@ export async function recordOffenseLogMappings(
 
   const inserted = await insertMappings(ready, offenseId, relevance, confidence);
   await bumpLogCount(offenseId, inserted);
-  return inserted;
+  return inserted.length;
 }
 
 /**
@@ -117,7 +133,7 @@ export async function drainPendingOffenseMappings(): Promise<void> {
     return;
   }
 
-  const perOffense = new Map<string, number>();
+  const perOffense = new Map<string, string[]>();
   for (const m of batch) {
     if (!existing.has(m.logId)) {
       m.attempts++;
@@ -126,8 +142,8 @@ export async function drainPendingOffenseMappings(): Promise<void> {
       continue;
     }
     try {
-      const n = await insertMappings([m.logId], m.offenseId, m.relevance, m.confidence);
-      if (n > 0) perOffense.set(m.offenseId, (perOffense.get(m.offenseId) ?? 0) + n);
+      const done = await insertMappings([m.logId], m.offenseId, m.relevance, m.confidence);
+      if (done.length > 0) perOffense.set(m.offenseId, [...(perOffense.get(m.offenseId) ?? []), ...done]);
     } catch (e: any) {
       // Offense may have been deleted (mappings cascade away) or a transient error —
       // bounded requeue; if the offense is gone the existence of the log keeps this
@@ -137,9 +153,9 @@ export async function drainPendingOffenseMappings(): Promise<void> {
     }
   }
 
-  for (const [offenseId, n] of perOffense) {
+  for (const [offenseId, mapped] of perOffense) {
     try {
-      await bumpLogCount(offenseId, n);
+      await bumpLogCount(offenseId, mapped);
     } catch {
       /* offense gone — its mappings cascade-deleted, nothing to count */
     }

@@ -71,7 +71,9 @@ console.log("\nWiring into routes + execution (source-invariant):");
 const routes = readRouteSource();
 const engineSrc = readFileSync(join(__dirname, "..", "server", "soarEngine.ts"), "utf8");
 ok(
-  /resolveConfig\(decryptActionConfigSecrets\(\(step\.actionConfig/.test(engineSrc),
+  // Decryption now feeds the legacy-placeholder upgrade, whose result is what is interpolated.
+  /const authored = upgradeLegacyPlaceholders\(step\.actionType, decryptActionConfigSecrets\(\(step\.actionConfig/.test(engineSrc)
+    && /const resolved = resolveConfig\(authored, context\)/.test(engineSrc),
   "execution decrypts action_config before interpolation",
 );
 ok(

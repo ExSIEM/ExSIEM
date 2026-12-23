@@ -5164,12 +5164,48 @@ jobs:
         run: npx tsx tests/log-management-reads-the-cold-tier.test.ts
         timeout-minutes: 10
       - if: *j10s6
-        name: 'Tenant health says who needs a look (this tenant and those below it, worst first with the reason; never an unrelated tenant; withheld when a read fails)'
+        name: Tenant health says who needs a look
         run: npx tsx tests/tenant-health-report-says-who-needs-a-look.test.ts
         timeout-minutes: 10
       - if: *j10s6
         name: A search can ask about the clock (hour, day, tz)
         run: npx tsx tests/a-search-can-ask-about-the-clock.test.ts
+        timeout-minutes: 10
+      - if: *j10s6
+        name: A header-less auth line is a login
+        run: npx tsx tests/an-auth-line-without-a-syslog-header-is-still-a-login.test.ts
+        timeout-minutes: 10
+      - if: *j10s6
+        name: A rule reads the value
+        run: npx tsx tests/a-rule-reads-the-value-not-a-nearby-digit.test.ts
+        timeout-minutes: 10
+      - if: *j10s6
+        name: A shipped playbook placeholder is filled
+        run: npx tsx tests/a-shipped-playbook-placeholder-is-filled.test.ts
+        timeout-minutes: 10
+      - if: *j10s6
+        name: One slow page is not an incident
+        run: npx tsx tests/one-slow-page-is-not-an-incident.test.ts
+        timeout-minutes: 10
+      - if: *j10s6
+        name: Fonts are served, not inlined
+        run: npx tsx tests/fonts-are-served-not-inlined.test.ts
+        timeout-minutes: 10
+      - if: *j10s6
+        name: A time with milliseconds is a time
+        run: npx tsx tests/a-time-with-milliseconds-is-a-time.test.ts
+        timeout-minutes: 10
+      - if: *j10s6
+        name: An offense is dated by its evidence
+        run: npx tsx tests/an-offense-is-dated-by-its-evidence.test.ts
+        timeout-minutes: 10
+      - if: *j10s6
+        name: The cold archive filters as it reads
+        run: npx tsx tests/the-cold-archive-filters-as-it-reads.test.ts
+        timeout-minutes: 10
+      - if: *j10s6
+        name: The playbook builder sets what a step does
+        run: npx tsx tests/the-playbook-builder-can-set-what-a-step-does.test.ts
         timeout-minutes: 10
       - if: *j10s6
         name: 'Out of the box a log is hot for 7 days, warm for the next 30 and cold after that'
@@ -5398,11 +5434,11 @@ jobs:
         run: npx tsx tests/tenant-hierarchy-access.test.ts
         timeout-minutes: 10
       - if: *j10s7
-        name: "MSSP tenant hierarchy, phase 2 — policy propagation (real routes + the real correlation engine: a grandparent's propagated rule fires in a leaf and a sibling subtree from the ONE parent row, never for an unrelated tenant; an edit in the parent changes what fires below with no row copied; a link with propagation off cuts its subtree at the next refresh; the child lists nothing until the links make it visible, then read-only with 403s; opt-out refused until the parent allows it, honoured per child, visible to the parent; stats aggregate across children; the child never receives the parent's ids)"
+        name: "MSSP tenant hierarchy, phase 2 — policy propagation"
         run: npx tsx tests/tenant-policy-propagation.test.ts
         timeout-minutes: 10
       - if: *j10s7
-        name: "MSSP tenant hierarchy, phase 2b — suppression rules propagate (real routes + the real pipeline: a grandparent's propagated suppression rule silences alerts in a leaf and a sibling subtree from the ONE parent row, the hit counted on the owner's row, never for an unrelated tenant; an edit in the parent changes what is suppressed below with no row copied; a link with propagation off cuts its subtree at once; the child lists nothing until the links make it visible, then read-only with 403s and no estate-wide hit count; opt-out refused until the parent allows it, honoured per child, visible to the parent; the migration and the engine's inline ensure agree; the child never receives the parent's ids)"
+        name: "MSSP tenant hierarchy, phase 2b — suppression rules propagate"
         run: npx tsx tests/tenant-suppression-propagation.test.ts
         timeout-minutes: 10
       - if: *j10s7
@@ -5410,15 +5446,15 @@ jobs:
         run: npx tsx tests/tenant-saved-search-propagation.test.ts
         timeout-minutes: 10
       - if: *j10s7
-        name: "MSSP tenant hierarchy, phase 2b — SOAR playbooks propagate (real routes + the real engine: an alert in a leaf fires the grandparent's propagated playbook IN the leaf — the execution recorded against the leaf, the leaf's alert tagged, the ticket raised in the leaf, a step naming a channel that exists in the parent alone FAILS in the leaf — the owner's counters add up the estate; the cooldown is per tenant; the pipeline path and a manual run from the child land in the child; an edit follows; a cut link stops it; hidden/read-only/403s/opt-out as for rules; the child never receives the parent's ids or channel)"
+        name: "MSSP tenant hierarchy, phase 2b — SOAR playbooks propagate"
         run: npx tsx tests/tenant-playbook-propagation.test.ts
         timeout-minutes: 10
       - if: *j10s7
-        name: "MSSP tenant hierarchy, phase 2b — custom parsers propagate (real routes + the real parser engine: a grandparent's propagated parser parses a leaf's and a sibling subtree's events from ONE compiled object (reference equality), never an unrelated tenant's, its match counter on the owner's row; the child's stats count it while hidden; an edit hot-reloads below; a cut link drops it at the next refresh; hidden/read-only/403s/opt-out as for rules; a platform-global parser is untouched; the child never receives the parent's ids)"
+        name: "MSSP tenant hierarchy, phase 2b — custom parsers propagate"
         run: npx tsx tests/tenant-parser-propagation.test.ts
         timeout-minutes: 10
       - if: *j10s7
-        name: "MSSP tenant hierarchy, phase 3 — detection aggregation (real routes over HTTP: X-Tenant-Scope: aggregated from a parent's home reads exactly its own rows plus those of every descendant whose links aggregate at every hop — offenses, counts, alerts, cases, dashboard KPIs, risk light, SOC overview — never the OFF child, the sibling parent, the grandparent or an unrelated tenant; the grandparent sees a subtree only through links on at every hop; in-set detail routes answer and out-of-set ones 404; an action on an in-set row runs with the row's link access (manage: own role, triage: analyst only, admin-only refused) and lands in the row's tenant; the child is unchanged; a link change bites on the next request; the header is refused when switched, for an API key and for a home with nothing aggregating; superadmin all is unchanged; Log Search runs the existing sweep over the set, chunked past the limit, refused for a child's reach; no aggregated response names a tenant outside the set)"
+        name: "MSSP tenant hierarchy, phase 3 — detection aggregation"
         run: npx tsx tests/tenant-detection-aggregation.test.ts
         timeout-minutes: 10
       - if: *j10s7

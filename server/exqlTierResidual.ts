@@ -267,3 +267,38 @@ export function aggregateReceipt<R extends { plan?: QueryPlan; countIsLowerBound
     } as QueryPlan,
   };
 }
+
+/** The exact-match filters the cold archive's readers accept (parquetColdReader's ColdQuery.filters). */
+export interface ColdPushFilters {
+  level?: string; source?: string; source_ip?: string; destination_ip?: string; category?: string;
+  user?: string; action?: string; protocol?: string;
+}
+
+/**
+ * Every exact-match filter the cold archive can apply while it reads.
+ *
+ * The cold readers have accepted `user`, `action` and `protocol` all along. The
+ * engine's two cold call sites each built their own filter object and neither
+ * passed them — while the ClickHouse path, a screen above, did. On an install
+ * without ClickHouse (the default) a search like `user:root` over more than the
+ * warm window therefore read the newest page of the archive UNFILTERED and
+ * dropped the non-matches in memory: measured on a 90-day replay, 14 events
+ * came back of the 939 that were there, under a note that the total was "a
+ * lower bound". One builder for both sites, so they cannot drift apart again.
+ *
+ * `eq(field)` is the engine's own reading of an `=` predicate on that field —
+ * the value as the hot tier's SQL compares it, or undefined when the query has
+ * no such predicate. Anything else (!=, contains, in, >) stays residual: the
+ * in-memory pass still runs on every row the archive returns.
+ */
+export function coldPushDown(
+  base: { level?: unknown; source?: unknown; source_ip?: unknown; destination_ip?: unknown; category?: unknown },
+  eq: (field: string) => string | undefined,
+): ColdPushFilters {
+  const str = (v: unknown): string | undefined => (v == null || String(v) === "" ? undefined : String(v));
+  return {
+    level: str(base.level), source: str(base.source), source_ip: str(base.source_ip),
+    destination_ip: str(base.destination_ip), category: str(base.category),
+    user: eq("user"), action: eq("action"), protocol: eq("protocol"),
+  };
+}

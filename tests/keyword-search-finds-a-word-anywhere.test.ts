@@ -210,7 +210,9 @@ try {
   const stored = (await pool.query(`SELECT id, message, source, "user", source_ip, destination_ip, category, action, normalized_payload, raw_payload FROM security_logs WHERE tenant_id=$1`, [tenantId])).rows;
   ok(stored.length === events.length, `every event is stored (${stored.length}/${events.length})`);
   const tagOf = (msg: string): string => events.find((e) => msg.includes(String(e.body.message).slice(0, 24)))?.tag
-    ?? (/em0|filterlog|198\.51\.100\.7/.test(msg) ? "pfsense" : "?");
+    // A header-less auth line is stored the way the headed form is: the program
+    // name becomes the source and the message is what follows it.
+    ?? (/em0|filterlog|198\.51\.100\.7/.test(msg) ? "pfsense" : /pam_unix\(sudo:auth\)/.test(msg) ? "sudo" : "?");
   const tagById = new Map(stored.map((r: any) => [r.id, tagOf(r.message)]));
 
   SESSION = { nativeUserId: userId, loginAt: Date.now() };

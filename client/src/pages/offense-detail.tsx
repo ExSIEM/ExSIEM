@@ -30,7 +30,7 @@ import { copyText } from "@/lib/copyText";
 import { useToast } from "@/hooks/use-toast";
 import { useAuth } from "@/hooks/useAuth";
 import { ShortcutsDialog, type Shortcut } from "@/components/ShortcutsDialog";
-import { extractObservablesFrom, logSearchHref } from "@/lib/observables";
+import { extractObservablesFrom, logSearchHref, evidenceSpan, type EvidenceSpan } from "@/lib/observables";
 import { offenseCommentThread, offenseHistory, type OffenseActivity, type OffenseCommentRow } from "@/lib/commentThread";
 import { CommentThread } from "@/components/CommentThread";
 import SIEMNavigation from "@/components/SIEMNavigation";
@@ -1236,7 +1236,7 @@ function getArtifactIcon(type: string) {
 
 const IOC_PREVIEW = 10;
 
-function IOCEnrichment({ artifacts }: { artifacts: OffenseArtifact[] }) {
+function IOCEnrichment({ artifacts, span }: { artifacts: OffenseArtifact[]; span?: EvidenceSpan | null }) {
   const [copied, setCopied] = useState<string | null>(null);
   // The card's badge counted every artifact while the list stopped at ten
   // with nothing saying so; the rest were unreachable from the page.
@@ -1320,7 +1320,7 @@ function IOCEnrichment({ artifacts }: { artifacts: OffenseArtifact[] }) {
               <button
                 type="button"
                 className="flex-shrink-0 rounded p-1 text-muted-foreground hover:bg-muted hover:text-foreground"
-                onClick={(e) => { e.stopPropagation(); setLocation(logSearchHref(art.value)); }}
+                onClick={(e) => { e.stopPropagation(); setLocation(logSearchHref(art.value, null, span)); }}
                 aria-label={`Search the logs for ${art.value}`}
                 title="Search the logs for this value"
                 data-testid="ioc-search"
@@ -2130,7 +2130,7 @@ export default function OffenseDetail() {
           return;
         case "s":
           e.preventDefault();
-          if (firstObservable) setLocation(logSearchHref(firstObservable.value));
+          if (firstObservable) setLocation(logSearchHref(firstObservable.value, null, evidenceSpan(offense?.firstSeen, offense?.lastUpdated)));
           else toast({ title: "Nothing to search", description: "This offense names no address, hash, domain or CVE." });
           return;
         case "t":
@@ -2525,6 +2525,7 @@ export default function OffenseDetail() {
                   the palette was the only way to get any of them into a search. */}
               <ObservablePivots
                 sources={[offense.title, offense.description, offense.impactAssessment, offense.sourceIp, ...artifacts.map((a) => a.value)]}
+                span={evidenceSpan(offense.firstSeen, offense.lastUpdated)}
                 className="bg-card border-border"
               />
 
@@ -2610,7 +2611,7 @@ export default function OffenseDetail() {
                 </CardTitle>
               </CardHeader>
               <CardContent className="px-4 pb-4">
-                <IOCEnrichment artifacts={artifacts} />
+                <IOCEnrichment artifacts={artifacts} span={evidenceSpan(offense.firstSeen, offense.lastUpdated)} />
               </CardContent>
             </Card>
           </div>

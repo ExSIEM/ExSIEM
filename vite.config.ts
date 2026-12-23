@@ -41,6 +41,12 @@ export default defineConfig({
     outDir: path.resolve(import.meta.dirname, "dist/public"),
     emptyOutDir: true,
     sourcemap: false,
+    // Fonts are never inlined. Vite turns any asset under 4 KB into a `data:`
+    // URI, and the smallest subsets of the two bundled typefaces are that
+    // small — but the server's Content-Security-Policy allows fonts from 'self'
+    // only, so the browser refused them and logged a policy violation on every
+    // page. Emitting them as files keeps the policy as tight as it was.
+    assetsInlineLimit: (file) => (/\.(?:woff2?|ttf|otf|eot)$/i.test(file) ? false : undefined),
     rollupOptions: {
       output: {
         manualChunks: {

@@ -192,7 +192,7 @@ async function main() {
       ok(logSearchHref("x", "a b&c") === "/log-search?q=x&case=a%20b%26c", "…the case id is encoded, not injected");
 
       const pivots = stripComments(read("client/src/components/ObservablePivots.tsx"));
-      ok(/logSearchHref\(o\.value, caseId\)/.test(pivots), "a chip passes the case it belongs to");
+      ok(/logSearchHref\(o\.value, caseId, span\)/.test(pivots), "a chip passes the case it belongs to");
       const cd = stripComments(read("client/src/pages/case-detail.tsx"));
       ok(/<ObservablePivots\s+caseId=\{caseData\.id\}/.test(cd), "the case page hands its id to the panel");
       ok(/logSearchHref\(firstObservable\.value, caseData\.id\)/.test(cd), "…and the `s` key pivot carries it too");

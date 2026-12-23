@@ -122,9 +122,36 @@ export function extractObservablesFrom(...parts: Array<string | null | undefined
  * case and can attach a result to it as evidence in one click, so the loop
  * case → logs → evidence → case closes without a clipboard).
  */
-export function logSearchHref(value: string, caseId?: string | null): string {
-  const q = `/log-search?q=${encodeURIComponent(value)}`;
-  return caseId ? `${q}&case=${encodeURIComponent(caseId)}` : q;
+export function logSearchHref(value: string, caseId?: string | null, span?: EvidenceSpan | null): string {
+  let q = `/log-search?q=${encodeURIComponent(value)}`;
+  if (caseId) q += `&case=${encodeURIComponent(caseId)}`;
+  // Without a window Log Search runs its default, the last 24 hours. An
+  // offense opened three weeks ago — or opened today from logs that arrived
+  // late — then led to "no results" for the very address it is about.
+  if (span) q += `&range=custom&from=${encodeURIComponent(span.from)}&to=${encodeURIComponent(span.to)}`;
+  return q;
+}
+
+/** A span of time to search, as two ISO instants. */
+export interface EvidenceSpan { from: string; to: string }
+
+/**
+ * The window that holds an incident's evidence: from an hour before it was
+ * first seen to an hour after it last changed. The margin covers what leads up
+ * to the first matching event and whatever lands just after the last one.
+ * Null when there is no usable start, so the caller links without a window
+ * rather than with a wrong one.
+ */
+export function evidenceSpan(
+  firstSeen: string | Date | null | undefined,
+  lastUpdated?: string | Date | null,
+  marginMs = 60 * 60 * 1000,
+): EvidenceSpan | null {
+  const start = firstSeen ? new Date(firstSeen).getTime() : NaN;
+  if (!Number.isFinite(start)) return null;
+  const last = lastUpdated ? new Date(lastUpdated).getTime() : NaN;
+  const end = Number.isFinite(last) && last >= start ? last : start;
+  return { from: new Date(start - marginMs).toISOString(), to: new Date(end + marginMs).toISOString() };
 }
 
 /** The same value, handed to ExQL to refine rather than run. */

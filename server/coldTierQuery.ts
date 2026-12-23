@@ -780,7 +780,10 @@ export function scanNdjson(text: string, q: ColdSearchInput, max: number, stats?
     for (const [k, v] of filterPairs) {
       // legacy NDJSON path used camelCase keys; map snake_case filters
       const kCamel = k.replace(/_([a-z])/g, (_, c) => c.toUpperCase());
-      if (row[kCamel] !== v && row[k] !== v) { skip = true; break; }
+      // Compared as text, like the Parquet reader: the archive may hold a value
+      // as a number where the query has it as a string.
+      const have = row[kCamel] ?? row[k];
+      if (have == null || String(have) !== String(v)) { skip = true; break; }
     }
     if (skip) continue;
 

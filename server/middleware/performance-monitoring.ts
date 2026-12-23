@@ -633,12 +633,48 @@ export class PerformanceMonitor {
     return Math.min(loadAvg / numCPUs, 1.0);
   }
 
+  /** When each endpoint last answered very slowly, newest last. Bounded: old endpoints are dropped. */
+  private static verySlowSeen = new Map<string, number[]>();
+  /** How many very slow answers from one endpoint inside the debounce window count as a pattern. */
+  static readonly VERY_SLOW_REPEATS = 3;
+
+  /**
+   * How serious one very slow answer is, given the ones before it.
+   *
+   * ONE SLOW PAGE IS NOT AN INCIDENT. Every answer over five seconds used to be
+   * raised as `critical`, and a critical alert is persisted and opens an
+   * offense — so the first load of Log Management after a restart, with cold
+   * caches, put "System Performance: Very slow API response" at the top of the
+   * analysts' queue beside the brute-force attempts. A single one is now
+   * `medium` (recorded, not queued). The third from the same endpoint inside
+   * five minutes is `high`: that is a server in trouble, said once per window.
+   * Returns null when a pattern was already reported and nothing new is owed.
+   */
+  static verySlowSeverity(endpoint: string, now: number = Date.now()): 'medium' | 'high' | null {
+    const windowMs = this.ALERT_DEBOUNCE_MS;
+    const seen = (this.verySlowSeen.get(endpoint) ?? []).filter((t) => now - t < windowMs);
+    seen.push(now);
+    if (this.verySlowSeen.size > 500 && !this.verySlowSeen.has(endpoint)) {
+      const oldest = this.verySlowSeen.keys().next().value;
+      if (oldest !== undefined) this.verySlowSeen.delete(oldest);
+    }
+    this.verySlowSeen.set(endpoint, seen);
+    if (seen.length < this.VERY_SLOW_REPEATS) return 'medium';
+    const key = `${PerformanceAlertType.SLOW_RESPONSE}:${endpoint}`;
+    const last = this.alertLastFired.get(key);
+    if (last !== undefined && now - last < windowMs) return null;
+    this.alertLastFired.set(key, now);
+    return 'high';
+  }
+
   private static checkPerformanceAlerts(performanceData: any, tenantId?: string): void {
     // Check for slow response
     if (performanceData.duration > this.thresholds.verySlowResponseTime) {
+      const severity = this.verySlowSeverity(String(performanceData.endpoint));
+      if (!severity) return;
       this.triggerAlert({
         type: PerformanceAlertType.SLOW_RESPONSE,
-        severity: 'critical',
+        severity,
         message: `Very slow API response: ${performanceData.endpoint}`,
         metrics: performanceData,
         threshold: this.thresholds.verySlowResponseTime,

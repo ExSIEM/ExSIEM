@@ -808,8 +808,12 @@ export const RULES_PACK14: SeedRule[] = [
     name: "MongoDB Unauthorized Access",
     description: "Detects MongoDB authentication failures indicating unauthorized access attempts.",
     ruleType: "pattern_match",
+    // RESULT 18, NOT ANY 18 AFTER "result". MongoDB's audit record states the
+    // outcome as `"result": 18` (AuthenticationFailed). The pattern used to
+    // accept an 18 anywhere in the 300 characters after the word — a port, a
+    // minute, a day of the month — so a successful authenticate at 09:18 matched.
     conditions: [
-      { field: "message", operator: "regex", value: "(?i)(atype[^\\n]{0,300}authenticate[^\\n]{0,300}result[^\\n]{0,300}18|mongodb[^\\n]{0,300}auth[^\\n]{0,300}fail|authenticate[^\\n]{0,300}result[^\\n]{0,300}18|MongoDB[^\\n]{0,300}auth[^\\n]{0,300}reject|result[^\\n]{0,300}18[^\\n]{0,300}authenticate|\"atype\":\"authenticate\"[^\\n]{0,300}\"result\":18|^Authentication failed user=\\S{1,128} db=\\S{1,128} mech=)" },
+      { field: "message", operator: "regex", value: "(?i)(authenticate[^\\n]{0,300}result[\"'\\s:=]{1,4}18\\b|mongodb[^\\n]{0,300}auth[^\\n]{0,300}fail|MongoDB[^\\n]{0,300}auth[^\\n]{0,300}reject|result[\"'\\s:=]{1,4}18\\b[^\\n]{0,300}authenticate|^Authentication failed user=\\S{1,128} db=\\S{1,128} mech=)" },
     ],
     ruleLogic: { threshold: 1 },
     timeWindowMinutes: 5,

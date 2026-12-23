@@ -77,7 +77,7 @@ console.log("\n=== 2. the letters the two pages share mean the same thing ===");
   ok(shared.length >= 5, `the pages share keys  [${shared.join(" ")}]`);
   const meaning: Record<string, [RegExp, RegExp]> = {
     a: [/case "a":[\s\S]{0,200}?assign\.mutate\(myUserId\)/, /case "a":[\s\S]{0,200}?updateMutation\.mutate\(\{ assignedTo: myUserId \}\)/],
-    s: [/case "s":[\s\S]{0,200}?setLocation\(logSearchHref\(firstObservable\.value\)\)/, /case "s":[\s\S]{0,200}?setLocation\(logSearchHref\(firstObservable\.value, caseData\.id\)\)/],
+    s: [/case "s":[\s\S]{0,200}?setLocation\(logSearchHref\(firstObservable\.value, null, evidenceSpan\(offense\?\.firstSeen, offense\?\.lastUpdated\)\)\)/, /case "s":[\s\S]{0,200}?setLocation\(logSearchHref\(firstObservable\.value, caseData\.id\)\)/],
     u: [/case "u":[\s\S]{0,120}?setLocation\("\/offenses"\)/, /case "u":[\s\S]{0,120}?setLocation\("\/cases"\)/],
     "?": [/case "\?":[\s\S]{0,120}?setShortcutsOpen\(true\)/, /case "\?":[\s\S]{0,120}?setShortcutsOpen\(true\)/],
   };

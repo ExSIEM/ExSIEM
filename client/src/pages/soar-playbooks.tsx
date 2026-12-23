@@ -5,6 +5,7 @@ import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/com
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { NumberInput } from "@/components/ui/number-input";
+import { PlaybookStepBasics } from "@/components/PlaybookStepBasics";
 import { Badge } from "@/components/ui/badge";
 import { Textarea } from "@/components/ui/textarea";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
@@ -184,6 +185,9 @@ const actionTypes = [
   { value: "ai_investigate", label: "AI Investigate (report)", icon: Sparkles },
   { value: "ai_agent", label: "AI Agent (autonomous, with limits)", icon: Sparkles },
 ];
+
+/** What Add Step creates until the author picks: a step that changes nothing. */
+const NEW_STEP_ACTION = "query_logs";
 
 const playbookCategories = [
   { value: "incident_response", label: "Incident Response" },
@@ -649,13 +653,18 @@ function VisualBuilder({ playbook, steps, onStepsChange, onSave, isSaving }: Vis
       stepOrder: steps.length + 1,
       name: `Step ${steps.length + 1}`,
       description: "",
-      actionType: "block_ip",
+      // A new step starts as one that only READS. It used to start as "Block IP
+      // Address" — the first entry in the list — so Add Step, Save, Run was a
+      // containment action nobody had chosen.
+      actionType: NEW_STEP_ACTION,
       actionConfig: {},
       onSuccess: "continue",
       onFailure: "stop",
       timeoutSeconds: 60,
     };
     onStepsChange([...steps, newStep]);
+    // Open it: the properties panel is where the step becomes something.
+    setSelectedStepId(newStep.id);
   }, [steps, onStepsChange]);
 
   const selectedStep = steps.find((s) => s.id === selectedStepId) ?? null;
@@ -705,7 +714,7 @@ function VisualBuilder({ playbook, steps, onStepsChange, onSave, isSaving }: Vis
             className="bg-sidebar"
           >
             <Background color="hsl(var(--sidebar-border))" gap={20} size={1} />
-            <Controls className="!bg-sidebar !border-sidebar-border" />
+            <Controls className="!bg-sidebar !border-sidebar-border [&_button]:!bg-sidebar [&_button]:!border-sidebar-border [&_button]:!text-foreground [&_button_svg]:!fill-current" />
           </ReactFlow>
         </div>
       </div>
@@ -769,7 +778,7 @@ function VisualBuilder({ playbook, steps, onStepsChange, onSave, isSaving }: Vis
                 <div className="space-y-2">
                   <Label className="text-xs text-muted-foreground">Target IP / CIDR</Label>
                   <Input
-                    placeholder="e.g. 10.0.0.1 or {alert.src_ip}"
+                    placeholder="e.g. 10.0.0.1 or {{triggerData.sourceIp}}"
                     value={(selectedStep.actionConfig?.target as string) ?? ""}
                     onChange={(e) =>
                       updateStep({
@@ -786,7 +795,7 @@ function VisualBuilder({ playbook, steps, onStepsChange, onSave, isSaving }: Vis
                 <div className="space-y-2">
                   <Label className="text-xs text-muted-foreground">Hostname / IP</Label>
                   <Input
-                    placeholder="e.g. {alert.hostname}"
+                    placeholder="e.g. {{triggerData.hostname}}"
                     value={(selectedStep.actionConfig?.hostname as string) ?? ""}
                     onChange={(e) =>
                       updateStep({
@@ -1063,7 +1072,7 @@ function VisualBuilder({ playbook, steps, onStepsChange, onSave, isSaving }: Vis
                   <div className="space-y-2">
                     <Label className="text-xs text-muted-foreground">Message Template</Label>
                     <Textarea
-                      placeholder="Alert triggered: {alert.name}"
+                      placeholder="Alert triggered: {{triggerData.title}}"
                       value={(selectedStep.actionConfig?.message as string) ?? ""}
                       onChange={(e) =>
                         updateStep({
@@ -1133,6 +1142,8 @@ function VisualBuilder({ playbook, steps, onStepsChange, onSave, isSaving }: Vis
                   </div>
                 </>
               )}
+
+              <PlaybookStepBasics step={selectedStep} onChange={updateStep} />
 
               {(selectedStep.actionType === "run_script" ||
                 selectedStep.actionType === "api_call") && (

@@ -1257,8 +1257,11 @@ operator: "regex", value: "(?i)((?:^|Event\\s?ID\\D{0,4})(4726|4743)\\b|Remove-A
     name: "Downgrade Attack - PowerShell Version 2",
     description: "Detects PowerShell downgrade to version 2 to bypass Script Block Logging.",
     ruleType: "pattern_match",
+    // VERSION 2, NOT ANY 2 AFTER "-version". `powershell -Version 5.1 -File
+    // report2.ps1` and any command line that happened to contain a 2 within 100
+    // characters of the switch were read as a downgrade.
     conditions: [
-      { field: "message", operator: "regex", value: "(?i)(engineVersion[\\s:=]{1,3}2\\.0\\b|powershell[^\\n]{0,100}-version[^\\n]{0,100}2|powershell[^\\n]{0,100}downgrade[^\\n]{0,100}version[^\\n]{0,100}2|PS[^\\n]{0,100}v2[^\\n]{0,100}bypass[^\\n]{0,100}logging|PowerShell[^\\n]{0,100}2\\.0[^\\n]{0,100}scriptblock[^\\n]{0,100}bypass|powershell[^\\n]{0,100}-v[^\\n]{0,100}2[^\\n]{0,100}bypass)" },
+      { field: "message", operator: "regex", value: "(?i)(engineVersion[\\s:=]{1,3}2\\.0\\b|powershell[^\\n]{0,100}-version[\\s:=]{1,3}2(?:\\.0)?\\b|powershell[^\\n]{0,100}downgrade[^\\n]{0,100}version[\\s:=]{1,3}2(?:\\.0)?\\b|PS[^\\n]{0,100}v2[^\\n]{0,100}bypass[^\\n]{0,100}logging|PowerShell[^\\n]{0,100}2\\.0[^\\n]{0,100}scriptblock[^\\n]{0,100}bypass|powershell[^\\n]{0,100}-v[\\s:=]{1,3}2(?:\\.0)?\\b[^\\n]{0,100}bypass)" },
     ],
     ruleLogic: { threshold: 1 },
     timeWindowMinutes: 5,

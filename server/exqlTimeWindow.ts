@@ -268,7 +268,7 @@ export function parseTimeRange(query: string): ParsedTimeRange {
 
   // "from YYYY-MM-DD to YYYY-MM-DD" / "from YYYY-MM-DD"
   if (!start) {
-    const fromToMatch = maskQuotedLiterals(cleaned).match(/\bfrom\s+(\d{4}-\d{2}-\d{2}(?:[T ][\d:]+(?:Z|[+-]\d{2}:?\d{2})?)?)\s+to\s+(\d{4}-\d{2}-\d{2}(?:[T ][\d:]+(?:Z|[+-]\d{2}:?\d{2})?)?)/i);
+    const fromToMatch = maskQuotedLiterals(cleaned).match(/\bfrom\s+(\d{4}-\d{2}-\d{2}(?:[T ][\d:]+(?:\.\d{1,9})?(?:Z|[+-]\d{2}:?\d{2})?)?)\s+to\s+(\d{4}-\d{2}-\d{2}(?:[T ][\d:]+(?:\.\d{1,9})?(?:Z|[+-]\d{2}:?\d{2})?)?)/i);
     if (fromToMatch) {
       const ds = new Date(fromToMatch[1].replace(" ", "T"));
       const de = new Date(fromToMatch[2].replace(" ", "T") + (fromToMatch[2].length === 10 ? "T23:59:59Z" : ""));
@@ -276,7 +276,7 @@ export function parseTimeRange(query: string): ParsedTimeRange {
       if (!isNaN(de.getTime())) end = de;
       cleaned = stripMatchByPosition(cleaned, fromToMatch);
     } else {
-      const fromMatch = maskQuotedLiterals(cleaned).match(/\bfrom\s+(\d{4}-\d{2}-\d{2}(?:[T ][\d:]+(?:Z|[+-]\d{2}:?\d{2})?)?)/i);
+      const fromMatch = maskQuotedLiterals(cleaned).match(/\bfrom\s+(\d{4}-\d{2}-\d{2}(?:[T ][\d:]+(?:\.\d{1,9})?(?:Z|[+-]\d{2}:?\d{2})?)?)/i);
       if (fromMatch) {
         const d = new Date(fromMatch[1].replace(" ", "T"));
         if (!isNaN(d.getTime())) start = d;
@@ -287,7 +287,7 @@ export function parseTimeRange(query: string): ParsedTimeRange {
 
   // "since YYYY-MM-DD[T...]"
   if (!start) {
-    const sinceMatch = maskQuotedLiterals(cleaned).match(/\bsince\s+(\d{4}-\d{2}-\d{2}(?:[T ][\d:]+(?:Z|[+-]\d{2}:?\d{2})?)?)/i);
+    const sinceMatch = maskQuotedLiterals(cleaned).match(/\bsince\s+(\d{4}-\d{2}-\d{2}(?:[T ][\d:]+(?:\.\d{1,9})?(?:Z|[+-]\d{2}:?\d{2})?)?)/i);
     if (sinceMatch) {
       const d = new Date(sinceMatch[1].replace(" ", "T"));
       if (!isNaN(d.getTime())) start = d;
@@ -300,8 +300,14 @@ export function parseTimeRange(query: string): ParsedTimeRange {
   let startFixed = false;
   let endFixed = false;
 
-  // "after YYYY-MM-DD[[ T]HH:MM[:SS][Z|±HH:MM]]"
-  const afterMatch = maskQuotedLiterals(cleaned).match(/\bafter\s+(\d{4}-\d{2}-\d{2}(?:[T ][\d:]+(?:Z|[+-]\d{2}:?\d{2})?)?)/i);
+  // FRACTIONAL SECONDS ARE PART OF THE TIME. Every absolute pattern here read
+  // `HH:MM:SS` and stopped, so `after 2026-11-24T21:20:02.467Z` took the bound
+  // and left ".467Z" behind as a word to search for. Date.toISOString() always
+  // writes milliseconds, and the Log Search page builds its Custom Range from
+  // exactly that — so every custom range also demanded the text "000Z" in the
+  // event and answered "No events matched".
+  // "after YYYY-MM-DD[[ T]HH:MM[:SS[.fff]][Z|±HH:MM]]"
+  const afterMatch = maskQuotedLiterals(cleaned).match(/\bafter\s+(\d{4}-\d{2}-\d{2}(?:[T ][\d:]+(?:\.\d{1,9})?(?:Z|[+-]\d{2}:?\d{2})?)?)/i);
   if (afterMatch) {
     const d = new Date(afterMatch[1].replace(" ", "T"));
     if (!isNaN(d.getTime())) { start = d; startFixed = true; }
@@ -309,7 +315,7 @@ export function parseTimeRange(query: string): ParsedTimeRange {
   }
 
   // "before YYYY-MM-DD[[ T]HH:MM[:SS][Z|±HH:MM]]"
-  const beforeMatch = maskQuotedLiterals(cleaned).match(/\bbefore\s+(\d{4}-\d{2}-\d{2}(?:[T ][\d:]+(?:Z|[+-]\d{2}:?\d{2})?)?)/i);
+  const beforeMatch = maskQuotedLiterals(cleaned).match(/\bbefore\s+(\d{4}-\d{2}-\d{2}(?:[T ][\d:]+(?:\.\d{1,9})?(?:Z|[+-]\d{2}:?\d{2})?)?)/i);
   if (beforeMatch) {
     const d = new Date(beforeMatch[1].replace(" ", "T"));
     if (!isNaN(d.getTime())) { end = d; endFixed = true; }
@@ -317,7 +323,7 @@ export function parseTimeRange(query: string): ParsedTimeRange {
   }
 
   // "between YYYY-MM-DD[T...] and YYYY-MM-DD[T...]"
-  const betweenMatch = maskQuotedLiterals(cleaned).match(/\bbetween\s+(\d{4}-\d{2}-\d{2}(?:[T ][\d:]+(?:Z|[+-]\d{2}:?\d{2})?)?)\s+and\s+(\d{4}-\d{2}-\d{2}(?:[T ][\d:]+(?:Z|[+-]\d{2}:?\d{2})?)?)/i);
+  const betweenMatch = maskQuotedLiterals(cleaned).match(/\bbetween\s+(\d{4}-\d{2}-\d{2}(?:[T ][\d:]+(?:\.\d{1,9})?(?:Z|[+-]\d{2}:?\d{2})?)?)\s+and\s+(\d{4}-\d{2}-\d{2}(?:[T ][\d:]+(?:\.\d{1,9})?(?:Z|[+-]\d{2}:?\d{2})?)?)/i);
   if (betweenMatch) {
     const ds = new Date(betweenMatch[1].replace(" ", "T"));
     // Extend a bare end date to end-of-day so the range is INCLUSIVE (end is

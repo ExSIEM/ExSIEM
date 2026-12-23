@@ -454,8 +454,11 @@ order, each stripping its matched text out of the query:
    be `1`–`10000` or the query **throws**: `"Invalid time range value: N.
    Must be between 1 and 10000."` The upper bound is always "now" — future-
    dated rows are excluded.
-3. **`from YYYY-MM-DD[THH:MM:SS[Z|±HH:MM]] to YYYY-MM-DD[...]`**, or `from
-   ...` alone (open-ended).
+3. **`from YYYY-MM-DD[THH:MM:SS[.fff][Z|±HH:MM]] to YYYY-MM-DD[...]`**, or `from
+   ...` alone (open-ended). Fractional seconds are part of the time in every
+   absolute form below — `after 2026-11-24T21:20:02.467Z` is one bound, the
+   form JavaScript's `toISOString()` and the Log Search page's Custom Range
+   produce.
 4. **`since YYYY-MM-DD[...]`**.
 5. **`after YYYY-MM-DD[...]`** — sets the start boundary.
 6. **`before YYYY-MM-DD[...]`** — sets the end boundary.
