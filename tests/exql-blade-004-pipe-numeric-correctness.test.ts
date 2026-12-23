@@ -138,16 +138,17 @@ async function main() {
 
     console.log("\n=== bin: span=0 (or negative) falls back to the documented default instead of NaN-NaN or a crash ===");
     {
+      // A row with no threatScore is in no bucket (null) since 2026-12-23, not the bucket that holds 0.
       const r = await executeExQL("source=blade004 | bin threatScore span=0", TENANT);
       ok(r.success === true, "bin: span=0 does not crash the query", String((r as any).error ?? ""));
       const labels = (r.rows ?? []).map((row: any) => row.threatScore_bin);
-      ok(labels.every((l: any) => typeof l === "string" && !/NaN/.test(l)), "bin: span=0 never produces a NaN-NaN bucket label", JSON.stringify(labels));
+      ok(labels.every((l: any) => l === null || (typeof l === "string" && !/NaN/.test(l))), "bin: span=0 never produces a NaN-NaN bucket label", JSON.stringify(labels));
     }
     {
       const r = await executeExQL("source=blade004 | bin threatScore span=-5", TENANT);
       ok(r.success === true, "bin: a negative span does not crash the query", String((r as any).error ?? ""));
       const labels = (r.rows ?? []).map((row: any) => row.threatScore_bin);
-      ok(labels.every((l: any) => typeof l === "string" && !/NaN/.test(l)), "bin: negative span never produces a NaN-NaN bucket label", JSON.stringify(labels));
+      ok(labels.every((l: any) => l === null || (typeof l === "string" && !/NaN/.test(l))), "bin: negative span never produces a NaN-NaN bucket label", JSON.stringify(labels));
     }
     {
       // Sanity: a normal positive span still buckets correctly (unaffected by the guard).

@@ -1615,7 +1615,7 @@ window you asked for). The summary sentence names the account, the address and
 the span. **Clicking any facet value narrows the search** to it rather than
 making you retype it.
 
-Three things it will not do:
+Four things it will not do:
 
 - **It never presents a partial answer as the whole one.** A long-range search is
   answered by PostgreSQL, ClickHouse and the cold archive; when one of them failed
@@ -1628,6 +1628,18 @@ Three things it will not do:
   every matching row, so on a large tenant it is what a broad search waited for.
   Paging still reaches every row, and the API count stays exact unless a client
   asks otherwise (`docs/CONFIGURATION.md` → `EXQL_CH_TOTAL_CAP`).
+  **A statistic is over every matching row, or says how many it read.** A grouped
+  count, several statistics at once (`stats count, distinct(user) by category`)
+  and a filter on the result (`count by source | where count > 5000`) are counted
+  by the database over the whole match set. A grouping that has to be worked out
+  in memory — by a field an `eval` or `rex` produced — reads the newest 50,000
+  matching rows and, when more matched, says so on the result. A grouped count
+  lists 50 groups unless the query says `| head N`, and reports how many there are.
+- **It does not answer a question you did not ask.** An IP address typed by
+  itself (`203.0.113.6`, with or without a time range or a pipe) is that address
+  as source or destination — it used to be dropped from a piped query, which then
+  counted every log. A statistic that does not exist (`stats bogus(port)`) and a
+  time range out of bounds are refused with the reason.
 - **It never presents a sample as the whole result.** Facets are counted from the
   returned page, so when the result set is larger the panel says
   *"counted from the 200 rows returned of 40,000 — a sample, not the whole

@@ -76,7 +76,7 @@
  * #StumpIndustriesLLC;)
  */
 
-import { IP_SHORTCUT_RE, primaryIpShortcut, secondaryIpShortcuts, isIpEitherPair } from "./exqlIpShortcuts";
+import { ipShortcutMatches, primaryIpShortcut, secondaryIpShortcuts, isIpEitherPair } from "./exqlIpShortcuts";
 import { unsupportedFieldRefusal, ownField, planRowConditions, isNegLike, sourceEq, sourceLike, sourceInList, mitreTechniqueCond, scoreCond, textAnyOf, readRowAtom } from "./exqlAlertFields";
 import { regexTest, regexMayMatch } from "./lib/regexPrefilter";
 import { SEVERITY_RANK, SEVERITY_LEVEL_FIELDS, ORDERED_OPS, severityRankSatisfies, severityTokensFor } from "./exqlSeverity";
@@ -102,6 +102,7 @@ import { documentPathPredicates } from "./exqlDocumentPathSql";
 import { ungroupableKeyFindings, emptyBucketWarning } from "./exqlGroupKeyWarnings";
 import { hydratePayloadFields, payloadFieldRefs, readPayloadPath, isAggregatableJsonbPath, jsonbNumericExpr } from "./exqlPayloadFields";
 import { computedSortSampleWarning } from "./exqlComputedSort";
+import { applyAggTrailingPipes, isPostAggregateWhere, groupReadLimit, finishAggregate, exactMultistats, pooledAggregateWarning, unknownStatFunctions, GROUP_DISPLAY_DEFAULT } from "./exqlExactAggregate";
 import { groupTopRare, countOrSum } from "./exqlComputedGrouping";
 import { parseTimeRange, resolveTimeRange, buildTimeRange, EXQL_PIPE_FIRST_RX, type ExqlTimeRange } from "./exqlTimeWindow";
 import { whereLeaves, leafFieldToken, EXQL_WHERE_FIELD_RX } from "./exqlWhereLeaves";
@@ -1606,7 +1607,7 @@ function _parseExQLRaw(rawQuery: string): ParsedQuery {
   // ip:X.X.X.X or ip:X.X.X.X/N (source or destination OR; CIDR if /N present)
   // Also handles IPv6: ip:2001:db8::1 or ip:fe80::1
   // Every `ip:` is a condition; see server/exqlIpShortcuts.ts.
-  const ipShortcuts = Array.from(maskForeignQuotedSpans(["ip"]).matchAll(IP_SHORTCUT_RE));
+  const ipShortcuts = ipShortcutMatches(maskForeignQuotedSpans(["ip"]));
   const ipShortcut = primaryIpShortcut(ipShortcuts, tokenNegated);
   if (ipShortcut) {
     const ipNegated = tokenNegated(ipShortcut);
@@ -3545,7 +3546,7 @@ async function _executeExQLCore(query: string, tenantId: string | null, offset =
         // - computed fields (streamstats/eval/delta/accum output, not native DB columns) → applied in-memory
         // - everything else → SQL WHERE
         const iocVirtualWheres: Filter[] = [];
-        const computedWheres: Filter[] = [];
+        const computedWheres: Filter[] = [], postAggWheres: Filter[] = []; // post-aggregate: exqlExactAggregate.ts
         /** `where … OR …` pipes with a leg SQL cannot evaluate: decided after the pipes, like a computed where (Q05). */
         const deferredOrs: Pipe[] = [];
 
@@ -3577,7 +3578,7 @@ async function _executeExQLCore(query: string, tenantId: string | null, offset =
             if (IOC_VIRTUAL_FIELDS.has(f.field)) {
               iocVirtualWheres.push(f);
             } else if (!SECURITY_LOG_DB_FIELDS.has(f.field) && !f.field.startsWith("np.") && !f.field.startsWith("rp.")) {
-              computedWheres.push(f);
+              (isPostAggregateWhere(parsed.pipes, pipe, f.field, IOC_VIRTUAL_FIELDS) ? postAggWheres : computedWheres).push(f);
             } else if (f.fieldRef && computedFieldNames.has(f.value)) {
               // Value references a computed field (e.g. threatScore > avg_threat) → must be in-memory
               computedWheres.push(f);
@@ -3634,7 +3635,7 @@ async function _executeExQLCore(query: string, tenantId: string | null, offset =
             || !!(iocPipeAhead && iocVirtualWheres.length > 0)
             || !!makeresultsPipeAheadAgg
             || !!dedupPipeAheadEarly;
-          skipDbAgg = needsInMemAgg;
+          skipDbAgg = needsInMemAgg; if (needsInMemAgg) computedWheres.push(...postAggWheres);
           if (!needsInMemAgg) {
             // security_logs has no 'severity' column — map to 'level' for GROUP BY
             const normAggPipe = aggPipe.args.field === "severity"
@@ -3668,8 +3669,15 @@ async function _executeExQLCore(query: string, tenantId: string | null, offset =
         }
         // multistats + ioclookup virtual-where: aggregation must happen after enrichment
         const preMultistatsPipeAhead = parsed.pipes.find(p => (p.type as string) === "multistats");
-        if (!aggPipe && preMultistatsPipeAhead && iocPipeAhead && iocVirtualWheres.length > 0) {
-          skipDbAgg = true;
+        if (!aggPipe && preMultistatsPipeAhead && iocPipeAhead && iocVirtualWheres.length > 0) skipDbAgg = true;
+        if (!aggPipe && preMultistatsPipeAhead) {
+          const exact = await exactMultistats({ table: securityLogs, where, pipes: parsed.pipes, tail: { match: applyInMemoryFilter, run: (r, ps) => _applyPP(r, ps as Pipe[]) },
+            blocked: computedWheres.length > 0 || deferredOrs.length > 0 || !!iocPipeAhead || !!makeresultsPipeAheadAgg || !!dedupPipeAheadEarly });
+          let msDays = CH_FANOUT_DAYS;
+          if (exact && tenantId) { try { msDays = Math.min(CH_FANOUT_DAYS, await (await import("./storageTieringEngine")).getWarmRetentionDays(tenantId)); } catch { /* keep CH_FANOUT_DAYS */ } }
+          const msCov = exact ? longRangeCoverageWarning(parsed.timeRange?.start?.getTime(), Date.now(), msDays) : null;
+          if (exact) return aggregateReceipt({ success: true, query, rows: exact.rows, totalCount: exact.total, executionMs: Date.now() - t0, columns: exact.rows.length ? Object.keys(exact.rows[0]) : [], ...(msCov || exact.notice ? { warnings: [msCov, exact.notice].filter(Boolean) as string[] } : {}) }, msCov);
+          computedWheres.push(...postAggWheres);
         }
 
         // Timechart pipe (skip DB path when makeresults generates synthetic data)
@@ -3766,7 +3774,7 @@ async function _executeExQLCore(query: string, tenantId: string | null, offset =
             // materialize hundreds of MB of security_logs rows (incl. rawPayload) per
             // request and amplify under concurrency (memory-pressure DoS surface).
             ? 50000
-          : inMemStatsPipeAhead || dedupIsComputedField || sortIsComputed
+          : inMemStatsPipeAhead || dedupIsComputedField || sortIsComputed || (skipDbAgg && !!aggPipe && !iocPipeAhead)
             ? Math.min(50000, Math.max(statsPoolBase * 50, 10000))
           : skipDbAgg
             ? Math.min(2000, Math.max(requestedLimit * 20, 500))
@@ -3873,6 +3881,7 @@ async function _executeExQLCore(query: string, tenantId: string | null, offset =
         const LEVEL_TO_SEV: Record<string, string> = { critical: "critical", error: "high", warn: "medium", info: "low", debug: "informational" };
         rows = rows.map(r => ({ ...r, severity: LEVEL_TO_SEV[r.level?.toLowerCase()] ?? r.level ?? null }));
         if (sortIsComputed && rows.length >= fetchLimit) sortSampleWarning = computedSortSampleWarning(String(sortPipe!.args.rawField ?? rawSortField), rows.length, totalCount);
+        if ((skipDbAgg || multistatsPipeAhead || inMemStatsPipeAhead) && !makeresultsPipeAheadAgg && rows.length >= fetchLimit) sortSampleWarning = pooledAggregateWarning(`"${query.slice(query.indexOf("|") + 1).trim().slice(0, 80)}"`, rows.length, totalCount) ?? sortSampleWarning;
         // Skip dedup pipe in applyPostProcessing when SQL-level DISTINCT ON already handled it.
         // Also skip stats/multistats when ioclookup+skipDbAgg: aggregation runs after ioclookup enrichment.
         const pipesForProcessing = useDistinctOnDedup
@@ -5805,12 +5814,12 @@ function applyPostProcessing(rows: any[], pipes: Pipe[], lateWheres?: Filter[]):
               return { ...r, [asName]: new Date(bucketMs).toISOString() };
             }
           }
-          const val = Number(raw ?? 0);
+          const val = raw == null || raw === "" ? NaN : Number(raw); // no value is no bucket, not the bucket that holds 0
           if (!isNaN(val)) {
             const bin = Math.floor(val / span) * span;
             return { ...r, [asName]: `${bin}-${bin + span}` };
           }
-          return { ...r, [asName]: String(raw ?? "") };
+          return { ...r, [asName]: raw == null || raw === "" ? null : String(raw) };
         });
       }
       // risk pipe — pre-apply so riskScore exists as a group/agg field and for pre-stats where filters
@@ -6255,12 +6264,12 @@ function applyPostProcessing(rows: any[], pipes: Pipe[], lateWheres?: Filter[]):
           }
         }
         // Numeric fields: bucket into numeric ranges
-        const val = Number(raw ?? 0);
+        const val = raw == null || raw === "" ? NaN : Number(raw); // no value is no bucket, not the bucket that holds 0
         if (!isNaN(val)) {
           const bin = Math.floor(val / span) * span;
           return { ...r, [asName]: `${bin}-${bin + span}` };
         }
-        return { ...r, [asName]: String(raw ?? "") };
+        return { ...r, [asName]: raw == null || raw === "" ? null : String(raw) };
       });
     }
   }
@@ -8311,27 +8320,7 @@ export function mergeGroupCounts(pgRows: any[], groupKey: string, countKey: stri
  * group instead of N. Behaviour-identical to the block executeAggregation used to
  * inline. Pure; exported for tests.
  */
-export function applyAggTrailingPipes(rows: any[], allPipes?: Pipe[]): any[] {
-  if (!allPipes) return rows;
-  let out = rows;
-  const sortPipeDown = allPipes.find(p => p.type === "sort");
-  if (sortPipeDown) {
-    const sf = sortPipeDown.args.field, sd = sortPipeDown.args.direction;
-    out = [...out].sort((a, b) => {
-      const av = a[sf], bv = b[sf];
-      if (av === null && bv === null) return 0;
-      if (av === null) return 1;
-      if (bv === null) return -1;
-      const diff = typeof av === "number" && typeof bv === "number" ? av - bv : String(av).localeCompare(String(bv));
-      return sd === "asc" ? diff : -diff;
-    });
-  }
-  for (const pipe of allPipes) {
-    if (pipe.type === "head") out = out.slice(0, pipe.args.n);
-    else if (pipe.type === "tail") out = pipe.args.n > 0 ? out.slice(-pipe.args.n) : [];
-  }
-  return out;
-}
+export { applyAggTrailingPipes };
 
 function stripWarning(result: ExQLResult, warning: string): ExQLResult {
   if (!result.warnings) return result;
@@ -8584,11 +8573,9 @@ async function executeAggregation(
     }
     const [result] = await db.select({ value: aggExpr2 }).from(table).where(where);
     const val = result?.value ?? 0;
-    let totalOnlyRows: any[] = [{ [alias]: val }];
+    let totalOnlyRows: any[] = finishAggregate([{ [alias]: val }], pipe, allPipes, { match: applyInMemoryFilter, run: (r, ps) => applyPostProcessing(r, ps as Pipe[]) }).rows;
     if (allPipes) {
-      const postPipes = allPipes.filter(p =>
-        ["eval", "rename", "replace", "coalesce", "addtotals", "fillnull", "transpose", "format", "table", "fields"].includes(p.type as string)
-      );
+      const postPipes = allPipes.filter(p => ["table", "fields"].includes(p.type as string));
       if (postPipes.length > 0) totalOnlyRows = applyPostProcessing(totalOnlyRows, postPipes);
     }
     return { success: true, query, rows: totalOnlyRows, totalCount: totalOnlyRows.length, executionMs: Date.now() - t0, columns: totalOnlyRows.length > 0 ? Object.keys(totalOnlyRows[0]) : [alias], ...(coverageWarning ? { warnings: [coverageWarning] } : {}) };
@@ -8612,7 +8599,7 @@ async function executeAggregation(
   const aggSql = isAggregatableJsonbPath(aggField)
     && !["values", "list", "first", "last", "mode", "dc", "distinct", "min", "max"].includes((pipe.args.fn || "count").toLowerCase())
     ? jsonbNumericExpr(aggSqlRaw) : aggSqlRaw;
-  const limit = Math.min(Math.max(1, pipe.args.n || 50), 1000);
+  const limit = groupReadLimit(pipe);
   const isRare = pipe.type === "rare";
 
   let aggExpr: any;
@@ -8714,7 +8701,7 @@ async function executeAggregation(
   // coercion too: a string aggregation (values/list/first/…) is not a number, so
   // `Number(...)` produced NaN that leaked into the chart summary.
   const values: Record<string, number> = {};
-  for (const r of results) {
+  for (const r of results.slice(0, Math.max(GROUP_DISPLAY_DEFAULT, pipe.args.n || 0))) {
     const keyParts: string[] = [];
     for (let i = 0; i < groupFields.length; i++) keyParts.push(String((r as any)[`key${i}`] ?? "null"));
     const compositeKey = keyParts.join(" | ") || "null";
@@ -8749,25 +8736,16 @@ async function executeAggregation(
   // Apply the trailing `sort` + `head`/`tail` pipes (e.g. | stats count by X |
   // sort count desc | head 5). Shared with the cross-tier COUNT fan-out so the
   // same ordering/limit is honoured after a PG+CH merge — see applyAggTrailingPipes.
-  rows = applyAggTrailingPipes(rows, allPipes);
-
-  // Apply post-processing pipes that executeAggregation otherwise bypasses
-  if (allPipes) {
-    const postPipes = allPipes.filter(p =>
-      ["transpose", "eval", "rename", "replace", "coalesce", "addtotals", "fillnull",
-       "delta", "accum", "eventstats", "streamstats", "sample", "bin", "format"].includes(p.type as string)
-    );
-    if (postPipes.length > 0) rows = applyPostProcessing(rows, postPipes);
-  }
+  const fin = finishAggregate(rows, pipe, allPipes, { match: applyInMemoryFilter, run: (r, ps) => applyPostProcessing(r, ps as Pipe[]) }); rows = fin.rows;
 
   return {
     success: true, query,
     rows,
-    totalCount: rows.length,
+    totalCount: Math.max(rows.length, fin.total),
     executionMs: Date.now() - t0,
     columns: rows.length > 0 ? Object.keys(rows[0]) : [...groupFields, aggLabel],
     aggregation: { groupBy: groupField, values },
-    ...(coverageWarning ? { warnings: [coverageWarning] } : {}),
+    ...(coverageWarning || fin.notice ? { warnings: [coverageWarning, fin.notice].filter(Boolean) as string[] } : {}),
   };
 }
 
@@ -8968,6 +8946,7 @@ export function validateExQL(query: string): ExQLValidation {
       }
       continue;
     }
+    if (/^(?:multi|event|stream)?stats$/.test(cmd)) for (const fn of unknownStatFunctions(seg)) { argErrors.push(`${cmd}: "${fn}" is not a statistic`); warnings.push(`"${fn}(…)" in ${cmd} is not a statistic — it would have been answered with a row count under that name. See the statistics list in the ExQL reference.`); }
     // Validate the field referenced by a `where` clause.
     if (cmd === "where") {
       // Every leaf of the body, NOT and parens stripped (server/exqlWhereLeaves.ts).
@@ -9147,7 +9126,8 @@ export function structuredExQLPreflight(query: string): { status: number; body: 
       },
     };
   }
-  const v = validateExQL(query);
+  let v: ReturnType<typeof validateExQL>; // an out-of-range `last N` throws in the parser: that is the caller's 400, not a 500
+  try { v = validateExQL(query); } catch (e: any) { if (/^Invalid time range value/.test(String(e?.message))) return { status: 400, body: { error: String(e.message) } }; throw e; }
   if (v.unknownCommands.length > 0 || v.argErrors.length > 0) {
     const firstSuggestion = v.unknownCommands.map((c: string) => v.suggestions[c]).find(Boolean);
     return {

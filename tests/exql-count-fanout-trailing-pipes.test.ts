@@ -91,10 +91,14 @@ async function main() {
 
   // Revert detector #2: executeAggregation shares the same helper (so the pure
   // behaviour pinned above is the one production actually runs).
-  ok(/rows = applyAggTrailingPipes\(rows, allPipes\)/.test(engine),
-    "executeAggregation routes its trailing pipes through the shared helper");
-  ok((engine.match(/applyAggTrailingPipes\(/g) || []).length >= 3,
-    "the helper is defined + used at both the single-tier and cross-tier sites");
+  // The single-tier path now runs its trailing pipes in written order over EVERY
+  // group (finishAggregate, tests/an-aggregate-counts-every-matching-row.test.ts);
+  // the helper moved to the same module and the engine re-exports it.
+  ok(/const fin = finishAggregate\(rows, pipe, allPipes, /.test(engine),
+    "executeAggregation routes its trailing pipes through finishAggregate");
+  const exact = readFileSync(new URL("../server/exqlExactAggregate.ts", import.meta.url), "utf8");
+  ok(/export function applyAggTrailingPipes\(/.test(exact) && /export \{ applyAggTrailingPipes \};/.test(engine),
+    "the helper is defined once and still exported from the engine for the cross-tier site");
 }
 
 main().then(() => {

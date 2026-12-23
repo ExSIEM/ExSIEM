@@ -232,6 +232,16 @@ Not keywords: a bare IPv4 address or CIDR (it stays the exact `ip:` pivot, sourc
 or destination), anything with an operator (`message in 4625`,
 `sourceIp in_referenceset "Bad IPs"`, `user=jdoe`), and the routing word `logs`.
 
+A bare address is the same condition as `ip:` with that address wherever it
+stands in the base segment: `203.0.113.6 last 7d | stats count` counts the events
+that address is the source or destination of, `NOT 203.0.113.6` excludes it, and
+two addresses are two conditions. Until 2026-12-23 only the Log Search bar
+rewrote a bare address, and only when the query had no pipe; anywhere else the
+address was removed from the keyword text and nothing took its place, so the
+query answered with every log of the window. An address inside quotes, the
+operand of a comparison (`message contains 10.0.0.5`) or one side of an `OR` is
+not a pivot.
+
 The same rule holds on every tier: the hot store evaluates it in SQL
 (`server/exqlKeywordSearch.ts`), ClickHouse narrows by a superset over the row's
 text and both documents and the engine applies the exact rule to what comes
@@ -451,8 +461,8 @@ order, each stripping its matched text out of the query:
 2. **`last N<unit>`**: `last 24h`, `last 7d`, `last 30m`, `last 2w`.
    Units: `h`/`hr`/`hour`/`hours`, `d`/`day`/`days`, `w`/`week`/`weeks`,
    `m`/`min`/`minute`/`minutes` (**`m` is minutes, not months**). `N` must
-   be `1`–`10000` or the query **throws**: `"Invalid time range value: N.
-   Must be between 1 and 10000."` The upper bound is always "now" — future-
+   be `1`–`10000` or the query is refused (HTTP 400 on the API): `"Invalid time
+   range value: N. Must be between 1 and 10000."` The upper bound is always "now" — future-
    dated rows are excluded.
 3. **`from YYYY-MM-DD[THH:MM:SS[.fff][Z|±HH:MM]] to YYYY-MM-DD[...]`**, or `from
    ...` alone (open-ended). Fractional seconds are part of the time in every
@@ -517,7 +527,7 @@ execution notes read directly from the implementation:
 | `accum` | `accum <field> [as <name>]` | Running total; default alias `accum_<field>` |
 | `addtotals` | `addtotals [col=name]` | Appends a totals row; `col=` names it (default `_totals`) |
 | `transpose` | `transpose [header_field=<f>]` | Pivots rows to columns |
-| `bin` (alias `bucket`) | `bin <field> span=N [as name]` | Equal-width numeric bucketing; `span=N<unit>` where `M`=month, `m`=minute (case matters); default alias `<field>_bin` |
+| `bin` (alias `bucket`) | `bin <field> span=N [as name]` | Equal-width numeric bucketing; `span=N<unit>` where `M`=month, `m`=minute (case matters); default alias `<field>_bin`. A row with no value for the field gets no bucket (`null`), not the bucket that holds 0 |
 | `replace` | `replace <field> pattern="regex" with="str"` | Also accepts sed-style `s/pattern/replacement/[flags]` and arrow syntax `val1->val2` |
 | `coalesce` | `coalesce f1 f2 as result` | First non-null/non-empty value across the fields; default alias `coalesced` |
 | `concatv` (alias `concat`) | `concatv f1 f2 as result [sep=" "]` | Space- or comma-separated field lists; default separator is one space; default alias `concat_result` |
@@ -675,13 +685,43 @@ auth last 24h | rex field=message "for (?<who>[a-z_]+) from" | top 10 who
 logs last 7d  | bin threatScore span=10 as score_range | count by score_range
 ```
 
-The grouping is done in memory, after those pipes have run, so the counts are
-over the same rows a `stats count by` on the computed field reports — the two
-agree by construction. One consequence worth knowing: `count by` over a
-computed field cannot push down to SQL, so it reads rows up to the engine's
-in-memory ceiling ([§11](#11-row-limits-and-pagination)) rather than
-aggregating in the database. Group by a real column when one exists and the
-query spans a long window.
+The grouping is done in memory, after those pipes have run, so it cannot be
+pushed down to SQL: it reads the newest **50,000** matching rows. When the query
+matches no more than that the counts are exact. When it matches more, the result
+carries a warning — *Computed over the 50,000 most recent of N matching rows* —
+because the figures are then for that sample and not for the match set. Add a
+filter (`message contains "Failed password"` before the `rex`) or narrow the
+window until the query matches fewer rows; group by a real column when one
+exists.
+
+### What is counted by the database
+
+Everything that can be, over every matching row of the hot and warm tiers:
+
+- a single statistic, grouped or not (`count by user`, `stats avg(port) by source`);
+- **several statistics at once** — `stats count, distinct(user), max(port) by
+  category`, `multistats …` — when every field is a column or a document path.
+  `list(field)` has no bounded SQL form and stays in memory, as does any
+  multi-statistic query with an `eval`/`rex`/`dedup`/`ioclookup` before it;
+- **a filter on the result** — `count by source | where count > 5000`,
+  `stats count as n by user | where n > 20`, `stats count | where count > 100`,
+  and a `where` on a field an `eval` *after* the aggregate derives
+  (`| eval pct = count / 10 | where pct > 5`). The pipes after an aggregate run in
+  the order they are written, over all of its groups.
+
+Until 2026-12-23 the last two were worked out in memory over a pool of the
+newest rows and reported as the answer: over a week of 436,430 events
+`stats count, distinct(user) by category` gave `syslog 44,628` (the table held
+145,425) and `count by source | where count > 5000` listed 2 sources of 9.
+
+**How many groups come back.** `top N` and `rare N` return N. Any other grouped
+aggregate reads up to 10,000 groups, runs the pipes that follow over all of them
+(`count by user | sort count asc | head 5` is the five smallest of every user),
+and shows the 50 largest unless the query says `| head N`. `totalCount` is the
+number of groups, and a result cut to 50 says *Showing 50 of N groups*.
+
+**An unknown statistic is refused** (`stats bogus(port)` → *"bogus" is not a
+statistic*). It used to be answered with a row count under that name.
 
 ### A name that cannot group says so
 

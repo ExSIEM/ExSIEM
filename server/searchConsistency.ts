@@ -32,6 +32,7 @@
 
 import { sql } from "drizzle-orm";
 import { createChildLogger } from "./logger";
+import { VIRTUAL_SOURCE_FAMILIES } from "./exqlVirtualSources";
 
 // The db module is imported lazily inside the probe: it throws at import time
 // when DATABASE_URL is unset, and the pure helpers below (term extraction,
@@ -92,6 +93,33 @@ export function extractHighValueTerms(query: string): string[] {
   for (const t of tokens) push(t.replace(/^["']+|["']+$/g, ""));
 
   return terms.slice(0, 5);
+}
+
+const NON_LOG_SOURCE = /^\s*(?:alerts|offenses|iocs|assets|network|rules|correlations|users|playbooks|agents|tenants|blade:\w+)\b/i;
+
+/**
+ * The terms the zero-result probe looks for, read from a query as ExQL.
+ *
+ * `extractHighValueTerms` reads prose. Given ExQL it also picked up things that
+ * are not search terms, and the probe then reported accepted events "matching"
+ * them beside a correct zero:
+ *
+ *   users | where status = locked            → 82 events match "users" (a different table)
+ *   auth last 24h | where level = error …    → events match "auth" (the routing word)
+ *   logs from 2026-12-10T00:00:00Z to …      → events match "2026-12-" (half a timestamp)
+ *   … | rex "CVSS:(?P<cvss>[0-9.]+)" …       → events match the pattern, as literal text
+ *
+ * A query over another source has no log evidence to probe; the leading word
+ * that routes to a log family, an absolute date and a quoted regular expression
+ * are not terms.
+ */
+export function probeTerms(query: string): string[] {
+  if (NON_LOG_SOURCE.test(query)) return [];
+  const lead = /^\s*([A-Za-z_]\w*)(?=\s|\||$)(?!\s*[:=])/.exec(query)?.[1]?.toLowerCase();
+  let q = lead && `_virtual_${lead}` in VIRTUAL_SOURCE_FAMILIES ? query.replace(/^\s*\w+/, " ") : query;
+  q = q.replace(/\b\d{4}-\d{2}-\d{2}(?:[T ]\d{2}:\d{2}(?::\d{2}(?:\.\d+)?)?)?(?:Z|[+-]\d{2}:?\d{2})?/g, " ")
+    .replace(/"[^"]*[()\[\]{}\\|*+?^$][^"]*"|'[^']*[()\[\]{}\\|*+?^$][^']*'/g, " ");
+  return extractHighValueTerms(q);
 }
 
 /** Parse a `last Nh/Nd/...` window out of an ExQL string; default 24h, capped. */
@@ -207,7 +235,7 @@ export async function zeroResultConsistencyCheck(opts: {
   const tenantId = opts.tenantId;
   if (!tenantId) return null;
 
-  const terms = extractHighValueTerms(opts.originalQuery);
+  const terms = probeTerms(opts.originalQuery);
   const windowMs = probeWindowMs(opts.exqlQuery);
   const eff = opts.effectiveFilters ?? {};
   const since = eff.start ?? new Date(Date.now() - windowMs);

@@ -5204,6 +5204,10 @@ jobs:
         run: npx tsx tests/the-cold-archive-filters-as-it-reads.test.ts
         timeout-minutes: 10
       - if: *j10s6
+        name: An aggregate counts every matching row
+        run: npx tsx tests/an-aggregate-counts-every-matching-row.test.ts
+        timeout-minutes: 10
+      - if: *j10s6
         name: The playbook builder sets what a step does
         run: npx tsx tests/the-playbook-builder-can-set-what-a-step-does.test.ts
         timeout-minutes: 10
