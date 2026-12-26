@@ -1634,9 +1634,14 @@ Four things it will not do:
   by the database over the whole match set. A count grouped by a field an `eval`
   or `rex` produced (`rex "Failed password for (?P<who>\w+)" | top 5 who`) has no
   SQL form; it is read 50,000 rows at a time and added up, so it too covers every
-  row — about eight seconds for 436,000 events, up to two million. A statistic
-  that cannot be added up that way (an average or distinct count over a computed
-  field) reads the newest 50,000 matching rows and, when more matched, says so. A grouped count
+  row — about eight seconds for 436,000 events, up to two million. Sums, minimums,
+  maximums and averages over a computed field are exact the same way. A statistic
+  that cannot be added up (a distinct count or percentile over a computed field)
+  reads the newest 50,000 matching rows and, when more matched, says so. **ExQL
+  is checked against the database**: `tests/exql-agrees-with-the-database.test.ts`
+  asks ExQL and PostgreSQL the same 106 questions over 60,000 events on every
+  commit — filters, operators, boolean logic, grouping, statistics, computed
+  fields, paging and time ranges — and requires the same answer. A grouped count
   lists 50 groups unless the query says `| head N`, and reports how many there are.
 - **It does not answer a question you did not ask.** An IP address typed by
   itself (`203.0.113.6`, with or without a time range or a pipe) is that address

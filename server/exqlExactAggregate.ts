@@ -103,7 +103,7 @@ function compare(a: any, b: any): number {
 
 /** Pipes that reshape aggregated rows; they run through the engine's own post-processor. */
 const RESHAPING = new Set(["transpose", "eval", "rename", "replace", "coalesce", "addtotals", "fillnull",
-  "delta", "accum", "eventstats", "streamstats", "sample", "bin", "format"]);
+  "delta", "accum", "eventstats", "streamstats", "sample", "bin", "format", "join"]);
 
 type Tail = { match: (row: any, f: Filter) => boolean; run: (rows: any[], pipes: PipeLike[]) => any[] };
 
@@ -159,7 +159,7 @@ export function finishAggregate(
   const total = out.length;
   const notices: string[] = [];
   if (overRead) notices.push(`More than ${many(GROUP_READ_LIMIT)} groups matched; the ${many(GROUP_READ_LIMIT)} largest were read, so a sort or filter after the aggregate covers those only.`);
-  if (!r.sliced && !ranked && !agg.args?.totalOnly && out.length > GROUP_DISPLAY_DEFAULT) {
+  if (!r.sliced && !ranked && !agg.args?.totalOnly && agg.type !== "multistats" && out.length > GROUP_DISPLAY_DEFAULT) {
     notices.push(`Showing ${GROUP_DISPLAY_DEFAULT} of ${many(total)}${overRead ? "+" : ""} groups — add "| head N" to list more.`);
     out = out.slice(0, GROUP_DISPLAY_DEFAULT);
   }
@@ -303,4 +303,22 @@ export function pooledAggregateWarning(what: string, read: number, matched: numb
   return `Computed over the ${n(read)} most recent of ${n(matched)} matching rows: ${what} is worked out in memory ` +
     `because it reads a value the database does not store as a column, so these figures are for that sample, ` +
     `not for the whole match set. Narrow the time range or add a filter until the query matches fewer than ${n(read)} rows.`;
+}
+
+/**
+ * The group keys of an in-memory multi-statistic pipe, as the rows carry them.
+ *
+ * `eval host = lower(source) | stats sum(port) as s, count as c by host`
+ * returned ONE group. `host` is also a spelling of the `hostname` column, so
+ * the parser normalised the key to `hostname` — and the rows carry the field
+ * the eval made, `host`. Every row grouped under "no value". (A single
+ * statistic already fell back to the name as written.) Where the rows carry
+ * the name as written, that is the key.
+ */
+export function groupKeysAsCarried(args: { byFields?: string[]; rawByFields?: string[] }, rows: readonly any[]): string[] {
+  const sample = rows.slice(0, 50);
+  return (args.byFields ?? []).map((f, i) => {
+    const raw = args.rawByFields?.[i];
+    return raw && raw !== f && sample.some((r) => r != null && raw in r) ? raw : f;
+  });
 }

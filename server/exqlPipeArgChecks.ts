@@ -20,6 +20,13 @@
 import { VIRTUAL_SOURCE_FAMILIES } from "./exqlVirtualSources";
 import { NON_LOG_SOURCES } from "./exqlGroupKeyWarnings";
 
+/**
+ * Rows read from the right-hand source of a `join source=X`. It was the source's
+ * default page (1,000 rows, newest first), so a tenant with more alerts than that
+ * joined against some of them and said nothing.
+ */
+export const JOIN_RIGHT_ROWS = 10_000;
+
 /** A source a `join source=` may name: a first-class source or a log family. */
 export function isJoinableSource(name: string): boolean {
   const n = name.toLowerCase();

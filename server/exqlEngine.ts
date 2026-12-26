@@ -102,7 +102,7 @@ import { documentPathPredicates } from "./exqlDocumentPathSql";
 import { ungroupableKeyFindings, emptyBucketWarning } from "./exqlGroupKeyWarnings";
 import { hydratePayloadFields, payloadFieldRefs, readPayloadPath, isAggregatableJsonbPath, jsonbNumericExpr } from "./exqlPayloadFields";
 import { computedSortSampleWarning } from "./exqlComputedSort";
-import { applyAggTrailingPipes, isPostAggregateWhere, groupReadLimit, finishAggregate, exactMultistats, pooledAggregateWarning, unknownStatFunctions, GROUP_DISPLAY_DEFAULT } from "./exqlExactAggregate";
+import { applyAggTrailingPipes, isPostAggregateWhere, groupReadLimit, finishAggregate, exactMultistats, pooledAggregateWarning, unknownStatFunctions, groupKeysAsCarried, GROUP_DISPLAY_DEFAULT } from "./exqlExactAggregate";
 import { groupTopRare, countOrSum } from "./exqlComputedGrouping";
 import { parseTimeRange, resolveTimeRange, buildTimeRange, EXQL_PIPE_FIRST_RX, type ExqlTimeRange } from "./exqlTimeWindow";
 import { whereLeaves, leafFieldToken, EXQL_WHERE_FIELD_RX } from "./exqlWhereLeaves";
@@ -138,7 +138,7 @@ const _CH_PRIMARY_ON = /^(1|on|true)$/i.test(process.env.EXQL_CH_PRIMARY ?? "");
 // The bounded-count settings and ExQLExecuteOptions live in ./exqlCountBudget
 // (moved out whole to keep this module under the size ratchet).
 import { exqlCountBudget, type ExQLExecuteOptions, type ExQLSampleInfo } from "./exqlCountBudget";
-import { exactWhenSampled, fitPool } from "./exqlSlicedAggregate"; import { pipeArgProblems, isJoinableSource, applyJoinPipe, joinPrecedesAggregate } from "./exqlPipeArgChecks";
+import { exactWhenSampled, fitPool, wheresStillToApply } from "./exqlSlicedAggregate"; import { pipeArgProblems, isJoinableSource, applyJoinPipe, joinPrecedesAggregate, JOIN_RIGHT_ROWS } from "./exqlPipeArgChecks";
 export { exqlCountBudget, type ExQLExecuteOptions };
 
 const log = createChildLogger("exql");
@@ -3616,6 +3616,22 @@ async function _executeExQLCore(query: string, tenantId: string | null, offset =
 
         // Aggregation pipes
         const aggPipe = parsed.pipes.find(p => p.type === "count" || p.type === "top" || p.type === "rare" || p.type === "stats");
+        // Pre-populate rightRows for join pipes (source= sub-query) — before the aggregate branch: `count by sourceIp | join …` needs them too.
+        for (const pipe of parsed.pipes) {
+          if ((pipe.type as string) === "join" && pipe.args.rightSource && isJoinableSource(pipe.args.rightSource) && pipe.args.rightRows.length === 0) {
+            try {
+              const subResult = await executeExQL(/\|/.test(pipe.args.rightSource) ? pipe.args.rightSource : `${pipe.args.rightSource} | head ${JOIN_RIGHT_ROWS}`, tenantId);
+              if (subResult.success) pipe.args.rightRows = subResult.rows;
+            } catch { /* leave rightRows empty on sub-query failure */ }
+            // EXQL-002: resolve alerts/offenses sourceIp from log evidence — see backfillJoinSourceIp.
+            if (pipe.args.onField === "sourceIp" && pipe.args.rightRows.length > 0 && tenantId) {
+              try {
+                const rightSourceName = parseExQL(pipe.args.rightSource).source;
+                await backfillJoinSourceIp(pipe.args.rightRows, rightSourceName, tenantId);
+              } catch { /* leave rightRows as fetched on backfill failure */ }
+            }
+          }
+        }
         if (aggPipe) {
           // Check if any GROUP BY field is a computed (non-DB) field (e.g. from | bin or | eval).
           // If so, we must fetch rows first, apply pre-processing, then aggregate in-memory.
@@ -3888,22 +3904,6 @@ async function _executeExQLCore(query: string, tenantId: string | null, offset =
           : (iocPipeAhead && skipDbAgg)
             ? parsed.pipes.filter(p => p !== aggPipe && (p.type as string) !== "multistats")
             : parsed.pipes;
-        // Pre-populate rightRows for join pipes that specify a source= sub-query
-        for (const pipe of parsed.pipes) {
-          if ((pipe.type as string) === "join" && pipe.args.rightSource && isJoinableSource(pipe.args.rightSource) && pipe.args.rightRows.length === 0) {
-            try {
-              const subResult = await executeExQL(pipe.args.rightSource, tenantId);
-              if (subResult.success) pipe.args.rightRows = subResult.rows;
-            } catch { /* leave rightRows empty on sub-query failure */ }
-            // EXQL-002: resolve alerts/offenses sourceIp from log evidence — see backfillJoinSourceIp.
-            if (pipe.args.onField === "sourceIp" && pipe.args.rightRows.length > 0 && tenantId) {
-              try {
-                const rightSourceName = parseExQL(pipe.args.rightSource).source;
-                await backfillJoinSourceIp(pipe.args.rightRows, rightSourceName, tenantId);
-              } catch { /* leave rightRows as fetched on backfill failure */ }
-            }
-          }
-        }
         // Split computed wheres: late ones reference eventstats-computed fields and must run after eventstats
         const lateComputedWheres = computedWheres.filter(f => f.fieldRef && computedFieldNames.has(f.value));
         const earlyComputedWheres = computedWheres.filter(f => !(f.fieldRef && computedFieldNames.has(f.value)));
@@ -3936,7 +3936,7 @@ async function _executeExQLCore(query: string, tenantId: string | null, offset =
         // filters before aggregation, and the aggregated rows no longer carry the filter field.
         const statsHandledComputedWhere = !!aggPipe && inMemStatsPipeAhead;
         if (earlyComputedWheres.length > 0 && !statsHandledComputedWhere) {
-          rows = rows.filter(r => earlyComputedWheres.every(f => applyInMemoryFilter(r, f)));
+          rows = rows.filter(r => wheresStillToApply(earlyComputedWheres, multistatsPipeAhead).every(f => applyInMemoryFilter(r, f)));
           if (earlyComputedWheres.length > 0) totalCount = rows.length;
         }
         // Apply in-memory sort for computed/non-DB fields (e.g. riskScore from risk pipe)
@@ -6514,7 +6514,7 @@ export function applyPostProcessing(rows: any[], pipes: Pipe[], lateWheres?: Fil
   const multistatsPipe = pipes.find(p => (p.type as string) === "multistats");
   if (multistatsPipe) {
     const fns: Array<{ fn: string; field?: string; as: string }> = multistatsPipe.args.fns ?? [];
-    const byFields: string[] = multistatsPipe.args.byFields ?? [];
+    const byFields: string[] = groupKeysAsCarried(multistatsPipe.args, result);
     const groupMap = new Map<string, { keys: Record<string, any>; vals: Record<string, any[]> }>();
     for (const r of result) {
       const key = (byFields ?? []).map(f => String(r[f] ?? "")).join("|");

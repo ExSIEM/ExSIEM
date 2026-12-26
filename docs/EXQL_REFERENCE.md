@@ -689,7 +689,8 @@ The grouping is done in memory, after those pipes have run, so it cannot be
 pushed down to SQL. The engine reads matching rows into a pool of **50,000**.
 
 **A count adds up, so it is exact.** When more rows match than the pool holds,
-`count by`, `top`, `rare` and a single `stats` of `count`, `sum`, `min` or `max`
+`count by`, `top`, `rare`, a `stats` of `count`, `sum`, `min`, `max` or `avg`
+(grouped or a single total), and several of `count`/`sum`/`min`/`max` at once,
 are answered a pool at a time — the newest 50,000 rows, then the next — and the
 groups are merged; the pipes after the aggregate run once, over the merged
 groups. Over a week of 436,430 events
@@ -700,8 +701,9 @@ before the aggregate to work on one row at a time (`where`, `eval`, `rex`,
 `split`, `mvexpand`, `join`), a time range on the query, and no more than 2,000,000
 matching rows or 60 seconds.
 
-**Anything else over more than 50,000 rows is a sample, and says so.** An
-`avg`, `distinct`, percentile or multi-statistic over a computed field, or a
+**Anything else over more than 50,000 rows is a sample, and says so.** A
+`distinct`, a percentile, `stddev`, or a multi-statistic that includes one of
+them or an `avg`, over a computed field, or a
 query with a `dedup`, `head` or `streamstats` before the aggregate,
 reads the newest 50,000 matching rows; the result carries a warning —
 *Computed over the 50,000 most recent of N matching rows* — and a `sampled`
@@ -749,7 +751,16 @@ HTTP 400 with the reason from the search routes.
 counts the joined rows. Until 2026-12-25 the count ran first, over rows that had
 not been joined, and the join then wrote one right-hand row's value into the
 single group; a `where join_severity is_not_null` before the count dropped
-every row. A row with no value for the join key matches nothing.
+every row. A row with no value for the join key matches nothing. A join
+written *after* an aggregate (`count by sourceIp | join source=alerts on
+sourceIp keep severity`) adds its fields to the groups. The right-hand source
+is read up to 10,000 rows, newest first (it was the source's default page of
+1,000).
+
+**A filter on a computed field before several statistics keeps its rows.**
+`eval x = port * 2 | where x > 100 | stats sum(x) as s, count as c` returned no
+row: the filter ran before the statistics, as written, and then a second time on
+their result, which has no `x`.
 
 **A filter on a count works on alerts and offenses too**:
 `alerts | count by severity | where count > 5`.

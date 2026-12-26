@@ -133,6 +133,21 @@ are wired into `.github/workflows/ci.yml`. Prefer a check that reads ground trut
 source (`tests/parser-count-consistency.test.ts`, `tests/npm-install-contract.test.ts`)
 over one that pins a copy of it.
 
+## A search change is checked against the database
+
+`tests/exql-agrees-with-the-database.test.ts` seeds 60,000 events and asks ExQL and
+PostgreSQL the same question about a hundred ways — every filter shortcut, operator,
+boolean form, grouping, statistic, computed field, page and absolute time range — and
+requires the same answer. It exists because every wrong answer the engine has given was
+found by hand: a bare IP address that matched every log, multi-statistic counts taken
+from a 50,000-row sample, a `where count > N` that returned 2 groups of 9, a join that
+grouped rows before joining them. None had a failing test, because each test checked the
+shape someone already knew to be at risk.
+
+So a new query shape, or a fix to one, adds **a line there** — the ExQL and the SQL that
+means the same thing — as well as its own gate. The seed is larger than the engine's
+in-memory pool on purpose: an answer worked out over a sample cannot pass for the whole.
+
 ## A JSON parser's gate is derived, not written
 
 `server/parsers/jsonDispatch.ts` offers a JSON document only to the vendor parsers

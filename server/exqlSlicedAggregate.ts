@@ -17,8 +17,9 @@
  *     `where`, `join`, …) — a `dedup`, `streamstats` or `head` reads across rows, so its
  *     result over a slice is not a part of its result over the whole;
  *   - the aggregate must be `count by`, `top`, `rare`, or a single `stats` of
- *     `count`, `sum`, `min` or `max` — an average or a distinct count of slices
- *     is not the average or distinct count of the whole;
+ *     `count`, `sum`, `min`, `max` or `avg` — an average is carried as its sum
+ *     and its count of numeric values and divided once, at the end; a distinct
+ *     count or a percentile of slices is not that of the whole;
  *   - the pipes after the aggregate run once, over the merged groups.
  *
  * The slices are not guessed. Each run asks for "the newest rows of what is
@@ -42,6 +43,8 @@ import { finishAggregate } from "./exqlExactAggregate";
 import { splitPipesSafe } from "./exqlTextHelpers";
 
 type PipeLike = { type: string; args: any };
+type Merge = "sum" | "min" | "max";
+const AGGREGATES = new Set(["count", "top", "rare", "stats", "multistats"]);
 
 /** Most matching rows a sliced aggregate will read. Past this the sample stands. */
 export const SLICE_MAX_ROWS = 2_000_000;
@@ -50,7 +53,7 @@ export const SLICE_MAX_MS = 60_000;
 /** Pipes whose output for a row depends on that row alone. */
 const ROW_LOCAL = new Set(["where", "where_or", "eval", "rex", "extract", "bin", "replace", "coalesce", "fillnull",
   "len", "urldecode", "split", "concatv", "mvexpand", "join"]);
-const MERGEABLE_STATS = new Set(["count", "sum", "min", "max"]);
+const MERGEABLE_STATS = new Set(["count", "sum", "min", "max"]); // avg and mean: see slicePlan
 
 export interface SliceDeps {
   core: (query: string, tenantId: string | null, offset: number, opts?: ExQLExecuteOptions) => Promise<ExQLResult>;
@@ -63,19 +66,35 @@ export interface SliceDeps {
  * The query to run per slice and how to merge its rows — or null when the query
  * is not one whose slices add up.
  */
-export function slicePlan(query: string, pipes: readonly PipeLike[]): { sub: string; agg: PipeLike; merge: "sum" | "min" | "max"; rank: number | null } | null {
+export function slicePlan(query: string, pipes: readonly PipeLike[]): { sub: string; agg: PipeLike; merge: Merge | Merge[]; rank: number | null; avgAs?: string } | null {
   const segs = splitPipesSafe(query);
   if (segs.length !== pipes.length + 1) return null;
   const at = pipes.findIndex((p) => p.type === "count" || p.type === "top" || p.type === "rare" || p.type === "stats" || p.type === "multistats");
   if (at < 0) return null;
   const agg = pipes[at];
-  if (agg.type === "multistats" || agg.args?.totalOnly) return null;
+  // A single total (`stats count`) merges like one group. Several statistics merge
+  // column by column when each of them adds up.
+  if (agg.type === "multistats") {
+    const fns: Array<{ fn: string }> = agg.args?.fns ?? [];
+    if (fns.length === 0 || !fns.every((f) => MERGEABLE_STATS.has(String(f.fn).toLowerCase()))) return null;
+    if (pipes.slice(0, at).some((p) => !ROW_LOCAL.has(p.type)) || pipes.slice(at + 1).some((p) => AGGREGATES.has(p.type))) return null;
+    const sub = [...segs.slice(0, at + 2), "head 100000"].map((x) => x.trim()).join(" | ");
+    return { sub, agg, merge: fns.map((f) => { const n = String(f.fn).toLowerCase(); return n === "min" ? "min" : n === "max" ? "max" : "sum"; }), rank: null };
+  }
   if (pipes.slice(0, at).some((p) => !ROW_LOCAL.has(p.type))) return null;
   if (pipes.slice(at + 1).some((p) => p.type === "count" || p.type === "top" || p.type === "rare" || p.type === "stats" || p.type === "multistats")) return null;
   const fn = agg.type === "stats" ? String(agg.args?.fn ?? "count").toLowerCase() : "count";
-  if (!MERGEABLE_STATS.has(fn)) return null;
   let aggText = segs[at + 1].trim();
   let rank: number | null = null;
+  if (fn === "avg" || fn === "mean") {
+    // sum and count of the numeric values per slice; the division happens once, over the whole.
+    const field = String(agg.args?.rawFnField ?? agg.args?.fnField ?? "");
+    const by = /\sby\s+(.+)$/i.exec(aggText)?.[1];
+    if (!/^[\w.]+$/.test(field)) return null;
+    const sub = [...segs.slice(0, at + 1), `eval __n = if(isnum(${field}), 1, 0)`, `stats sum(${field}) as __s, sum(__n) as __n${by ? ` by ${by}` : ""}`, "head 100000"].map((x) => x.trim()).join(" | ");
+    return { sub, agg, merge: "sum", rank: null, avgAs: String(agg.args?.fnAlias ?? `${fn}_${agg.args?.fnField}`) };
+  }
+  if (!MERGEABLE_STATS.has(fn)) return null;
   if (agg.type === "top" || agg.type === "rare") {
     // The top N of a slice is not a part of the top N of the whole: count every group, rank once.
     if (/\sby\s/i.test(aggText) || !agg.args?.field) return null;
@@ -86,18 +105,27 @@ export function slicePlan(query: string, pipes: readonly PipeLike[]): { sub: str
   return { sub, agg, merge: fn === "min" ? "min" : fn === "max" ? "max" : "sum", rank };
 }
 
-/** Add one slice's groups into the running merge. The last column is the statistic; the rest are the key. */
-export function mergeGroups(into: Map<string, any>, rows: readonly any[], how: "sum" | "min" | "max"): void {
+/**
+ * Add one slice's groups into the running merge. The last `values` columns are
+ * statistics; the rest are the key.
+ */
+export function mergeGroups(into: Map<string, any>, rows: readonly any[], how: Merge | Merge[], values = Array.isArray(how) ? how.length : 1): void {
   for (const r of rows) {
     const cols = Object.keys(r);
-    const valueCol = cols[cols.length - 1];
-    const key = JSON.stringify(cols.slice(0, -1).map((c) => r[c] ?? null));
+    const key = JSON.stringify(cols.slice(0, -values).map((c) => r[c] ?? null));
     const have = into.get(key);
     if (!have) { into.set(key, { ...r }); continue; }
-    const a = have[valueCol], b = r[valueCol];
-    if (b == null) continue;
-    have[valueCol] = a == null ? b : how === "sum" ? Number(a) + Number(b) : how === "min" ? Math.min(Number(a), Number(b)) : Math.max(Number(a), Number(b));
+    cols.slice(-values).forEach((valueCol, i) => {
+      const a = have[valueCol], b = r[valueCol], h = Array.isArray(how) ? how[i] : how;
+      if (b == null) return;
+      have[valueCol] = a == null ? b : h === "sum" ? Number(a) + Number(b) : h === "min" ? Math.min(Number(a), Number(b)) : Math.max(Number(a), Number(b));
+    });
   }
+}
+
+/** Turn merged `__s` / `__n` into the average, rounded as the in-memory average is. */
+export function finishAverage(rows: any[], as: string): any[] {
+  return rows.map(({ __s, __n, ...key }) => ({ ...key, [as]: Number(__n) > 0 ? parseFloat((Number(__s) / Number(__n)).toFixed(4)) : 0 }));
 }
 
 /**
@@ -133,7 +161,7 @@ export async function exactWhenSampled(
     if (Date.now() - t0 > SLICE_MAX_MS) return first;
     const r = await deps.core(plan.sub, tenantId, 0, { ...opts, window: { start: from, end, endExclusive: true, fit: true } });
     if (!r.success) return first;
-    mergeGroups(merged, r.rows, plan.merge);
+    mergeGroups(merged, r.rows, plan.merge, plan.avgAs ? 2 : undefined);
     const cut = r.sampled?.cut;
     if (!cut) break;                      // the pool held everything that was left
     const next = new Date(cut.getTime() + 1);
@@ -141,8 +169,10 @@ export async function exactWhenSampled(
     end = next;
   }
 
-  let rows = [...merged.values()];
-  const valueCol = rows.length ? Object.keys(rows[0]).pop()! : "count";
+  let rows = plan.avgAs ? finishAverage([...merged.values()], plan.avgAs) : [...merged.values()];
+  // Order by the statistic (the first of several), largest first — smallest first for `rare`.
+  const cols = rows.length ? Object.keys(rows[0]) : ["count"];
+  const valueCol = cols[cols.length - (Array.isArray(plan.merge) ? plan.merge.length : 1)] ?? cols[cols.length - 1];
   const desc = plan.agg.type !== "rare";
   rows.sort((x, y) => (desc ? Number(y[valueCol] ?? 0) - Number(x[valueCol] ?? 0) : Number(x[valueCol] ?? 0) - Number(y[valueCol] ?? 0)));
   if (plan.rank != null) rows = rows.slice(0, plan.rank);
@@ -159,4 +189,21 @@ export async function exactWhenSampled(
       : undefined,
     warnings: warnings.length ? warnings : undefined,
   };
+}
+
+/**
+ * The filters on computed fields that still have to run on the rows a
+ * multi-statistic pipe produced.
+ *
+ * `eval x = port * 2 | where x > 100 | stats sum(x) as s, count as c` returned
+ * NO ROW. The in-memory processor applies the `where` before the statistics, as
+ * written; the engine then applied it a second time to the result — one row
+ * with `s` and `c` and no `x` — which no row can pass. (A single statistic was
+ * already exempt.) After a multi-statistic pipe only a filter on what it
+ * outputs — an alias or a group key — is left to apply.
+ */
+export function wheresStillToApply<F extends { field: string; rawField?: string }>(wheres: F[], multistats: PipeLike | undefined): F[] {
+  if (!multistats) return wheres;
+  const out = new Set<string>([...(multistats.args?.fns ?? []).map((f: any) => String(f.as)), ...(multistats.args?.byFields ?? []), ...(multistats.args?.rawByFields ?? [])]);
+  return wheres.filter((f) => out.has(f.field) || (f.rawField !== undefined && out.has(String(f.rawField))));
 }

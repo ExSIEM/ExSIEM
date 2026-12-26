@@ -59,12 +59,21 @@ console.log("\n2. which queries can be answered a pool at a time");
   ok(plan("logs last 7d | eval h = strftime(timestamp, \"%H\") | count by h | sort h asc")?.sub.endsWith("| count by h | head 100000"), "the pipes after the aggregate are left for the merged groups");
   ok(plan("logs last 7d | eval k = lower(source) | stats max(port) by k")?.merge === "max" && plan("logs last 7d | eval k = lower(source) | stats min(port) by k")?.merge === "min", "max and min merge as max and min");
   ok(plan("logs last 7d | eval k = lower(source) | stats sum(port) by k")?.merge === "sum", "sum merges as a sum");
-  ok(plan("logs last 7d | eval k = lower(source) | stats avg(port) by k") === null, "an average of slices is not the average: not sliced");
-  ok(plan("logs last 7d | eval k = lower(source) | stats distinct(user) by k") === null, "nor a distinct count");
+  const avg = plan("logs last 7d | eval k = lower(source) | stats avg(port) as ap by k");
+  ok(avg?.avgAs === "ap" && /eval __n = if\(isnum\(port\), 1, 0\) \| stats sum\(port\) as __s, sum\(__n\) as __n by k/.test(avg.sub), "an average is carried as its sum and its count of numeric values");
+  ok(sliced.finishAverage([{ k: "a", __s: 10, __n: 4 }, { k: "b", __s: 0, __n: 0 }], "ap").map((r: any) => r.ap).join() === "2.5,0", "…and divided once, at the end (no numeric value: 0, as the in-memory average gives)");
+  ok(plan("logs last 7d | eval k = lower(source) | stats distinct(user) by k") === null, "a distinct count of slices is not the distinct count: not sliced");
+  ok(plan("logs last 7d | eval k = lower(source) | stats p95(port) by k") === null, "nor a percentile");
+  ok(plan("logs last 7d | eval big = port * 10 | where big > 4000 | stats count")?.merge === "sum", "a single total after a computed filter merges like one group");
   ok(plan("logs last 7d | dedup user | eval k = lower(source) | count by k") === null, "a dedup before the aggregate reads across rows: not sliced");
   ok(plan("logs last 7d | head 500 | eval k = lower(source) | count by k") === null, "nor a head");
   ok(plan("logs last 7d | streamstats count as n | count by n") === null, "nor a streamstats");
-  ok(plan("logs last 7d | eval k = lower(source) | stats count, max(port) by k") === null, "several statistics at once keep their own path");
+  ok(JSON.stringify(plan("logs last 7d | eval k = lower(source) | stats count, max(port), min(port) by k")?.merge) === '["sum","max","min"]', "several statistics merge column by column when each adds up");
+  ok(plan("logs last 7d | eval k = lower(source) | stats count, distinct(user) by k") === null, "…and not at all when one of them does not");
+  const { wheresStillToApply } = sliced;
+  const ms = { type: "multistats", args: { fns: [{ as: "s" }, { as: "c" }], byFields: ["level"] } };
+  ok(wheresStillToApply([{ field: "x" }, { field: "c" }, { field: "level" }], ms).map((f) => f.field).join() === "c,level", "after several statistics only a filter on their output is left to apply");
+  ok(wheresStillToApply([{ field: "x" }], undefined).length === 1, "with no multi-statistic pipe every filter still applies");
   ok(plan("logs last 7d | where port > 5") === null, "a query with no aggregate has nothing to merge");
 }
 
@@ -198,8 +207,17 @@ if (live && requireLiveDb("a-computed-grouping-counts-every-row")) {
     ok(rsm.rows.length === 9 && rsm.rows.every((r: any) => sm.get(r.h) === r.sum_port), "stats sum(port)");
 
     console.log("  — what is not sliced still says so");
-    const avg = await exql(`logs ${W} | eval h = lower(source) | stats avg(port) by h`);
-    ok(sampledNote(avg) && avg.sampled?.read === 50_000 && avg.sampled?.matched === N, `an average keeps the sample and its warning  [${avg.sampled?.read} of ${avg.sampled?.matched}]`);
+    const av = await groups("lower(source)", "round(avg(port), 4)::float8");
+    const ravg = await exql(`logs ${W} | eval h = lower(source) | stats avg(port) by h`);
+    ok(ravg.rows.length === 9 && ravg.rows.every((r: any) => Math.abs(av.get(r.h)! - r.avg_port) < 0.0002) && !sampledNote(ravg), "stats avg(port) by an eval field is the average of every row");
+    const all = (await pool.query(`SELECT lower(source) k, count(*)::int c, max(port)::int m ${base} AND port * 2 > 4000 GROUP BY 1`, [tenant])).rows;
+    const multi = await exql(`logs ${W} | eval h = lower(source) | eval twice = port * 2 | where twice > 4000 | stats count as c, max(port) as m by h`);
+    ok(multi.rows.length === all.length && all.every((a: any) => { const r = multi.rows.find((x: any) => x.h === a.k); return r && r.c === a.c && r.m === a.m; }) && !sampledNote(multi),
+      `a filter on a computed field, then several statistics — it returned no row at all  [${multi.rows.length} groups]`);
+    const tot = await exql(`logs ${W} | eval twice = port * 2 | where twice > 4000 | stats count`);
+    ok(tot.rows[0]?.count === all.reduce((n: number, a: any) => n + a.c, 0), `…and then a single total  [${tot.rows[0]?.count}]`);
+    const dc = await exql(`logs ${W} | eval h = lower(source) | stats distinct(port) by h`);
+    ok(sampledNote(dc) && dc.sampled?.read === 50_000 && dc.sampled?.matched === N, `a distinct count keeps the sample and its warning  [${dc.sampled?.read} of ${dc.sampled?.matched}]`);
     const small = await exql(`logs from 2026-06-01T00:00:00Z to 2026-06-01T01:00:00Z | eval h = lower(source) | count by h`);
     ok(!sampledNote(small) && small.rows.reduce((n: number, r: any) => n + r.count, 0) === 4099, `a window that fits the pool is one run, as before  [${small.rows.reduce((n: number, r: any) => n + r.count, 0)} rows]`);
   } finally {

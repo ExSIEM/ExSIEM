@@ -50,6 +50,7 @@ and the fixes are part of the commit that published this file. They are describe
 | Four-node cluster: exactly-once drain, one leader, unclean failover | 100,000 / 100,000 persisted, 0 duplicates, never > 1 leader, survivor promoted **1.34 s** after `SIGKILL`; 3,574 events/s aggregate on one shared box — on a server sized for four nodes (see section 7 for the stock-server failures) | `tools/bench-cluster.ts` |
 | 50 analysts working the case queue, humanlike pace | 25 analysts open a case in **28 ms p50 / 81 ms p95**, 50 analysts in 201 / 481 ms; 0 errors; 50 simultaneous "Take next" → 50 distinct cases; counters exact | `tools/bench-case-analysts.ts` |
 | Threshold rules under a many-key burst (streaming engine) | **5,000 distinct keys × 5 events: every key fires, 0 lost, flush lag ≤ 252 ms**; the previous per-key recount lost 1,822 of the 5,000 (DETECTION LOST) on the same shape | `tools/bench-threshold-burst.ts` |
+| Grouping by a field that exists only after the row is read (`rex`, `eval`, `bin`, a computed filter), 400,000 events | **7 of 7 shapes exact against PostgreSQL in 3.3–6.5 s** on a 2-vCPU box; the 2 shapes that cannot be merged say they are a sample (section 11) | `tools/bench-exact-grouping.ts` |
 | BLADE baseline builder | **69–72× faster** than the two-pass version at n ≥ 1,000 | `tests/blade-perf.bench.ts` |
 
 ## 1. Cross-tier end to end — ingest, tiering, three-tier queries, economics
@@ -766,3 +767,55 @@ all have a row. That is throughput of the alert path, not of detection, and a
 
 **The recount is still there** behind `THRESHOLD_ENGINE=waiters` for one
 release; its scheduler, bounds and dirty-recount obligations are unchanged.
+
+## 11. Exact grouping by computed fields — and ExQL against the database (2026-12-26)
+
+```bash
+DATABASE_URL=… npx tsx tools/bench-exact-grouping.ts 400000
+DATABASE_URL=… npx tsx tests/exql-agrees-with-the-database.test.ts
+```
+
+**A different box from the campaign above:** 2 vCPU, 7 GB RAM, PostgreSQL 16 on
+the same host with a 3.5 GB database already in it. The seconds below do not
+compare with any other section; the verdict column is what transfers.
+
+Some groupings have no SQL form, because the field exists only after the row has
+been read — a `rex` capture, an `eval`, a `bin`, a filter on a computed field.
+The engine works them out in memory over a pool of 50,000 rows. Until
+2026-12-23 a query that matched more than the pool answered from the newest
+50,000 rows and said nothing; over a week of 436,430 simulated events
+`rex "Failed password for (?P<who>…)" | top 5 who` found no account at all.
+Counts, sums, minimums, maximums and averages add up, so those are now read a
+pool at a time and merged (`server/exqlSlicedAggregate.ts`).
+
+400,000 events in one tenant, written in clusters of 100 that share a timestamp
+(so every place a pool stops is inside a cluster), each shape compared with the
+SQL that means the same thing:
+
+| Shape | Seconds | Groups | Against PostgreSQL |
+|---|---:|---:|---|
+| `rex` capture \| `top 5` | 4.8 | 5 | exact |
+| `eval` \| `count by` \| `sort` | 5.5 | 24 | exact |
+| `eval` \| `stats avg(port) by` | 6.5 | 23 | exact |
+| `eval` \| `stats max(port) by` \| `where` | 4.7 | 23 | exact |
+| computed filter \| `stats count as …, max(port) as … by` | 4.5 | 3 | exact |
+| computed filter \| `stats count` | 4.6 | 1 | exact |
+| `bin` \| `count by` | 3.3 | 7 | exact |
+| `eval` \| `stats distinct(port) by` | 0.5 | 23 | **a sample** — the result says 50,000 of 400,000 |
+| `eval` \| `stats p95(port) by` | 0.5 | 23 | **a sample** — the result says 50,000 of 400,000 |
+
+The first run of this harness returned one group where there were 23 for the
+average: the grouping field was named `host`, which is also a spelling of a
+column, and the multi-statistic path grouped by the column. Fixed in the commit
+that added the harness.
+
+**The standing check.** `tests/exql-agrees-with-the-database.test.ts` runs on
+every commit: 60,000 events, 108 query shapes — every filter shortcut, operator,
+boolean form, grouping, statistic, computed field, page and absolute time range
+— each asked of ExQL and of PostgreSQL, all 108 required to agree. It takes
+about 25 seconds.
+
+**Bounds.** A sliced aggregate stops at 2,000,000 matching rows or 60 seconds
+and then returns the sample with its warning. It covers the hot and warm tiers,
+as every in-memory aggregate does. A join's right-hand side is read up to 10,000
+rows.
