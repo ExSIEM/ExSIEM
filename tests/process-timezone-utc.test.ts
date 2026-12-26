@@ -84,7 +84,9 @@ ok(/TZ_WAS_OVERRIDDEN/.test(INDEX) && /timezone pinned to UTC/i.test(INDEX),
 // together there, from the clock the query is being executed under.
 ok(/start: new Date\(now\.getTime\(\) - spec\.ms\), end: new Date\(now\.getTime\(\)\)/.test(WINDOW),
    "the engine still applies an upper time bound in the relative-range branch (the read side of the coupling)");
-ok(/lte\(securityLogs\.timestamp, parsed\.timeRange\.end\)/.test(EXQL),
+// `lte` for every query; `lt` only for one piece of a sliced aggregate, whose
+// pieces are half-open (server/exqlSlicedAggregate.ts).
+ok(/\(execOpts\?\.window\?\.endExclusive \? lt : lte\)\(securityLogs\.timestamp, parsed\.timeRange\.end\)/.test(EXQL),
    "that bound is compared against securityLogs.timestamp");
 
 // Belt and braces: the DB session is pinned too, so manual psql agrees.
