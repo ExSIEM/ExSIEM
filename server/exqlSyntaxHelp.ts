@@ -263,7 +263,7 @@ export const EXQL_SYNTAX_HELP = {
     // ── Cross-Source Join ─────────────────────────────────────────────────────
     { category: "Cross-Source Join", query: "logs last 1h | join source=alerts on sourceIp keep severity,message | where join_severity = critical | sort timestamp desc | head 20", description: "Enrich firewall logs with matching critical alerts on the same source IP" },
     { category: "Cross-Source Join", query: "logs last 24h | join source=offenses on sourceIp keep status | table timestamp,sourceIp,message,join_status | head 50", description: "Annotate logs with open offense status for the same IP" },
-    { category: "Cross-Source Join", query: "alerts last 6h | join source=logs on sourceIp keep category,level | count by join_category | sort count desc | head 10", description: "Alert context: which log categories correlate with recent alerts by IP" },
+    { category: "Cross-Source Join", query: "logs last 6h | join source=alerts on sourceIp keep severity | count by join_severity | sort count desc | head 10", description: "Alert context: log volume from addresses that have raised an alert, by the alert's severity" },
     // ── Cloud Provider Logs ────────────────────────────────────────────────────
     { category: "Cloud Security", query: "cloudtrail last 24h | where message contains root | count by user | head 10", description: "AWS CloudTrail root account activity" },
     { category: "Cloud Security", query: "aws_guardduty last 7d | where level = critical | table timestamp,user,message,sourceIp", description: "GuardDuty critical findings this week" },

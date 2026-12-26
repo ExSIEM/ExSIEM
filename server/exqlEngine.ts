@@ -111,7 +111,7 @@ import { unquoteLiteral, closest, splitPipesSafe, isEscapedAt } from "./exqlText
 import { patternSites, refusedPatternWarnings } from "./exqlPatternRefusals";
 import { EXQL_MAX_QUERY_CHARS } from "@shared/exqlLimits";
 import { REFERENCE_SET_LIMITS } from "@shared/referenceSets";
-import { eq, and, or, desc, asc, sql, gte, lte, ne, ilike, not, inArray } from "drizzle-orm";
+import { eq, and, or, desc, asc, sql, gte, lte, lt, ne, ilike, not, inArray } from "drizzle-orm";
 import { createChildLogger } from "./logger";
 import { escapeLike } from "./storage";
 import { clickhouse, CH_RAW_TTL_DAYS } from "./clickhouseClient";
@@ -137,7 +137,8 @@ const _CH_PRIMARY_ON = /^(1|on|true)$/i.test(process.env.EXQL_CH_PRIMARY ?? "");
 
 // The bounded-count settings and ExQLExecuteOptions live in ./exqlCountBudget
 // (moved out whole to keep this module under the size ratchet).
-import { exqlCountBudget, type ExQLExecuteOptions } from "./exqlCountBudget";
+import { exqlCountBudget, type ExQLExecuteOptions, type ExQLSampleInfo } from "./exqlCountBudget";
+import { exactWhenSampled, fitPool } from "./exqlSlicedAggregate"; import { pipeArgProblems, isJoinableSource, applyJoinPipe, joinPrecedesAggregate } from "./exqlPipeArgChecks";
 export { exqlCountBudget, type ExQLExecuteOptions };
 
 const log = createChildLogger("exql");
@@ -174,7 +175,7 @@ export class ExQLUnsupportedFieldError extends Error {
   }
 }
 
-export interface ExQLResult {
+export interface ExQLResult extends ExQLSampleInfo {
   success: boolean;
   query: string;
   compiledSQL?: string;
@@ -3273,7 +3274,7 @@ function clientSafeExqlError(err: unknown): string {
 }
 
 export async function executeExQL(query: string, tenantId: string | null, offset = 0, execOpts?: ExQLExecuteOptions): Promise<ExQLResult> {
-  const res = await _executeExQLCore(query, tenantId, offset, execOpts);
+  const res = await exactWhenSampled(query, tenantId, offset, execOpts, { core: _executeExQLCore, pipes: (q) => parseExQL(q).pipes, match: applyInMemoryFilter, run: (r, ps) => applyPostProcessing(r, ps as Pipe[]) });
   // Surface non-fatal validation warnings (unknown command, where-field or
   // grouping key the engine could not honour) on every result, from whichever
   // source path built it — INCLUDING A FAILED ONE. `timechart span=1h count by
@@ -3300,14 +3301,13 @@ async function _executeExQLCore(query: string, tenantId: string | null, offset =
   // the returned array — downstream tier merges and paging re-slice `rows` into
   // new arrays, which would drop a property riding along with them.
   let _analysisBasis: ExQLAnalysisBasis | undefined;
-  let sortSampleWarning: string | null = null;
+  let sortSampleWarning: string | null = null, sampled: ExQLResult["sampled"];
   const _applyPP = (r: any[], pipes: Pipe[], lateWheres?: Filter[]): any[] => {
     const out = applyPostProcessing(r, pipes, lateWheres);
     const b = readAnalysisBasis(out);
     if (b) _analysisBasis = b;
     return out;
   };
-
   const t0 = Date.now();
 
   if (!query || query.trim().length === 0 || query.length > EXQL_MAX_QUERY_CHARS) {
@@ -3333,7 +3333,7 @@ async function _executeExQLCore(query: string, tenantId: string | null, offset =
     // Reference-set filters are resolved here, for THIS tenant, on a clone of
     // the (cross-tenant, cached) parse — see withReferenceSetsResolved.
     const clock = await whenForQuery(await withReferenceSetsResolved(parseExQL(query), tenantId), tenantId);
-    const parsed = clock.parsed; // a private copy when the query has hour:/day: — the parse is cached across tenants
+    const parsed = execOpts?.window ? { ...clock.parsed, timeRange: { start: execOpts.window.start, end: execOpts.window.end } } : clock.parsed; // a private copy when the query has hour:/day: — the parse is cached across tenants
     if (parsed.parseErrors && parsed.parseErrors.length > 0) {
       return {
         success: false, query, rows: [], totalCount: 0, executionMs: 0, columns: [],
@@ -3359,7 +3359,7 @@ async function _executeExQLCore(query: string, tenantId: string | null, offset =
         // — see storage.ts:getSecurityLogs for the same fix rationale.
         conditions.push(sql`${securityLogs.timestamp} < '9000-01-01'::timestamp`);
         if (parsed.timeRange?.start) conditions.push(gte(securityLogs.timestamp, parsed.timeRange.start));
-        if (parsed.timeRange?.end)   conditions.push(lte(securityLogs.timestamp, parsed.timeRange.end));
+        if (parsed.timeRange?.end)   conditions.push((execOpts?.window?.endExclusive ? lt : lte)(securityLogs.timestamp, parsed.timeRange.end));
 
         // ip: shortcut uses OR between sourceIp and destinationIp
         const ipFilters = parsed.filters.filter(f => f.field === "sourceIp" || f.field === "destinationIp");
@@ -3673,8 +3673,7 @@ async function _executeExQLCore(query: string, tenantId: string | null, offset =
         if (!aggPipe && preMultistatsPipeAhead) {
           const exact = await exactMultistats({ table: securityLogs, where, pipes: parsed.pipes, tail: { match: applyInMemoryFilter, run: (r, ps) => _applyPP(r, ps as Pipe[]) },
             blocked: computedWheres.length > 0 || deferredOrs.length > 0 || !!iocPipeAhead || !!makeresultsPipeAheadAgg || !!dedupPipeAheadEarly });
-          let msDays = CH_FANOUT_DAYS;
-          if (exact && tenantId) { try { msDays = Math.min(CH_FANOUT_DAYS, await (await import("./storageTieringEngine")).getWarmRetentionDays(tenantId)); } catch { /* keep CH_FANOUT_DAYS */ } }
+          let msDays = CH_FANOUT_DAYS; if (exact && tenantId) { try { msDays = Math.min(CH_FANOUT_DAYS, await (await import("./storageTieringEngine")).getWarmRetentionDays(tenantId)); } catch { /* keep CH_FANOUT_DAYS */ } }
           const msCov = exact ? longRangeCoverageWarning(parsed.timeRange?.start?.getTime(), Date.now(), msDays) : null;
           if (exact) return aggregateReceipt({ success: true, query, rows: exact.rows, totalCount: exact.total, executionMs: Date.now() - t0, columns: exact.rows.length ? Object.keys(exact.rows[0]) : [], ...(msCov || exact.notice ? { warnings: [msCov, exact.notice].filter(Boolean) as string[] } : {}) }, msCov);
           computedWheres.push(...postAggWheres);
@@ -3876,12 +3875,12 @@ async function _executeExQLCore(query: string, tenantId: string | null, offset =
         ]);
         totalCount = cntRows[0]?.count || 0;
         if (_hotCap !== undefined && totalCount > _hotCap) { totalCount = _hotCap; hotCountFloor = _hotCap; }
-        rows = fetchedRows as any[];
+        const fit = fitPool(fetchedRows as any[], fetchLimit, execOpts); rows = fit.rows;
         // Add computed 'severity' field (security_logs stores level not severity)
         const LEVEL_TO_SEV: Record<string, string> = { critical: "critical", error: "high", warn: "medium", info: "low", debug: "informational" };
         rows = rows.map(r => ({ ...r, severity: LEVEL_TO_SEV[r.level?.toLowerCase()] ?? r.level ?? null }));
         if (sortIsComputed && rows.length >= fetchLimit) sortSampleWarning = computedSortSampleWarning(String(sortPipe!.args.rawField ?? rawSortField), rows.length, totalCount);
-        if ((skipDbAgg || multistatsPipeAhead || inMemStatsPipeAhead) && !makeresultsPipeAheadAgg && rows.length >= fetchLimit) sortSampleWarning = pooledAggregateWarning(`"${query.slice(query.indexOf("|") + 1).trim().slice(0, 80)}"`, rows.length, totalCount) ?? sortSampleWarning;
+        if ((skipDbAgg || multistatsPipeAhead || inMemStatsPipeAhead) && !makeresultsPipeAheadAgg && (rows.length >= fetchLimit || fit.cut)) { if (totalCount > rows.length) sampled = { read: rows.length, matched: totalCount, start: parsed.timeRange?.start, end: parsed.timeRange?.end, cut: fit.cut }; sortSampleWarning = pooledAggregateWarning(`"${query.slice(query.indexOf("|") + 1).trim().slice(0, 80)}"`, rows.length, totalCount) ?? sortSampleWarning; }
         // Skip dedup pipe in applyPostProcessing when SQL-level DISTINCT ON already handled it.
         // Also skip stats/multistats when ioclookup+skipDbAgg: aggregation runs after ioclookup enrichment.
         const pipesForProcessing = useDistinctOnDedup
@@ -3891,7 +3890,7 @@ async function _executeExQLCore(query: string, tenantId: string | null, offset =
             : parsed.pipes;
         // Pre-populate rightRows for join pipes that specify a source= sub-query
         for (const pipe of parsed.pipes) {
-          if ((pipe.type as string) === "join" && pipe.args.rightSource && pipe.args.rightRows.length === 0) {
+          if ((pipe.type as string) === "join" && pipe.args.rightSource && isJoinableSource(pipe.args.rightSource) && pipe.args.rightRows.length === 0) {
             try {
               const subResult = await executeExQL(pipe.args.rightSource, tenantId);
               if (subResult.success) pipe.args.rightRows = subResult.rows;
@@ -5560,7 +5559,7 @@ async function _executeExQLCore(query: string, tenantId: string | null, offset =
       ...(_analysis ? { analysis: _analysis, projectionApplied: true } : {}),
       ...(fanoutMeta ? { fanout: fanoutMeta } : {}),
       ...(queryPlan ? { plan: queryPlan } : {}),
-      ...(sortSampleWarning ? { warnings: [sortSampleWarning] } : {}),
+      ...(sortSampleWarning ? { warnings: [sortSampleWarning] } : {}), ...(sampled ? { sampled } : {}),
     };
 
     // Store in result cache for non-live sources (alerts, offenses, iocs, assets, rules, users)
@@ -5674,7 +5673,7 @@ export function readAnalysisBasis(rows: any[]): ExQLAnalysisBasis | undefined {
   return (rows as any)?.[ANALYSIS_PROP];
 }
 
-function applyPostProcessing(rows: any[], pipes: Pipe[], lateWheres?: Filter[]): any[] {
+export function applyPostProcessing(rows: any[], pipes: Pipe[], lateWheres?: Filter[]): any[] {
   // A dotted ECS/ExNorm field resolves to a path INSIDE normalized_payload, which
   // a fetched row carries as an object — so every pipe below read undefined for it.
   // The referenced paths are copied onto the rows here; see exqlPayloadFields.
@@ -5822,6 +5821,8 @@ function applyPostProcessing(rows: any[], pipes: Pipe[], lateWheres?: Filter[]):
           return { ...r, [asName]: raw == null || raw === "" ? null : String(raw) };
         });
       }
+      // join — pre-apply so join_<field> exists for a where or an aggregate written after it (exqlPipeArgChecks.ts)
+      if (joinPrecedesAggregate(pipes, pipe)) { preAppliedPipes.add(pipe); result = applyJoinPipe(result, pipe); }
       // risk pipe — pre-apply so riskScore exists as a group/agg field and for pre-stats where filters
       if ((pipe.type as string) === "risk") {
         preAppliedPipes.add(pipe);
@@ -6603,27 +6604,7 @@ function applyPostProcessing(rows: any[], pipes: Pipe[], lateWheres?: Filter[]):
   // join — enrich current rows with fields from another result set matching on a key
   // (In post-processing we join result rows with themselves; real cross-source join needs executor support)
   // Syntax: join on <field> [keep <field1>,<field2>]
-  for (const pipe of pipes) {
-    if ((pipe.type as string) === "join") {
-      const { onField, keepFields, rightRows } = pipe.args;
-      if (Array.isArray(rightRows) && rightRows.length > 0) {
-        const rightIndex = new Map<string, any>();
-        for (const rr of rightRows) {
-          rightIndex.set(String(rr[onField] ?? ""), rr);
-        }
-        result = result.map(r => {
-          const match = rightIndex.get(String(r[onField] ?? ""));
-          if (!match) return r;
-          const enrichment: any = {};
-          const fields: string[] = keepFields?.length ? keepFields : Object.keys(match);
-          for (const f of fields) {
-            if (f !== onField) enrichment[`join_${f}`] = match[f];
-          }
-          return { ...r, ...enrichment };
-        });
-      }
-    }
-  }
+  for (const pipe of pipes) if ((pipe.type as string) === "join" && !preAppliedPipes.has(pipe)) result = applyJoinPipe(result, pipe);
 
   // sequence — find rows that follow a defined pattern in order
   // Syntax: sequence [field=value] [field2=value2] ...
@@ -8946,6 +8927,7 @@ export function validateExQL(query: string): ExQLValidation {
       }
       continue;
     }
+    for (const e of pipeArgProblems(cmd, seg, parsedForValidation.source)) { argErrors.push(e); warnings.push(e); } // exqlPipeArgChecks.ts; below: exqlExactAggregate.ts
     if (/^(?:multi|event|stream)?stats$/.test(cmd)) for (const fn of unknownStatFunctions(seg)) { argErrors.push(`${cmd}: "${fn}" is not a statistic`); warnings.push(`"${fn}(…)" in ${cmd} is not a statistic — it would have been answered with a row count under that name. See the statistics list in the ExQL reference.`); }
     // Validate the field referenced by a `where` clause.
     if (cmd === "where") {

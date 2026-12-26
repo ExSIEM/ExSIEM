@@ -1631,15 +1631,20 @@ Four things it will not do:
   **A statistic is over every matching row, or says how many it read.** A grouped
   count, several statistics at once (`stats count, distinct(user) by category`)
   and a filter on the result (`count by source | where count > 5000`) are counted
-  by the database over the whole match set. A grouping that has to be worked out
-  in memory — by a field an `eval` or `rex` produced — reads the newest 50,000
-  matching rows and, when more matched, says so on the result. A grouped count
+  by the database over the whole match set. A count grouped by a field an `eval`
+  or `rex` produced (`rex "Failed password for (?P<who>\w+)" | top 5 who`) has no
+  SQL form; it is read 50,000 rows at a time and added up, so it too covers every
+  row — about eight seconds for 436,000 events, up to two million. A statistic
+  that cannot be added up that way (an average or distinct count over a computed
+  field) reads the newest 50,000 matching rows and, when more matched, says so. A grouped count
   lists 50 groups unless the query says `| head N`, and reports how many there are.
 - **It does not answer a question you did not ask.** An IP address typed by
   itself (`203.0.113.6`, with or without a time range or a pipe) is that address
   as source or destination — it used to be dropped from a piped query, which then
-  counted every log. A statistic that does not exist (`stats bogus(port)`) and a
-  time range out of bounds are refused with the reason.
+  counted every log. A statistic that does not exist (`stats bogus(port)`), a
+  span that is not one (`timechart span=banana`), an `eval` with no expression, a
+  `join` on a source that does not exist and a time range out of bounds are
+  refused with the reason.
 - **It never presents a sample as the whole result.** Facets are counted from the
   returned page, so when the result set is larger the panel says
   *"counted from the 200 rows returned of 40,000 — a sample, not the whole

@@ -162,10 +162,15 @@ export function planRowConditions<P extends RowPipe>(source: "alerts" | "offense
   const computed = (f: RowFilter) => made.has(f.field) || (!!f.rawField && made.has(f.rawField)) || (!!f.fieldRef && made.has(String(f.value)));
   const own = (f: RowFilter) => allowed.has(ownField(f, source).field) && !computed(f);
   const sqlPipes: P[] = [], restPipes: P[] = [], unknown: RowFilter[] = filters.filter((f) => !allowed.has(ownField(f, source).field));
-  for (const p of pipes) {
+  // A `where` after the aggregate that names none of the row's fields filters
+  // the aggregate's output (`count by severity | where count > 5`): it is
+  // neither a row condition nor an unknown field. executeAggregation applies it.
+  const aggAt = pipes.findIndex((p) => p.type === "count" || p.type === "top" || p.type === "rare" || p.type === "stats");
+  for (const [i, p] of pipes.entries()) {
     const legs: RowFilter[] = p.type === "where" ? [p.args] : p.type === "where_or" ? (p.args?.orGroups ?? []).flat() : [];
     if (!legs.length) { restPipes.push(p); continue; }
     if (legs.every(own)) { sqlPipes.push(p); continue; }
+    if (p.type === "where" && aggAt >= 0 && i > aggAt && !own(legs[0])) { restPipes.push(p); continue; }
     unknown.push(...legs.filter((f) => !own(f) && !computed(f)));
     restPipes.push(p);
   }

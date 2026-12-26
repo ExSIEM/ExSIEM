@@ -48,6 +48,24 @@ export interface ExQLExecuteOptions {
    * `exactCounts` is set.
    */
   boundedHotCount?: boolean;
+  /**
+   * Run over this window instead of the one the query text names. Used by the
+   * sliced aggregate (exqlSlicedAggregate.ts), which runs one query over
+   * consecutive pieces of its window; `endExclusive` makes the pieces
+   * half-open, so a row on a boundary is in exactly one of them. With `fit`, a
+   * window holding more rows than the pool is answered for its newest part
+   * only — every row after `sampled.cut` — instead of for a sample of it.
+   */
+  window?: { start: Date; end: Date; endExclusive?: boolean; fit?: boolean };
+}
+
+/** Result fields that say how much of the match set an in-memory aggregate read. */
+export interface ExQLSampleInfo {
+  /**
+   * Present when an aggregate was worked out in memory over fewer rows than
+   * matched: the figures are for the newest `read` of `matched` rows.
+   */
+  sampled?: { read: number; matched: number; start?: Date; end?: Date; cut?: Date };
 }
 
 /** The count budget for this execution, or null when exact counts are wanted. */

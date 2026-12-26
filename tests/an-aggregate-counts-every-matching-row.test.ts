@@ -200,8 +200,13 @@ if (live && requireLiveDb("an-aggregate-counts-every-matching-row")) {
     ok(t10.rows.length === 10 && t10.rows[0].count === Math.max(...truth.map((t: any) => t.n)), "top 10 is still ten, largest first");
 
     console.log("  — an aggregate that has to be pooled");
-    const pooled = await exql(`logs ${W} | eval bucket = port % 2 | count by bucket`);
-    ok((pooled.warnings ?? []).some((w) => /Computed over the 50,000 most recent of 60,000 matching rows/.test(w)), `grouping by an eval field over 60,000 rows says it read 50,000  [${(pooled.warnings ?? []).join(" | ").slice(0, 90)}]`);
+    // A count adds up, so since 2026-12-25 it is read a pool at a time and is exact
+    // (tests/a-computed-grouping-counts-every-row.test.ts). An average is not a
+    // sum of averages: it is still a sample, and still says so.
+    const pooled = await exql(`logs ${W} | eval bucket = port % 2 | stats avg(port) by bucket`);
+    ok((pooled.warnings ?? []).some((w) => /Computed over the 50,000 most recent of 60,000 matching rows/.test(w)), `an average grouped by an eval field over 60,000 rows says it read 50,000  [${(pooled.warnings ?? []).join(" | ").slice(0, 90)}]`);
+    const counted = await exql(`logs ${W} | eval bucket = port % 2 | count by bucket`);
+    ok(counted.rows.reduce((n: number, r: any) => n + r.count, 0) === N && !(counted.warnings ?? []).some((w) => /most recent of/.test(w)), `a count grouped the same way covers all ${N.toLocaleString("en-US")} and says nothing`);
     const small = await exql(`logs ${W} category=c5 | eval bucket = port % 2 | count by bucket`);
     ok(!(small.warnings ?? []).some((w) => /most recent of/.test(w)), "the same query over fewer rows than the pool says nothing");
     const synthetic = await exql(`logs ${W} | makeresults count=5 | stats count`);

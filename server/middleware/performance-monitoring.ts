@@ -667,9 +667,23 @@ export class PerformanceMonitor {
     return 'high';
   }
 
+  /**
+   * How long an answer from this endpoint may take before it is "very slow".
+   *
+   * A SEARCH THE ANALYST ASKED FOR IS WORK, NOT A FAULT. An exact grouping over
+   * 436,430 rows by a field a `rex` extracts takes about eight seconds
+   * (exqlSlicedAggregate.ts, bounded at sixty), and every one of them raised
+   * "System Performance: Very slow API response: POST /exql/execute" — an
+   * alert about the server, for doing what it was asked. The search endpoints
+   * get the search's own bound plus a margin; everything else keeps five seconds.
+   */
+  static verySlowThresholdFor(endpoint: string): number {
+    return /\/(?:exql\/(?:execute|export)|logs\/ai-search|logs\/search|hunt\/run)\b/.test(endpoint) ? 75_000 : this.thresholds.verySlowResponseTime;
+  }
+
   private static checkPerformanceAlerts(performanceData: any, tenantId?: string): void {
     // Check for slow response
-    if (performanceData.duration > this.thresholds.verySlowResponseTime) {
+    if (performanceData.duration > this.verySlowThresholdFor(String(performanceData.endpoint))) {
       const severity = this.verySlowSeverity(String(performanceData.endpoint));
       if (!severity) return;
       this.triggerAlert({

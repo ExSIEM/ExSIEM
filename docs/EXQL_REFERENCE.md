@@ -686,13 +686,27 @@ logs last 7d  | bin threatScore span=10 as score_range | count by score_range
 ```
 
 The grouping is done in memory, after those pipes have run, so it cannot be
-pushed down to SQL: it reads the newest **50,000** matching rows. When the query
-matches no more than that the counts are exact. When it matches more, the result
-carries a warning — *Computed over the 50,000 most recent of N matching rows* —
-because the figures are then for that sample and not for the match set. Add a
-filter (`message contains "Failed password"` before the `rex`) or narrow the
-window until the query matches fewer rows; group by a real column when one
-exists.
+pushed down to SQL. The engine reads matching rows into a pool of **50,000**.
+
+**A count adds up, so it is exact.** When more rows match than the pool holds,
+`count by`, `top`, `rare` and a single `stats` of `count`, `sum`, `min` or `max`
+are answered a pool at a time — the newest 50,000 rows, then the next — and the
+groups are merged; the pipes after the aggregate run once, over the merged
+groups. Over a week of 436,430 events
+`rex "Failed password for (?P<who>[a-z]+) from" from message | top 5 who` takes
+about eight seconds and returns the database's counts. This needs every pipe
+before the aggregate to work on one row at a time (`where`, `eval`, `rex`,
+`extract`, `bin`, `replace`, `coalesce`, `fillnull`, `len`, `urldecode`,
+`split`, `mvexpand`, `join`), a time range on the query, and no more than 2,000,000
+matching rows or 60 seconds.
+
+**Anything else over more than 50,000 rows is a sample, and says so.** An
+`avg`, `distinct`, percentile or multi-statistic over a computed field, or a
+query with a `dedup`, `head` or `streamstats` before the aggregate,
+reads the newest 50,000 matching rows; the result carries a warning —
+*Computed over the 50,000 most recent of N matching rows* — and a `sampled`
+field (`read`, `matched`). Add a filter or narrow the window until the query
+matches fewer rows; group by a real column when one exists.
 
 ### What is counted by the database
 
@@ -722,6 +736,23 @@ number of groups, and a result cut to 50 says *Showing 50 of N groups*.
 
 **An unknown statistic is refused** (`stats bogus(port)` → *"bogus" is not a
 statistic*). It used to be answered with a row count under that name.
+
+**So is an argument the engine cannot honour.** `timechart span=banana` (it
+charted hourly buckets), `span=0s`, `eval x =`, `join source=<not a source>`
+(it ran a keyword search for the word) and a `join` on a query that does not
+read logs (`alerts | join source=logs …` never joined anything — start from
+the logs: `logs | join source=alerts on sourceIp keep severity`). Each is
+HTTP 400 with the reason from the search routes.
+
+**A join is applied before an aggregate that follows it.**
+`logs | join source=alerts on sourceIp keep severity | count by join_severity`
+counts the joined rows. Until 2026-12-25 the count ran first, over rows that had
+not been joined, and the join then wrote one right-hand row's value into the
+single group; a `where join_severity is_not_null` before the count dropped
+every row. A row with no value for the join key matches nothing.
+
+**A filter on a count works on alerts and offenses too**:
+`alerts | count by severity | where count > 5`.
 
 ### A name that cannot group says so
 
