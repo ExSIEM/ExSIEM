@@ -56,7 +56,7 @@ export function isMalformedInputError(err: unknown): boolean {
   return MALFORMED_SQLSTATES.has(String(e?.code ?? "")) || MALFORMED_SQLSTATES.has(String(e?.cause?.code ?? ""));
 }
 
-let observed = false;
+const OBSERVED = Symbol.for("exsiem.malformedInputObserved");
 /**
  * Watch every query of the `pg` driver for a malformed-input error. The record
  * is captured when the query is ISSUED — the driver's callbacks do not carry
@@ -66,10 +66,9 @@ let observed = false;
  * gone.
  */
 export function observeMalformedInput(pgModule: { Client: { prototype: any }; Pool?: { prototype: any } }): void {
-  if (observed) return;
-  observed = true;
   for (const proto of [pgModule.Client.prototype, pgModule.Pool?.prototype]) {
-    if (!proto || typeof proto.query !== "function") continue;
+    // Installed once per prototype: the wrapper carries a marker, so a second call is a no-op.
+    if (!proto || typeof proto.query !== "function" || proto.query[OBSERVED]) continue;
     const original = proto.query;
     proto.query = function patchedQuery(this: unknown, ...args: any[]) {
       const store = requestInput.getStore();
@@ -86,6 +85,7 @@ export function observeMalformedInput(pgModule: { Client: { prototype: any }; Po
       if (out && typeof out.then === "function") out.then(undefined, (err: unknown) => { if (isMalformedInputError(err)) store.malformed = true; });
       return out;
     };
+    proto.query[OBSERVED] = true;
   }
 }
 
