@@ -11,6 +11,7 @@
  * #StumpIndustriesLLC;)
  */
 
+import { residentTierCounts } from "../lib/residentTierCounts";
 import { Router, Request, Response } from "express";
 import { z } from "zod";
 import { db } from "../db";
@@ -639,13 +640,9 @@ router.get("/storage/tiers", isAuthenticated, enforceTenantIsolation, async (req
     // NULL storage_tier counts as HOT — schema default is 'hot' and the tiering
     // engine treats NULL as hot everywhere (see getStorageTierStats). Filtering
     // on IN ('hot','warm') alone made every NULL-tier row invisible here.
-    const hwRes = await db.execute(sql`
-      SELECT CASE WHEN storage_tier = 'warm' THEN 'warm' ELSE 'hot' END AS tier,
-             COUNT(*)::bigint AS logs
-      FROM security_logs
-      WHERE ${tenantWhere} AND (storage_tier IN ('hot','warm') OR storage_tier IS NULL)
-      GROUP BY 1
-    `);
+    // One kept pass, shared with tier-stats (server/lib/residentTierCounts.ts) — this was its own
+    // full count of the tenant's resident logs on every page load.
+    const resident = await residentTierCounts(tenantId);
     const cfRes = await db.execute(sql`
       SELECT storage_tier AS tier,
              COALESCE(SUM(row_count),0)::bigint     AS logs,
@@ -655,7 +652,8 @@ router.get("/storage/tiers", isAuthenticated, enforceTenantIsolation, async (req
     `);
     const rowsOf = (x: any): any[] => (x?.rows ?? x ?? []) as any[];
     const byTier: Record<string, { logs: number; bytes: number }> = {};
-    for (const row of rowsOf(hwRes)) byTier[String(row.tier)] = { logs: Number(row.logs ?? 0), bytes: 0 };
+    if (resident.hot.count > 0) byTier.hot = { logs: resident.hot.count, bytes: 0 };
+    if (resident.warm.count > 0) byTier.warm = { logs: resident.warm.count, bytes: 0 };
     for (const row of rowsOf(cfRes)) byTier[String(row.tier)] = { logs: Number(row.logs ?? 0), bytes: Number(row.bytes ?? 0) };
 
     // Hot/Warm bytes were hard-coded 0 — the resident rows DO occupy disk, in

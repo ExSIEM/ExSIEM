@@ -1,4 +1,5 @@
 import { cycleWatch, LONG_CYCLE_LIMIT_MS } from "./cycleWatch";
+import { residentTierCounts, forgetResidentTierCounts } from "./lib/residentTierCounts";
 import { createChildLogger } from "./logger";
 const tlog = createChildLogger("tiering");
 /**
@@ -1539,6 +1540,7 @@ async function _runTieringCycleInner(): Promise<void> {
         purged = await purgeFrozenData(tenant.id, config);
       }
 
+      if (hotToWarm + warmToCold + coldToFrozen + purged > 0) forgetResidentTierCounts(tenant.id); // the kept count is now wrong
       if (hotToWarm + warmToCold + coldToFrozen + purged > 0) {
         tlog.info(
           `[Tiering] ${tenant.id}: hot→warm: ${hotToWarm}, warm→cold: ${warmToCold}, cold→frozen: ${coldToFrozen}, purged: ${purged}`
@@ -1552,9 +1554,11 @@ async function _runTieringCycleInner(): Promise<void> {
 
 // ── Storage Stats ────────────────────────────────────────────────────────────
 
-export async function getStorageTierStats(tenantId: string): Promise<{
+export async function getStorageTierStats(tenantId: string, opts: { maxAgeMs?: number } = {}): Promise<{
   hot: { count: number; oldestTimestamp: Date | null };
   warm: { count: number; oldestTimestamp: Date | null };
+  /** When the hot and warm counts were taken (a screen may be shown a kept count). */
+  residentCountedAt: Date;
   cold: { count: number; objectCount: number; sizeBytes: number };
   frozen: { count: number; objectCount: number; sizeBytes: number };
 }> {
@@ -1573,15 +1577,9 @@ export async function getStorageTierStats(tenantId: string): Promise<{
   // the storage dashboard's tier stats — the same NULL-invisibility class as that
   // bug, re-surfacing in the cost/size accounting path: hot under-reported, so
   // capacity/cost projections built on these counts under-count silently.
-  const hotStats = await db.select({
-    count: sql<number>`count(*)::bigint`,
-    oldest: sql<string>`min(timestamp)`,
-  }).from(securityLogs).where(and(eq(securityLogs.tenantId, tenantId), sql`(${securityLogs.storageTier} = 'hot' OR ${securityLogs.storageTier} IS NULL)`));
-
-  const warmStats = await db.select({
-    count: sql<number>`count(*)::bigint`,
-    oldest: sql<string>`min(timestamp)`,
-  }).from(securityLogs).where(and(eq(securityLogs.tenantId, tenantId), eq(securityLogs.storageTier, "warm")));
+  // One pass for both tiers, reusable for `maxAgeMs` (server/lib/residentTierCounts.ts):
+  // it was two heap scans of the tenant's whole resident share, on every call.
+  const resident = await residentTierCounts(tenantId, { maxAgeMs: opts.maxAgeMs ?? 0 });
 
   // Cold + Frozen counts from object references
   const coldRefs = await db.select({
@@ -1597,8 +1595,9 @@ export async function getStorageTierStats(tenantId: string): Promise<{
   }).from(logObjectReferences).where(and(eq(logObjectReferences.tenantId, tenantId), eq(logObjectReferences.storageTier, "frozen")));
 
   return {
-    hot: { count: Number(hotStats[0]?.count || 0), oldestTimestamp: hotStats[0]?.oldest ? new Date(hotStats[0].oldest) : null },
-    warm: { count: Number(warmStats[0]?.count || 0), oldestTimestamp: warmStats[0]?.oldest ? new Date(warmStats[0].oldest) : null },
+    hot: { count: resident.hot.count, oldestTimestamp: resident.hot.oldest },
+    warm: { count: resident.warm.count, oldestTimestamp: resident.warm.oldest },
+    residentCountedAt: resident.countedAt,
     cold: { count: Number(coldRefs[0]?.count || 0), objectCount: Number(coldRefs[0]?.objectCount || 0), sizeBytes: Number(coldRefs[0]?.sizeBytes || 0) },
     frozen: { count: Number(frozenRefs[0]?.count || 0), objectCount: Number(frozenRefs[0]?.objectCount || 0), sizeBytes: Number(frozenRefs[0]?.sizeBytes || 0) },
   };

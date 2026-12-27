@@ -64,6 +64,22 @@ export function documentTierFilters<F extends TierFilter>(filters: F[]): F[] {
 }
 
 /**
+ * Shortcuts that are not `np.` paths and still read the normalized document on
+ * a historical-tier row (the engine's TIER_SHORTCUT_SPANS): `hostname:` /
+ * `host:` reads host.name, `process:` reads process.name.
+ *
+ * The document is only fetched from the archive when something asks for it, and
+ * these did not count as asking. `hostname:host-2` over February 2019 therefore
+ * compared the name with `source` and `message` alone and returned nothing —
+ * 0 of 84 archived events — while the same shortcut over the last day, and
+ * `where host.name = "host-2"` over 2019, both found them (2026-12-27).
+ */
+const DOCUMENT_SHORTCUTS = new Set(["_hostname", "_process"]);
+export function shortcutsReadDocument(filters: ReadonlyArray<{ field?: unknown }>): boolean {
+  return filters.some((f) => typeof f.field === "string" && DOCUMENT_SHORTCUTS.has(f.field));
+}
+
+/**
  * The normalized document on a historical-tier row. ClickHouse and Parquet
  * hand it back as JSON text in `normalized_payload` ('' when the row has none —
  * written before the column existed, or by a writer that produces no
@@ -302,3 +318,31 @@ export function coldPushDown(
     user: eq("user"), action: eq("action"), protocol: eq("protocol"),
   };
 }
+
+/** Fields the cold archive's readers filter on themselves (ColdPushFilters, plus the message text push). */
+const COLD_READER_FILTERS = new Set(["level", "source", "sourceIp", "destinationIp", "category", "user", "action", "protocol"]);
+/** How deep an archive read goes when part of the filter can only be applied to the rows it returns. */
+export const COLD_RESIDUAL_READ_DEPTH = 10_000;
+
+/**
+ * How many rows to ask the archive for.
+ *
+ * The archive reader applies a handful of exact-match filters while it reads;
+ * every other filter — a subnet, a port, a comparison, a negation, a document
+ * field — is applied afterwards to whatever rows came back. Asking for exactly
+ * the page (`head 3` → 3 rows) therefore returned the newest 3 archived rows
+ * of ANY kind and kept the ones that matched: `net:10.0.2.0/24 … | head 3` over
+ * February 2019 returned 1 row where 167 matched (2026-12-27). The result was
+ * labelled incomplete; it was also avoidably wrong.
+ *
+ * When any filter is left for the residual pass, the read goes
+ * COLD_RESIDUAL_READ_DEPTH rows deep, so the page is filled from what survives.
+ * A read that still fills that depth is reported as before.
+ */
+export function coldReadDepth(wanted: number, legs: ReadonlyArray<{ field?: unknown; operator?: unknown; anywhere?: unknown }>): number {
+  if (wanted <= 0) return wanted;
+  const readerApplies = (f: { field?: unknown; operator?: unknown; anywhere?: unknown }) =>
+    (f.operator === "=" && typeof f.field === "string" && COLD_READER_FILTERS.has(f.field)) || (f.field === "message" && f.operator === "contains" && !f.anywhere);
+  return legs.some((f) => !readerApplies(f)) ? Math.max(wanted, COLD_RESIDUAL_READ_DEPTH) : wanted;
+}
+

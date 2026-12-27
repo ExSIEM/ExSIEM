@@ -112,7 +112,8 @@ export function slicePlan(query: string, pipes: readonly PipeLike[]): { sub: str
 export function mergeGroups(into: Map<string, any>, rows: readonly any[], how: Merge | Merge[], values = Array.isArray(how) ? how.length : 1): void {
   for (const r of rows) {
     const cols = Object.keys(r);
-    const key = JSON.stringify(cols.slice(0, -values).map((c) => r[c] ?? null));
+    // By text: one tier hands a port back as 443 and another as "443"; they are one group.
+    const key = JSON.stringify(cols.slice(0, -values).map((c) => (r[c] == null ? null : String(r[c]))));
     const have = into.get(key);
     if (!have) { into.set(key, { ...r }); continue; }
     cols.slice(-values).forEach((valueCol, i) => {

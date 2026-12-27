@@ -5245,6 +5245,14 @@ jobs:
         run: npx tsx tests/an-aggregate-counts-the-archive.test.ts
         timeout-minutes: 10
       - if: *j10s6
+        name: A search holds across the archive
+        run: npx tsx tests/a-search-holds-across-the-archive.test.ts
+        timeout-minutes: 10
+      - if: *j10s6
+        name: The tier count is one pass and kept
+        run: npx tsx tests/the-tier-count-is-one-pass-and-kept.test.ts
+        timeout-minutes: 10
+      - if: *j10s6
         name: The playbook builder sets what a step does
         run: npx tsx tests/the-playbook-builder-can-set-what-a-step-does.test.ts
         timeout-minutes: 10

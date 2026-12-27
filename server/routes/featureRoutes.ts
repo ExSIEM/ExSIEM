@@ -44,7 +44,7 @@ import { getGateVerdicts } from "../gateVerdicts";
 import { getGateStats } from "../logGate";
 import { DETECTORS, BLADE_CONFIG } from "../uebaEngine";
 import { runCausalityAnalysis, analyzeOffense } from "../causalityEngine";
-import { executeExQL, EXQL_SYNTAX_HELP, structuredExQLPreflight } from "../exqlEngine"; import { queryStatesItsOwnWindow } from "../exqlTimeWindow"; import { fetchLogEvidence } from "../lib/logEvidence";
+import { executeExQL, EXQL_SYNTAX_HELP, structuredExQLPreflight } from "../exqlEngine"; import { queryStatesItsOwnWindow } from "../exqlTimeWindow"; import { fetchLogEvidence } from "../lib/logEvidence"; import { RESIDENT_COUNT_TTL_MS } from "../lib/residentTierCounts";
 import { getSavedSearch, getRunHistory } from "../savedSearches";
 import { aiTaskAssignments } from "@shared/schema";
 import {
@@ -113,7 +113,7 @@ router.get("/storage/tier-stats", isAuthenticated, enforceTenantIsolation, async
   try {
     const tenantId = (req as any).tenantId;
     if (!tenantId) return res.status(400).json({ error: "Tenant required" });
-    const stats = await getStorageTierStats(tenantId);
+    const stats = await getStorageTierStats(tenantId, { maxAgeMs: RESIDENT_COUNT_TTL_MS }); // a screen reuses the count; it is a scan of the tenant's resident logs
     res.json({
       ...stats,
       tierPolicy: {

@@ -76,7 +76,7 @@
  * #StumpIndustriesLLC;)
  */
 
-import { ipShortcutMatches, primaryIpShortcut, secondaryIpShortcuts, isIpEitherPair } from "./exqlIpShortcuts";
+import { ipShortcutMatches, primaryIpShortcut, secondaryIpShortcuts, isIpEitherPair, subnetOnAddressFieldWarnings } from "./exqlIpShortcuts";
 import { unsupportedFieldRefusal, ownField, planRowConditions, isNegLike, sourceEq, sourceLike, sourceInList, mitreTechniqueCond, scoreCond, textAnyOf, readRowAtom } from "./exqlAlertFields";
 import { regexTest, regexMayMatch } from "./lib/regexPrefilter";
 import { SEVERITY_RANK, SEVERITY_LEVEL_FIELDS, ORDERED_OPS, severityRankSatisfies, severityTokensFor } from "./exqlSeverity";
@@ -95,7 +95,7 @@ import { ExQLUnsupportedNegationError } from "./exqlErrors";
 import { WHEN_FIELDS, whenForQuery, whenSql, applyWhen, whenNote } from "./exqlTimeOfDay";
 import { planKeywordSearch, familyAfterLogs, keywordResidueTerms, keywordFilterCondition, familyKeywordCondition, isAnywhereKeyword, keywordFilterMatches, virtualFiltersMatch, type KeywordWordRole } from "./exqlKeywordSearch";
 import { keywordDocument } from "./lib/keywordText";
-import { documentTierFilters, tierDocument, noteDocumentRefusals, whereOrResidual, residualLegs, whereOrVerdict, countUndecidedRow, countUnevaluatedRow, aggregateReceipt, noteColdTierFailure, coldOnlyFailurePlan, noteColdReadShortfall, coldPushDown, WHERE_OR_RESIDUAL, type TierDocumentStats } from "./exqlTierResidual";
+import { documentTierFilters, shortcutsReadDocument, coldReadDepth, tierDocument, noteDocumentRefusals, whereOrResidual, residualLegs, whereOrVerdict, countUndecidedRow, countUnevaluatedRow, aggregateReceipt, noteColdTierFailure, coldOnlyFailurePlan, noteColdReadShortfall, coldPushDown, WHERE_OR_RESIDUAL, type TierDocumentStats } from "./exqlTierResidual";
 export { documentTierFilters, tierDocument, noteDocumentRefusals, type TierDocumentStats } from "./exqlTierResidual";
 import { dbColName, fieldSqlExpr } from "./exqlFieldSql";
 import { documentPathPredicates } from "./exqlDocumentPathSql";
@@ -3290,7 +3290,7 @@ export async function executeExQL(query: string, tenantId: string | null, offset
     const engineWarnings = res.warnings ?? [];
     const emptyBucket = res.success ? emptyBucketWarning(res.rows ?? [], new Set(v.ungroupableGroupKeys)) : null;
     const clockNote = res.success && /\b(?:hours?|days?):/i.test(query) ? await whenForQuery(parseExQL(query), tenantId).then((w) => whenNote(w.when, w.parsed.timeRange)) : null;
-    const all = [...engineWarnings, ...v.warnings, ...(emptyBucket ? [emptyBucket] : []), ...(clockNote ? [clockNote] : [])];
+    const all = [...engineWarnings, ...v.warnings, ...subnetOnAddressFieldWarnings(query), ...(emptyBucket ? [emptyBucket] : []), ...(clockNote ? [clockNote] : [])];
     if (all.length) res.warnings = [...new Set(all)];
   }
   return res;
@@ -4241,7 +4241,7 @@ async function _executeExQLCore(query: string, tenantId: string | null, offset =
           const tierKeywordPush = tierKeywordFilters
             .filter(f => f.operator === "contains" && !f.keywordVirtual)
             .map(f => String(f.value));
-          const tierNeedsDocument = tierDocumentFilters.length > 0 || tierKeywordFilters.length > 0 || tierNeedsLabels || !!execOpts?.window?.archiveOnly
+          const tierNeedsDocument = tierDocumentFilters.length > 0 || tierKeywordFilters.length > 0 || tierNeedsLabels || !!execOpts?.window?.archiveOnly || shortcutsReadDocument(tierLegs)
             || payloadFieldRefs(parsed.pipes, normalizeField).some(r => r.column === "normalizedPayload");
           const tierDocumentStats: TierDocumentStats = { refusedNoDocument: 0 };
           // The row-shaping pipes, applied to a historical-tier batch after its
@@ -4581,7 +4581,7 @@ async function _executeExQLCore(query: string, tenantId: string | null, offset =
                   tenantId,
                   startTime: since,
                   endTime: coldEnd,
-                  limit: coldGapWanted,
+                  limit: coldReadDepth(coldGapWanted, tierLegs),
                   order: coldFetchOrder, idAsc: tailOnlyPlain, // Q-R01: PostgreSQL's tie-break
                   withNormalized: tierNeedsDocument,
                   withRaw: tierNeedsRaw,
@@ -4692,7 +4692,7 @@ async function _executeExQLCore(query: string, tenantId: string | null, offset =
                 tenantId,
                 startTime: since,
                 endTime: parsed.timeRange?.end ?? null,
-                limit: coldOnlyWanted,
+                limit: coldReadDepth(coldOnlyWanted, tierLegs),
                 order: coldFetchOrder, idAsc: tailOnlyPlain, // Q-R01
                 withNormalized: tierNeedsDocument,
                 withRaw: tierNeedsRaw,

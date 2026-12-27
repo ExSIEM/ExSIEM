@@ -1037,6 +1037,20 @@ a distinct count, percentile or timechart; an archive object that failed to read
 more than 1,000,000 archived events or 60 seconds of work; a grouping on the raw
 record (`rp.*`).
 
+**A filter the archive reader cannot apply.** The cold archive's readers filter on
+`level`, `source`, `sourceIp`, `destinationIp`, `category`, `user`, `action`,
+`protocol` (exact match) and message text while they read; every other filter — a
+subnet, a port, a comparison, a negation, an OR, a document field — runs on the rows
+that come back. When any such filter is present the read goes 10,000 rows deep
+rather than the page size, so `… | where port = 3389 | head 3` returns the newest
+three that match (it returned the matches among the newest three rows of any kind).
+`hostname:` / `host:` and `process:` read `host.name` / `process.name` from the
+normalized document on archived rows as they do on resident ones.
+
+**A subnet on a single-address field.** `sourceIp:10.0.2.0/24` compares the address
+with that text and matches nothing; the result carries a warning naming
+`net:10.0.2.0/24` (source or destination in the subnet) as the filter that was meant.
+
 **A tier that fails, or is not read.** A ClickHouse leg that errors is named in
 `plan.degraded` and the plan is `incomplete`; since EXSIEM-109-010 a cold-archive
 read that throws is too (`tier: "cold_parquet"`), on the gap-fill past

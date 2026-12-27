@@ -89,3 +89,23 @@ export function isIpEitherPair(fs: readonly Filter[]): boolean {
   return fs.length >= 2 && fs[0].value === fs[1].value && !!fs[0].ipEither && !!fs[1].ipEither
     && fs[0].operator === "=" && fs[1].operator === "=";
 }
+
+/**
+ * A subnet given to a field that holds one address.
+ *
+ * `sourceIp:10.0.2.0/24` compares the stored address with the text
+ * "10.0.2.0/24". No address equals it, so the search returned nothing, with no
+ * word about why — while `net:10.0.2.0/24` and `ip:10.0.2.0/24` are the subnet
+ * filters and found 100 events (2026-12-27). The query still runs as written;
+ * the result now says what it compared and what the analyst meant.
+ */
+export function subnetOnAddressFieldWarnings(query: string): string[] {
+  const out: string[] = [];
+  const rx = /\b(sourceIp|source_ip|srcip|src|destinationIp|destination_ip|dstip|dst|dest)\s*(?::|!?==?)\s*["']?(\d{1,3}(?:\.\d{1,3}){3}\/\d{1,2})\b/gi;
+  for (const m of query.matchAll(rx)) {
+    const w = `${m[1]} holds a single address, so comparing it with the subnet ${m[2]} matches nothing. For "source or destination inside ${m[2]}" write net:${m[2]}; for one side only, | where cidrmatch("${m[2]}", ${/^d/i.test(m[1]) ? "destinationIp" : "sourceIp"}).`;
+    if (!out.includes(w)) out.push(w);
+  }
+  return out;
+}
+
