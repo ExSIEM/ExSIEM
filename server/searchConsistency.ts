@@ -33,6 +33,7 @@
 import { sql } from "drizzle-orm";
 import { createChildLogger } from "./logger";
 import { VIRTUAL_SOURCE_FAMILIES } from "./exqlVirtualSources";
+import { parseTimeRange } from "./exqlTimeWindow";
 
 // The db module is imported lazily inside the probe: it throws at import time
 // when DATABASE_URL is unset, and the pure helpers below (term extraction,
@@ -136,6 +137,36 @@ export function probeWindowMs(exql: string): number {
   return Math.min(Math.max(ms, 60_000), MAX_WINDOW_MS);
 }
 
+/**
+ * The window the EXECUTED query covered — what a diagnostic about that query
+ * must describe.
+ *
+ * The probe used `last N` from the query text, else the request body's dates,
+ * else 24 hours. A query that states absolute dates (`after 2019-02-01… before
+ * 2019-02-01…`) therefore had its zero explained with a count of the last 24
+ * hours: "the tenant has 72 searchable event(s) in this window" about a window
+ * in February 2019 (ExSIEM-ANALYST-005). The query's own dates come first — they
+ * are what the engine ran — then the body's, then the relative default.
+ */
+export function executedWindow(exqlQuery: string, body: { start?: Date; end?: Date } = {}, now: number = Date.now()): { since: Date; until: Date | null } {
+  let parsed: { start?: Date; end?: Date } = {};
+  try { parsed = parseTimeRange(exqlQuery); } catch { /* an unparseable window: fall through to the body's */ }
+  const ok = (d?: Date) => (d instanceof Date && Number.isFinite(d.getTime()) ? d : undefined);
+  const since = ok(parsed.start) ?? ok(body.start) ?? new Date(now - probeWindowMs(exqlQuery));
+  const until = ok(parsed.end) ?? ok(body.end) ?? null;
+  return { since, until };
+}
+
+/**
+ * What to say about a zero when part of the data was not searched. Never
+ * "true no-match": absence from the tiers that answered proves nothing about
+ * the ones that did not.
+ */
+export function partialZeroWarning(): string {
+  return "No matches in the searched hot/warm subset; historical absence is not verified. " +
+    "Archived data for this window was not read for this query — run the same filter without the aggregate to read the archive rows.";
+}
+
 export interface ConsistencyCheckResult {
   /** High-value terms the probe searched for. */
   terms: string[];
@@ -236,10 +267,8 @@ export async function zeroResultConsistencyCheck(opts: {
   if (!tenantId) return null;
 
   const terms = probeTerms(opts.originalQuery);
-  const windowMs = probeWindowMs(opts.exqlQuery);
   const eff = opts.effectiveFilters ?? {};
-  const since = eff.start ?? new Date(Date.now() - windowMs);
-  const until = eff.end ?? null;
+  const { since, until } = executedWindow(opts.exqlQuery, eff);
   // Facet conditions shared by the row probe and the overflow count — the
   // fallback may only ever NARROW within what the analyst explicitly chose.
   const facetConds: any[] = [];
@@ -256,7 +285,7 @@ export async function zeroResultConsistencyCheck(opts: {
       SELECT count(*)::int AS in_window,
              (SELECT max(timestamp) FROM security_logs WHERE tenant_id = ${tenantId}) AS latest
       FROM security_logs
-      WHERE tenant_id = ${tenantId} AND timestamp >= ${since}
+      WHERE tenant_id = ${tenantId} AND timestamp >= ${since} ${until ? sql`AND timestamp <= ${until}` : sql``}
     `);
     const statsRow = statsRes?.rows?.[0] ?? statsRes?.[0] ?? {};
     const tenantEventsInWindow = Number(statsRow.in_window ?? 0);
@@ -392,6 +421,8 @@ export async function zeroResultPolicy(opts: {
   /** The analyst explicitly asked to broaden a typed zero to raw evidence. */
   broaden: boolean;
   effectiveFilters?: Parameters<typeof zeroResultConsistencyCheck>[0]["effectiveFilters"];
+  /** The engine marked this answer partial (a tier that holds the window was not read). */
+  partial?: boolean;
 }): Promise<ZeroResultPolicy> {
   const out: ZeroResultPolicy = { consistencyWarnings: [], fallbackServed: false, fallbackReason: null, aggregateFallbackEvidence: null, broadenAvailable: null };
   const { result } = opts;
@@ -431,6 +462,10 @@ export async function zeroResultPolicy(opts: {
       `The generated aggregate query matched 0 events, but ${probe.fallbackTotal} accepted event(s) in this tenant match the search terms — this is a query fault, not an absence of activity. The matching evidence is attached; rewrite the query (or use the suggested direct filter) for a verified aggregate.`,
       ...probe.warnings,
     ];
+  } else if (opts.partial) {
+    // ExSIEM-ANALYST-005: a partial zero is not an absence. The "true no-match"
+    // sentence below was added beside the engine's own "incomplete" notice.
+    out.consistencyWarnings = [partialZeroWarning(), ...probe.warnings];
   } else if (probe.warnings.length === 0) {
     out.consistencyWarnings = [
       probe.tenantEventsInWindow > 0

@@ -431,6 +431,9 @@ jobs:
       - if: *j3s3
         name: The DB-free test set is chosen by imports, not by the test's text (44 files reached server/db.ts and failed with no database)
         run: npx tsx tests/the-db-free-set-needs-no-database.test.ts
+      - if: *j3s3
+        name: Groups are drawn as a table, and a valid pipe is not "fixed"
+        run: npx tsx tests/a-search-result-is-drawn-as-what-it-is.test.ts
       # The documented first-run command, and the one this job just ran. An
       # override that names a direct dependency without matching its spec makes
       # `npm install` exit EOVERRIDE before installing anything — which shipped,
@@ -5229,6 +5232,10 @@ jobs:
       - if: *j10s6
         name: A summary follows the outcome (success is not a failure; a structured payload is not absent; a push source that sent is listed; enabled is not ready)
         run: npx tsx tests/a-summary-follows-the-outcome.test.ts
+        timeout-minutes: 10
+      - if: *j10s6
+        name: An archived event shows its evidence; one time range; a partial zero is not a no-match
+        run: npx tsx tests/an-archived-event-shows-its-evidence.test.ts
         timeout-minutes: 10
       - if: *j10s6
         name: The playbook builder sets what a step does

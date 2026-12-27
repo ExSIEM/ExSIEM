@@ -24,6 +24,9 @@ import { SeenNameInput } from "@/components/SeenNameInput";
 import { aiAvailabilityTenantHint } from "@/lib/aiSearchTenantScope";
 import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover";
 import { apiJson, apiRequest, getSelectedTenant } from "@/lib/queryClient";
+import { ArchivedEvidence } from "@/components/ArchivedEvidence";
+import { ResultTable } from "@/components/ResultTable";
+import { resultShape, cellText } from "@/lib/resultShape";
 import { localInputToIso, isoToLocalInput } from "@/lib/dates";
 import { EXQL_MAX_QUERY_CHARS } from "@shared/exqlLimits";
 import { presetRangeOf } from "@/lib/exqlWindow";
@@ -66,6 +69,9 @@ interface LogEntry {
    *  thing an analyst can treat as evidence. The API has always returned it;
    *  no page rendered it until now. */
   rawPayload?: { raw?: string; parserUsed?: string; [k: string]: unknown } | null;
+  /** `false` on an archive row whose payload columns were not read for this result. */
+  payloadFetched?: boolean;
+  storageTier?: string;
   sourceAgentType?: string | null;
   normalizedPayload?: Record<string, unknown> | null;
 }
@@ -443,6 +449,8 @@ const LogResultsList = memo(function LogResultsList({ logs, onSelectLog, onViewO
                   </pre>
                 </details>
               );
+              // Not read is not "not retained": an archive row arrives without its payload.
+              if (log.payloadFetched === false) return <ArchivedEvidence id={log.id} timestamp={log.timestamp} tier={log.storageTier} />;
               return (
                 <p className="text-xs italic text-muted-foreground" data-testid={`text-no-raw-${log.id}`}>
                   No raw payload retained for this event — the line above is the parser's summary, not evidence.
@@ -768,6 +776,8 @@ export default function LogSearchPage({ embedded = false }: { embedded?: boolean
   const [categoryFilter, setCategoryFilter] = useState("all");
   const [sourceFilter, setSourceFilter] = useState("all");
   const [searchResults, setSearchResults] = useState<SearchResult | null>(null);
+  // Events, or a table of groups / projected rows — lib/resultShape.ts decides what is drawn and what it is called.
+  const shape = useMemo(() => resultShape(searchResults?.logs, searchResults?.query), [searchResults]);
   // The fields the result on screen was RUN with, and the sweep a "Search the
   // remaining N tenants" run is to be merged into (keyed by that run's own
   // request, so a different search finishing first can never be merged).
@@ -2469,7 +2479,8 @@ export default function LogSearchPage({ embedded = false }: { embedded?: boolean
                   {/* Who / where / when, before the two hundred rows. Clicking a
                       value narrows the search instead of making the analyst
                       retype it. */}
-                  <SearchFacetsPanel data={searchResults.facets} onRefine={refineSearch} />
+                  {/* Facets count the rows returned. Over groups that is "one of each" — not how often anything happened. */}
+                  {shape.kind === "events" && <SearchFacetsPanel data={searchResults.facets} onRefine={refineSearch} />}
                 
                   {/* Threat Analysis */}
                   <div className="border-t pt-4">
@@ -2533,7 +2544,7 @@ export default function LogSearchPage({ embedded = false }: { embedded?: boolean
                             sometimes the query's and sometimes the evidence
                             store's is the other half of the contradiction. */}
                         <p className="text-sm text-muted-foreground">
-                          {searchResults.hotStoreFallback ? "Evidence-Store Matches" : "Total Logs"}
+                          {shape.kind === "groups" ? (shape.underlyingEvents != null ? `Groups · ${formatNumber(shape.underlyingEvents)} underlying events` : "Groups") : shape.kind === "rows" ? "Rows" : searchResults.hotStoreFallback ? "Evidence-Store Matches" : "Total Logs"}
                         </p>
                       </div>
                     </div>
@@ -2653,6 +2664,11 @@ export default function LogSearchPage({ embedded = false }: { embedded?: boolean
                         ? `Matching Evidence (query itself matched 0) (${(searchResults.logs ?? []).length})`
                         : searchResults.hotStoreFallback
                         ? `Evidence-Store Entries (${(searchResults.logs ?? []).length})`
+                        : shape.kind === "groups"
+                        // Groups are not log entries: "4 Log Entries" over four category counts read as four events.
+                        ? `Groups (${(searchResults.logs ?? []).length})${shape.underlyingEvents != null ? ` — ${formatNumber(shape.underlyingEvents)} underlying events` : ""}`
+                        : shape.kind === "rows"
+                        ? `Rows (${(searchResults.logs ?? []).length}) — projected columns, not whole events`
                         : `Log Entries (${(searchResults.logs ?? []).length})`}
                     </CardTitle>
                     <div className="flex items-center gap-2">
@@ -2729,8 +2745,11 @@ export default function LogSearchPage({ embedded = false }: { embedded?: boolean
                         { header: "Message",            value: (l) => l.message },
                         { header: "Raw",                value: (l) => l.rawPayload?.raw ?? "" },
                       ];
+                      // Groups and projected rows export their own columns — the event
+                      // columns would be nine blanks and no count.
+                      const exportColumns = shape.kind === "events" ? COLUMNS : shape.columns.map((c) => ({ header: c, value: (l: any) => cellText(l?.[c]) }));
                       const rows = (searchResults?.logs ?? []).map(log =>
-                        COLUMNS.map(c => cell(c.value(log))).join("\t")
+                        exportColumns.map(c => cell(c.value(log))).join("\t")
                       );
                       // The server hands this page the first 200 rows of the
                       // match; Total Logs may be tens of thousands. A partial
@@ -2742,7 +2761,7 @@ export default function LogSearchPage({ embedded = false }: { embedded?: boolean
                       const note = partial
                         ? `# Partial export: the ${formatNumber(rows.length)} rows on screen of ${formatNumber(total)} matched. Narrow the search, or export every row from ExQL Explorer.`
                         : null;
-                      const tsv = [...(note ? [note] : []), COLUMNS.map(c => c.header).join("\t"), ...rows].join("\n");
+                      const tsv = [...(note ? [note] : []), exportColumns.map(c => c.header).join("\t"), ...rows].join("\n");
                       const blob = new Blob([tsv], { type: "text/tab-separated-values" });
                       const a = document.createElement("a");
                       a.href = URL.createObjectURL(blob);
@@ -2770,6 +2789,8 @@ export default function LogSearchPage({ embedded = false }: { embedded?: boolean
                       <p className="font-medium">No log entries matched this search</p>
                       <p className="text-xs mt-1">Try widening the time range, removing filters, or rephrasing in natural language.</p>
                     </div>
+                  ) : shape.kind !== "events" ? (
+                    <ResultTable columns={shape.columns} rows={searchResults.logs ?? []} />
                   ) : (
                     <LogResultsList
                       logs={searchResults.logs ?? []}

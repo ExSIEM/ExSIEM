@@ -4719,7 +4719,7 @@ async function _executeExQLCore(query: string, tenantId: string | null, offset =
                 threatScore: r.threat_score ?? r.threatScore,
                 message: r.message,
                 iocs: r.iocs,
-                storageTier: r.storage_tier ?? r.storageTier ?? "cold",
+                storageTier: r.storage_tier ?? r.storageTier ?? "cold", ...(tierNeedsRaw ? {} : { payloadFetched: false }), // not read ≠ not retained: lib/logEvidence.ts
                 ...(tierNeedsDocument ? { normalizedPayload: tierDocument(r) } : {}),
                 ...(tierNeedsRaw ? { rawPayload: keywordDocument(r.raw_payload ?? r.rawPayload) } : {}),
               }));

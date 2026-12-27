@@ -625,7 +625,7 @@ export async function performAiLogSearch(query: string, filters: {
   // EXSIEM-110-R03) — server/searchConsistency.ts zeroResultPolicy: a typed
   // query's zero stands and broadening to raw evidence is opt-in.
   const { consistencyWarnings, fallbackServed, fallbackReason, aggregateFallbackEvidence, broadenAvailable } = await zeroResultPolicy({
-    result, originalQuery: query, exqlQuery, tenantId, typed: isExQL, broaden: filters.broadenToRawEvidence === true,
+    result, originalQuery: query, exqlQuery, tenantId, typed: isExQL, broaden: filters.broadenToRawEvidence === true, partial: !!searchCompleteness(result.plan)?.partial,
     effectiveFilters: {
       ...(_src && _src !== "all" && _src !== "any" ? { source: _src } : {}),
       ...(_cat && _cat !== "all" && _cat !== "any" ? { category: _cat } : {}),

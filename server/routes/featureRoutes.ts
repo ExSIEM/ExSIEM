@@ -44,7 +44,7 @@ import { getGateVerdicts } from "../gateVerdicts";
 import { getGateStats } from "../logGate";
 import { DETECTORS, BLADE_CONFIG } from "../uebaEngine";
 import { runCausalityAnalysis, analyzeOffense } from "../causalityEngine";
-import { executeExQL, EXQL_SYNTAX_HELP, structuredExQLPreflight } from "../exqlEngine";
+import { executeExQL, EXQL_SYNTAX_HELP, structuredExQLPreflight } from "../exqlEngine"; import { queryStatesItsOwnWindow } from "../exqlTimeWindow"; import { fetchLogEvidence } from "../lib/logEvidence";
 import { getSavedSearch, getRunHistory } from "../savedSearches";
 import { aiTaskAssignments } from "@shared/schema";
 import {
@@ -795,7 +795,7 @@ export function enrichExQLQuery(query: string, timeRange?: string, limit?: numbe
   // we wrap with "last ". Previously only `^\d+[hdmws]$` was accepted,
   // so the UI's `last_7d` was silently dropped → "no time range — defaulted
   // to hot/warm only" plan with no filter applied.
-  const hasTimeExpr = /\b(last\s+\d+|today|yesterday|this\s+week|this\s+month|after\s+\d{4}|before\s+\d{4})\b/i.test(q);
+  const hasTimeExpr = queryStatesItsOwnWindow(q); // the parser's answer — a private regex here missed `last 24h` (exqlTimeWindow.ts)
   if (!hasTimeExpr && timeRange) {
     let canonical: string | undefined;
     const tr = String(timeRange).trim().toLowerCase();
@@ -880,6 +880,31 @@ async function attachZeroResultConsistency(result: any, originalQuery: string, e
     }
   } catch { /* the probe must never break the search response */ }
 }
+
+// The retained documents of one event, fetched when it is opened. An archive
+// search does not read the payload columns unless the query asks for them, so
+// Log Search asks here instead of saying nothing was retained
+// (server/lib/logEvidence.ts). `at` is the event's own timestamp: it bounds the
+// archive read. Tenant-scoped; reads only.
+// `enforceTenantIsolation` answers or calls next() itself; the lint rule cannot
+// see that (same note as logSourceOnboardingRoutes.ts).
+// eslint-disable-next-line @typescript-eslint/no-misused-promises
+router.get("/logs/evidence/:id", apiLimiter, isAuthenticated, requireAnalyst, enforceTenantIsolation, asyncHandler(async (req: Request, res: Response) => {
+  try {
+    const tenantId = requestTenantId(req);
+    if (!tenantId) return res.status(400).json({ error: "Select a tenant to read an event's evidence." });
+    const id = String(req.params.id ?? "");
+    if (!id || id.length > 200) return res.json({ state: "not_found" });
+    const atRaw = typeof req.query.at === "string" ? req.query.at : "";
+    const at = atRaw ? new Date(atRaw) : null;
+    if (at && !Number.isFinite(at.getTime())) return res.status(400).json({ error: "`at` must be the event's timestamp (ISO 8601)." });
+    const answer = await fetchLogEvidence({ tenantId, id, at });
+    return res.json(answer); // the state is the answer; "not_found" is one of four, not a transport error
+  } catch (err: any) {
+    featureLog.error("log evidence read failed", { error: err?.message ?? String(err) });
+    return res.status(500).json({ error: "The event's evidence could not be read." });
+  }
+}));
 
 // /api/logs/exql — UI alias for /api/exql/execute (same structured-only path,
 // same structured limiter; see the P2-01 note above).

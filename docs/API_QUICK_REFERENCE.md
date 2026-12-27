@@ -354,9 +354,10 @@ aws cve:CVE-2021-44228 since:2024-01-01 | count by sourceIp
 
 | Method | Path | Description |
 |--------|------|-------------|
-| `POST` | `/api/exql/execute` | Execute an ExQL query |
+| `POST` | `/api/exql/execute` | Execute an ExQL query. A body `timeRange` applies only when the query states no window of its own |
 | `GET`  | `/api/exql/syntax`  | Full syntax reference, all examples, pipe docs |
 | `POST` | `/api/logs/exql`    | Run ExQL in log context (alias) |
+| `GET` | `/api/logs/evidence/:id` | The retained raw and normalized documents of one event, fetched when it is opened; `at=<the event's timestamp>` bounds the archive read. Answers `state`: `retained`, `not_retained`, `not_found` or `unavailable` (analyst and up) |
 
 For the full write-up — every source, pipe, operator, stats function, field alias,
 and gotcha, with worked examples by use case — see

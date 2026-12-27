@@ -1,6 +1,6 @@
 # ExSIEM API Reference
 
-> Version 2.1406.0 · 1297 endpoints · generated from the live route table.
+> Version 2.1406.0 · 1298 endpoints · generated from the live route table.
 
 > Two kinds of endpoint are deliberately absent, because a walk of the router stack cannot see them. The `/api/detection-coverage/*` routes are reached through a closure that forwards to their router (server/routes.ts mounts them that way on purpose, so the router's blanket `isAuthenticated` does not gate all of `/api`), and nothing can enumerate a router held inside a closure. `/api/login`, `/api/callback` and `/api/logout` exist only when OIDC SSO is configured, so they are absent from a default install's table. Said here rather than left for a reader to discover.
 
@@ -128,7 +128,7 @@ Auth: session cookie (`POST /api/auth/login`) or `X-API-Key` header. All endpoin
 - [log-search](#log-search) (1)
 - [log-simulator](#log-simulator) (3)
 - [log-sources](#log-sources) (4)
-- [logs](#logs) (25)
+- [logs](#logs) (26)
 - [maintenance-alerts](#maintenance-alerts) (6)
 - [mcp](#mcp) (3)
 - [me](#me) (3)
@@ -1371,6 +1371,7 @@ Auth: session cookie (`POST /api/auth/login`) or `X-API-Key` header. All endpoin
 | `POST` | `/api/logs/cleanup` | Delete the server's own log files past retention, optionally one `logType` (superadmin) |
 | `GET` | `/api/logs/disk-usage` | Disk usage of the server's log directory (superadmin) |
 | `POST` | `/api/logs/emergency-cleanup` | Emergency cleanup of the server's own log files to free disk (superadmin) |
+| `GET` | `/api/logs/evidence/:id` | Get evidence by id |
 | `GET` | `/api/logs/export` | List exports |
 | `POST` | `/api/logs/exql` | Create exql |
 | `GET` | `/api/logs/health` | Health check of the server's own log files (superadmin) |

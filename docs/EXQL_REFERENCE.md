@@ -484,7 +484,11 @@ only the forms above.
 
 If a request's `timeRange` field (e.g. `"7d"`, `"24 h"`) isn't already
 expressed in the query text, the HTTP route injects a `last <n><unit>` token
-before the first `|` (`enrichExQLQuery()`, `server/routes/featureRoutes.ts:681`).
+before the first `|` (`enrichExQLQuery()`, `server/routes/featureRoutes.ts`).
+Whether the query already states a window is the parser's own answer
+(`queryStatesItsOwnWindow()`), so `last 24h`, `last 24 hours`, `today`, absolute
+`after … before …` dates and `since:` all count, and a query that has one is
+never given a second: the body's `timeRange` is ignored for it.
 
 ---
 

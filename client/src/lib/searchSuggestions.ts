@@ -56,6 +56,18 @@ function currentToken(text: string, pos: number): { start: number; end: number; 
   return { start, end, token: text.slice(start, end) };
 }
 
+/** True when `pos` falls after an unquoted `|` — inside a pipe command, not the search terms. */
+export function insidePipeCommand(text: string, pos: number): boolean {
+  let quote: string | null = null;
+  for (let i = 0; i < pos && i < text.length; i++) {
+    const c = text[i];
+    if (quote) { if (c === "\\") i++; else if (c === quote) quote = null; }
+    else if (c === '"' || c === "'") quote = c;
+    else if (c === "|") return true;
+  }
+  return false;
+}
+
 /**
  * Suggestions for the text as typed so far, anchored at the cursor. Two
  * independent things can fire at once (a colon-fix for what was just
@@ -75,8 +87,12 @@ export function getSearchSuggestions(text: string, cursorPos: number): SearchSug
   if (fixMatch) {
     const [whole, lead, field, gap, value] = fixMatch;
     const fieldLower = field.toLowerCase();
-    if (KNOWN_ALIASES.has(fieldLower) && !value.includes(":") && !value.includes("=") && !value.includes("|")) {
-      const matchStart = before.length - whole.length + lead.length;
+    const matchStart = before.length - whole.length + lead.length;
+    // Only in the search segment. After a pipe, "<field> <word>" is a command's
+    // own grammar — `sort category asc`, `stats count by user`, `table id user`
+    // — and `category:asc` offered as a "fix" for a valid sort was wrong advice
+    // (ExSIEM-ANALYST-002).
+    if (!insidePipeCommand(before, matchStart) && KNOWN_ALIASES.has(fieldLower) && !value.includes(":") && !value.includes("=") && !value.includes("|")) {
       const insertText = `${field}:${value}`;
       suggestions.push({
         kind: "colon-fix",

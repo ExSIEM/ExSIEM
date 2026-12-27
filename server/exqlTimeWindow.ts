@@ -361,3 +361,25 @@ export function withoutTimeTokens(query: string): string {
   out += q.slice(last);
   return out.replace(/\s{2,}/g, " ").trim();
 }
+
+/**
+ * Does the query state a time window of its own?
+ *
+ * Asked by anything that would otherwise ADD one (a request body's `timeRange`).
+ * It is the parser's answer, not a second pattern: /exql/execute kept its own
+ * regex, `\b(last\s+\d+|…)\b`, whose closing word boundary cannot fall between
+ * the `4` and the `h` of `last 24h` — so the compact form every screen writes was
+ * "no time expression", a second `last 24h` was appended, the parser consumed
+ * one, and the other was searched for as text: a false zero (ExSIEM-ANALYST-001).
+ *
+ * A window the parser refuses (`last 0h`) is still the query's own statement;
+ * the engine reports it, and nothing should be appended beside it.
+ */
+export function queryStatesItsOwnWindow(query: string): boolean {
+  try {
+    const t = parseTimeRange(query);
+    if (t.start || t.end || t.relative) return true;
+  } catch { return true; }
+  return /\b(?:since|before):\S+/i.test(maskQuotedLiterals(query));
+}
+
