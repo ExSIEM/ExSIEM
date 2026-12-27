@@ -29,6 +29,8 @@
  * upper bound on the vacuous ones, not a defect list. It is still the right
  * thing to ratchet: an assertion that a comment edit can flip is not pinning
  * behaviour, whichever way it flips.
+ *
+ * @needs-seconds 900 — longer than a short per-file limit; the runner honours this (tools/lib/test-time-limit.cjs).
  */
 import { readFileSync } from "node:fs";
 import { join } from "node:path";

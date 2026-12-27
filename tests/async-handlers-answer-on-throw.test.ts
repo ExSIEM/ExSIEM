@@ -25,6 +25,8 @@
  * caller hangs (ldapSync's search "end" was exactly that).
  *
  * Usage: npx tsx tests/async-handlers-answer-on-throw.test.ts
+ *
+ * @needs-seconds 240 — longer than a short per-file limit; the runner honours this (tools/lib/test-time-limit.cjs).
  */
 import ts from "typescript";
 import { readFileSync, readdirSync, statSync } from "node:fs";

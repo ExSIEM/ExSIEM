@@ -46,10 +46,11 @@
  *
  * Run: npx tsx tests/keyboard-shortcut-collision.test.ts   (no database)
  */
-import { existsSync, readFileSync } from "node:fs";
+import { readFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { chromium } from "playwright-core";
+import { browserLaunchOptions, NO_BROWSER_HELP } from "./_browser";
 import { stripComments } from "./_strip-comments";
 
 const ROOT = join(dirname(fileURLToPath(import.meta.url)), "..");
@@ -62,7 +63,6 @@ function ok(cond: unknown, msg: string): void {
   else { failed++; failures.push(msg); console.log(`  ✗ FAIL: ${msg}`); }
 }
 
-const SANDBOX_CHROMIUM = "/opt/pw-browsers/chromium";
 
 async function proveOrderIndependence(registerLocalFirst: boolean): Promise<string[]> {
   // This dev container ships a pre-installed sandboxed Chromium at this
@@ -70,8 +70,8 @@ async function proveOrderIndependence(registerLocalFirst: boolean): Promise<stri
   // own via playwright-core instead, so the executablePath override is
   // conditional on the path actually existing here, never assumed.
   const launchOpts: Parameters<typeof chromium.launch>[0] = { args: ["--no-sandbox"] };
-  if (existsSync(SANDBOX_CHROMIUM)) launchOpts.executablePath = SANDBOX_CHROMIUM;
-  const browser = await chromium.launch(launchOpts);
+  Object.assign(launchOpts, browserLaunchOptions(launchOpts.args as string[])); // tests/_browser.ts: every usual location, not one
+  const browser = await chromium.launch(launchOpts).catch((e) => { console.error(NO_BROWSER_HELP); throw e; });
   try {
     const page = await browser.newPage();
     await page.setContent("<!doctype html><html><body></body></html>");

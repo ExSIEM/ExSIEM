@@ -156,7 +156,7 @@ async function main() {
         "the Ask AI input content only renders when aiAvailable (defensive, alongside the tab gate)");
       ok(/\{aiAvailable && learnedSearches\.length > 0 && \(/.test(page),
         "the Learned Searches card requires aiAvailable, not just a non-empty list");
-      ok(/\{aiAvailable && \(\s*<div className="space-y-2">\s*<label className="text-sm font-medium">Sample Queries<\/label>/.test(page),
+      ok(/\{aiAvailable && searchMode === "ai" && \(\s*<div className="space-y-2">\s*<label className="text-sm font-medium">Sample Queries<\/label>/.test(page),
         "the natural-language Sample Queries block requires aiAvailable");
       ok(/!aiAvailableLoading && !aiAvailable && searchMode === "ai"\) setSearchMode\("search"\)/.test(page),
         "a stale 'ai'-mode deep link (or a model disabled after the fact) falls back to the search bar once availability actually resolves");

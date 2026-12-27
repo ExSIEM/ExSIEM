@@ -65,6 +65,7 @@ export function ArchivedEvidence({ id, timestamp }: { id: string; timestamp: str
     </p>
   );
 
+  const from = answer.tier === "cold" || answer.tier === "frozen" ? `the ${answer.tier} archive` : "the archive";
   const raw = retainedPayload(answer.rawPayload);
   const normalized = answer.normalizedPayload == null ? null : JSON.stringify(answer.normalizedPayload, null, 2);
   const pre = "mt-1 text-xs font-mono bg-sidebar text-sidebar-foreground p-2 rounded whitespace-pre-wrap break-all max-h-72 overflow-auto";
@@ -72,12 +73,12 @@ export function ArchivedEvidence({ id, timestamp }: { id: string; timestamp: str
     <div className="space-y-1" data-testid={`evidence-${id}`}>
       {raw.kind === "line" ? (
         <details open>
-          <summary className="cursor-pointer text-xs text-muted-foreground select-none">Raw log line ({raw.text.length} chars) — the verbatim event, read from the archive</summary>
+          <summary className="cursor-pointer text-xs text-muted-foreground select-none">Raw log line ({raw.text.length} chars) — the verbatim event, read from {from}</summary>
           <pre className={pre} data-testid={`text-raw-${id}`}>{raw.text}</pre>
         </details>
       ) : raw.kind === "structured" ? (
         <details open>
-          <summary className="cursor-pointer text-xs text-muted-foreground select-none">Retained input ({raw.fields} {raw.fields === 1 ? "field" : "fields"}) — read from the archive; there is no verbatim line for it</summary>
+          <summary className="cursor-pointer text-xs text-muted-foreground select-none">Retained input ({raw.fields} {raw.fields === 1 ? "field" : "fields"}) — read from {from}; there is no verbatim line for it</summary>
           <pre className={pre} data-testid={`text-structured-${id}`}>{raw.json}</pre>
         </details>
       ) : null}

@@ -567,6 +567,13 @@ npm run coverage          # DB-free test subset under c8 → text summary + cove
 npm run coverage:report   # server/*.ts modules at 0% line coverage, largest first
 ```
 
+A test file is killed after `--timeout` (300 s by default). One that legitimately
+needs longer says so in its leading comment — `@needs-seconds 900` — and the runner
+gives it the larger of the two (`tools/lib/test-time-limit.cjs`); the lint ratchet
+does. Browser tests find their browser through `tests/_browser.ts`:
+`EXSIEM_TEST_CHROMIUM` or `CHROME_BIN` if set, then Playwright's own download, then
+a system Chromium or Chrome.
+
 `npm run coverage` runs `tools/run-tests.cjs --db-free` — every `tests/*.test.ts`
 whose source mentions neither `requireLiveDb` nor `DATABASE_URL` **and** whose
 imports never reach `server/db.ts` (`--db-free --why` prints the import chain for

@@ -1,4 +1,5 @@
 // mock_seclogs — the EPS-adjustable mock security-log firehose.
+// @needs-seconds 300 — longer than a short per-file limit; the runner honours this (tools/lib/test-time-limit.cjs).
 //
 // WHAT THIS PINS
 // A load generator is only useful if three claims hold, and all three are easy

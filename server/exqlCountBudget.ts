@@ -56,7 +56,13 @@ export interface ExQLExecuteOptions {
    * window holding more rows than the pool is answered for its newest part
    * only — every row after `sampled.cut` — instead of for a sample of it.
    */
-  window?: { start: Date; end: Date; endExclusive?: boolean; fit?: boolean };
+  /**
+   * `archiveOnly`: read no resident rows at all — the answer is the archive's
+   * rows for the window, with their normalized documents, and `fanout` reports
+   * how many rows the archive read returned, whether it filled its limit, and
+   * the oldest instant it reached (server/exqlArchiveAggregate.ts).
+   */
+  window?: { start: Date; end: Date; endExclusive?: boolean; fit?: boolean; archiveOnly?: boolean };
 }
 
 /** Result fields that say how much of the match set an in-memory aggregate read. */

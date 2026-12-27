@@ -30,6 +30,8 @@
  *      files the run itself says still carry type-aware findings.
  *
  * Run: npx tsx tests/lint-ratchet.test.ts
+ *
+ * @needs-seconds 900 — longer than a short per-file limit; the runner honours this (tools/lib/test-time-limit.cjs).
  */
 import { ESLint } from "eslint";
 import { spawn, spawnSync } from "node:child_process";

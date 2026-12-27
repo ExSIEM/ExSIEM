@@ -434,6 +434,9 @@ jobs:
       - if: *j3s3
         name: Groups are drawn as a table, and a valid pipe is not "fixed"
         run: npx tsx tests/a-search-result-is-drawn-as-what-it-is.test.ts
+      - if: *j3s3
+        name: The search form says what it will send
+        run: npx tsx tests/the-search-form-says-what-it-will-send.test.ts
       # The documented first-run command, and the one this job just ran. An
       # override that names a direct dependency without matching its spec makes
       # `npm install` exit EOVERRIDE before installing anything — which shipped,
@@ -5236,6 +5239,10 @@ jobs:
       - if: *j10s6
         name: An archived event shows its evidence; one time range; a partial zero is not a no-match
         run: npx tsx tests/an-archived-event-shows-its-evidence.test.ts
+        timeout-minutes: 10
+      - if: *j10s6
+        name: An aggregate counts the archive
+        run: npx tsx tests/an-aggregate-counts-the-archive.test.ts
         timeout-minutes: 10
       - if: *j10s6
         name: The playbook builder sets what a step does

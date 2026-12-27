@@ -90,7 +90,9 @@ ok(/const ran = resultFieldsRef\.current \?\? currentSearchFields\(base\.query\)
 ok(/const fields: SearchRunFields = \{\s*\.\.\.currentSearchFields\(q\),\s*\.\.\.\(preset \? \{ timeRange: preset, startDate: undefined, endDate: undefined \} : \{\}\),\s*executionMode: "deterministic",\s*\};\s*searchMutation\.mutate\(fields\);/.test(ls),
   "…the saved-search run sends the builder's body with the stored query's own preset range");
 const runs = ls.match(/\brunSearch\(/g) ?? [];
-ok(runs.length === 3 && /const runSearch = \(query: string/.test(ls), `runSearch is defined once and called from exactly the post-create refetch, the search button and the tenant chip  [${runs.length} calls]`);
+// Four since 2026-12-27: Show recent logs runs a fixed query through the same runSearch,
+// so it sends the form's own time range and filters like every other run.
+ok(runs.length === 4 && /const runSearch = \(query: string/.test(ls) && /runSearch\(RECENT_LOGS_QUERY\)/.test(ls), `runSearch is defined once and called from exactly the post-create refetch, the search button, Show recent logs and the tenant chip  [${runs.length} calls]`);
 // runSearch first refuses a custom range with neither bound — the server reads
 // that as the last 24 hours (tests/log-search-narrows-what-ran.test.ts) — then
 // sends the builder's body.

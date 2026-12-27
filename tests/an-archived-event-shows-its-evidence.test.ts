@@ -53,15 +53,16 @@ console.log("\n1. ExSIEM-ANALYST-001 — the query's own window is recognised by
   ok(!/const hasTimeExpr = \/\\b\(last/.test(route), "and keeps no private time regex");
 }
 
-const answer = (o: { resident?: any; rows?: any[]; complete?: boolean; reason?: string }) => ({
+const answer = (o: { resident?: any; rows?: any[]; complete?: boolean; reason?: string; tier?: string }) => ({
   resident: async () => o.resident ?? null,
-  archive: async () => ({ rows: o.rows ?? [], complete: o.complete ?? true, reason: o.reason }),
+  archive: async () => ({ rows: o.rows ?? [], complete: o.complete ?? true, reason: o.reason, tier: o.tier }),
 });
 console.log("\n2. ExSIEM-ANALYST-004 — four answers about an event's evidence, never merged");
 {
   const at = new Date("2019-02-01T00:00:01Z");
-  const kept = await fetchLogEvidence({ tenantId: "t", id: "a", at }, answer({ rows: [{ id: "a", storage_tier: "frozen", raw_payload: '{"raw":"<34>line"}', normalized_payload: '{"event":{"outcome":"failure"}}' }] }));
-  ok(kept.state === "retained" && kept.tier === "frozen" && (kept as any).rawPayload.raw === "<34>line" && (kept as any).normalizedPayload.event.outcome === "failure", "retained: both documents, parsed, with the tier");
+  const kept = await fetchLogEvidence({ tenantId: "t", id: "a", at }, answer({ tier: "frozen", rows: [{ id: "a", storage_tier: "warm", raw_payload: '{"raw":"<34>line"}', normalized_payload: '{"event":{"outcome":"failure"}}' }] }));
+  ok(kept.state === "retained" && kept.tier === "frozen" && (kept as any).rawPayload.raw === "<34>line" && (kept as any).normalizedPayload.event.outcome === "failure", "retained: both documents, parsed, with the archive object's tier — not the row's stale \"warm\"");
+  ok(((await fetchLogEvidence({ tenantId: "t", id: "a", at }, answer({ rows: [{ id: "a", storage_tier: "warm", raw_payload: "x" }] }))) as any).tier === "archive", "when the objects covering that instant do not agree on a tier, it is just \"archive\"");
   ok((await fetchLogEvidence({ tenantId: "t", id: "a", at }, answer({ rows: [{ id: "a", raw_payload: "", normalized_payload: null }] }))).state === "not_retained", "not retained: the event is there and nothing was kept");
   ok((await fetchLogEvidence({ tenantId: "t", id: "a", at }, answer({ rows: [{ id: "b", raw_payload: "x" }] }))).state === "not_found", "not found: a complete read without it");
   const un = await fetchLogEvidence({ tenantId: "t", id: "a", at }, answer({ rows: [], complete: false, reason: "1 archive object(s) for that time could not be read" }));
@@ -145,7 +146,7 @@ try {
     ok(asked.rows.length === 4 && /archived line 0/.test(JSON.stringify(asked.rows[0])), "a query that names the raw line still gets it");
     for (const row of coldRows) {
       const e: any = await fetchLogEvidence({ tenantId: TENANT, id: row.id, at: row.timestamp });
-      ok(e.state === "retained" && e.tier !== "hot" && e.tier !== "warm" && JSON.stringify(e.rawPayload) === JSON.stringify(row.rawPayload) && JSON.stringify(e.normalizedPayload) === JSON.stringify(row.normalizedPayload),
+      ok(e.state === "retained" && e.tier === "frozen" && JSON.stringify(e.rawPayload) === JSON.stringify(row.rawPayload) && JSON.stringify(e.normalizedPayload) === JSON.stringify(row.normalizedPayload),
         `${row.id.slice(-8)}: raw and normalized documents are the ones in the file  [${e.state}, ${e.tier}]`);
     }
     const rounded: any = await fetchLogEvidence({ tenantId: TENANT, id: coldRows[2].id, at: new Date(coldRows[2].timestamp.getTime() + 400) });
@@ -180,6 +181,17 @@ try {
     const rz = await zeroResultPolicy({ result: { success: true, totalCount: 0, rows: [] }, originalQuery: recent, exqlQuery: recent, tenantId: TENANT, typed: true, broaden: false });
     ok(/true no-match: the tenant has 6 searchable event\(s\) in this window/.test(rz.consistencyWarnings.join(" ")), "a complete zero over the last day still says how much was searched");
     ok(/partial: !!searchCompleteness\(result\.plan\)\?\.partial,/.test(src("server/routes.ts")), "Log Search passes the engine's completeness to the diagnostic");
+  }
+
+  console.log("\n6. The form's exact templates and Show recent logs run as written");
+  {
+    const { EXACT_TEMPLATES, RECENT_LOGS_QUERY } = await import("../client/src/lib/searchFormState");
+    for (const t of [...EXACT_TEMPLATES, { label: "Show recent logs", query: RECENT_LOGS_QUERY }]) {
+      const r = await run(t.query);
+      ok(r.success === true && Array.isArray(r.rows), `${t.label}: ${t.query.slice(0, 60)}  [${r.success ? r.rows.length + " row(s)" : r.error}]`);
+    }
+    const f = await run(`logs last 24h | where event.outcome = "failure"`), s2 = await run(`logs last 24h | where action = "allow"`);
+    ok(f.success && s2.success && s2.totalCount === 6, "the outcome predicate the Outcome buttons compile to is one the engine evaluates");
   }
 } finally {
   await pool.query(`DELETE FROM log_object_references WHERE tenant_id = $1`, [TENANT]).catch(() => undefined);

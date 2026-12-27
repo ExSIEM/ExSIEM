@@ -30,7 +30,7 @@ export interface EvidenceDeps {
   /** The row in the resident store, or null. */
   resident: (tenantId: string, id: string) => Promise<{ tier: string; raw: unknown; normalized: unknown } | null>;
   /** Archive rows in a time window, with both documents decoded. */
-  archive: (tenantId: string, from: Date, to: Date) => Promise<{ rows: any[]; complete: boolean; reason?: string }>;
+  archive: (tenantId: string, from: Date, to: Date) => Promise<{ rows: any[]; complete: boolean; reason?: string; tier?: string }>;
 }
 
 /** A stored document as a value: JSON text is parsed, empty is nothing. */
@@ -62,7 +62,10 @@ export async function fetchLogEvidence(input: { tenantId: string; id: string; at
   if (!at) return { state: "not_found" };
   const read = await deps.archive(input.tenantId, new Date(at.getTime() - ARCHIVE_SLACK_MS), new Date(at.getTime() + ARCHIVE_SLACK_MS));
   const row = read.rows.find((r) => String(r?.id ?? "") === input.id);
-  if (row) return answerFor(String(row.storage_tier ?? row.storageTier ?? "cold"), row.raw_payload ?? row.rawPayload, row.normalized_payload ?? row.normalizedPayload);
+  // The tier is the archive OBJECT's (cold or frozen), when every object covering
+  // that instant agrees. The row's own `storage_tier` column is what the event
+  // was when it was exported — "warm" — and is not where it is now.
+  if (row) return answerFor(read.tier ?? "archive", row.raw_payload ?? row.rawPayload, row.normalized_payload ?? row.normalizedPayload);
   if (!read.complete) return { state: "unavailable", reason: read.reason ?? "the archive for that time could not be read completely" };
   return { state: "not_found" };
 }
@@ -83,6 +86,13 @@ export const liveDeps: EvidenceDeps = {
     const complete = !r.truncated && !r.remoteTruncated && failed === 0;
     const reason = failed > 0 ? `${failed} archive object(s) for that time could not be read`
       : r.truncated || r.remoteTruncated ? `more than ${ARCHIVE_ROW_LIMIT.toLocaleString("en-US")} archived events share that second; this one was not among those read` : undefined;
-    return { rows: r.rows as any[], complete, reason };
+    let tier: string | undefined;
+    try {
+      const { db } = await import("../db");
+      const t: any = await db.execute(sql`SELECT DISTINCT storage_tier FROM log_object_references WHERE tenant_id = ${tenantId} AND min_timestamp <= ${to} AND max_timestamp >= ${from}`);
+      const tiers = (t?.rows ?? t ?? []).map((x: any) => String(x.storage_tier));
+      if (tiers.length === 1 && (tiers[0] === "cold" || tiers[0] === "frozen")) tier = tiers[0];
+    } catch { /* the label is optional */ }
+    return { rows: r.rows as any[], complete, reason, tier };
   },
 };

@@ -95,6 +95,7 @@
  *   node tools/run-tests.cjs --isolate --keep-failed   # keep the clone of every failing file for debugging
  *   node tools/run-tests.cjs --bail             # stop at first failure
  *   node tools/run-tests.cjs --timeout 300000   # per-file kill timeout in ms (default 300000)
+ *                                               # a file that declares `@needs-seconds N` in its leading comment gets N s when that is longer
  *   node tools/run-tests.cjs --no-purge         # report leaked tenants, keep them (shared mode)
  *   node tools/run-tests.cjs --unwired          # only files no workflow step names (CI's catch-all lane)
  *   node tools/run-tests.cjs --unwired --list   # print that set and exit
@@ -739,7 +740,8 @@ function runOne(file, clone) {
       try { process.kill(-child.pid, "SIGKILL"); } catch { /* already gone */ }
       try { child.kill("SIGKILL"); } catch { /* already gone */ }
     };
-    const killer = setTimeout(() => { timedOut = true; killGroup(); }, timeoutMs);
+    // A file that declares `@needs-seconds N` gets that when it is longer than --timeout (tools/lib/test-time-limit.cjs).
+    const killer = setTimeout(() => { timedOut = true; killGroup(); }, require("./lib/test-time-limit.cjs").timeLimitMs(full, timeoutMs));
 
     let settled = false;
     const finish = (code) => {

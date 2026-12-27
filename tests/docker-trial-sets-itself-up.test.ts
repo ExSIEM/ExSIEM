@@ -1,4 +1,5 @@
 /** ExSIEM — release regression test. */
+// @needs-seconds 300 — longer than a short per-file limit; the runner honours this (tools/lib/test-time-limit.cjs).
 /**
  * `bash scripts/quickstart.sh try` ends at a populated console: an admin
  * account exists, demo data is loaded, and the person is told how to sign in.

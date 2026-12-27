@@ -165,7 +165,12 @@ try {
       Object.defineProperty(clickhouse, "isEnabled", { get: () => false, configurable: true });
       try {
         const agg: any = await executeExQL("logs source=order-gate last 60d | count by user", TENANT);
-        ok(agg.success && agg.plan?.incomplete === true, `count by over 60 days carries an incomplete plan  [${agg.plan?.reason?.slice(0, 80)}]`);
+        // With ClickHouse off the archive is the historical tier, and since 2026-12-27 a
+        // mergeable aggregate reads it (server/exqlArchiveAggregate.ts): the plan names
+        // both tiers and is complete. It used to be PostgreSQL-only, labelled incomplete.
+        ok(agg.success && !agg.plan?.incomplete && agg.plan?.tiers?.join() === "hot_warm,cold_parquet", `count by over 60 days reads the archive too and says so  [${agg.plan?.tiers?.join()}: ${agg.plan?.reason?.slice(0, 60)}]`);
+        const dc: any = await executeExQL("logs source=order-gate last 60d | stats dc(user) as users", TENANT);
+        ok(dc.success && dc.plan?.incomplete === true, `a distinct count over 60 days, which does not add up across tiers, still carries an incomplete plan  [${dc.plan?.reason?.slice(0, 60)}]`);
         const tc: any = await executeExQL("logs source=order-gate last 60d | timechart span=1d count", TENANT);
         ok(tc.success && tc.plan?.incomplete === true && (tc.warnings ?? []).some((x: string) => /hot\/warm tier/.test(x)), `a 60-day timechart says its older buckets are hot-only  [${tc.plan?.reason?.slice(0, 80)}]`);
       } finally { Object.defineProperty(clickhouse, "isEnabled", { get: realEnabled.get!.bind(clickhouse), configurable: true }); }

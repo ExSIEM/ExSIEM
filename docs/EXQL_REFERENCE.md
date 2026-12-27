@@ -1025,6 +1025,18 @@ severity=high` were skipped on the historical tiers (every severity came back),
 and `| where level=high` / `action=DENY` were pushed to ClickHouse as typed, which
 its exact `=` never matched.
 
+**An aggregate over the archive.** `stats`, `count by`, `top` and `rare` run as SQL
+over PostgreSQL. When the window reaches past the warm tier on an install without
+ClickHouse, the archive's share is read and merged (`server/exqlArchiveAggregate.ts`)
+for the statistics that add up — `count`, `sum`, `min`, `max`, `avg`, one or several,
+grouped or not — with the pipes after the aggregate run once over the merged groups.
+An event still in PostgreSQL and already in an archive object is counted once. The
+plan then lists `hot_warm` and `cold_parquet` and is not `incomplete`. The answer
+stays the PostgreSQL-only one, labelled incomplete, when the merge would be a guess:
+a distinct count, percentile or timechart; an archive object that failed to read;
+more than 1,000,000 archived events or 60 seconds of work; a grouping on the raw
+record (`rp.*`).
+
 **A tier that fails, or is not read.** A ClickHouse leg that errors is named in
 `plan.degraded` and the plan is `incomplete`; since EXSIEM-109-010 a cold-archive
 read that throws is too (`tier: "cold_parquet"`), on the gap-fill past

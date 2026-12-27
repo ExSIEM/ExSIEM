@@ -110,7 +110,7 @@ import { COMPREHENSIVE_THREAT_PROMPT } from './mitreAttackLibrary';
 import { executeExQL, validateExQL, detectUnknownSqlSource, maskQuotedLiterals, queryHasExplicitTimeToken } from './exqlEngine';
 import { validateExplicitSearchBounds, incompleteCustomRange } from './routes/searchWindowContract';
 import { placeInBaseSegment, withoutTimeTokens } from "./exqlTimeWindow";
-import { zeroResultPolicy } from './searchConsistency';
+import { zeroResultPolicy, searchedWindow } from './searchConsistency';
 import { generateExQL, recordSuccessfulGeneration, looksLikeExQL, ensureExqlLearningTable, listLearnedQueries, deleteLearnedQuery, clearLearnedQueries, type ExqlGenResult, type ExqlGenDiagnostics, type ExqlFallbackReason } from './exqlGenerator';
 import { translateNaturalLanguageToExQL, extractTimeToken, rebaseTimeWindow } from "./nlHeuristicTranslator";
 import { builtInAfterEngineRefusal, ExQLExecutionFailure } from "./routes/aiSearchFallback";
@@ -719,7 +719,7 @@ export async function performAiLogSearch(query: string, filters: {
     fallbackReason,
     facets,
     // The multi-tier receipt (EXSIEM-109-011): partial, "at least N", failed tiers — shared/searchCompleteness.ts.
-    completeness: searchCompleteness(result.plan),
+    completeness: searchCompleteness(result.plan), window: searchedWindow(exqlQuery, filters),
   };
 }
 

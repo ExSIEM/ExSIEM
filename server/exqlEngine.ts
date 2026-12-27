@@ -138,7 +138,7 @@ const _CH_PRIMARY_ON = /^(1|on|true)$/i.test(process.env.EXQL_CH_PRIMARY ?? "");
 // The bounded-count settings and ExQLExecuteOptions live in ./exqlCountBudget
 // (moved out whole to keep this module under the size ratchet).
 import { exqlCountBudget, type ExQLExecuteOptions, type ExQLSampleInfo } from "./exqlCountBudget";
-import { exactWhenSampled, fitPool, wheresStillToApply } from "./exqlSlicedAggregate"; import { outcomeCounts, type OutcomeCounts } from "./lib/eventOutcome"; import { pipeArgProblems, isJoinableSource, applyJoinPipe, joinPrecedesAggregate, JOIN_RIGHT_ROWS } from "./exqlPipeArgChecks";
+import { exactWhenSampled, fitPool, wheresStillToApply } from "./exqlSlicedAggregate"; import { completeFromArchive, archiveReadFacts } from "./exqlArchiveAggregate"; import { outcomeCounts, type OutcomeCounts } from "./lib/eventOutcome"; import { pipeArgProblems, isJoinableSource, applyJoinPipe, joinPrecedesAggregate, JOIN_RIGHT_ROWS } from "./exqlPipeArgChecks";
 export { exqlCountBudget, type ExQLExecuteOptions };
 
 const log = createChildLogger("exql");
@@ -3274,7 +3274,7 @@ function clientSafeExqlError(err: unknown): string {
 }
 
 export async function executeExQL(query: string, tenantId: string | null, offset = 0, execOpts?: ExQLExecuteOptions): Promise<ExQLResult> {
-  const res = await exactWhenSampled(query, tenantId, offset, execOpts, { core: _executeExQLCore, pipes: (q) => parseExQL(q).pipes, match: applyInMemoryFilter, run: (r, ps) => applyPostProcessing(r, ps as Pipe[]) });
+  const _sd = { core: _executeExQLCore, pipes: (q: string) => parseExQL(q).pipes, match: applyInMemoryFilter, run: (r: any[], ps: any[]) => applyPostProcessing(r, ps as Pipe[]) }; const res = await completeFromArchive(await exactWhenSampled(query, tenantId, offset, execOpts, _sd), query, tenantId, execOpts, { ..._sd, archiveOff: () => clickhouse.isEnabled, range: (q) => parseExQL(q).timeRange });
   // Surface non-fatal validation warnings (unknown command, where-field or
   // grouping key the engine could not honour) on every result, from whichever
   // source path built it — INCLUDING A FAILED ONE. `timechart span=1h count by
@@ -3359,7 +3359,7 @@ async function _executeExQLCore(query: string, tenantId: string | null, offset =
         // — see storage.ts:getSecurityLogs for the same fix rationale.
         conditions.push(sql`${securityLogs.timestamp} < '9000-01-01'::timestamp`);
         if (parsed.timeRange?.start) conditions.push(gte(securityLogs.timestamp, parsed.timeRange.start));
-        if (parsed.timeRange?.end)   conditions.push((execOpts?.window?.endExclusive ? lt : lte)(securityLogs.timestamp, parsed.timeRange.end));
+        if (parsed.timeRange?.end)   conditions.push((execOpts?.window?.endExclusive ? lt : lte)(securityLogs.timestamp, parsed.timeRange.end)); if (execOpts?.window?.archiveOnly) conditions.push(sql`false`); // exqlArchiveAggregate.ts
 
         // ip: shortcut uses OR between sourceIp and destinationIp
         const ipFilters = parsed.filters.filter(f => f.field === "sourceIp" || f.field === "destinationIp");
@@ -4241,7 +4241,7 @@ async function _executeExQLCore(query: string, tenantId: string | null, offset =
           const tierKeywordPush = tierKeywordFilters
             .filter(f => f.operator === "contains" && !f.keywordVirtual)
             .map(f => String(f.value));
-          const tierNeedsDocument = tierDocumentFilters.length > 0 || tierKeywordFilters.length > 0 || tierNeedsLabels
+          const tierNeedsDocument = tierDocumentFilters.length > 0 || tierKeywordFilters.length > 0 || tierNeedsLabels || !!execOpts?.window?.archiveOnly
             || payloadFieldRefs(parsed.pipes, normalizeField).some(r => r.column === "normalizedPayload");
           const tierDocumentStats: TierDocumentStats = { refusedNoDocument: 0 };
           // The row-shaping pipes, applied to a historical-tier batch after its
@@ -4752,7 +4752,7 @@ async function _executeExQLCore(query: string, tenantId: string | null, offset =
                 coldRows: coldKept,
                 coldFilesScanned: cold.filesScanned,
                 coldBytesRead: cold.bytesRead,
-                coldMs: cold.ms,
+                coldMs: cold.ms, ...archiveReadFacts(cold),
               } as any;
               const filesPruned = Math.max(0, cold.filesEligible - cold.filesScanned);
               const remoteWarn = buildColdWarnings(cold);

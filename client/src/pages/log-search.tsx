@@ -27,6 +27,7 @@ import { apiJson, apiRequest, getSelectedTenant } from "@/lib/queryClient";
 import { ArchivedEvidence } from "@/components/ArchivedEvidence";
 import { ResultTable } from "@/components/ResultTable";
 import { resultShape, cellText } from "@/lib/resultShape";
+import { queryStatesWindow, quickFiltersApply, outcomeClause, RECENT_LOGS_QUERY, EXACT_TEMPLATES, type OutcomeChoice } from "@/lib/searchFormState";
 import { localInputToIso, isoToLocalInput } from "@/lib/dates";
 import { EXQL_MAX_QUERY_CHARS } from "@shared/exqlLimits";
 import { presetRangeOf } from "@/lib/exqlWindow";
@@ -115,6 +116,8 @@ interface TenantHitCount {
   fallbackReason?: "indexing-lag" | "query-rewrite" | null;
   aggregateFallbackEvidence?: { total: number; rows: LogEntry[] };
   /** This tenant's multi-tier receipt (EXSIEM-109-011). */
+  /** The window the executed query covered, as the server parsed it. */
+  window?: { since: string; until: string | null } | null;
   completeness?: SearchCompleteness | null;
 }
 
@@ -205,6 +208,7 @@ interface SearchResult {
    * evaluated), whether totalCount is a floor, and which tiers did not answer.
    * This page used to print a plain "Total Logs" over all of it.
    */
+  window?: { since: string; until: string | null } | null;
   completeness?: SearchCompleteness | null;
 }
 
@@ -744,9 +748,13 @@ export default function LogSearchPage({ embedded = false }: { embedded?: boolean
   const [fText, setFText] = useState("");
   const [fUser, setFUser] = useState("");
   const [fHost, setFHost] = useState("");
+  const [fOutcome, setFOutcome] = useState<OutcomeChoice>("any");
   // The search bar's raw ExQL text (kept separate from the AI textarea so
   // switching to Ask AI and back never rewrites what the analyst typed).
   const [exqlText, setExqlText] = useState("");
+  // What the form will send, said on the form (lib/searchFormState.ts).
+  const quickApplied = quickFiltersApply(searchMode, exqlText);
+  const barStatesWindow = searchMode === "search" && queryStatesWindow(exqlText);
   // Type-ahead for the ExQL box: field-name completions and a one-keystroke
   // "sourceip 8.8.8.8" → "sourceip:8.8.8.8" fix, computed from the same field
   // catalog the engine validates against (client/src/lib/searchSuggestions.ts)
@@ -1379,8 +1387,8 @@ export default function LogSearchPage({ embedded = false }: { embedded?: boolean
     // the receipt claims ran.
     const text = fText.trim();
     if (text) parts.push(`message:"${text.replace(/"/g, "")}"`);
-    if (parts.length === 1 && categoryFilter === "all" && sourceFilter === "all") return null;
-    return `${parts.join(" ")} | head 200`;
+    if (parts.length === 1 && categoryFilter === "all" && sourceFilter === "all" && fOutcome === "any") return null;
+    return `${parts.join(" ")}${outcomeClause(fOutcome)} | head 200`;
   };
 
   const handleSearch = () => {
@@ -1405,7 +1413,7 @@ export default function LogSearchPage({ embedded = false }: { embedded?: boolean
     } else {
       const built = buildFilterExQL();
       if (!built) {
-        toast({ title: "Add a search", description: "Type an ExQL query above, or fill in a quick filter (IP, text, user, level, category, or source).", variant: "destructive" });
+        toast({ title: "Add a search", description: "Type an ExQL query above, fill in a quick filter (IP, text, user, outcome, level, category, or source) — or use Show recent logs.", variant: "destructive" });
         return;
       }
       effectiveQuery = built;
@@ -1797,7 +1805,15 @@ export default function LogSearchPage({ embedded = false }: { embedded?: boolean
                     tab of their own. They build a query when the bar above is
                     empty; the bar is authoritative the moment it has text. */}
                 <div className="space-y-3 border-t pt-4" data-testid="filters-mode">
-                  <div className="grid gap-3 md:grid-cols-2 xl:grid-cols-4">
+                  {/* The bar wins the moment it has text. The fields used to stay
+                      filled and looking live beside a result they had no part in. */}
+                  {!quickApplied && (
+                    <div className="flex flex-wrap items-center gap-2 text-xs text-amber-700 dark:text-amber-400" data-testid="quick-filters-not-applied">
+                      <span><span className="font-medium">Quick filters not applied</span> — the search bar has a query, and it runs as written.</span>
+                      <Button type="button" variant="outline" size="sm" className="h-6 px-2 text-xs" onClick={() => setExqlText("")} data-testid="button-use-quick-filters">Clear the bar to use them</Button>
+                    </div>
+                  )}
+                  <div className={`grid gap-3 md:grid-cols-2 xl:grid-cols-4 ${quickApplied ? "" : "opacity-50"}`} data-testid="quick-filters-grid" data-applied={quickApplied ? "yes" : "no"}>
                     <div className="space-y-1">
                       <label className="text-sm font-medium" htmlFor="f-host">Host</label>
                       {/* Drops down the hosts this tenant has seen as you type. */}
@@ -1814,6 +1830,16 @@ export default function LogSearchPage({ embedded = false }: { embedded?: boolean
                     <div className="space-y-1">
                       <label className="text-sm font-medium" htmlFor="f-user">User</label>
                       <SeenNameInput kind="user" id="f-user" placeholder="e.g. admin" value={fUser} onChange={setFUser} onSubmit={handleSearch} testId="filter-user" />
+                    </div>
+                    <div className="space-y-1">
+                      <span className="text-sm font-medium" id="f-outcome-label">Outcome</span>
+                      {/* What the event says happened. "Failed password" as a phrase finds the
+                          lines that contain it — not every sign-in that failed. */}
+                      <div className="flex gap-1" role="group" aria-labelledby="f-outcome-label">
+                        {(["any", "failure", "success"] as const).map((o) => (
+                          <Button key={o} type="button" size="sm" variant={fOutcome === o ? "default" : "outline"} className="h-9 px-3 text-xs capitalize" aria-pressed={fOutcome === o} onClick={() => setFOutcome(o)} data-testid={`filter-outcome-${o}`}>{o}</Button>
+                        ))}
+                      </div>
                     </div>
                   </div>
                   <p className="text-xs text-muted-foreground">
@@ -1966,6 +1992,11 @@ export default function LogSearchPage({ embedded = false }: { embedded?: boolean
               <div className="grid grid-cols-2 md:grid-cols-3 lg:grid-cols-5 gap-4">
                 <div className="space-y-2">
                   <label className="text-sm font-medium">Time Range</label>
+                  {/* A query that states its own window runs over that window. The selector
+                      went on reading "Last 24 Hours" above a search of February 2019. */}
+                  {barStatesWindow && (
+                    <p className="text-xs text-amber-700 dark:text-amber-400" data-testid="time-range-not-applied">Not applied — the query sets its own time range.</p>
+                  )}
                   <Select value={timeRange} onValueChange={setTimeRange}>
                     <SelectTrigger>
                       <SelectValue />
@@ -2131,15 +2162,35 @@ export default function LogSearchPage({ embedded = false }: { embedded?: boolean
                   )}
                   {searchMutation.isPending ? "Searching..." : "Search Logs"}
                 </Button>
+                {searchMode === "search" && (
+                  <Button type="button" variant="outline" onClick={() => { setShowSuggestions(false); runSearch(RECENT_LOGS_QUERY); }} disabled={searchMutation.isPending} data-testid="button-show-recent-logs">
+                    Show recent logs
+                  </Button>
+                )}
               
                 <div className="text-sm text-muted-foreground">
                   Press {RUN_KEY_HINT} to search
                 </div>
               </div>
 
+              {/* Exact templates: ExQL that runs as written. In exact mode the only
+                  examples offered were prose that switched the page to Ask AI. */}
+              {searchMode === "search" && (
+                <details className="text-sm" data-testid="exact-templates">
+                  <summary className="cursor-pointer font-medium select-none">Example searches — exact ExQL, no AI</summary>
+                  <div className="flex flex-wrap gap-2 mt-2">
+                    {EXACT_TEMPLATES.map((t) => (
+                      <Button key={t.label} type="button" variant="outline" size="sm" className="text-xs" title={t.query} onClick={() => setExqlText(t.query)} data-testid="exact-template">
+                        {t.label}
+                      </Button>
+                    ))}
+                  </div>
+                </details>
+              )}
+
               {/* Sample Queries — natural-language prose meant for Ask AI to
                   interpret; pointless (and confusing) with no model to read them. */}
-              {aiAvailable && (
+              {aiAvailable && searchMode === "ai" && (
                 <div className="space-y-2">
                   <label className="text-sm font-medium">Sample Queries</label>
                   <div className="flex flex-wrap gap-2">
@@ -2345,6 +2396,15 @@ export default function LogSearchPage({ embedded = false }: { embedded?: boolean
                       <span className="text-emerald-800 dark:text-emerald-300 font-medium">Exact search</span>
                       <span className="text-muted-foreground"> — ran verbatim, no model involved: </span>
                       <code className="font-mono break-all">{searchResults.query}</code>
+                    </div>
+                  )}
+
+                  {/* The window that was searched — from the server's parse of the query
+                      that ran, not from the selector, which a query's own dates override. */}
+                  {searchResults.window?.since && (
+                    <div className="px-4 pb-3 text-xs text-muted-foreground" data-testid="searched-window">
+                      Searched <span className="font-medium text-foreground">{formatDateTime(searchResults.window.since)}</span> to{" "}
+                      <span className="font-medium text-foreground">{searchResults.window.until ? formatDateTime(searchResults.window.until) : "now"}</span>
                     </div>
                   )}
 

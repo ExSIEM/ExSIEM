@@ -179,7 +179,7 @@ async function main(): Promise<void> {
   // A bare keyword reads the document too (it matches payload values), so its
   // clause sits between the two (server/exqlKeywordSearch.ts, 2026-10-22).
   // …and on a custom-label residual, whose cold-tier value lives in the document's labels (Q02).
-  ok(/const tierNeedsDocument = tierDocumentFilters\.length > 0 \|\| tierKeywordFilters\.length > 0 \|\| tierNeedsLabels\s*\|\| payloadFieldRefs\(parsed\.pipes, normalizeField\)\.some\(r => r\.column === "normalizedPayload"\);/.test(src), "the document is asked for on a document predicate OR a pipe that references a document field (the row then carries it)");
+  ok(/const tierNeedsDocument = tierDocumentFilters\.length > 0 \|\| tierKeywordFilters\.length > 0 \|\| tierNeedsLabels \|\| !!execOpts\?\.window\?\.archiveOnly\s*\|\| payloadFieldRefs\(parsed\.pipes, normalizeField\)\.some\(r => r\.column === "normalizedPayload"\);/.test(src), "the document is asked for on a document predicate OR a pipe that references a document field (the row then carries it)");
   ok(read(".github/workflows/ci.yml").includes("tests/a-document-predicate-holds-on-every-tier.test.ts"), "wired into ci.yml");
 
   console.log("\n═══════════════════════════════════════════════════");

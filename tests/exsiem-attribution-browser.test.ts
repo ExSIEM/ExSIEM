@@ -48,10 +48,11 @@
  *
  * Run: npx tsx tests/exsiem-attribution-browser.test.ts http://127.0.0.1:5210 firstuser@local.test 'FirstUser1234!' [shots-dir]
  */
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { chromium, type APIRequestContext, type Browser, type BrowserContext, type Page } from "playwright-core";
+import { browserLaunchOptions, NO_BROWSER_HELP } from "./_browser";
 import { BRAND_POWERED_BY } from "../shared/brand";
 
 const ROOT = join(dirname(fileURLToPath(import.meta.url)), "..");
@@ -142,7 +143,6 @@ const WINDOWS = [
   { name: "390-collapsed", width: 390, height: 844, collapsed: true },
 ];
 
-const SANDBOX_CHROMIUM = "/opt/pw-browsers/chromium";
 // Greyscale text antialiasing, always. Chromium picks subpixel (LCD) text per
 // compositing layer, and CSS that changes nothing about the mark can flip it:
 // at 390 px with the sidebar open, the legitimate CSS's nav box-shadow turned
@@ -151,7 +151,7 @@ const SANDBOX_CHROMIUM = "/opt/pw-browsers/chromium";
 // subpixel rendering in fontconfig; a machine that does not never saw it. The
 // gate compares marks, not antialiasing modes, so the mode is pinned.
 const launchOpts: Parameters<typeof chromium.launch>[0] = { args: ["--no-sandbox", "--disable-lcd-text"] };
-if (existsSync(SANDBOX_CHROMIUM)) launchOpts.executablePath = SANDBOX_CHROMIUM;
+Object.assign(launchOpts, browserLaunchOptions(launchOpts.args as string[])); // tests/_browser.ts: every usual location, not one
 
 async function signIn(ctx: BrowserContext, email: string, password: string): Promise<APIRequestContext> {
   const r = await ctx.request.post(`${BASE}/api/auth/login`, { data: { email, password } });
@@ -331,7 +331,7 @@ async function coBranded(page: Page): Promise<boolean> {
     document.documentElement.style.getPropertyValue("--brand-primary").trim() === "#7c3aed", TENANT_LOGO);
 }
 
-const b = await chromium.launch(launchOpts);
+const b = await chromium.launch(launchOpts).catch((e) => { console.error(NO_BROWSER_HELP); throw e; });
 scratch = await (await b.newContext()).newPage();
 const admin = await b.newContext();
 let api: APIRequestContext | null = null;

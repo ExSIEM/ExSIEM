@@ -1,4 +1,5 @@
 /** ExSIEM — release regression test. */
+// @needs-seconds 300 — longer than a short per-file limit; the runner honours this (tools/lib/test-time-limit.cjs).
 /**
  * tools/lint-ratchet.mjs runs its eslint chunks through a process pool
  * (LINT_RATCHET_JOBS). That is only allowed because it cannot change the

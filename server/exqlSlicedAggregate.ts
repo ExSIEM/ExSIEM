@@ -169,6 +169,17 @@ export async function exactWhenSampled(
     end = next;
   }
 
+  return finishMerged(first, plan, pipes, merged, deps, Date.now() - t0);
+}
+
+/**
+ * Turn merged groups into the final result: the average divided once, the
+ * ranking applied once, the pipes after the aggregate run once.
+ */
+export function finishMerged(
+  first: ExQLResult, plan: NonNullable<ReturnType<typeof slicePlan>>, pipes: PipeLike[], merged: Map<string, any>,
+  deps: Pick<SliceDeps, "match" | "run">, tookMs: number,
+): ExQLResult {
   let rows = plan.avgAs ? finishAverage([...merged.values()], plan.avgAs) : [...merged.values()];
   // Order by the statistic (the first of several), largest first — smallest first for `rare`.
   const cols = rows.length ? Object.keys(rows[0]) : ["count"];
@@ -182,7 +193,7 @@ export async function exactWhenSampled(
   const { sampled: _dropped, ...rest } = first;
   return {
     ...rest,
-    rows: fin.rows, totalCount: fin.total, executionMs: (first.executionMs ?? 0) + (Date.now() - t0),
+    rows: fin.rows, totalCount: fin.total, executionMs: (first.executionMs ?? 0) + tookMs,
     columns: fin.rows.length ? Object.keys(fin.rows[0]) : first.columns,
     aggregation: first.aggregation && fin.rows.length
       ? { groupBy: first.aggregation.groupBy, values: Object.fromEntries(fin.rows.map((r) => [String(Object.values(r)[0] ?? "null"), Number(r[valueCol] ?? 0)])) }

@@ -104,5 +104,43 @@ console.log("\n3. What it selects really loads with no DATABASE_URL");
   ok(bad.length === 0, `${list.length} product modules imported by ${sample.length} selected tests all load without a database  [${bad.slice(0, 3).join(" | ")}]`);
 }
 
+console.log("\n4. A file that says it needs longer than the limit gets it");
+{
+  // The same report ran the suite at 60 s a file; five "failures" were the limit.
+  const { declaredSeconds, timeLimitMs, MAX_DECLARED_SECONDS } = createRequire(import.meta.url)("../tools/lib/test-time-limit.cjs");
+  const dir = mkdtempSync(join(tmpdir(), "exsiem-limit-"));
+  const put = (name: string, body: string) => { writeFileSync(join(dir, name), body); return join(dir, name); };
+  const slow = put("slow.test.ts", "/** ExSIEM — release regression test. */\n/**\n * Lints the tree.\n *\n * @needs-seconds 900 — it is the work.\n */\nconsole.log(1);\n");
+  const plain = put("plain.test.ts", "/** ExSIEM — release regression test. */\nconsole.log(1);\n");
+  const late = put("late.test.ts", "x".repeat(5000) + "\n// @needs-seconds 900\n");
+  const greedy = put("greedy.test.ts", "// @needs-seconds 99999\n");
+  ok(declaredSeconds(slow) === 900 && declaredSeconds(plain) === 0, "a declaration in the leading comment is read; no declaration is 0");
+  ok(declaredSeconds(late) === 0, "a declaration buried past the head of the file is not one");
+  ok(declaredSeconds(greedy) === MAX_DECLARED_SECONDS, `a declaration is capped  [${MAX_DECLARED_SECONDS} s]`);
+  ok(timeLimitMs(slow, 60_000) === 900_000, "at a 60 s run limit, a file that needs 900 s gets 900 s");
+  ok(timeLimitMs(slow, 1_200_000) === 1_200_000 && timeLimitMs(plain, 60_000) === 60_000, "a declaration never shortens a limit, and an undeclared file keeps the run's");
+  rmSync(dir, { recursive: true, force: true });
+  ok(/timeLimitMs\(full, timeoutMs\)/.test(readFileSync(join(ROOT, "tools/run-tests.cjs"), "utf8")), "run-tests.cjs kills a file at its own limit");
+  for (const [f, min] of [["lint-ratchet", 600], ["comment-only-assertions", 600], ["lint-ratchet-pool-matches-serial", 180], ["mock-seclog-firehose", 180], ["docker-trial-sets-itself-up", 180], ["async-handlers-answer-on-throw", 180]] as const)
+    ok(declaredSeconds(join(ROOT, "tests", `${f}.test.ts`)) >= min, `${f} declares what it needs  [${declaredSeconds(join(ROOT, "tests", `${f}.test.ts`))} s]`);
+}
+
+console.log("\n5. A browser test finds the browser the host has");
+{
+  // Two more of that report's failures: "Executable doesn't exist", on a host with /usr/bin/chromium.
+  const b = await import("./_browser");
+  const only = (...have: string[]) => (p: string) => have.includes(p);
+  ok(b.browserExecutable({}, only("/usr/bin/chromium"), "/pw/chrome") === "/usr/bin/chromium", "a system Chromium is used when Playwright's download is absent");
+  ok(b.browserExecutable({}, only("/usr/bin/chromium", "/pw/chrome"), "/pw/chrome") === undefined, "Playwright's own download wins over a system browser (what CI installs)");
+  ok(b.browserExecutable({}, only(b.SANDBOX_BROWSER, "/pw/chrome"), "/pw/chrome") === b.SANDBOX_BROWSER, "the sandbox image's browser is used where it exists");
+  ok(b.browserExecutable({ EXSIEM_TEST_CHROMIUM: "/x/chrome" }, only("/x/chrome", "/pw/chrome", "/usr/bin/chromium"), "/pw/chrome") === "/x/chrome", "an explicit EXSIEM_TEST_CHROMIUM outranks everything");
+  ok(b.browserExecutable({ EXSIEM_TEST_CHROMIUM: "/gone" }, only("/usr/bin/chromium"), "/pw/chrome") === "/usr/bin/chromium", "…unless it names a file that is not there");
+  ok(b.browserExecutable({}, () => false, "/pw/chrome") === undefined && /playwright install chromium/.test(b.NO_BROWSER_HELP), "with no browser at all the launch fails with how to get one");
+  for (const f of ["keyboard-shortcut-collision.test.ts", "exsiem-attribution-browser.test.ts", "offense-queue-respond-inline.e2e.ts", "sso-connector-signin.e2e.ts"]) {
+    const t = readFileSync(join(ROOT, "tests", f), "utf8");
+    ok(/browserLaunchOptions\(/.test(t) && !/existsSync\("?\/opt\/pw-browsers|SANDBOX_CHROMIUM/.test(t), `${f} asks the shared helper`);
+  }
+}
+
 console.log(`\n${failed === 0 ? "✅" : "❌"} the-db-free-set-needs-no-database: ${passed} passed, ${failed} failed`);
 process.exit(failed === 0 ? 0 : 1);

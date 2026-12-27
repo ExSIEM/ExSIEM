@@ -157,6 +157,13 @@ export function executedWindow(exqlQuery: string, body: { start?: Date; end?: Da
   return { since, until };
 }
 
+/** The executed window as a response field: ISO bounds, `until: null` for "to now". */
+export function searchedWindow(exqlQuery: string, filters: { startDate?: unknown; endDate?: unknown } = {}): { since: string; until: string | null } {
+  const d = (v: unknown) => (v ? new Date(v as any) : undefined);
+  const w = executedWindow(exqlQuery, { start: d(filters.startDate), end: d(filters.endDate) });
+  return { since: w.since.toISOString(), until: w.until ? w.until.toISOString() : null };
+}
+
 /**
  * What to say about a zero when part of the data was not searched. Never
  * "true no-match": absence from the tiers that answered proves nothing about

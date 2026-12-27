@@ -85,11 +85,26 @@ async function main(): Promise<void> {
       `dpkg-deb --ctrl-tarfile ${JSON.stringify(debPath)} | tar -xO ./postinst`],
       { encoding: "buffer", maxBuffer: 8 << 20 });
     const postinst = join(dir, "postinst.sh");
-    writeFileSync(postinst, ctrl);
 
-    // The script writes into /opt/exsiem-agent and /etc/systemd/system; give it a
-    // sandbox root so the test never touches the real host.
+    // The script writes into /opt/exsiem-agent and /etc/systemd/system. It is run
+    // from a copy in which those two prefixes point into a sandbox root, so the
+    // test needs no privileges and never touches the real host. It used to run
+    // the script as extracted: as root that wrote the real
+    // /etc/systemd/system/exsiem-agent.service and left it there, and without
+    // root it could not create /opt/exsiem-agent and failed before reaching the
+    // activation block it exists to test (release report on 2.1406.0).
     const root = join(dir, "root");
+    const original = ctrl.toString("utf8");
+    const HOST_PREFIXES = ["/etc/systemd/system", "/opt/exsiem-agent"];
+    let sandboxed = original;
+    for (const prefix of HOST_PREFIXES) sandboxed = sandboxed.split(prefix).join(join(root, prefix));
+    writeFileSync(postinst, sandboxed);
+    ok(HOST_PREFIXES.every((x) => original.includes(x)), "the packaged postinst still writes to the two paths the sandbox remaps");
+    // Every other absolute path it WRITES to would escape the sandbox: there must be none.
+    const writes = [...sandboxed.matchAll(/(?:^|\s)(?:>>?|tee(?: -a)?|mkdir -p|install [^\n]*?|cp [^\n]*?|touch|chmod [^\s]+|chown [^\s]+)\s+("?)(\/[^\s"';|&)]+)/gm)].map((m) => m[2])
+      .filter((x) => !x.startsWith(root) && !x.startsWith("/dev/"));
+    ok(writes.length === 0, `the sandboxed copy writes nowhere outside its root  [${writes.slice(0, 3).join(", ")}]`);
+    const unitOnHostBefore = existsSync("/etc/systemd/system/exsiem-agent.service");
     mkdirSync(join(root, "opt", "exsiem-agent"), { recursive: true });
     mkdirSync(join(root, "etc", "systemd", "system"), { recursive: true });
     mkdirSync(join(root, "run", "systemd"), { recursive: true });
@@ -121,11 +136,6 @@ async function main(): Promise<void> {
       return { code: r.status ?? -1, out: String(r.stdout ?? "") + String(r.stderr ?? "") };
     }
 
-    // The postinst writes to absolute paths, so the real ones must exist for it
-    // to reach the activation block at all. They are removed again below.
-    const realAgentDir = "/opt/exsiem-agent";
-    const createdAgentDir = !existsSync(realAgentDir);
-    if (createdAgentDir) mkdirSync(realAgentDir, { recursive: true });
 
     const ALL_FAIL = "#!/bin/sh\nexit 1\n";
     const ALL_OK = "#!/bin/sh\nexit 0\n";
@@ -166,9 +176,9 @@ async function main(): Promise<void> {
         ok(/NOT started/.test(r.out),
           "…and it states plainly that the agent was not started");
       }
-    } finally {
-      if (createdAgentDir) rmSync(realAgentDir, { recursive: true, force: true });
-    }
+      ok(existsSync(join(root, "etc", "systemd", "system", "exsiem-agent.service")), "the unit file was written — inside the sandbox");
+      ok(existsSync("/etc/systemd/system/exsiem-agent.service") === unitOnHostBefore, "and the host's /etc/systemd/system is as it was");
+    } finally { /* the sandbox is removed with `dir` below */ }
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }
