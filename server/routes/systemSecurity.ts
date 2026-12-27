@@ -188,6 +188,9 @@ app.patch("/api/system-security/:id", apiLimiter, isAuthenticated, requireAdmin,
       }, {} as any);
 
     const systemSec = await storage.updateSystemSecurity(id, filteredData);
+    // No such record (a superadmin is not held to their own tenant's id above):
+    // the destructuring below threw a TypeError and the answer was a 500.
+    if (!systemSec) return res.status(404).json({ message: "System security record not found" });
 
     auditLog(SecurityEvents.SYSTEM_CONFIG_UPDATED, { 
       securityId: id,

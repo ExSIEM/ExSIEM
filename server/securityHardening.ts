@@ -11,6 +11,7 @@
  * #StumpIndustriesLLC;)
  */
 
+import { trackRequestInput, shouldAnswerNotFound, looksLikeSqlLeak } from "./lib/requestInputGuard";
 import { Request, Response, NextFunction } from "express";
 import { shouldEmitHsts, HSTS_VALUE } from "./hsts";
 
@@ -388,6 +389,7 @@ export function applySecurityMiddleware(app: any): void {
   // TLS-cert install, license activation) — those used to register ahead of this
   // call and so skipped these protections. Re-registering here would just
   // double-run them, so only the route-scoped error sanitizer remains.
+  app.use(trackRequestInput); // before any route: server/lib/requestInputGuard.ts
   app.use(errorSanitizer);
 
   log.info("Security middleware applied", { errorSanitizer: true, note: "core hardening registered globally in index.ts" });
@@ -401,6 +403,20 @@ export function errorSanitizer(req: Request, res: Response, next: NextFunction):
   const originalJson = res.json.bind(res);
 
   (res as any).json = function (body: any) {
+    // A wrong URL is not a server failure: the database refused the path's id as
+    // malformed and the handler's catch-all made it a 5xx (requestInputGuard.ts).
+    const sqlText = res.statusCode >= 400 && body && (looksLikeSqlLeak(body.error) || looksLikeSqlLeak(body.message));
+    if (shouldAnswerNotFound(req, sqlText ? 500 : res.statusCode)) {
+      res.status(404);
+      return originalJson({ error: "Not found" });
+    }
+    // A database statement or driver message is never a client's to read, in any
+    // environment and under any status: a validation handler that replies 400
+    // with `err.message` was sending "Failed query: SELECT * FROM … params: …".
+    if (sqlText) {
+      log.error("API error carried a database statement (withheld from client)", { path: req.path, method: req.method, statusCode: res.statusCode, requestId: (req as any).requestId });
+      return originalJson({ error: res.statusCode >= 500 ? "Internal server error" : "The request could not be processed", requestId: (req as any).requestId });
+    }
     // Only sanitize error responses in production
     if (process.env.NODE_ENV === "production" && res.statusCode >= 500 && body) {
       // A string carries an internal leak — and must be sanitized regardless of
@@ -415,7 +431,8 @@ export function errorSanitizer(req: Request, res: Response, next: NextFunction):
           /https?:\/\//i.test(s) ||                                // embedded URL
           /\b(?:E[A-Z]{3,}|ECONN|ETIMEDOUT|ENOTFOUND|ECONNRESET|EHOSTUNREACH|EAI_AGAIN|EPIPE)\b/.test(s) || // syscall codes
           /\b(self[- ]signed|certificate|SSL routines|getaddrinfo|connect ECONN)\b/i.test(s) || // TLS/connect
-          /(?:\/home\/|\/var\/|\/usr\/|\/app\/|\/etc\/|\/opt\/|[A-Za-z]:\\)/.test(s) // host/file paths
+          /(?:\/home\/|\/var\/|\/usr\/|\/app\/|\/etc\/|\/opt\/|[A-Za-z]:\\)/.test(s) || // host/file paths
+          looksLikeSqlLeak(s)                                      // a statement or driver message
         );
       // Sanitize when: an UNEXPECTED 500 carries any string error, OR any 5xx
       // (incl. 502/503/504 gateway states) carries a string error/message that

@@ -148,6 +148,20 @@ So a new query shape, or a fix to one, adds **a line there** — the ExQL and th
 means the same thing — as well as its own gate. The seed is larger than the engine's
 in-memory pool on purpose: an answer worked out over a sample cannot pass for the whole.
 
+## A route is asked for something that is not there
+
+`tests/no-route-fails-on-a-bad-id.test.ts` boots a server, reads its route list from
+`GET /api/meta/routes`, and sends every route with a path parameter `nosuch-id-000` and an
+all-zero UUID (and every plain GET garbage query values). No reply may be a 5xx or carry SQL,
+and the routes that act on an offense, alert or maintenance alert must answer 404. The first
+run found 32 routes answering 500, one sending its SQL statement to the client, and five
+answering 200 — one of which stored a breach assessment for an offense that did not exist.
+
+A new route is swept automatically. A new route that **acts** on a row (queues, starts,
+creates, acknowledges) checks the row exists for the caller's tenant first —
+`ownedRowExists()` in `server/lib/requestInputGuard.ts` — and is added to that test's
+`must404` list.
+
 ## A JSON parser's gate is derived, not written
 
 `server/parsers/jsonDispatch.ts` offers a JSON document only to the vendor parsers

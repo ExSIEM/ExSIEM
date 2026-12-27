@@ -8,6 +8,7 @@
  * #StumpIndustriesLLC;)
  */
 
+import { ownedRowExists } from "./lib/requestInputGuard";
 import type { Express } from "express";
 import { requireAnalyst } from "./rbac";
 import { aiSearchLimiter } from "./security";
@@ -40,6 +41,8 @@ export function registerInvestigatorRoutes(
   app.post("/api/investigate/alert/:alertId", aiSearchLimiter, apiLimiter, isAuthenticated, requireAnalyst, enforceTenantIsolation, async (req: any, res) => {
     const { alertId } = req.params;
     const tenantId = (req as any).tenantId;
+    // An investigation of an alert that does not exist was started and stored as "failed".
+    if (!(await ownedRowExists("alerts", alertId, tenantId).catch(() => true))) return res.status(404).json({ error: "Alert not found" });
     // Cluster-wide, not per-process: `_running` alone only saw this worker, so
     // the same alert could be investigated concurrently on every worker — each
     // burning a full LLM pipeline. The DB check is authoritative; the local Set
@@ -65,6 +68,7 @@ export function registerInvestigatorRoutes(
   app.post("/api/investigate/offense/:offenseId", aiSearchLimiter, apiLimiter, isAuthenticated, requireAnalyst, enforceTenantIsolation, async (req: any, res) => {
     const { offenseId } = req.params;
     const tenantId = (req as any).tenantId;
+    if (!(await ownedRowExists("offenses", req.params.offenseId, tenantId).catch(() => true))) return res.status(404).json({ error: "Offense not found" });
     if (_running.has(`offense:${tenantId}:${offenseId}`) ||
         await investigationInFlight(tenantId, "offense", offenseId).catch(() => false)) {
       return res.status(409).json({ error: "Investigation already in progress for this offense" });

@@ -10,6 +10,7 @@
  * #StumpIndustriesLLC;)
  */
 
+import { isMalformedInputError } from "./lib/requestInputGuard";
 import crypto from "crypto";
 import os from "os";
 import { db } from "./db";
@@ -1280,7 +1281,10 @@ export async function handleForensicExportRequest(
   } catch (err: any) {
     log.error(`Forensic export failed for offense ${offenseId} (tenant=${tenantId}, user=${userId}): ${err?.message ?? String(err)}`, { stack: err?.stack });
     if (!res.headersSent) {
-      res.status(500).json({ error: "Forensic export failed" });
+      // No such offense for this tenant (or an id that is not one) is a 404; the
+      // attempt is already in the audit trail. It answered 500.
+      const missing = /^Offense .* not found for tenant /.test(String(err?.message ?? "")) || isMalformedInputError(err);
+      res.status(missing ? 404 : 500).json({ error: missing ? "Offense not found" : "Forensic export failed" });
     }
   }
 }

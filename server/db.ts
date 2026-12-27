@@ -429,7 +429,11 @@ if (isNeon) {
   db = drizzle({ client: pool, schema });
   dbConnLog.info(`[DB] Neon driver (pool ${POOL_PER_WORKER}/worker, ${RESOLVED_WORKER_COUNT} workers)`);
 } else {
-  const { Pool } = await import('pg');
+  const pgModule = await import('pg');
+  const { Pool } = pgModule;
+  // A value the database refuses as malformed is recorded against the request
+  // that sent it, so a wrong id in a URL is answered 404 (lib/requestInputGuard.ts).
+  (await import("./lib/requestInputGuard")).observeMalformedInput((pgModule as any).default ?? pgModule);
   const { drizzle } = await import('drizzle-orm/node-postgres');
   pool = new Pool({
     allowExitOnIdle: true,

@@ -1,5 +1,5 @@
 import type { Express } from "express";
-import { customCssProblem } from "./brandingCss";
+import { customCssProblem } from "./brandingCss"; import { ownedRowExists, isMalformedInputError } from "./lib/requestInputGuard";
 import { fanOutAgentQuery, onAgentQueryCompleted, setAgentQueryPackIngest } from "./agentQueryPacks";
 import { registerAgentQueryPackRoutes } from "./routes/agentQueryPackRoutes";
 import { fluentbitRecordsToLogs, FluentbitRecordBudgetError } from "./fluentbitIngest";
@@ -1609,10 +1609,10 @@ export async function registerRoutes(app: Express): Promise<Server> {
     try {
       await ensureMaintenanceTable();
       const userId = req.user?.claims?.sub || req.user?.id || null;
-      await db.execute(sql`UPDATE maintenance_alerts SET acknowledged_at = NOW(), acknowledged_by = ${userId} WHERE id = ${req.params.id}`);
+      const acked: any = await db.execute(sql`UPDATE maintenance_alerts SET acknowledged_at = NOW(), acknowledged_by = ${userId} WHERE id = ${req.params.id} RETURNING id`); if (((acked.rows ?? acked) as unknown[]).length === 0) return res.status(404).json({ message: "Maintenance alert not found" });
       res.json({ ok: true });
     } catch (err: any) {
-      routeLog.error(`POST /api/maintenance-alerts/:id/ack failed: ${err?.message ?? String(err)}`, { stack: err?.stack });
+      if (isMalformedInputError(err)) return res.status(404).json({ message: "Maintenance alert not found" }); routeLog.error(`POST /api/maintenance-alerts/:id/ack failed: ${err?.message ?? String(err)}`, { stack: err?.stack });
       res.status(500).json({ message: "Failed to acknowledge alert" });
     }
   });
@@ -11706,7 +11706,7 @@ Be specific, actionable, and concise. Use security terminology.`;
   app.post("/api/offenses/:id/narrative", apiLimiter, isAuthenticated, requireAnalyst, enforceTenantIsolation, async (req: any, res) => {
     try {
       const { id } = req.params;
-      const tenantId: string = (req as any).tenantId;
+      const tenantId: string = (req as any).tenantId; if (!(await ownedRowExists("offenses", id, tenantId))) return res.status(404).json({ message: "Offense not found" });
       enqueueNarrativeGeneration(id, tenantId);
       res.json({ queued: true, offenseId: id });
     } catch (error: any) {

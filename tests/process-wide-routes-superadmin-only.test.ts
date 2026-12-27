@@ -171,7 +171,10 @@ async function main() {
       ok(r.status === 200, `GET ${path} → 200 for a superadmin  [${r.status}]`);
     }
     const ack = await api(superUser, "POST", `/api/maintenance-alerts/${randomUUID()}/ack`, {});
-    ok(ack.status === 200, `ack reaches its handler for a superadmin  [${ack.status}]`);
+    // The id is random, so the handler's own answer is "no such alert" (404 since
+    // 2026-12-26; it used to say ok for an alert that did not exist). Reaching the
+    // handler is what this checks: not 401, not 403.
+    ok(ack.status === 404 && /not found/i.test(ack.body?.message ?? ""), `ack reaches its handler for a superadmin  [${ack.status}]`);
     const unmute = await api(superUser, "PUT", `/api/maintenance-alerts/config/${checkKey}`, { enabled: true });
     ok(unmute.status === 200 && unmute.body?.checks?.find((c: any) => c.key === checkKey)?.enabled === true, `a superadmin sets a check's enabled state  [${unmute.status}]`);
     const geo = await api(superUser, "PUT", "/api/geoip/maxmind", {});

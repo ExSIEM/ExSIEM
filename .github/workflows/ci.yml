@@ -3956,6 +3956,10 @@ jobs:
         name: Api key cannot subscribe to push
         run: npx tsx tests/api-key-cannot-subscribe-to-push.test.ts
       - if: *j5s6
+        name: No route fails on a bad id
+        run: npx tsx tests/no-route-fails-on-a-bad-id.test.ts
+        timeout-minutes: 10
+      - if: *j5s6
         name: Api key write floor segment boundary
         run: npx tsx tests/api-key-write-floor-segment-boundary.test.ts
       - if: *j5s6

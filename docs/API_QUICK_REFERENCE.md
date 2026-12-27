@@ -26,6 +26,22 @@ ExSIEM exposes a comprehensive REST API covering every function available in the
 > can never drift from what the server actually serves. `/docs` requires a
 > session because a full API map is reconnaissance value on a security product.
 
+### What an error means
+
+- **404 — it is not there.** An id that does not exist, an id that is not an id
+  (`/api/scheduled-reports/not-a-uuid`), and another tenant's id all answer 404.
+  A request to act on a missing thing — queue an offense's narrative, start an
+  investigation, acknowledge a maintenance alert, create a breach assessment for
+  an offense — is a 404 too; nothing is created or queued.
+- **5xx — the server failed.** A wrong URL is never one. Until 2026-12-26 thirty-two
+  routes answered 500 for an id PostgreSQL could not read as a uuid.
+- **No error body carries a database statement or driver message**, under any
+  status. Where one would have, the body is a generic message and a `requestId`
+  to quote; the detail is in the server's log.
+
+`tests/no-route-fails-on-a-bad-id.test.ts` asks every route the server lists
+(`GET /api/meta/routes`) for something that does not exist, on every commit.
+
 ### Authentication
 
 Every endpoint (except health probes and the initial register/login calls) requires one of:

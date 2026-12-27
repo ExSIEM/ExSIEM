@@ -1,6 +1,7 @@
 import {
   pgTable, text, varchar, timestamp, jsonb, integer, boolean, index,
 } from "drizzle-orm/pg-core";
+import { ownedRowExists } from "./lib/requestInputGuard";
 import { sql, eq, and, desc } from "drizzle-orm";
 import { randomUUID } from "crypto";
 import { db } from "./db";
@@ -1169,6 +1170,8 @@ export function registerBreachCalculatorRoutes(app: Express): void {
     try {
       const tenantId = (req as any).tenantId;
       if (!tenantId) return res.status(400).json({ error: "No tenant ID" });
+      // An assessment used to be created — and stored — for an offense that did not exist.
+      if (!(await ownedRowExists("offenses", req.params.offenseId, tenantId))) return res.status(404).json({ error: "Offense not found" });
       const assessment = await createBreachAssessment(req.params.offenseId, tenantId);
       const exposure = calculateBreachExposure(assessment);
       res.json({ ...assessment, exposure });

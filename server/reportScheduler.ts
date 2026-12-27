@@ -7,6 +7,7 @@
  * #StumpIndustriesLLC;)
  */
 
+import { isMalformedInputError } from "./lib/requestInputGuard";
 import cron from "node-cron";
 import { db } from "./db";
 import { sql } from "drizzle-orm";
@@ -584,6 +585,8 @@ export async function runReportNow(
       nextRunAt: run.nextRunAt ? run.nextRunAt.toISOString() : null,
     };
   } catch (err: any) {
+    // An id the column cannot hold is "no such schedule", not a run that failed.
+    if (isMalformedInputError(err)) return { success: false, found: false, message: "Scheduled report not found" };
     await recordRunOutcome(id, "failed", (err?.message ?? String(err)).slice(0, 500));
     log.error(`On-demand report failed before it could run (id=${id}): ${err?.message ?? String(err)}`, { stack: err?.stack });
     return { success: false, found: true, message: "Report execution failed. See server logs for details." };

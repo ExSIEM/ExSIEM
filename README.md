@@ -1517,6 +1517,10 @@ or revoking superadmin, creating a tenant, restoring a backup, minting a node en
 token, updating the platform, or any other superadmin-only write answers
 `403 interactive_session_required` — so a leaked key is not control of the deployment
 (full list: [docs/API_QUICK_REFERENCE.md](docs/API_QUICK_REFERENCE.md)).
+A request for something that is not there is a 404 — a wrong id, an id that is not an id, or
+another tenant's — never a 500, and never a 200 that quietly acted on nothing; no error body
+carries a database statement. Every route is asked on every commit
+(`tests/no-route-fails-on-a-bad-id.test.ts`).
 An ingest key (`write:logs`) pushes logs and cannot read them back: every search and
 query endpoint, including the ExQL console, hunts and federated search, takes
 `read:search` or `read:logs`; the Git configuration backup takes `export:data`, and the
