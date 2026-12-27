@@ -1,5 +1,5 @@
 import { Router, Request, Response } from "express";
-import { db, pool } from "../db";
+import { db, pool } from "../db"; import { allTenantLogPage } from "../lib/allTenantLogPage";
 import { recordRuleVersion, listRuleVersions, getRuleVersion, actorFromRequest, VERSIONED_RULE_FIELDS } from "../ruleVersioning";
 import { correlationRuleToSigma, correlationRulesToSigma, sigmaExportFilename } from "../sigmaExporter";
 import { workerId, getClusterStats } from "../cluster";
@@ -1376,7 +1376,7 @@ router.get("/logs", isAuthenticated, requireScope("read:logs"), enforceTenantIso
     const [countResult] = await db.select({ count: sql<number>`count(*)::int` })
       .from(db.select({ one: sql`1` }).from(securityLogs).where(where).limit(LOG_COUNT_CAP).as("bounded_count"));
 
-    const logs = await db.select().from(securityLogs)
+    const logs = !scopeTenant ? await allTenantLogPage(where, limit, offset) : await db.select().from(securityLogs) // no tenant: lib/allTenantLogPage.ts
       .where(where)
       // Add the id tiebreaker (matches storage.getSecurityLogsPaginated): batch
       // ingestion stamps thousands of rows with an identical timestamp, so

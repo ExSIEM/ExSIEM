@@ -5220,6 +5220,10 @@ jobs:
         run: npx tsx tests/exql-agrees-with-the-database.test.ts
         timeout-minutes: 10
       - if: *j10s6
+        name: The all-tenant log page walks an index
+        run: npx tsx tests/the-all-tenant-log-page-walks-an-index.test.ts
+        timeout-minutes: 10
+      - if: *j10s6
         name: The playbook builder sets what a step does
         run: npx tsx tests/the-playbook-builder-can-set-what-a-step-does.test.ts
         timeout-minutes: 10

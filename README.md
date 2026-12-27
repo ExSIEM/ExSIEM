@@ -1517,6 +1517,9 @@ or revoking superadmin, creating a tenant, restoring a backup, minting a node en
 token, updating the platform, or any other superadmin-only write answers
 `403 interactive_session_required` — so a leaked key is not control of the deployment
 (full list: [docs/API_QUICK_REFERENCE.md](docs/API_QUICK_REFERENCE.md)).
+A superadmin's log list across every tenant is assembled from each tenant's newest rows
+through the tenant index; it used to sort the whole table for each page (17 s on 720,000
+rows, milliseconds now).
 A request for something that is not there is a 404 — a wrong id, an id that is not an id, or
 another tenant's — never a 500, and never a 200 that quietly acted on nothing; no error body
 carries a database statement. Every route is asked on every commit
