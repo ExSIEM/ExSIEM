@@ -1289,7 +1289,7 @@ Gate rules filter/drop logs before they hit the database — used to reduce nois
 | `PUT` | `/api/gate-rules/:id` | Update gate rule (any of the create fields, or `{"isEnabled":false}`) |
 | `DELETE` | `/api/gate-rules/:id` | Delete gate rule |
 | `GET` | `/api/gate-verdicts` | What the log gate did, by source: stored, kept because a detection rule matches, dropped by reason, with the last dropped lines of each. Admin; the caller's own tenant only |
-| `GET` | `/api/log-sources/status` | Is each source working — one verdict per source seen in the last 24 h, with what it received/stored/dropped, its parser and the screen that fixes it; `since=<ms>` for new arrivals (analyst and up) |
+| `GET` | `/api/log-sources/status` | Is each source working — one verdict per source seen in the last 24 h, with what it received/stored/dropped, its parser and the screen that fixes it; a configured push source the recorder did not see is listed from its own counters with `measured: false`; `since=<ms>` for new arrivals (analyst and up) |
 | `POST` | `/api/log-sources/try-line` | Parse one pasted line as ingest would: parser, recognised or not, fields read, rule interest; stores nothing (analyst and up) |
 | `GET` | `/api/system/gate-stats` | Gate rule match statistics |
 
@@ -1768,7 +1768,7 @@ Windows hosts report the security updates the Windows Update Agent says are miss
 | `GET` | `/api/liveness` | Public | Liveness probe (alias) |
 | `GET` | `/api/siem/system-health` | User | Full system health: CPU, RAM, disk, EPS |
 | `GET` | `/api/siem/system/performance` | User | System performance metrics |
-| `GET` | `/api/system-status` | User | System status overview |
+| `GET` | `/api/system-status` | User | System status overview — `aiModelsActive` is models switched on, `aiModelsReady` those also reachable, `aiModelsUnreachable` the rest with the reason |
 | `GET` | `/api/metrics` | User | Prometheus-compatible metrics endpoint |
 | `GET` | `/api/system/hardware` | User | Hardware detection results |
 | `GET` | `/api/system/gate-stats` | User | Log gate rule match statistics |

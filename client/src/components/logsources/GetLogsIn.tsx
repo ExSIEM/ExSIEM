@@ -91,7 +91,7 @@ export function SourceStatusCard() {
           <p className="text-muted-foreground" data-testid="text-source-status-unavailable">The source status could not be loaded.</p>
         ) : data.sources.length === 0 ? (
           <p className="text-muted-foreground" data-testid="text-no-source-status">
-            No source has sent anything to this server since it started. <Link href="/log-sources?tab=add" className="text-primary hover:underline">Add a source</Link> to send the first one.
+            No source has sent anything to this server in the last {data.windowHours} hours. <Link href="/log-sources?tab=add" className="text-primary hover:underline">Add a source</Link> to send the first one.
           </p>
         ) : (
           <>

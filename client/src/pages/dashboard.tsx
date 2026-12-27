@@ -962,6 +962,7 @@ export default function Dashboard({ embedded = false }: { embedded?: boolean }) 
   const { data: systemStatus, isError: systemStatusError } = useQuery<{
     systemStatus?: string;
     aiModelsActive?: number;
+    aiModelsReady?: number;
     aiModelsTotal?: number;
     ingestion?: { queueDepths?: Record<string, number>; totalDropped?: number; totalWritten?: number };
   }>({
@@ -1010,7 +1011,8 @@ export default function Dashboard({ embedded = false }: { embedded?: boolean }) 
     }
 
     const online = systemStatus.systemStatus === "online";
-    const active = systemStatus.aiModelsActive ?? 0;
+    // Reachable, not merely switched on: an enabled model at a dead endpoint is not green.
+    const active = systemStatus.aiModelsReady ?? systemStatus.aiModelsActive ?? 0;
     const total = systemStatus.aiModelsTotal ?? 0;
     // Non-admins get no `ingestion` block at all (DEF-81-001). Falling through
     // to `?? {}` would render "Ingest Queue: Empty" in GREEN — a healthy-platform
@@ -1033,7 +1035,7 @@ export default function Dashboard({ embedded = false }: { embedded?: boolean }) 
         label: "AI Models",
         // Zero configured models is a legitimate configuration, so it reads as
         // "not configured" rather than a failure — but it is never green.
-        detail: total === 0 ? "Not configured" : `${active} of ${total} active`,
+        detail: total === 0 ? "Not configured" : `${active} of ${total} ready`,
         tone: total === 0 ? "unknown" : active > 0 ? "good" : "bad",
       },
       ingestionWithheld

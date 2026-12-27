@@ -47,6 +47,9 @@ import { visibleQuickActions } from "@/lib/quickActions";
 interface SystemStatus {
   systemStatus: string;
   aiModelsActive: number;
+  /** Enabled AND reachable — what "ready" means. Enabled alone is aiModelsActive. */
+  aiModelsReady?: number;
+  aiModelsUnreachable?: Array<{ name: string; reason: string }>;
   aiModelsTotal: number;
   recentAlerts: number;
   threatScore: number;
@@ -483,8 +486,8 @@ export default function Home() {
         />
         <MetricCard
           label="AI models"
-          value={`${systemStatus?.aiModelsActive ?? 0}/${systemStatus?.aiModelsTotal ?? 0}`}
-          sub="inference ready"
+          value={`${systemStatus?.aiModelsReady ?? systemStatus?.aiModelsActive ?? 0}/${systemStatus?.aiModelsTotal ?? 0}`}
+          sub={(systemStatus?.aiModelsUnreachable?.length ?? 0) > 0 ? `inference ready · ${systemStatus?.aiModelsUnreachable?.length} unreachable` : "inference ready"}
           icon={Zap}
           iconClass="text-violet-400"
           href="/ai-harness"
@@ -558,8 +561,15 @@ export default function Home() {
                 },
                 {
                   label: "AI inference",
-                  ok: (systemStatus?.aiModelsActive ?? 0) > 0,
-                  detail: `${systemStatus?.aiModelsActive ?? 0} model${(systemStatus?.aiModelsActive ?? 0) !== 1 ? "s" : ""} ready`,
+                  // Ready is enabled AND reachable; an enabled model whose endpoint
+                  // refuses the connection used to read "1 model ready".
+                  ok: (systemStatus?.aiModelsReady ?? systemStatus?.aiModelsActive ?? 0) > 0,
+                  detail: (() => {
+                    const ready = systemStatus?.aiModelsReady ?? systemStatus?.aiModelsActive ?? 0;
+                    const down = systemStatus?.aiModelsUnreachable ?? [];
+                    const base = `${ready} model${ready !== 1 ? "s" : ""} ready`;
+                    return down.length > 0 ? `${base} · ${down[0].name} unreachable: ${down[0].reason}${down.length > 1 ? ` (+${down.length - 1} more)` : ""}` : base;
+                  })(),
                 },
                 {
                   label: "Correlation engine",

@@ -9,7 +9,10 @@ import { isAuthenticated } from "../auth";
 import { requireAnalyst } from "../rbac";
 import { apiLimiter, enforceTenantIsolation } from "../security";
 import { asyncHandler } from "../lib/asyncHandler";
-import { sourceStatus, tryLine } from "../logSourceOnboarding";
+import { sourceStatus, tryLine, mergeConfiguredSources, type ConfiguredSourceCounters } from "../logSourceOnboarding";
+import { db } from "../db";
+import { logIngestionSources } from "@shared/schema";
+import { eq } from "drizzle-orm";
 
 export function registerLogSourceOnboardingRoutes(app: Express): void {
   // `requireAnalyst` / `enforceTenantIsolation` answer or call next() themselves;
@@ -21,7 +24,15 @@ export function registerLogSourceOnboardingRoutes(app: Express): void {
     const sinceRaw = Number(req.query.since);
     const since = Number.isFinite(sinceRaw) && sinceRaw > 0 ? sinceRaw : undefined;
     res.set("Cache-Control", "no-store");
-    res.json(await Promise.resolve(sourceStatus(tenantId, { since })));
+    // The recorder's sources, plus configured sources whose own counters show
+    // arrivals it did not see (a push endpoint writes its batch without it).
+    let configured: ConfiguredSourceCounters[] = [];
+    try {
+      configured = await db.select({ name: logIngestionSources.name, lastEventAt: logIngestionSources.lastEventAt, eventsReceived: logIngestionSources.eventsReceived,
+        eventsLastHour: logIngestionSources.eventsLastHour, eventsDropped: logIngestionSources.eventsDropped })
+        .from(logIngestionSources).where(eq(logIngestionSources.tenantId, tenantId)).limit(5_000);
+    } catch { /* the recorder's view still stands */ }
+    res.json(mergeConfiguredSources(sourceStatus(tenantId, { since }), configured, { since }));
   }));
 
   // eslint-disable-next-line @typescript-eslint/no-misused-promises

@@ -5224,6 +5224,10 @@ jobs:
         run: npx tsx tests/the-all-tenant-log-page-walks-an-index.test.ts
         timeout-minutes: 10
       - if: *j10s6
+        name: A summary follows the outcome (success is not a failure; a structured payload is not absent; a push source that sent is listed; enabled is not ready)
+        run: npx tsx tests/a-summary-follows-the-outcome.test.ts
+        timeout-minutes: 10
+      - if: *j10s6
         name: The playbook builder sets what a step does
         run: npx tsx tests/the-playbook-builder-can-set-what-a-step-does.test.ts
         timeout-minutes: 10

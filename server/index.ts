@@ -1465,6 +1465,19 @@ async function startServer(): Promise<void> {
       gpus: hw.gpus.length ? hw.gpus.map(g => g.name) : ['none'],
       backend: hw.recommendedAiBackend,
     });
+    // The installer's retired stand-in AI left its model row behind, enabled and
+    // pointing at a port nothing listens on (lib/aiModelReadiness.ts). Before
+    // discovery, so a real local model is what gets assigned.
+    try {
+      const { retireMockAiRegistrations } = await import("./lib/aiModelReadiness");
+      const { db } = await import("./db");
+      const { aiModels } = await import("@shared/schema");
+      const { eq } = await import("drizzle-orm");
+      const gone = await retireMockAiRegistrations(await db.select().from(aiModels), async (id, note) => {
+        await db.update(aiModels).set({ isEnabled: false, description: note }).where(eq(aiModels.id, id));
+      });
+      if (gone.length) startLog.warn(`AI models: disabled ${gone.length} registration(s) of the retired stand-in AI on 127.0.0.1:11435 — nothing answers there`);
+    } catch (e: any) { startLog.warn(`AI models: could not check for the retired stand-in registration: ${e?.message ?? String(e)}`); }
     autoDiscoverLocalAi().then(async r => {
       if (r.serversFound > 0)
         startLog.info(`Local AI: ${r.serversFound} server(s), ${r.modelsRegistered} model(s) registered`);

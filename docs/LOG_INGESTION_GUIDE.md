@@ -513,7 +513,7 @@ budget instead.
   "aiSummary": "Found 3 log entries. 3 error-level events detected. Sources: sshd. user jdoe, source 10.0.0.5.",
   "threatAnalysis": {
     "riskLevel": "high",
-    "suspiciousActivities": ["Authentication failures detected", "3 high-severity events"],
+    "suspiciousActivities": ["Authentication failures detected (3 of 3 authentication events)", "3 high-severity events"],
     "recommendations": ["Investigate the source IPs for IOC matches", "Review account lockout policies"]
   },
   "executionTime": 41

@@ -1,5 +1,6 @@
 import { memo, useState, useEffect, useCallback, useMemo, useRef } from "react";
 import { RoleGuard } from "@/components/RoleGuard";
+import { retainedPayload } from "@/lib/retainedPayload";
 import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
 import { Button } from "@/components/ui/button";
@@ -411,23 +412,43 @@ const LogResultsList = memo(function LogResultsList({ logs, onSelectLog, onViewO
             <p className="text-sm font-mono bg-muted p-2 rounded" data-testid={`text-message-${log.id}`}>
               {log.message}
             </p>
-            {log.rawPayload?.raw ? (
-              <details open={showRaw} className="group/raw">
-                <summary className="cursor-pointer text-xs text-muted-foreground hover:text-foreground select-none">
-                  Raw log line ({String(log.rawPayload.raw).length} chars) — the verbatim event, not the parser's reading of it
-                </summary>
-                <pre
-                  className="mt-1 text-xs font-mono bg-sidebar text-sidebar-foreground p-2 rounded whitespace-pre-wrap break-all max-h-72 overflow-auto"
-                  data-testid={`text-raw-${log.id}`}
-                >
-                  {log.rawPayload.raw}
-                </pre>
-              </details>
-            ) : (
-              <p className="text-xs italic text-muted-foreground" data-testid={`text-no-raw-${log.id}`}>
-                No raw payload retained for this event — the line above is the parser's summary, not evidence.
-              </p>
-            )}
+            {(() => {
+              // What was retained decides what this says — lib/retainedPayload.ts. A
+              // structured event (JSON the sender posted) has no verbatim line, and
+              // used to be told it had no payload at all.
+              const kept = retainedPayload(log.rawPayload);
+              if (kept.kind === "line") return (
+                <details open={showRaw} className="group/raw">
+                  <summary className="cursor-pointer text-xs text-muted-foreground hover:text-foreground select-none">
+                    Raw log line ({kept.text.length} chars) — the verbatim event, not the parser's reading of it
+                  </summary>
+                  <pre
+                    className="mt-1 text-xs font-mono bg-sidebar text-sidebar-foreground p-2 rounded whitespace-pre-wrap break-all max-h-72 overflow-auto"
+                    data-testid={`text-raw-${log.id}`}
+                  >
+                    {kept.text}
+                  </pre>
+                </details>
+              );
+              if (kept.kind === "structured") return (
+                <details open={showRaw} className="group/raw">
+                  <summary className="cursor-pointer text-xs text-muted-foreground hover:text-foreground select-none">
+                    Retained input ({kept.fields} {kept.fields === 1 ? "field" : "fields"}) — the structured event as it was submitted, shown as JSON; there is no verbatim line for it
+                  </summary>
+                  <pre
+                    className="mt-1 text-xs font-mono bg-sidebar text-sidebar-foreground p-2 rounded whitespace-pre-wrap break-all max-h-72 overflow-auto"
+                    data-testid={`text-structured-${log.id}`}
+                  >
+                    {kept.json}
+                  </pre>
+                </details>
+              );
+              return (
+                <p className="text-xs italic text-muted-foreground" data-testid={`text-no-raw-${log.id}`}>
+                  No raw payload retained for this event — the line above is the parser's summary, not evidence.
+                </p>
+              );
+            })()}
 
             <div className="text-sm">
               {log.source ? (

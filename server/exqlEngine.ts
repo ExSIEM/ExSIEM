@@ -138,7 +138,7 @@ const _CH_PRIMARY_ON = /^(1|on|true)$/i.test(process.env.EXQL_CH_PRIMARY ?? "");
 // The bounded-count settings and ExQLExecuteOptions live in ./exqlCountBudget
 // (moved out whole to keep this module under the size ratchet).
 import { exqlCountBudget, type ExQLExecuteOptions, type ExQLSampleInfo } from "./exqlCountBudget";
-import { exactWhenSampled, fitPool, wheresStillToApply } from "./exqlSlicedAggregate"; import { pipeArgProblems, isJoinableSource, applyJoinPipe, joinPrecedesAggregate, JOIN_RIGHT_ROWS } from "./exqlPipeArgChecks";
+import { exactWhenSampled, fitPool, wheresStillToApply } from "./exqlSlicedAggregate"; import { outcomeCounts, type OutcomeCounts } from "./lib/eventOutcome"; import { pipeArgProblems, isJoinableSource, applyJoinPipe, joinPrecedesAggregate, JOIN_RIGHT_ROWS } from "./exqlPipeArgChecks";
 export { exqlCountBudget, type ExQLExecuteOptions };
 
 const log = createChildLogger("exql");
@@ -5633,7 +5633,7 @@ export interface ExQLAnalysisBasis {
   summaryErrors: number;
   summaryWarnings: number;
   riskErrors: number;
-  riskWarnings: number;
+  riskWarnings: number; outcomes: OutcomeCounts; // what the events say happened — lib/eventOutcome.ts
 }
 
 function captureAnalysisBasis(rows: any[]): ExQLAnalysisBasis {
@@ -5664,7 +5664,7 @@ function captureAnalysisBasis(rows: any[]): ExQLAnalysisBasis {
     else if (r.level === "warn" || r.severity === "high" || (r.threatScore && r.threatScore >= 5)) riskWarnings++;
   }
   return { rowsAnalyzed: n, levelCounts, sourceCounts, categoryCounts, severityCounts, maxThreatScore,
-           summaryErrors, summaryWarnings, riskErrors, riskWarnings };
+           summaryErrors, summaryWarnings, riskErrors, riskWarnings, outcomes: outcomeCounts(rows.slice(0, n)) };
 }
 
 /** Non-enumerable carrier so the basis rides the returned array without ever serializing onto a row. */

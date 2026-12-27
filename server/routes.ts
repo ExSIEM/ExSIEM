@@ -1,5 +1,5 @@
 import type { Express } from "express";
-import { customCssProblem } from "./brandingCss"; import { ownedRowExists, isMalformedInputError } from "./lib/requestInputGuard";
+import { customCssProblem } from "./brandingCss"; import { ownedRowExists, isMalformedInputError } from "./lib/requestInputGuard"; import { outcomeCounts, authFailureLine, firewallBlockLine, type OutcomeCounts } from "./lib/eventOutcome"; import { modelReadiness } from "./lib/aiModelReadiness";
 import { fanOutAgentQuery, onAgentQueryCompleted, setAgentQueryPackIngest } from "./agentQueryPacks";
 import { registerAgentQueryPackRoutes } from "./routes/agentQueryPackRoutes";
 import { fluentbitRecordsToLogs, FluentbitRecordBudgetError } from "./fluentbitIngest";
@@ -759,9 +759,9 @@ function buildThreatAnalysis(result: any): { riskLevel: string; suspiciousActivi
   const riskLevel = errors.length >= 5 ? "critical" : errors.length > 0 ? "high" : warnings.length > 0 ? "medium" : "low";
 
   const activities: string[] = [];
-  if (categories.includes("authentication")) activities.push("Authentication failures detected");
+  const seen: OutcomeCounts = basis?.outcomes ?? outcomeCounts(rows as any[]); // what HAPPENED, not the category: lib/eventOutcome.ts
+  for (const line of [authFailureLine(seen), firewallBlockLine(seen)]) if (line) activities.push(line);
   if (categories.includes("malware")) activities.push("Malware indicators present");
-  if (categories.includes("firewall")) activities.push("Firewall blocks observed");
   if (categories.includes("exfiltration")) activities.push("Potential data exfiltration");
   if (categories.includes("lateral_movement")) activities.push("Lateral movement indicators");
   if (errors.length > 0) activities.push(`${errors.length} high-severity events`);
@@ -772,7 +772,7 @@ function buildThreatAnalysis(result: any): { riskLevel: string; suspiciousActivi
     recommendations.push("Check BLADE anomaly detections for correlated behavior");
     recommendations.push("Run an AI investigation for deeper analysis");
   }
-  if (categories.includes("authentication")) recommendations.push("Review account lockout policies");
+  if (seen.authFailures > 0) recommendations.push("Review account lockout policies");
   if (rows.length === 0) recommendations.push("Verify log sources are configured and sending data");
 
   // R06: the counts behind the level, so the page's counter and this verdict are one rule over one population.
@@ -7254,7 +7254,7 @@ function maskForwarderIds<T extends Record<string, any> | null | undefined>(tena
       const statusCache = CacheService.getInstance();
       const statusCacheKey = `system-status:${scopeCacheKey(req)}`; // one tenant, "all", or the aggregated set
       let dbStats = statusCache.get<{
-        aiModelsActive: number; aiModelsTotal: number;
+        aiModelsActive: number; aiModelsTotal: number; aiModelsReady: number; aiModelsUnreachable: Array<{ name: string; reason: string }>;
         recentAlerts: number; threatScore: number;
         topActiveSeverity: string | null; riskLevel: string;
       }>('query', statusCacheKey);
@@ -7266,7 +7266,7 @@ function maskForwarderIds<T extends Record<string, any> | null | undefined>(tena
         // `status` or `isActive` field on ai_models. Without this fix
         // aiModelsActive was always 0 even when models were enabled — the home
         // page status indicator showed "0/N models active" indefinitely.
-        const activeModels = aiModels.filter((m: any) => m.isEnabled === true).length;
+        const readiness = await modelReadiness(aiModels as any[]), activeModels = readiness.enabled; // enabled is not ready: lib/aiModelReadiness.ts
 
         // Active-offense count + the risk light, aggregated in the DB and folded
         // by server/lib/activeRisk.ts: the light is the MOST SEVERE active
@@ -7283,7 +7283,7 @@ function maskForwarderIds<T extends Record<string, any> | null | undefined>(tena
         const risk = summarizeActiveRisk((offRows as any).rows ?? []);
 
         dbStats = {
-          aiModelsActive: activeModels,
+          aiModelsActive: activeModels, aiModelsReady: readiness.ready, aiModelsUnreachable: readiness.unreachable,
           aiModelsTotal: aiModels.length,
           recentAlerts: risk.activeCount,
           threatScore: risk.threatScore,
@@ -7302,7 +7302,7 @@ function maskForwarderIds<T extends Record<string, any> | null | undefined>(tena
       // explicit admin-only state.
       res.json(redactPlatformTelemetry(req, {
         systemStatus: 'online',
-        aiModelsActive: dbStats.aiModelsActive,
+        aiModelsActive: dbStats.aiModelsActive, aiModelsReady: dbStats.aiModelsReady, aiModelsUnreachable: dbStats.aiModelsUnreachable,
         aiModelsTotal: dbStats.aiModelsTotal,
         // Real-time pipeline stats, node-wide.
         //
