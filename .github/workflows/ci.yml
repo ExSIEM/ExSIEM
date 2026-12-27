@@ -428,6 +428,9 @@ jobs:
       - if: *j3s3
         name: The largest modules only get smaller (M-15)
         run: npx tsx tests/module-size-ratchet.test.ts
+      - if: *j3s3
+        name: The DB-free test set is chosen by imports, not by the test's text (44 files reached server/db.ts and failed with no database)
+        run: npx tsx tests/the-db-free-set-needs-no-database.test.ts
       # The documented first-run command, and the one this job just ran. An
       # override that names a direct dependency without matching its spec makes
       # `npm install` exit EOVERRIDE before installing anything — which shipped,

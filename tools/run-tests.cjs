@@ -100,15 +100,18 @@
  *   node tools/run-tests.cjs --unwired --list   # print that set and exit
  *   node tools/run-tests.cjs --db-free          # only files that never mention a database (no DATABASE_URL needed)
  *   node tools/run-tests.cjs --db-free --list   # print that set and exit
+ *   node tools/run-tests.cjs --db-free --why    # each file left OUT of it, and the import chain that reaches the database
  *   node tools/run-tests.cjs --tail 6000        # chars of output printed per failing file (default 2500)
  *   node tools/run-tests.cjs --help             # this list
  *
  * --db-free: the subset `npm run coverage` measures. A file is in it when its
- * source mentions neither `requireLiveDb` nor `DATABASE_URL` — a textual test,
- * deliberately: a file that stubs DATABASE_URL to import server modules (the
- * smoke test does) is excluded too, because "does not mention a database" is
- * a claim that can be checked by reading the file, and "does not need one" is
- * not. DATABASE_URL is not required in this mode, and no tenant tracking runs
+ * source mentions neither `requireLiveDb` nor `DATABASE_URL` (so a file that
+ * stubs DATABASE_URL to import server modules, as the smoke test does, is
+ * excluded) AND nothing it imports loads server/db.ts. The second half was
+ * added after the first alone let in 44 files that failed with no database:
+ * the test never said the word, its imports did. tools/lib/db-free-selection.cjs
+ * follows them; `--why` prints the chain for each file left out.
+ * DATABASE_URL is not required in this mode, and no tenant tracking runs
  * because there is no database to track.
  *
  * --unwired: the CI workflow wires gates one step per file, and 213 of 839
@@ -175,6 +178,7 @@ const USAGE = `Usage:
   node tools/run-tests.cjs --unwired --list   # print that set and exit
   node tools/run-tests.cjs --db-free          # only files that never mention a database (no DATABASE_URL needed)
   node tools/run-tests.cjs --db-free --list   # print that set and exit
+  node tools/run-tests.cjs --db-free --why    # each file left out of it, and the import chain that reaches the database
   node tools/run-tests.cjs --destructive --isolate  # only the files that DROP/TRUNCATE shared tables (requires --isolate)
   node tools/run-tests.cjs --destructive --list     # print that set and exit
   node tools/run-tests.cjs --tail 6000        # chars of output printed per failing file (default 2500)
@@ -256,12 +260,16 @@ if (explicitFiles) {
 }
 
 if (dbFree) {
-  const DB_MARKERS = ["requireLiveDb", "DATABASE_URL"];
-  files = files.filter((f) => {
-    const src = fs.readFileSync(path.join(TESTS_DIR, f), "utf8");
-    return !DB_MARKERS.some((m) => src.includes(m));
-  });
-  say(`[run-tests] --db-free: ${files.length} test file(s) mention neither ${DB_MARKERS.join(" nor ")}`);
+  // Not the test's own text alone: 44 files that never say DATABASE_URL import
+  // a module that imports server/db.ts, and failed when this set was run with
+  // no database (release report on 2.1406.0). tools/lib/db-free-selection.cjs
+  // follows the imports.
+  const { makeSelector, DB_MARKERS } = require("./lib/db-free-selection.cjs");
+  const selector = makeSelector(path.resolve(TESTS_DIR, ".."));
+  const why = new Map(files.map((f) => [f, selector.whyNeedsDatabase(path.join(TESTS_DIR, f))]));
+  if (has("--why")) { for (const f of files) if (why.get(f)) say(`${f}  ← ${why.get(f)}`); process.exit(0); }
+  files = files.filter((f) => !why.get(f));
+  say(`[run-tests] --db-free: ${files.length} test file(s) mention neither ${DB_MARKERS.join(" nor ")} and import nothing that loads server/db.ts`);
   if (has("--list")) listAndExit(files);
 }
 

@@ -568,8 +568,10 @@ npm run coverage:report   # server/*.ts modules at 0% line coverage, largest fir
 ```
 
 `npm run coverage` runs `tools/run-tests.cjs --db-free` — every `tests/*.test.ts`
-whose source mentions neither `requireLiveDb` nor `DATABASE_URL` (a textual
-test, on purpose: it can be checked by reading the file) — with `--jobs 4` under
+whose source mentions neither `requireLiveDb` nor `DATABASE_URL` **and** whose
+imports never reach `server/db.ts` (`--db-free --why` prints the import chain for
+each file left out; the text alone once let in 44 files that failed with no
+database) — with `--jobs 4` under
 `c8 --all`, so a `server/` or `shared/` module nothing imported is reported at
 0% rather than left out. `tools/coverage-report.mjs` reads `coverage/lcov.info`
 and lists those modules sorted by size: a module at 40% has a test that at least
