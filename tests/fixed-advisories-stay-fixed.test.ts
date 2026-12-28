@@ -75,17 +75,43 @@ const FIXED: Fixed[] = [
       override: { npm: ["brace-expansion"], pnpm: "brace-expansion", target: "^5.0.12" } })),
   { id: "GHSA-g3hv-75wg-m249", package: "minimatch", severity: "moderate", vulnerable: ">=7.0.0 <11.0.1",
     via: "eslint, @eslint/config-array, typescript-eslint, c8 > test-exclude, glob",
-    fixedBy: "override to ^11.0.3 (the v11 matcher is the fix; upstream will not backport it)",
-    override: { npm: ["minimatch"], pnpm: "minimatch", target: "^11.0.3" } },
+    fixedBy: "override to ^11.0.3 (the v11 matcher is the fix; upstream will not backport it); raised to ^11.0.8 on 2026-12-28",
+    override: { npm: ["minimatch"], pnpm: "minimatch", target: "^11.0.8" } },
+  // 2026-12-28 — found by `npm audit` in the release report on c209b38 (8 flagged
+  // entries: 1 critical, 1 high, 6 moderate; all in the development tree, none
+  // with --omit=dev). Each was raised inside its own major.
+  ...[["GHSA-cf2h-pxjq-68xw", "high", ">=11.0.0 <=11.0.6"], ["GHSA-c859-jr93-m5j4", "moderate", ">=7.4.0 <=11.0.7"], ["GHSA-hqmv-qgp3-jx75", "moderate", ">=11.0.3 <=11.0.7"]]
+    .map(([id, severity, vulnerable]) => ({
+      id, package: "minimatch", severity, vulnerable,
+      via: "eslint, typescript-eslint, c8 > test-exclude, glob", fixedBy: "override raised to ^11.0.8",
+      override: { npm: ["minimatch"], pnpm: "minimatch", target: "^11.0.8" } })),
+  ...[["GHSA-ghv9-86vm-4v8m", "critical", ">=7.0.0 <7.1.0"], ["GHSA-m6qr-m48x-3xhh", "high", ">=7.0.4 <7.1.0"], ["GHSA-w3gc-668g-rf8f", "high", ">=7.0.0 <7.1.1"]]
+    .map(([id, severity, vulnerable]) => ({
+      id, package: "cross-spawn", severity, vulnerable,
+      via: "eslint; c8 > foreground-child (Windows batch-file injection — development tooling only)", fixedBy: "override to ^7.1.2",
+      override: { npm: ["cross-spawn"], pnpm: "cross-spawn", target: "^7.1.2" } })),
+  ...[["GHSA-qxr8-q827-836c", ">=13.0.5 <=14.0.5"], ["GHSA-c6wh-w8c3-cv3g", ">=14.0.0 <14.0.6"]].map(([id, vulnerable]) => ({
+    id, package: "glob", severity: "moderate", vulnerable,
+    via: "c8 > test-exclude", fixedBy: "override raised to ^14.0.6",
+    override: { npm: ["glob"], pnpm: "glob", target: "^14.0.6" } })),
+  { id: "GHSA-67xj-gfww-g738", package: "postcss-selector-parser", severity: "moderate", vulnerable: ">=4.0.0-rc.0 <6.1.6",
+    via: "tailwindcss 3, postcss-nested, @tailwindcss/typography", fixedBy: "override raised to ^6.1.6",
+    override: { npm: ["postcss-selector-parser"], pnpm: "postcss-selector-parser", target: "^6.1.6" } },
+  { id: "GHSA-rfgr-cjwv-66j6", package: "semver", severity: "moderate", vulnerable: ">=6.0.0 <6.3.2",
+    via: "@babel/core and friends (6.x)", fixedBy: "override semver 6 to ^6.3.2",
+    override: { npm: ["semver@6"], pnpm: "semver@<6.3.2", target: "^6.3.2" } },
+  { id: "GHSA-rfgr-cjwv-66j6", package: "semver", severity: "moderate", vulnerable: ">=7.0.0 <7.8.6",
+    via: "make-dir, typescript-eslint (7.x)", fixedBy: "override semver 7 to ^7.8.6",
+    override: { npm: ["semver@7"], pnpm: "semver@>=7.0.0 <7.8.6", target: "^7.8.6" } },
   { id: "GHSA-3g3m-2fjr-6pw4", package: "glob", severity: "moderate", vulnerable: ">=9.0.0 <=14.0.1",
-    via: "c8 > test-exclude", fixedBy: "override to ^14.0.3",
-    override: { npm: ["glob"], pnpm: "glob", target: "^14.0.3" } },
+    via: "c8 > test-exclude", fixedBy: "override to ^14.0.3; raised to ^14.0.6 on 2026-12-28",
+    override: { npm: ["glob"], pnpm: "glob", target: "^14.0.6" } },
   { id: "GHSA-68fv-2mgg-jv7q", package: "source-map-js", severity: "high", vulnerable: ">=1.0.0 <1.2.2",
     via: "postcss, @tailwindcss/node", fixedBy: "override to ^1.2.2",
     override: { npm: ["source-map-js"], pnpm: "source-map-js", target: "^1.2.2" } },
   { id: "GHSA-rj75-hqrm-r3gf", package: "postcss-selector-parser", severity: "moderate", vulnerable: "<6.1.5",
-    via: "tailwindcss 3, postcss-nested, @tailwindcss/typography (exact 6.0.10)", fixedBy: "override to ^6.1.5",
-    override: { npm: ["postcss-selector-parser"], pnpm: "postcss-selector-parser", target: "^6.1.5" } },
+    via: "tailwindcss 3, postcss-nested, @tailwindcss/typography (exact 6.0.10)", fixedBy: "override to ^6.1.5; raised to ^6.1.6 on 2026-12-28",
+    override: { npm: ["postcss-selector-parser"], pnpm: "postcss-selector-parser", target: "^6.1.6" } },
   // puppeteer 25 dropped extract-zip (modern-tar) and made proxy-agent an
   // optional peer, so neither of these is installed any more; chromium-bidi 157
   // moved to zod 4. extract-zip has NO patched release — removal is the fix.

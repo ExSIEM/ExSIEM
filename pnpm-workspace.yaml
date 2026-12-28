@@ -260,14 +260,30 @@ overrides:
   # this crosses a major for eslint, typescript-eslint and c8's test-exclude —
   # all dev-only, all use only minimatch()/new Minimatch() (no makeRe, which v11
   # dropped). 11.0.3 (2026-10-28); 11.0.4 is inside the window.
-  minimatch: ^11.0.3
+  # Raised 2026-12-28: 7.4.0–11.0.7 carry a quadratic compile for long wildcard
+  # runs and an escape() that matches more than it should (npm audit: high).
+  # 11.0.8 (2026-11-11) is the first fixed release.
+  minimatch: ^11.0.8
   # GHSA-3g3m-2fjr-6pw4 (moderate): glob 9.0.0–14.0.1, via c8 > test-exclude.
   # 14.0.3 (2026-10-28) is the glob that asks for minimatch ^11.
-  glob: ^14.0.3
+  # Raised 2026-12-28: 13.0.5–14.0.5 `ignore` patterns lack the brace-expansion
+  # cap and an absolute `ignore` is bypassed (moderate). 14.0.6 (2026-11-12).
+  glob: ^14.0.6
   # GHSA-68fv-2mgg-jv7q (high): source-map-js 1.0.0–1.2.1, via postcss and
   # @tailwindcss/node (build time). 1.2.2 (2026-09-30).
   source-map-js: ^1.2.2
   # GHSA-rj75-hqrm-r3gf (moderate): postcss-selector-parser < 6.1.5, via
   # tailwindcss 3 and @tailwindcss/typography (which pins exactly 6.0.10).
   # 6.1.5 (2026-10-19) — same major.
-  postcss-selector-parser: ^6.1.5
+  # Raised 2026-12-28: 4.0.0-rc.0–6.1.5 quadratic selector parse (moderate). 6.1.6 (2026-11-08).
+  postcss-selector-parser: ^6.1.6
+  # cross-spawn 7.0.0–7.1.0: command and argument injection on Windows when an
+  # argument reaches cmd.exe (npm audit: critical). Dev-only here — ESLint and c8
+  # reach it through foreground-child — and this server is not Windows, but the
+  # build tooling runs on Windows CI. 7.1.2 (2026-11-29).
+  cross-spawn: ^7.1.2
+  # semver 6.0.0–6.3.1 and 7.0.0–7.8.5: regular-expression denial of service on
+  # a crafted range (moderate). Two majors are in the tree, so each is raised
+  # within its own. 6.3.2 and 7.8.6 (both 2026-11-02).
+  "semver@<6.3.2": ^6.3.2
+  "semver@>=7.0.0 <7.8.6": ^7.8.6
