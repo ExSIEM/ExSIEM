@@ -94,6 +94,25 @@ async function eventsMentioning(needle: string, extra = ""): Promise<any[]> {
     [tenantId, `%${needle}%`, new Date(STARTED - 60_000)]);
   return r.rows;
 }
+// On the first event that does not arrive, say where the pipeline stands: what
+// arrived, how far behind the newest arrival is, and the agent's own counters.
+let diagnosed = false;
+async function diagnosePipeline(what: string) {
+  if (diagnosed) return;
+  diagnosed = true;
+  try {
+    const r = await db.query(
+      `SELECT s.source, count(*)::int AS n, max(s.timestamp) AS newest FROM security_logs s
+        WHERE s.tenant_id = $1 AND s.timestamp >= $2 GROUP BY s.source ORDER BY n DESC LIMIT 15`, [tenantId, new Date(STARTED - 60_000)]);
+    const total = r.rows.reduce((n: number, x: any) => n + x.n, 0);
+    const newest = r.rows.reduce((m: number, x: any) => Math.max(m, new Date(x.newest).getTime()), 0);
+    note(`pipeline at "${what}": ${total} events stored since the lane began, newest stamped ${newest ? Math.round((Date.now() - newest) / 1000) + "s ago" : "never"}; by source: ${r.rows.map((x: any) => `${x.source}=${x.n}`).join(", ")}`);
+  } catch (e: any) { note(`pipeline query failed: ${e.message}`); }
+  if (IS_WIN) {
+    try { const st = JSON.parse(readFileSync(join(INSTALL_DIR, "status.json"), "utf8")); note(`agent status.json: sent=${st.eventsSent} queued=${st.eventsQueued} dropped=${st.eventsDropped} lastContact=${st.lastContactAt} lastFailure=${st.lastFailure ?? "none"}`); } catch (e: any) { note(`status.json unreadable: ${e.message}`); }
+    try { const lg = readFileSync(join(INSTALL_DIR, "agent.log"), "utf8").split("\n").filter(Boolean).slice(-15).join(" ⏎ "); note(`agent.log: ${lg.slice(-1500)}`); } catch (e: any) { note(`agent.log unreadable: ${e.message}`); }
+  }
+}
 const show = (rows: any[]) => rows.slice(0, 2).map((r) => `[${r.source}/${r.category}/${r.level}] ${String(r.message).slice(0, 110)}`).join(" | ") || "(none)";
 
 // ── Where things live on this host ──────────────────────────────────────────
@@ -277,7 +296,8 @@ try {
   if (IS_WIN) {
     const ec = run("eventcreate", ["/T", "ERROR", "/ID", "901", "/L", "APPLICATION", "/SO", "ExSIEME2E", "/D", MARK]);
     ok(ec.code === 0, `eventcreate wrote an Application event carrying ${MARK} (${ec.out.split("\n")[0]})`);
-    const app = await waitFor(() => eventsMentioning(MARK).then((r) => r.length ? r : null), 90000);
+    // The Application event itself, not the eventcreate.exe process start that names the same marker.
+    const app = await waitFor(() => eventsMentioning(MARK).then((r) => { const x = r.filter((e: any) => e.source !== "process-exec"); return x.length ? x : null; }), 90000);
     ok(!!app, `the Application event arrived: ${show(app ?? [])}`);
     const badUser = `nouser${RUN}`;
     run("net", ["use", "\\\\127.0.0.1\\IPC$", `/user:${badUser}`, "wrong-password-e2e"]);
@@ -298,6 +318,7 @@ try {
   if (IS_WIN) {
     const pe = await waitFor(() => eventsMentioning(PROC).then((r) => r.length ? r : null), 90000);
     ok(!!pe, `the process ${PROC}.exe was reported: ${show(pe ?? [])}`);
+    if (!pe) await diagnosePipeline(`the process ${PROC}.exe`);
     if (!pe) {
       // Say what DID arrive, so a miss is diagnosable from the log alone.
       const bySource = await db.query(
@@ -316,6 +337,7 @@ try {
     ok(ra.code === 0, `reg add ${RUN_KEY}\\${RUN_VALUE}`);
     const pr = await waitFor(() => eventsMentioning(RUN_VALUE).then((r) => r.length ? r : null), 120000);
     ok(!!pr, `the new autostart was reported: ${show(pr ?? [])}`);
+    if (!pr) await diagnosePipeline("the new autostart");
   } else skip("Run-key persistence (Windows only)");
 
   // ── 7. file integrity ───────────────────────────────────────────────────────
@@ -328,6 +350,7 @@ try {
   appendFileSync(fimFile, "changed\n");
   const fim = await waitFor(() => eventsMentioning(`${MARK}.txt`).then((r) => r.length ? r : null), 120000);
   ok(!!fim, `the change to ${fimFile} was reported: ${show(fim ?? [])}`);
+  if (!fim) await diagnosePipeline(`the change to ${fimFile}`);
 
   // ── 8. deception ────────────────────────────────────────────────────────────
   console.log("\n8. endpoint deception: a decoy port and a canary file");
@@ -344,6 +367,7 @@ try {
   const dEv = await waitFor(() => eventsMentioning(String(DECOY_PORT), "AND s.category = 'deception'").then((r) => r.length ? r : null), 90000);
   // security_logs.level tops out at "error"; the severity that matters is the alert's, checked below.
   ok(!!dEv && dEv.some((r) => r.level === "error" && r.source === "decoy"), `the decoy hit is a deception event at the highest log level: ${show(dEv ?? [])}`);
+  if (!dEv) await diagnosePipeline("the decoy hit");
   const hp = await waitFor(async () => (await db.query(`SELECT name, honeypot_type, trigger_count FROM honeypots WHERE tenant_id = $1 AND lower(path) = lower($2)`, [tenantId, `agent://${HOST}/${DECOY_PORT}`])).rows[0] ?? null, 60000);
   ok(!!hp && hp.trigger_count >= 1, `…the trap registered itself as an endpoint honeypot (${hp ? `${hp.name}, ${hp.honeypot_type}, ${hp.trigger_count} hit(s)` : "no honeypot row"})`);
   const decoyAlert = await waitFor(async () => {
