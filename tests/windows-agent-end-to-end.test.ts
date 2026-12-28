@@ -403,12 +403,21 @@ try {
     const rs = run(EXE, ["--restart"]);
     ok(rs.code === 0 && /confirmed/.test(rs.out), `--restart restarts the task and waits for ExSIEM to answer (exit ${rs.code}): ${rs.out.split("\n").filter(Boolean).slice(-2).join(" / ")}`);
     const un = run(EXE, ["--uninstall"]);
-    ok(un.code === 0, `ExSIEMAgent.exe --uninstall (exit ${un.code}): ${un.out.split("\n").slice(-2).join(" / ")}`);
+    ok(un.code === 0, `ExSIEMAgent.exe --uninstall (exit ${un.code}): ${un.out.split("\n").filter(Boolean).slice(-4).join(" / ")}`);
     const task = ps("Get-ScheduledTask -TaskName 'ExSIEM Agent' -ErrorAction SilentlyContinue | Measure-Object | % Count");
     ok(task.out.trim() === "0", `the scheduled task is gone (${task.out})`);
     const proc = run("tasklist", ["/FI", "IMAGENAME eq ExSIEMAgent.exe"]);
     ok(!/ExSIEMAgent\.exe/i.test(proc.out), "no ExSIEMAgent.exe process is left");
-    ok(await waitFor(async () => !existsSync(INSTALL_DIR), 30000, 1000), `the install folder ${INSTALL_DIR} is removed (the running uninstaller deletes it after exiting)`);
+    const folderGone = await waitFor(async () => !existsSync(INSTALL_DIR), 75000, 1000);
+    ok(folderGone, `the install folder ${INSTALL_DIR} is removed (the running uninstaller deletes it after exiting)`);
+    if (!folderGone) {
+      const left = ps(`Get-ChildItem -LiteralPath '${INSTALL_DIR.replace(/'/g, "''")}' -Recurse -Force | ForEach-Object { $_.FullName + ' ' + $_.Length }`);
+      note(`still in the folder: ${left.out.replace(/\s+/g, " ").slice(0, 400) || "(nothing listed)"}`);
+      const removalLog = join(tmpdir(), "exsiem-agent-uninstall.log");
+      if (existsSync(removalLog)) note(`removal log: ${readFileSync(removalLog, "utf8").slice(-400)}`);
+      const holders = run("tasklist", ["/V", "/FO", "CSV"]).out.split("\n").filter((l) => /ExSIEM|powershell/i.test(l)).slice(0, 6);
+      note(`processes: ${holders.join(" | ").slice(0, 500)}`);
+    }
     const runGone = run("reg", ["query", "HKLM\\SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\Run", "/v", "ExSIEM Agent Tray"]);
     ok(runGone.code !== 0, "the status icon no longer starts at sign-in");
     const arpGone = run("reg", ["query", "HKLM\\SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\ExSIEMAgent"]);

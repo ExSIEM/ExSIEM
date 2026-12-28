@@ -157,6 +157,9 @@ try {
   const un = seaSrc.slice(seaSrc.indexOf("function uninstall()"), seaSrc.indexOf("function removeInstallDir"));
   for (const what of ["PS_TRAY_AUTOSTART_OFF", "PS_STOP_AGENT", "PS_UNREGISTER_TASK", "PS_ARP_REMOVE", "removeInstallDir"]) ok(un.includes(what), `uninstall runs ${what}`);
   const rm = seaSrc.slice(seaSrc.indexOf("function removeInstallDir"), seaSrc.indexOf("function restartAgent"));
+  ok(/Wait-Process -Id \(\[int\]\$env:EXSIEM_PS_PARENT\)/.test(winui.PS_REMOVE_DIR_LATER) && /Add-Content -LiteralPath \$env:EXSIEM_PS_LOG/.test(winui.PS_REMOVE_DIR_LATER) && /EXSIEM_PS_PARENT: String\(process\.pid\)/.test(rm),
+    "the folder's delayed removal waits for the uninstaller to exit, and writes why when it cannot remove it");
+  ok(/if \(name\.toLowerCase\(\) === selfName\) continue;/.test(rm), "everything but the running executable is removed at once, not left to the detached step");
   ok(/checkWindowsInstallDir\(dir, process\.env\)/.test(rm) && /reparsePointOn\(target\)/.test(rm) && /EXE_NAME\)\) && !fs\.existsSync\(path\.join\(target, "agent-config\.json"\)/.test(rm),
     "it deletes only a directory the install policy allows, that holds the agent, and that is not a junction");
   ok(/--with-tray/.test(seaSrc) && /--no-tray/.test(seaSrc) && /--restart/.test(seaSrc) && /--console/.test(seaSrc), "the help names --with-tray, --no-tray, --restart and --console");

@@ -113,14 +113,23 @@ const PS_ARP_REGISTER = [
 const PS_ARP_REMOVE = "Remove-Item -LiteralPath $env:EXSIEM_PS_ARPKEY -Recurse -Force -ErrorAction SilentlyContinue";
 
 // Uninstall's last act: the running executable cannot delete itself, so a
-// detached PowerShell waits for it to exit and removes the folder.
+// detached PowerShell waits for that process to exit, then removes the folder.
+// It used to try for ~23 s with every error suppressed; on the Windows runner
+// the folder outlived it and nothing said why. Now it waits on the process
+// itself, retries for 60 s, and when it still fails it writes the reason to
+// EXSIEM_PS_LOG (in %TEMP%), which --uninstall names.
 const PS_REMOVE_DIR_LATER = [
-  "Start-Sleep -Seconds 3",
-  "for ($i = 0; $i -lt 10; $i++) {",
-  "  Remove-Item -LiteralPath $env:EXSIEM_PS_DIR -Recurse -Force -ErrorAction SilentlyContinue",
-  "  if (-not (Test-Path -LiteralPath $env:EXSIEM_PS_DIR)) { break }",
-  "  Start-Sleep -Seconds 2",
+  "$dir = $env:EXSIEM_PS_DIR",
+  "try { Wait-Process -Id ([int]$env:EXSIEM_PS_PARENT) -Timeout 60 -ErrorAction SilentlyContinue } catch { }",
+  "$last = ''",
+  "for ($i = 0; $i -lt 60; $i++) {",
+  "  try { if (Test-Path -LiteralPath $dir) { [System.IO.Directory]::Delete($dir, $true) } } catch { $last = $_.Exception.Message }",
+  "  if (-not (Test-Path -LiteralPath $dir)) { exit 0 }",
+  "  Start-Sleep -Seconds 1",
   "}",
+  "$left = (Get-ChildItem -LiteralPath $dir -Recurse -Force -ErrorAction SilentlyContinue | Select-Object -First 10 | ForEach-Object { $_.FullName }) -join '; '",
+  "try { Add-Content -LiteralPath $env:EXSIEM_PS_LOG -Value ((Get-Date -Format o) + ' could not remove ' + $dir + ': ' + $last + ' | still there: ' + $left) } catch { }",
+  "exit 1",
 ].join("\n");
 
 // Stop the agent and every copy of it but the one asking (the uninstaller may

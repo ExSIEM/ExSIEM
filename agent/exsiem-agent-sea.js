@@ -1802,13 +1802,25 @@ function removeInstallDir(dir) {
     else say(`  files      ${target} removed`);
     return;
   }
-  const data = { EXSIEM_PS_DIR: target };
+  // Everything but this running executable goes now, so what is left for the
+  // detached step is one file and the folder — and a failure here is said now.
+  const selfName = path.basename(self);
+  const stuck = [];
+  for (const name of fs.readdirSync(target)) {
+    if (name.toLowerCase() === selfName) continue;
+    try { fs.rmSync(path.join(target, name), { recursive: true, force: true }); }
+    catch (e) { stuck.push(`${name} (${e.code || e.message})`); }
+  }
+  if (stuck.length) warn(`  files      could not remove yet: ${stuck.join(", ")} — retried after this window closes`);
+  const removalLog = path.join(os.tmpdir(), "exsiem-agent-uninstall.log");
+  const data = { EXSIEM_PS_DIR: target, EXSIEM_PS_PARENT: String(process.pid), EXSIEM_PS_LOG: removalLog };
   assertNoDataInScript(winui.PS_REMOVE_DIR_LATER, data);
   const child = spawn("powershell.exe", powerShellArgs(winui.PS_REMOVE_DIR_LATER), {
     detached: true, stdio: "ignore", windowsHide: true, env: { ...process.env, ...data },
   });
   child.unref();
   say(`  files      ${target} is removed a few seconds after this window closes`);
+  say(`             (if it is still there a minute later, the reason is in ${removalLog})`);
 }
 
 /** --restart: stop and start the task, then report what ExSIEM last heard. */
@@ -2219,7 +2231,8 @@ async function main() {
   // Always leave evidence, in both directions. The log is the only record when
   // the window closes before anyone reads it, and a failed install needs one
   // more than a successful one does.
-  const logged = writeInstallLog(process.env.EXSIEM_INSTALL_DIR || defaultInstallDir());
+  // An uninstall's log goes to %TEMP%: the folder it would go in is being removed.
+  const logged = writeInstallLog(has("--uninstall") && process.platform === "win32" ? null : (process.env.EXSIEM_INSTALL_DIR || defaultInstallDir()));
   if (logged && !silent) console.log(`\nLog: ${logged}`);
   return finish(code, silent);
 }
