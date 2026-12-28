@@ -450,6 +450,9 @@ jobs:
         name: An early syslog line outlives the process that read it
         run: npx tsx tests/an-early-line-outlives-the-process-that-read-it.test.ts
       - if: *j3s3
+        name: A worker leaves the port group before it closes
+        run: npx tsx tests/a-worker-leaves-the-port-group-before-it-closes.test.ts
+      - if: *j3s3
         name: Readiness waits for the syslog listener
         run: npx tsx tests/readiness-waits-for-the-syslog-listener.test.ts
       - if: *j3s3

@@ -239,3 +239,30 @@ single process that is stopped after its listener took the socket but before
 start-up finished, which closes that socket without a last read. The kept
 socket (the service manager's descriptor store) holds what is queued across
 that exit; without one, lines queued in that instant are not read.
+
+## A fifth: a socket closed with a line it had just been handed
+
+While the fix above was being checked, `tests/the-syslog-socket-outlives-a-restart.test.ts`
+lost one line in one run of three: sent 9 ms after the stop signal, on a
+two-worker node. Each worker binds a socket of its own beside the shared one,
+and a stop reads it "until it is quiet, then closes it" — which cannot shut the
+gap between the last read and the close. The bare mechanism (three sockets on
+one port, one sender at four lines a millisecond, closing the one the sender is
+hashed to) lost 8 of 16,668 lines over 12 trials.
+
+Fix: `server/lib/udpPortGroup.ts`. A worker's own socket is connected to a
+peer nobody sends from before it is closed. A connected UDP socket is no longer
+chosen for other senders' datagrams (Linux 5.0 and later), what is queued on it
+stays readable, and the lines go to the shared socket. The same measurement
+with the connect first: 0 of 16,780 lost, none read by the detached socket
+after the call. Only a socket the worker created itself is detached, and only
+while the shared socket is there; the shared and the kept socket are never
+connected, and one process alone does not leave the group at all (there is no
+other socket to take the lines).
+
+Gate: `tests/a-worker-leaves-the-port-group-before-it-closes.test.ts` — ten
+trials on real sockets (0 lost of about 14,000; the control without the
+connect loses a handful), and the rule about which socket may be detached.
+Against the build: socket-outlives 44 of 44, restart 77 of 77, killed-node 31,
+burst 8. One passing run of a race that showed once in three is not proof that
+it is gone; the mechanism test is the evidence.
