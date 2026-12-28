@@ -25,7 +25,7 @@
  *        (SCREENSHOT_DIR=… keeps screenshots of the wizard, the list and the login page)
  */
 import { chromium, type Page } from "playwright-core";
-import { browserLaunchOptions, NO_BROWSER_HELP } from "./_browser";
+import { browserLaunchOptions, withShortTmp, NO_BROWSER_HELP } from "./_browser";
 import { createServer, type Server } from "node:http";
 import { readFileSync } from "node:fs";
 import { dirname, join } from "node:path";
@@ -133,7 +133,7 @@ for (const c of (await api("/api/sso-configs")).json?.configs ?? []) {
 
 const launchOpts: any = { args: ["--no-sandbox"] };
 Object.assign(launchOpts, browserLaunchOptions(launchOpts.args));
-const browser = await chromium.launch(launchOpts).catch((e) => { console.error(NO_BROWSER_HELP); throw e; });
+const browser = await withShortTmp((env) => chromium.launch({ ...launchOpts, env: env as Record<string, string> })).catch((e) => { console.error(NO_BROWSER_HELP); throw e; });
 const shot = async (page: Page, name: string) => { if (SHOTS) await page.screenshot({ path: join(SHOTS, `${name}.png`), fullPage: true }).catch(() => {}); };
 const errors: string[] = [];
 let connectorId = "";

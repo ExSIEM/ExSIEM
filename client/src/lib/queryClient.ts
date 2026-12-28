@@ -313,13 +313,22 @@ export async function apiJson<T = unknown>(
   url: string,
   method: string = "GET",
   data?: unknown,
+  /**
+   * `tenant`: send THIS tenant as the selected one for this request only — for
+   * a read about one row of a multi-tenant result, whose tenant is the row's and
+   * not the page's selection. The server authorises it exactly as it authorises
+   * any selected tenant; this is not a way around that check.
+   */
+  opts?: { tenant?: string },
 ): Promise<T> {
   // Always send X-Requested-With on cookie-authed requests. The browser's
   // preflight rules block cross-origin requests from forging custom headers
   // without a CORS preflight, so requiring this on the server (any write
   // method) is a robust CSRF defense layered on top of SameSite=Lax. Cheap
   // here, valuable defense-in-depth on the server side.
-  const headers: Record<string, string> = withTenantHeader({ "X-Requested-With": "XMLHttpRequest" });
+  const headers: Record<string, string> = opts?.tenant
+    ? { "X-Requested-With": "XMLHttpRequest", "X-Selected-Tenant": opts.tenant }
+    : withTenantHeader({ "X-Requested-With": "XMLHttpRequest" });
   if (data) headers["Content-Type"] = "application/json";
   const res = await fetchWithTimeout(url, {
     method,

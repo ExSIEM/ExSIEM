@@ -50,7 +50,7 @@ import { readFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { chromium } from "playwright-core";
-import { browserLaunchOptions, NO_BROWSER_HELP } from "./_browser";
+import { browserLaunchOptions, withShortTmp, NO_BROWSER_HELP } from "./_browser";
 import { stripComments } from "./_strip-comments";
 
 const ROOT = join(dirname(fileURLToPath(import.meta.url)), "..");
@@ -71,7 +71,7 @@ async function proveOrderIndependence(registerLocalFirst: boolean): Promise<stri
   // conditional on the path actually existing here, never assumed.
   const launchOpts: Parameters<typeof chromium.launch>[0] = { args: ["--no-sandbox"] };
   Object.assign(launchOpts, browserLaunchOptions(launchOpts.args as string[])); // tests/_browser.ts: every usual location, not one
-  const browser = await chromium.launch(launchOpts).catch((e) => { console.error(NO_BROWSER_HELP); throw e; });
+  const browser = await withShortTmp((env) => chromium.launch({ ...launchOpts, env: env as Record<string, string> })).catch((e) => { console.error(NO_BROWSER_HELP); throw e; });
   try {
     const page = await browser.newPage();
     await page.setContent("<!doctype html><html><body></body></html>");

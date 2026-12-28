@@ -112,17 +112,17 @@ export function noteDocumentRefusals(plan: ExQLResult["plan"] | undefined, stats
   if (stats.refusedNoDocument > 0) {
     const fields = [...new Set(filters.map(f => f.field.slice(3)))].join(", ");
     plan.reason += `; ${rows(stats.refusedNoDocument)} carried no normalized document and could not be evaluated against ${fields} — not in the result (rows written before the document reached this tier, or by a writer that produces none)`;
-    plan.incomplete = true;
+    plan.incomplete = true; (plan as any).refusedRows = true; // a predicate was NOT evaluated on some rows: no count over them is exact
   }
   if ((stats.refusedAndUnevaluated ?? 0) > 0) {
     const fields = [...(stats.andUnevaluatedFields ?? [])].join(", ");
     plan.reason += `; ${rows(stats.refusedAndUnevaluated!)} could not be evaluated against ${fields} (the tier returned no value or document for it) — not in the result`;
-    plan.incomplete = true;
+    plan.incomplete = true; (plan as any).refusedRows = true; // a predicate was NOT evaluated on some rows: no count over them is exact
   }
   if ((stats.refusedUnevaluated ?? 0) > 0) {
     const fields = [...(stats.unevaluatedFields ?? [])].join(", ");
     plan.reason += `; ${rows(stats.refusedUnevaluated!)} matched no alternative of a \`where … OR …\` this tier can evaluate and could not be evaluated against ${fields} (not carried on historical-tier rows) — not in the result`;
-    plan.incomplete = true;
+    plan.incomplete = true; (plan as any).refusedRows = true; // a predicate was NOT evaluated on some rows: no count over them is exact
   }
 }
 

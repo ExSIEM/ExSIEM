@@ -87,7 +87,6 @@ export async function completeFromArchive(
   if (!plan) return first;
   // A grouping or statistic on the raw record would need the widest column of every archive row.
   if (/\brp\.|\brawPayload\b/.test(query)) return first;
-  const segs = splitPipesSafe(query);
   const at = pipes.findIndex((p) => p === plan.agg);
   if (at < 0) return first;
 
@@ -95,14 +94,15 @@ export async function completeFromArchive(
   try {
     // 1. The resident share, in the form whose parts add up.
     const resident = await deps.core(plan.sub, tenantId, 0, opts);
-    if (!resident.success || resident.sampled) return first;
+    if (!resident.success || resident.sampled || (resident as any).plan?.refusedRows) return first;
     const range = deps.range(query);
     if (!range?.start) return first;
     const bounds = { start: range.start, end: range.end ?? new Date() };
 
     // 2. The archive's rows, a page at a time.
-    const rowQuery = [...segs.slice(0, at + 1), "sort timestamp desc", `head ${ARCHIVE_PAGE}`].map((x) => x.trim()).join(" | ");
-    const aggPipes = deps.pipes(plan.sub).slice(at, -1); // the aggregate's mergeable form, without the trailing head
+    // plan.pre: the search, the pipes before the aggregate, and any log-column filter written after it.
+    const rowQuery = [...plan.pre, "sort timestamp desc", `head ${ARCHIVE_PAGE}`].join(" | ");
+    const aggPipes = deps.pipes(plan.sub).slice(plan.pre.length - 1, -1); // the aggregate's mergeable form, without the trailing head
     const archiveRows: any[] = [];
     let end = bounds.end, read = 0, files = 0, bytes = 0;
     for (;;) {
@@ -111,6 +111,10 @@ export async function completeFromArchive(
       const p: any = (page as any).plan, f: any = (page as any).fanout;
       if (!page.success) return first;
       if (!f) { if (p?.incomplete || p?.degraded) return first; break; } // no archive leg ran: nothing there for this window
+      // A predicate the archive rows could not be evaluated against (`where createdAt
+      // is null`): the page says so, and a count over it is not a count. This used
+      // to be read past, and the merged answer called complete (EXSIEM-121-03).
+      if (p?.refusedRows) return first;
       if (p?.degraded || (p?.perTier ?? []).some((t: any) => t.filesFailed || t.remoteFilesFailed || t.filesTruncated)) return first;
       read += Number(f.coldRead ?? 0); files += Number(f.coldFilesScanned ?? 0); bytes += Number(f.coldBytesRead ?? 0);
       const full = !!f.coldTruncated || Number(f.coldRead ?? 0) >= ARCHIVE_PAGE;
@@ -143,6 +147,7 @@ export async function completeFromArchive(
     mergeGroups(merged, resident.rows, plan.merge, values);
     mergeGroups(merged, archiveGroups, plan.merge, values);
     const done = finishMerged(first, plan, pipes, merged, deps, Date.now() - t0);
+    if (!done) return first; // a filter after the aggregate could not be applied to the merged groups
 
     const reason: string = (first as any).plan.reason;
     const warnings = (done.warnings ?? []).filter((w) => w !== reason);

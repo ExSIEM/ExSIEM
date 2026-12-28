@@ -1057,6 +1057,22 @@ search whose window reaches into the archive, the total is counted across the
 archive as well, provided the archive objects covering the window hold at most
 200,000 events; beyond that the total stays a labelled lower bound.
 
+**Filters after an aggregate, over merged tiers.** A `where` written after `stats`
+is honoured when the groups were merged across tiers or slices: on a group key or a
+statistic it filters the merged groups (`… | stats count by category | where
+category = "authentication"`, `… | where count > 100 OR count < 0`); on a log column
+the groups do not carry it is applied before grouping, as the database applies it.
+A filter that can be evaluated neither way leaves the labelled partial answer.
+
+**Timestamps in `where`.** `where timestamp >= "2019-02-01T00:00:00Z"` compares
+instants on every tier: an ISO date or date-time (with `Z`, an offset, or neither —
+then UTC), or a bare number read as epoch seconds.
+
+**Numeric statistics need numbers.** `min`, `max`, `sum`, `avg`, `median`, `stddev`,
+`variance` and `range` over a text column (`min(user)`) are refused with the query
+to write instead (`stats count by user | sort user asc | head 1`); they used to
+answer 0.
+
 **A subnet on a single-address field.** `sourceIp:10.0.2.0/24` compares the address
 with that text and matches nothing; the result carries a warning naming
 `net:10.0.2.0/24` (source or destination in the subnet) as the filter that was meant.

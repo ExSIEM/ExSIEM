@@ -22,7 +22,7 @@
  *        against a running dist/index.js.
  */
 import { chromium } from "playwright-core";
-import { browserLaunchOptions, NO_BROWSER_HELP } from "./_browser";
+import { browserLaunchOptions, withShortTmp, NO_BROWSER_HELP } from "./_browser";
 import { readFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -62,7 +62,7 @@ ok(created.status < 300 && created.json?.id, `seeded an offense (${created.statu
 
 const launchOpts: any = { args: ["--no-sandbox"] };
 Object.assign(launchOpts, browserLaunchOptions(launchOpts.args));
-const browser = await chromium.launch(launchOpts).catch((e) => { console.error(NO_BROWSER_HELP); throw e; });
+const browser = await withShortTmp((env) => chromium.launch({ ...launchOpts, env: env as Record<string, string> })).catch((e) => { console.error(NO_BROWSER_HELP); throw e; });
 const ctx = await browser.newContext({ deviceScaleFactor: 2 });
 // carry the session cookie the HTTP login just set
 await ctx.addCookies(cookie.split("; ").map((kv) => { const i = kv.indexOf("="); return { name: kv.slice(0, i), value: kv.slice(i + 1), url: BASE }; }));

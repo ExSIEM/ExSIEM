@@ -1469,7 +1469,13 @@ setup_self_signed_tls() {
     print_step "Self-signed TLS certificate"
     command -v openssl >/dev/null 2>&1 || { print_error "openssl is required for --tls-self-signed but was not found"; exit 1; }
     local dir=/etc/exsiem/tls crt=/etc/exsiem/tls/selfsigned.crt key=/etc/exsiem/tls/selfsigned.key
-    install -d -o root -g root -m 0750 "$dir"
+    # 0755, not 0750: the directory holds the PUBLIC certificate (0644) beside the
+    # private key (0600, root only). The service runs as an unprivileged user and
+    # reads the certificate to show its expiry on System Health; at 0750 root:root
+    # it could not enter the directory, and the card read "EACCES: permission
+    # denied" over a certificate nginx was serving (EXSIEM-121-09). The key's own
+    # mode is what protects the key.
+    install -d -o root -g root -m 0755 "$dir"
 
     if [[ -f "$crt" && -f "$key" ]] && openssl x509 -in "$crt" -noout -checkend 2592000 >/dev/null 2>&1; then
         print_status "Reusing the self-signed certificate from a previous run ($crt) — agents that carry it keep working"
@@ -5069,7 +5075,7 @@ KEY_DST="/etc/exsiem/tls/server.key"
 [[ -f "\$STAGE_DIR/server.crt" && -f "\$STAGE_DIR/server.key" ]] || { echo "staged cert/key not found in \$STAGE_DIR"; exit 1; }
 grep -q "BEGIN CERTIFICATE" "\$STAGE_DIR/server.crt" || { echo "staged cert is not a PEM certificate"; exit 1; }
 grep -qE "BEGIN (RSA |EC )?PRIVATE KEY" "\$STAGE_DIR/server.key" || { echo "staged key is not a PEM private key"; exit 1; }
-install -d -o root -g root -m 0750 /etc/exsiem/tls
+install -d -o root -g root -m 0755 /etc/exsiem/tls
 install -o root -g root -m 0644 "\$STAGE_DIR/server.crt" "\$CERT_DST"
 install -o root -g root -m 0600 "\$STAGE_DIR/server.key" "\$KEY_DST"
 if systemctl reload nginx 2>/dev/null; then echo "nginx reloaded (systemctl)";
@@ -5163,7 +5169,7 @@ configure_nginx() {
         # runs as www-data but reads the files at startup as root, then drops
         # privileges, so 600 is safe and prevents the service user from leaking
         # the key.
-        install -d -o root -g root -m 0750 /etc/exsiem/tls
+        install -d -o root -g root -m 0755 /etc/exsiem/tls   # public cert is read by the service; the key below stays 0600
         install -o root -g root -m 0644 "$TLS_CERT_PATH" /etc/exsiem/tls/server.crt
         install -o root -g root -m 0600 "$TLS_KEY_PATH"  /etc/exsiem/tls/server.key
         _tls_enabled=true

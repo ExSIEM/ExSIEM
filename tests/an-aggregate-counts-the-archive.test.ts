@@ -146,7 +146,66 @@ try {
     for (const r of [r1, r2, r3, r4, r5, r7, r8, r9, r10]) if (!complete(r)) { ok(false, `a completed answer still carries an incomplete notice: ${r.query}`); break; }
   }
 
-  console.log("\n4. What it does not claim");
+  console.log("\n4. Release report on c209b38 — filters after the aggregate, timestamps, refusals, text statistics");
+  {
+    const byCat = (rows: Row[]) => tally(rows, (x) => x.category);
+    // EXSIEM-121-01: a filter after the aggregate was skipped on merged groups.
+    const k = await run(`logs ${W19} | stats count by category | where category = "authentication"`);
+    ok(k.rows.length === 1 && k.rows[0].category === "authentication" && Number(k.rows[0].count) === byCat(a).get("authentication") && complete(k),
+      `a group-key filter after the aggregate keeps that group only — every category survived  [${JSON.stringify(k.rows).slice(0, 90)}]`);
+    const none = await run(`logs ${W19} | stats count by category | where count > 100000000 OR count < 0`);
+    ok(none.success && none.rows.length === 0, `an OR over the statistic that nothing satisfies returns no groups — both survived  [${none.rows.length}]`);
+    const net = byCat(a).get("network")!;
+    const or2 = await run(`logs ${W19} | stats count by category | where count > 100000000 OR category = "network"`);
+    ok(or2.rows.length === 1 && or2.rows[0].category === "network" && Number(or2.rows[0].count) === net, "an OR mixing the statistic and a key is evaluated on the merged groups");
+    const andOr = await run(`logs ${W} | stats count by category | where (count > 1 AND category = "application") OR count < 0`);
+    ok(andOr.rows.length === 1 && andOr.rows[0].category === "application" && Number(andOr.rows[0].count) === byCat(ALL).get("application"), "an OR of ANDs, across every tier");
+    const rowf = await run(`logs ${W} | stats count by category | where user = "alice"`);
+    ok(same(asMap(rowf.rows, "category"), byCat(ALL.filter((x) => x.user === "alice"))), `a log-column filter written after the aggregate is applied before grouping, in the archive as in the database  [${JSON.stringify(rowf.rows).slice(0, 90)}]`);
+    const resOnly = await run(`logs last 1h | stats count by category | where category = "network"`);
+    ok(resOnly.rows.length === 1 && Number(resOnly.rows[0].count) === byCat(hot).get("network"), "the resident-only form is unchanged");
+    const gt = await run(`logs ${W} | stats count by category | where count > ${byCat(ALL).get("network")! - 1} | sort category asc`);
+    ok(gt.rows.every((x: any) => Number(x.count) > byCat(ALL).get("network")! - 1) && gt.rows.length >= 1, "a plain filter on the statistic still runs once, on the merged counts");
+
+    // EXSIEM-121-02: a timestamp compared with an ISO string was NaN on archive rows.
+    const { orderOperands } = await import("../server/exqlCompareValues");
+    const d = new Date("2019-02-01T00:00:03Z");
+    ok(orderOperands(d, "2019-02-01T00:00:00Z", "timestamp").every(Number.isFinite) && orderOperands(d, "2019-02-01T00:00:00Z", "timestamp")[0] > orderOperands(d, "2019-02-01T00:00:00Z", "timestamp")[1], "a Date against an ISO string compares as instants");
+    const eq = (x: unknown, y: unknown) => { const [p, q] = orderOperands(x, y, "timestamp"); return p === q; };
+    ok(eq(d, "2019-02-01T00:00:03.000Z") && eq(d, "2019-02-01T00:00:03+00:00") && eq(d, "2019-02-01 00:00:03") && eq(d, "2019-01-31T19:00:03-05:00") && eq(d, String(d.getTime() / 1000)) && eq(d.toISOString(), "2019-02-01T00:00:03Z"),
+      "fractional seconds, an offset, a space separator, another zone, epoch seconds and an ISO row value all name the same instant");
+    ok(orderOperands(443, "80", "port").join() === "443,80" && Number.isNaN(orderOperands("abc", "80", "port")[0]), "a number is still a number, and text is still not comparable");
+    const t1 = await run(`logs ${W19} | where timestamp >= "2019-02-01T00:00:00Z" | count`);
+    ok(Number(t1.rows[0]?.count) === a.length && complete(t1), `an equivalent timestamp predicate counts all ${a.length} archived events — it counted 0  [${t1.rows[0]?.count}]`);
+    const cutoff = "2019-02-01T00:10:00Z", before = a.filter((x) => x.timestamp.getTime() < Date.parse(cutoff));
+    const t2 = await run(`logs ${W19} | where timestamp < "${cutoff}" | count`);
+    ok(Number(t2.rows[0]?.count) === before.length, `a bound inside the window counts the events before it  [${t2.rows[0]?.count} / ${before.length}]`);
+    const t3 = await run(`logs ${W19} | where timestamp < "2019-02-01T00:00:04Z" | sort timestamp asc | head 10`);
+    ok(t3.rows.map((x: any) => x.id).join() === a.filter((x) => x.timestamp.getTime() < Date.parse("2019-02-01T00:00:04Z")).map((x) => x.id).join(), `the row form returns those events  [${t3.rows.length}]`);
+    const t4 = await run(`logs ${W19} | where timestamp >= ${Date.parse(cutoff) / 1000} | count`);
+    ok(Number(t4.rows[0]?.count) === a.length - before.length, `epoch seconds mean the same instant  [${t4.rows[0]?.count}]`);
+
+    // EXSIEM-121-03: a predicate the archive rows cannot be evaluated against.
+    const rowsForm = await run(`logs ${W19} | where createdAt is null`);
+    const counted = await run(`logs ${W19} | where createdAt is null | count`);
+    ok(rowsForm.plan?.incomplete === true, "the row form says the predicate could not be evaluated on archived rows");
+    ok(counted.plan?.incomplete === true && !counted.plan?.tiers?.includes("cold_parquet"), `adding count does not turn that into a complete zero  [${counted.rows[0]?.count}, incomplete=${counted.plan?.incomplete}]`);
+
+    // EXSIEM-121-04: a numeric statistic over a text column.
+    const { structuredExQLPreflight } = await import("../server/exqlEngine");
+    const pre: any = structuredExQLPreflight(`logs ${W19} | stats min(user) as lo by category`);
+    const said = JSON.stringify(pre?.body ?? {});
+    ok(pre?.status === 400 && /min works on numbers and user is text/.test(said) && /sort user asc \| head 1/.test(said), `the search endpoints refuse min(user), with what to write instead — it answered 0  [${pre?.status}]`);
+    const mn = await run(`logs ${W19} | stats min(user) as lo by category`);
+    ok((mn.warnings ?? []).some((w: string) => /min works on numbers and user is text/.test(w)), "and a direct execution carries the same sentence as a warning");
+    ok(structuredExQLPreflight(`logs ${W19} | stats min(port) as lo, max(threatScore) by category`) === null && structuredExQLPreflight(`logs ${W19} | stats dc(user), count by category`) === null, "numeric columns, and statistics that read text, are not refused");
+    const first = await run(`logs ${W19} | stats count by user | sort user asc | head 1`);
+    ok(first.rows[0]?.user === [...new Set(a.map((x) => x.user))].sort()[0], `…and the suggested query gives the first user  [${first.rows[0]?.user}]`);
+    const mp = await run(`logs ${W} | stats min(port) as lo by category`);
+    ok(mp.rows.length === 3 && mp.rows.every((x: any) => Number(x.lo) === Math.min(...ALL.filter((y) => y.category === x.category).map((y) => y.port))), "min over a number is unchanged, across tiers");
+  }
+
+  console.log("\n5. What it does not claim");
   {
     const dc = await run(`logs ${W} | stats dc(user) as users`);
     ok(dc.success && dc.plan?.incomplete === true, "a distinct count does not add up across tiers — it keeps its incomplete receipt");

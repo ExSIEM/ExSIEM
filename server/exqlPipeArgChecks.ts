@@ -33,6 +33,10 @@ export function isJoinableSource(name: string): boolean {
   return n === "logs" || NON_LOG_SOURCES.has(n) || `_virtual_${n}` in VIRTUAL_SOURCE_FAMILIES;
 }
 
+/** Log columns that hold text — a numeric statistic over one of them has nothing to compute. */
+const TEXT_LOG_COLUMNS = new Set(["source", "level", "message", "sourceIp", "destinationIp", "src", "dst", "protocol", "action", "user",
+  "category", "tenantId", "storageTier", "id", "sourceAgentType", "sourceAgentId", "ingestBatchId", "aiTriageModel"]);
+
 /**
  * The argument problems of one pipe segment (`cmd` is its first word,
  * lower-cased; `source` is what the query reads).
@@ -46,6 +50,20 @@ export function pipeArgProblems(cmd: string, segment: string, source = "logs"): 
       const m = /^(\d+)(w|d|h|m|s)$/i.exec(span);
       if (!m) out.push(`timechart: span "${span}" is not a span — write a whole number and a unit: span=30s, 5m, 1h, 1d, 1w`);
       else if (Number(m[1]) === 0) out.push(`timechart: span "${span}" is zero — the smallest bucket is span=1m`);
+    }
+  }
+  if (cmd === "stats" && source === "logs") {
+    // min/max/sum/avg read numbers. Over a text column every value is dropped and
+    // the statistic came back 0 — `stats min(user) as lo by category` answered
+    // "0" for a user name, on every tier (EXSIEM-121-04). A made-up number is
+    // worse than a refusal that says what to write instead.
+    for (const m of seg.matchAll(/\b(min|max|sum|avg|mean|median|stddev|variance|range)\(\s*([\w.]+)\s*\)/gi)) {
+      if (!TEXT_LOG_COLUMNS.has(m[2])) continue;
+      const fn = m[1].toLowerCase();
+      out.push(`stats: ${fn}(${m[2]}) — ${fn} works on numbers and ${m[2]} is text, so the answer would be a made-up 0. ` +
+        (fn === "min" || fn === "max"
+          ? `For the ${fn === "min" ? "first" : "last"} ${m[2]} in order: stats count by ${m[2]} | sort ${m[2]} ${fn === "min" ? "asc" : "desc"} | head 1`
+          : `To count distinct values: stats dc(${m[2]})`));
     }
   }
   if (cmd === "eval") {

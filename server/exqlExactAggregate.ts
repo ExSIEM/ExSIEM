@@ -105,7 +105,12 @@ function compare(a: any, b: any): number {
 const RESHAPING = new Set(["transpose", "eval", "rename", "replace", "coalesce", "addtotals", "fillnull",
   "delta", "accum", "eventstats", "streamstats", "sample", "bin", "format", "join"]);
 
-type Tail = { match: (row: any, f: Filter) => boolean; run: (rows: any[], pipes: PipeLike[]) => any[] };
+/**
+ * `merged`: the groups were put together OUTSIDE the database (slices of a
+ * window, or the resident tier plus the archive). Nothing after the aggregate
+ * was applied by SQL, so nothing may be skipped on the assumption that it was.
+ */
+type Tail = { match: (row: any, f: Filter) => boolean; run: (rows: any[], pipes: PipeLike[]) => any[]; merged?: boolean };
 
 /**
  * The pipes after an aggregate, IN THE ORDER THEY WERE WRITTEN, over all of its
@@ -114,20 +119,40 @@ type Tail = { match: (row: any, f: Filter) => boolean; run: (rows: any[], pipes:
  * eval" whatever the order, so `eval pct = … | where pct > 5` filtered on a
  * field that did not exist yet.)
  */
-function runAfter(rows: any[], after: readonly PipeLike[], t: Tail): { rows: any[]; sliced: boolean; filtered: boolean } {
-  let out = rows, sliced = false, filtered = false;
+function runAfter(rows: any[], after: readonly PipeLike[], t: Tail): { rows: any[]; sliced: boolean; filtered: boolean; unapplied: boolean } {
+  let out = rows, sliced = false, filtered = false, unapplied = false;
   let batch: PipeLike[] = [];
   const flush = () => { if (batch.length) { out = t.run(out, batch); batch = []; } };
   for (const p of after) {
     if (RESHAPING.has(p.type)) { batch.push(p); continue; }
+    if (p.type === "where_or" && t.merged) {
+      // `where count > 100 OR count < 0` after the aggregate. On merged groups it
+      // was skipped — every group survived (EXSIEM-121-01). It is evaluated here
+      // when each field it reads is a column of the groups; otherwise it cannot be.
+      flush();
+      const groups: Filter[][] = p.args?.orGroups ?? [];
+      const keys = new Set(out.flatMap((r) => Object.keys(r)));
+      const col = (f: Filter) => (keys.has(f.field) ? f.field : keys.has(String(f.rawField)) ? String(f.rawField) : null);
+      if (out.length > 0 && groups.some((g) => g.some((f) => col(f) === null))) { unapplied = true; continue; }
+      out = out.filter((r) => groups.some((g) => g.every((f) => t.match(r, { ...f, field: col(f) ?? f.field }))));
+      filtered = true;
+      continue;
+    }
     if (p.type !== "where" && p.type !== "sort" && p.type !== "head" && p.type !== "tail") continue;
     flush();
     if (p.type === "where") {
       const f = p.args as Filter;
       const keys = new Set(out.flatMap((r) => Object.keys(r)));
       const name = keys.has(f.field) ? f.field : keys.has(String(f.rawField)) ? String(f.rawField) : null;
-      // A filter on a log column was applied by the database, before the grouping.
-      if (isRowField(f.field) || LOG_DERIVED_ROW_FIELDS.has(f.field)) continue;
+      // A filter on a log column was applied by the database, before the grouping
+      // — unless the groups were merged outside it. Then a group KEY is filtered
+      // here (`stats count by category | where category = "authentication"` kept
+      // every category, EXSIEM-121-01); a column the groups do not carry must have
+      // been applied before grouping by whoever merged them (slicePlan().pre).
+      if (isRowField(f.field) || LOG_DERIVED_ROW_FIELDS.has(f.field)) {
+        if (t.merged && name) { out = out.filter((r) => t.match(r, { ...f, field: name })); filtered = true; }
+        continue;
+      }
       out = name ? out.filter((r) => t.match(r, { ...f, field: name })) : [];
       filtered = true;
     } else if (p.type === "sort") {
@@ -137,7 +162,12 @@ function runAfter(rows: any[], after: readonly PipeLike[], t: Tail): { rows: any
     else { out = p.args.n > 0 ? out.slice(-p.args.n) : []; sliced = true; }
   }
   flush();
-  return { rows: out, sliced, filtered };
+  return { rows: out, sliced, filtered, unapplied };
+}
+
+/** True for a `where` after an aggregate that reads a log column — one the database applies before grouping. */
+export function isTrailingRowFilter(p: PipeLike): boolean {
+  return p.type === "where" && (isRowField(p.args?.field) || LOG_DERIVED_ROW_FIELDS.has(p.args?.field));
 }
 const keysOf = (rows: any[]): Set<string> => new Set(rows.length ? Object.keys(rows[0]) : []);
 
@@ -149,7 +179,7 @@ const many = (n: number) => n.toLocaleString("en-US");
  */
 export function finishAggregate(
   rows: any[], agg: PipeLike, allPipes: readonly PipeLike[] | undefined, t: Tail,
-): { rows: any[]; total: number; notice: string | null } {
+): { rows: any[]; total: number; notice: string | null; unapplied?: boolean } {
   const inQuery = allPipes ? firstAggregate(allPipes) : undefined;
   const after = allPipes && inQuery ? allPipes.slice(allPipes.indexOf(inQuery) + 1) : [];
   const ranked = agg.type === "top" || agg.type === "rare";
@@ -163,7 +193,7 @@ export function finishAggregate(
     notices.push(`Showing ${GROUP_DISPLAY_DEFAULT} of ${many(total)}${overRead ? "+" : ""} groups — add "| head N" to list more.`);
     out = out.slice(0, GROUP_DISPLAY_DEFAULT);
   }
-  return { rows: out, total, notice: notices.length ? notices.join(" ") : null };
+  return { rows: out, total, notice: notices.length ? notices.join(" ") : null, unapplied: r.unapplied };
 }
 
 /**

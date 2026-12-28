@@ -13,7 +13,8 @@
  * tuned on — a system Chrome must not displace it); then the usual system
  * locations.
  */
-import { existsSync } from "node:fs";
+import { existsSync, mkdtempSync } from "node:fs";
+import { tmpdir } from "node:os";
 import { chromium } from "playwright-core";
 
 export const SANDBOX_BROWSER = "/opt/pw-browsers/chromium";
@@ -51,3 +52,32 @@ export function browserLaunchOptions(args: string[] = ["--no-sandbox"]): { args:
 export const NO_BROWSER_HELP =
   "No Chromium was found. Install one (`npx playwright install chromium`, or your system's chromium package), " +
   "or point EXSIEM_TEST_CHROMIUM at an existing Chrome/Chromium executable.";
+
+/** Longest temp root a browser profile can sit under and still fit Chromium's Unix socket path (~104 bytes in all). */
+export const SHORT_TMP_MAX = 40;
+
+/**
+ * Run a browser launch with a SHORT temporary directory.
+ *
+ * Chromium puts a `SingletonSocket` under its profile directory, and a Unix
+ * socket path is limited to about 104 bytes. A tester who points TMPDIR inside
+ * the checkout — to keep test artifacts in one ignored place — gets a profile
+ * path longer than that, and Chromium aborts with "Socket path too long" before
+ * any assertion runs: three browser files failed that way in the release report
+ * on c209b38, with nothing wrong on the pages they test.
+ *
+ * So when the temp root is long, the launch (the profile the driver creates,
+ * and the browser's own environment) gets a short one under /tmp; everything
+ * else in the test keeps the tester's TMPDIR.
+ */
+export async function withShortTmp<T>(launch: (env: NodeJS.ProcessEnv) => Promise<T>, current: string = tmpdir()): Promise<T> {
+  if (process.platform === "win32" || current.length <= SHORT_TMP_MAX) return launch(process.env);
+  const short = mkdtempSync("/tmp/exb-");
+  const saved = { TMPDIR: process.env.TMPDIR, TMP: process.env.TMP, TEMP: process.env.TEMP };
+  process.env.TMPDIR = process.env.TMP = process.env.TEMP = short;
+  try { return await launch({ ...process.env }); }
+  finally {
+    for (const [k, v] of Object.entries(saved)) { if (v === undefined) delete process.env[k]; else process.env[k] = v; }
+  }
+}
+

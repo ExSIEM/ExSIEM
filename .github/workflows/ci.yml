@@ -440,6 +440,9 @@ jobs:
       - if: *j3s3
         name: A dashboard card does not wait a minute
         run: npx tsx tests/a-dashboard-card-does-not-wait-a-minute.test.ts
+      - if: *j3s3
+        name: The service can read its public certificate
+        run: npx tsx tests/the-service-can-read-its-public-certificate.test.ts
       # The documented first-run command, and the one this job just ran. An
       # override that names a direct dependency without matching its spec makes
       # `npm install` exit EOVERRIDE before installing anything — which shipped,

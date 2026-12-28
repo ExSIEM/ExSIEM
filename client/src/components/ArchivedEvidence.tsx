@@ -14,7 +14,7 @@ import { Button } from "@/components/ui/button";
 import { apiJson } from "@/lib/queryClient";
 import { retainedPayload } from "@/lib/retainedPayload";
 
-type Evidence =
+export type Evidence =
   | { state: "retained"; tier: string; rawPayload: unknown; normalizedPayload: unknown }
   | { state: "not_retained"; tier: string }
   | { state: "not_found" }
@@ -25,25 +25,41 @@ export function evidenceUrl(id: string, timestamp: string | Date): string {
   return `/api/logs/evidence/${encodeURIComponent(id)}?at=${encodeURIComponent(at)}`;
 }
 
-export function ArchivedEvidence({ id, timestamp }: { id: string; timestamp: string | Date; tier?: string }) {
+export function ArchivedEvidence({ id, timestamp, tenantId, onLoaded }: {
+  id: string; timestamp: string | Date; tier?: string;
+  /** The row's own tenant. In an all-tenant or aggregated result it is not the page's selected tenant. */
+  tenantId?: string;
+  /**
+   * Hands the answer to the page, which puts the documents on the row itself —
+   * so the card, the detail dialog and the export all read the same thing. Kept
+   * only in this component, a loaded raw line showed on the card and was still
+   * missing from the detail and blank in the exported Raw column (EXSIEM-121-05).
+   */
+  onLoaded?: (id: string, evidence: Evidence) => void;
+}) {
   const [answer, setAnswer] = useState<Evidence | null>(null);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
   const load = async () => {
     setBusy(true); setError(null);
-    try { setAnswer(await apiJson<Evidence>(evidenceUrl(id, timestamp))); }
+    try {
+      const got = await apiJson<Evidence>(evidenceUrl(id, timestamp), "GET", undefined, tenantId ? { tenant: tenantId } : undefined);
+      setAnswer(got);
+      if (got && (got.state === "retained" || got.state === "not_retained")) onLoaded?.(id, got);
+    }
     catch (e: any) { setError(e?.message ? String(e.message) : "The request failed."); }
     finally { setBusy(false); }
   };
 
   if (!answer) return (
-    <div className="text-xs text-muted-foreground flex flex-wrap items-center gap-2" data-testid={`text-evidence-not-loaded-${id}`}>
+    // The card around this opens the detail dialog on click; loading evidence is not asking for that.
+    <div className="text-xs text-muted-foreground flex flex-wrap items-center gap-2" onClick={(e) => e.stopPropagation()} data-testid={`text-evidence-not-loaded-${id}`}>
       <span>
         Retained documents not loaded — this event is in the archive, and a search does not read its payload unless asked.
         {error ? <span className="text-destructive"> Could not load: {error}</span> : null}
       </span>
-      <Button type="button" variant="outline" size="sm" className="h-6 px-2 text-xs" disabled={busy} onClick={() => { void load(); }} data-testid={`button-load-evidence-${id}`}>
+      <Button type="button" variant="outline" size="sm" className="h-6 px-2 text-xs" disabled={busy} onClick={(e) => { e.stopPropagation(); void load(); }} data-testid={`button-load-evidence-${id}`}>
         {busy ? "Loading…" : error ? "Try again" : "Load retained evidence"}
       </Button>
     </div>

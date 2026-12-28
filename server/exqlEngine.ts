@@ -76,7 +76,7 @@
  * #StumpIndustriesLLC;)
  */
 
-import { encodeQuotedShortcutValues, decodeShortcutValues } from "./exqlShortcutValues"; import { ipShortcutMatches, primaryIpShortcut, secondaryIpShortcuts, isIpEitherPair, subnetOnAddressFieldWarnings } from "./exqlIpShortcuts";
+import { encodeQuotedShortcutValues, decodeShortcutValues } from "./exqlShortcutValues"; import { orderOperands } from "./exqlCompareValues"; import { ipShortcutMatches, primaryIpShortcut, secondaryIpShortcuts, isIpEitherPair, subnetOnAddressFieldWarnings } from "./exqlIpShortcuts";
 import { unsupportedFieldRefusal, ownField, planRowConditions, isNegLike, sourceEq, sourceLike, sourceInList, mitreTechniqueCond, scoreCond, textAnyOf, readRowAtom } from "./exqlAlertFields";
 import { regexTest, regexMayMatch } from "./lib/regexPrefilter";
 import { SEVERITY_RANK, SEVERITY_LEVEL_FIELDS, ORDERED_OPS, severityRankSatisfies, severityTokensFor } from "./exqlSeverity";
@@ -7225,7 +7225,7 @@ function applyInMemoryFilter(row: any, f: Filter): boolean {
       // so `port >= 0` matched every row with no port on the historical tiers
       // while the guarded SQL comparison excluded them.
       if (rawVal === null || rawVal === undefined || rowStr.trim() === "") return false;
-      const a = Number(rawVal), b = Number(resolvedValue);
+      const [a, b] = orderOperands(rawVal, resolvedValue, effectiveField, f.field); // a timestamp against an ISO string is not NaN (exqlCompareValues.ts)
       if (isNaN(a) || isNaN(b)) return false;
       return f.operator === ">" ? a > b : f.operator === "<" ? a < b : f.operator === ">=" ? a >= b : a <= b;
     }

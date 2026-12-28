@@ -72,7 +72,17 @@ console.log("\n2. ExSIEM-ANALYST-004 — four answers about an event's evidence,
   ok(documentValue("  ") === null && documentValue({}) === null && documentValue("plain line") === "plain line" && (documentValue('{"a":1}') as any).a === 1, "a stored document: empty is nothing, JSON text is parsed, a line stays a line");
 
   const page = src("client/src/pages/log-search.tsx"), comp = src("client/src/components/ArchivedEvidence.tsx");
-  ok(/if \(log\.payloadFetched === false\) return <ArchivedEvidence id=\{log\.id\} timestamp=\{log\.timestamp\} tier=\{log\.storageTier\} \/>;/.test(page), "Log Search shows \"not loaded\" for an archive row, not \"none retained\"");
+  ok(/if \(log\.payloadFetched === false\) return <ArchivedEvidence id=\{log\.id\} timestamp=\{log\.timestamp\} tier=\{log\.storageTier\} tenantId=\{log\.tenantId\} onLoaded=\{onEvidenceLoaded\} \/>;/.test(page), "Log Search shows \"not loaded\" for an archive row, not \"none retained\"");
+  // EXSIEM-121-05: loaded evidence lived in the card alone — missing from the detail, blank in the export.
+  ok(/const applyEvidence = useCallback\(\(logId: string, evidence: Evidence\) => \{/.test(page) && /setSelectedLog\(\(prev\) => \(prev && prev\.id === logId \? \{ \.\.\.prev, \.\.\.patch \} : prev\)\);\s*setSearchResults\(\(prev\) => \(prev \? \{ \.\.\.prev, logs: prev\.logs\.map\(\(l\) => \(l\.id === logId \? \{ \.\.\.l, \.\.\.patch \} : l\)\) \} : prev\)\);\s*\}, \[\]\);\s*\/\*\*\s*\* The live query text/.test(page),
+    "loaded documents are put on the row — in the result list and in the open detail");
+  ok(/onEvidenceLoaded=\{applyEvidence\}/.test(page) && /<ArchivedEvidence id=\{selectedLog\.id\} timestamp=\{selectedLog\.timestamp\} tenantId=\{selectedLog\.tenantId\} onLoaded=\{applyEvidence\} \/>/.test(page), "the detail dialog offers the same load, into the same row");
+  ok(/l\.payloadFetched === false \? "\(archived — retained documents not loaded\)" : \(l\.rawPayload\?\.raw \?\? ""\)/.test(page), "the export's Raw cell is the loaded line, or says it was not loaded — never a bare blank");
+  ok(/onClick=\{\(e\) => \{ e\.stopPropagation\(\); void load\(\); \}\}/.test(comp) && /onClick=\{\(e\) => e\.stopPropagation\(\)\} data-testid=\{`text-evidence-not-loaded-/.test(comp), "loading evidence does not open the detail dialog behind it");
+  ok(/apiJson<Evidence>\(evidenceUrl\(id, timestamp\), "GET", undefined, tenantId \? \{ tenant: tenantId \} : undefined\)/.test(comp) && /if \(got && \(got\.state === "retained" \|\| got\.state === "not_retained"\)\) onLoaded\?\.\(id, got\);/.test(comp),
+    "the request names the ROW's tenant, and a definite answer is handed to the page");
+  const qc = src("client/src/lib/queryClient.ts");
+  ok(/opts\?\.tenant\s*\? \{ "X-Requested-With": "XMLHttpRequest", "X-Selected-Tenant": opts\.tenant \}/.test(qc), "…as the selected-tenant header the server already authorises — no new way in");
   ok(page.indexOf("log.payloadFetched === false") < page.indexOf("text-no-raw-${log.id}"), "…and decides that before it can say nothing was retained");
   ok(/Retained documents not loaded/.test(comp) && /Load retained evidence/.test(comp) && /`\/api\/logs\/evidence\/\$\{encodeURIComponent\(id\)\}\?at=\$\{encodeURIComponent\(at\)\}`/.test(comp), "one click fetches this event's documents by id and timestamp");
   for (const s of ["text-evidence-not-found-", "text-evidence-unavailable-", "text-no-raw-", "text-raw-", "text-normalized-"]) ok(comp.includes(s), `the component renders ${s.replace(/^text-|-$/g, "")} as its own state`);

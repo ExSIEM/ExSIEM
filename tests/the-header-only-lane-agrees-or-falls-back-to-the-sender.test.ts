@@ -45,6 +45,7 @@ const shape = (l: string) => l.startsWith("{") ? "bare JSON" : /^CEF:/.test(l) ?
   : /^\d{4}-\d\d-\d\d/.test(l) ? "ISO timestamp first" : /^<\w/.test(l) ? "XML" : "other";
 
 let total = 0, same = 0;
+const threw: string[] = [];
 const otherName: string[] = [], headerDisagrees: string[] = [];
 const fallbacks: Record<string, number> = {};
 for (const f of readdirSync(dir).filter((x) => x.endsWith(".json")).sort()) {
@@ -55,6 +56,7 @@ for (const f of readdirSync(dir).filter((x) => x.endsWith(".json")).sort()) {
     const full = worker({ lines: [c.line], sourceIp: SENDER })[0], fast = worker({ lines: [c.line], sourceIp: SENDER, fastLane: true })[0];
     if (!full || !fast) continue;
     total++;
+    if (full.parseError) threw.push(`${f} ${c.label ?? ""}: ${full.parseError}`);
     if (full.hostname === fast.hostname) { same++; continue; }
     if (fast.hostname !== SENDER) { otherName.push(`${f} ${c.label ?? ""}: full "${full.hostname}", header-only "${fast.hostname}"`); continue; }
     fallbacks[shape(c.line)] = (fallbacks[shape(c.line)] ?? 0) + 1;
@@ -77,6 +79,12 @@ for (const [k, v] of Object.entries(fallbacks).sort((a, b) => b[1] - a[1])) cons
 console.log("\n1. never two names");
 ok(total > 3000, `the corpus was read (${total} single-line samples)`);
 ok(otherName.length === 0, `the header-only lane never files a line under a different NAME than the full lane (${otherName.length})${otherName.length ? "\n      " + otherName.slice(0, 8).join("\n      ") : ""}`);
+
+// A full parse that THROWS keeps the header's name, which makes the two lanes
+// agree — and makes "fewer fallbacks" look like progress. On an ARM64 host this
+// gate counted 8 fallbacks against 424 here, and nothing said why. If the format
+// parse is failing on this machine, that is the finding, and it is named.
+ok(threw.length === 0, `the full lane's format parse threw on no sample (${threw.length})${threw.length ? "\n      " + threw.slice(0, 6).join("\n      ") : ""}`);
 
 console.log("\n2. a header that parses is enough");
 ok(headerDisagrees.length === 0, `every line the header-only lane names from its header is named the same by the full lane (${headerDisagrees.length} are not)`);

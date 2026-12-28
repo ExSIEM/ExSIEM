@@ -24,9 +24,9 @@ import { SeenNameInput } from "@/components/SeenNameInput";
 import { aiAvailabilityTenantHint } from "@/lib/aiSearchTenantScope";
 import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover";
 import { apiJson, apiRequest, getSelectedTenant } from "@/lib/queryClient";
-import { ArchivedEvidence } from "@/components/ArchivedEvidence";
+import { ArchivedEvidence, type Evidence } from "@/components/ArchivedEvidence";
 import { ResultTable } from "@/components/ResultTable";
-import { resultShape, cellText } from "@/lib/resultShape";
+import { resultShape, cellText, columnLabel, queryAggregates } from "@/lib/resultShape";
 import { queryStatesWindow, quickFiltersApply, outcomeClause, RECENT_LOGS_QUERY, EXACT_TEMPLATES, type OutcomeChoice } from "@/lib/searchFormState";
 import { localInputToIso, isoToLocalInput } from "@/lib/dates";
 import { EXQL_MAX_QUERY_CHARS } from "@shared/exqlLimits";
@@ -338,11 +338,13 @@ interface LogResultsListProps {
   /** Cross-tenant results (sweep / all-tenants view): label every row with its tenant. */
   showTenant?: boolean;
   tenantNames?: Map<string, string>;
+  /** An archived row's documents arrived: the page puts them on the row. */
+  onEvidenceLoaded?: (logId: string, evidence: Evidence) => void;
 }
 
 // The result cards (up to 200, each fairly heavy) are memoized as a block so
 // typing in the search box doesn't re-reconcile every card on each keystroke.
-const LogResultsList = memo(function LogResultsList({ logs, onSelectLog, onViewOffense, onCreateOffense, showRaw, onPivot, showTenant, tenantNames }: LogResultsListProps) {
+const LogResultsList = memo(function LogResultsList({ logs, onSelectLog, onViewOffense, onCreateOffense, showRaw, onPivot, showTenant, tenantNames, onEvidenceLoaded }: LogResultsListProps) {
   return (
     <div className="space-y-4">
       {logs.map((log) => (
@@ -454,7 +456,7 @@ const LogResultsList = memo(function LogResultsList({ logs, onSelectLog, onViewO
                 </details>
               );
               // Not read is not "not retained": an archive row arrives without its payload.
-              if (log.payloadFetched === false) return <ArchivedEvidence id={log.id} timestamp={log.timestamp} tier={log.storageTier} />;
+              if (log.payloadFetched === false) return <ArchivedEvidence id={log.id} timestamp={log.timestamp} tier={log.storageTier} tenantId={log.tenantId} onLoaded={onEvidenceLoaded} />;
               return (
                 <p className="text-xs italic text-muted-foreground" data-testid={`text-no-raw-${log.id}`}>
                   No raw payload retained for this event — the line above is the parser's summary, not evidence.
@@ -1112,7 +1114,8 @@ export default function LogSearchPage({ embedded = false }: { embedded?: boolean
           ? `The executed query found nothing, yet ${data.aggregateFallbackEvidence?.total ?? 0} matching event(s) exist — review the evidence and refine the query.`
           : data.hotStoreFallback
           ? `The query matched 0 directly — showing ${data.totalCount} evidence-store match(es), in ${data.executionTime}ms`
-          : `Found ${countWithBound(data.totalCount, data.completeness)} matching logs in ${data.executionTime}ms${partialAnswer ? " — not every tier answered; see the notice above the results" : ""}`,
+          // An aggregate returns groups: "Found 1 matching logs" over a timechart of 72 events named the wrong thing.
+          : `${queryAggregates(data.query) ? `Returned ${countWithBound(data.totalCount, data.completeness)} group(s)` : `Found ${countWithBound(data.totalCount, data.completeness)} matching logs`} in ${data.executionTime}ms${partialAnswer ? " — not every tier answered; see the notice above the results" : ""}`,
         ...((!data?.sweep && data?.reliability === "unverified-zero") || (data?.sweep && sweepCaveatTenants.length > 0) ? { variant: "destructive" as const } : {}),
       });
     },
@@ -1472,6 +1475,19 @@ export default function LogSearchPage({ embedded = false }: { embedded?: boolean
   // never keep offering a link the server already holds.
   const applyOffenseLink = useCallback((logId: string, offense: { id: string; title: string }) => {
     const patch = { offenseId: offense.id, offenseTitle: offense.title };
+    setSelectedLog((prev) => (prev && prev.id === logId ? { ...prev, ...patch } : prev));
+    setSearchResults((prev) => (prev ? { ...prev, logs: prev.logs.map((l) => (l.id === logId ? { ...l, ...patch } : l)) } : prev));
+  }, []);
+
+  // An archived row's retained documents, once loaded, go ON THE ROW — in the
+  // result list and in the open detail — so card, detail and export agree.
+  const applyEvidence = useCallback((logId: string, evidence: Evidence) => {
+    const patch = {
+      rawPayload: (evidence.state === "retained" ? evidence.rawPayload : null) as LogEntry["rawPayload"],
+      normalizedPayload: (evidence.state === "retained" ? evidence.normalizedPayload : null) as LogEntry["normalizedPayload"],
+      payloadFetched: true,
+      storageTier: evidence.state === "retained" || evidence.state === "not_retained" ? evidence.tier : undefined,
+    };
     setSelectedLog((prev) => (prev && prev.id === logId ? { ...prev, ...patch } : prev));
     setSearchResults((prev) => (prev ? { ...prev, logs: prev.logs.map((l) => (l.id === logId ? { ...l, ...patch } : l)) } : prev));
   }, []);
@@ -2803,11 +2819,13 @@ export default function LogSearchPage({ embedded = false }: { embedded?: boolean
                         { header: "Source IP",          value: (l) => l.sourceIp ?? "" },
                         { header: "User",               value: (l) => l.user ?? "" },
                         { header: "Message",            value: (l) => l.message },
-                        { header: "Raw",                value: (l) => l.rawPayload?.raw ?? "" },
+                        // An archived row whose documents were not loaded says so: an empty Raw
+                        // cell reads as "nothing was retained", which is not what is known.
+                        { header: "Raw",                value: (l) => l.payloadFetched === false ? "(archived — retained documents not loaded)" : (l.rawPayload?.raw ?? "") },
                       ];
                       // Groups and projected rows export their own columns — the event
                       // columns would be nine blanks and no count.
-                      const exportColumns = shape.kind === "events" ? COLUMNS : shape.columns.map((c) => ({ header: c, value: (l: any) => cellText(l?.[c]) }));
+                      const exportColumns = shape.kind === "events" ? COLUMNS : shape.columns.map((c) => ({ header: columnLabel(c), value: (l: any) => cellText(l?.[c]) }));
                       const rows = (searchResults?.logs ?? []).map(log =>
                         exportColumns.map(c => cell(c.value(log))).join("\t")
                       );
@@ -2855,6 +2873,7 @@ export default function LogSearchPage({ embedded = false }: { embedded?: boolean
                     <LogResultsList
                       logs={searchResults.logs ?? []}
                       onSelectLog={openLogDetail}
+                      onEvidenceLoaded={applyEvidence}
                       onViewOffense={loadOffenseDetails}
                       onCreateOffense={createOffenseFromLog}
                       showRaw={showRaw}
@@ -2990,6 +3009,12 @@ export default function LogSearchPage({ embedded = false }: { embedded?: boolean
                       ports, interface and firewall serial). Analysts need the
                       original to confirm a finding, so it is shown whenever the
                       row still carries one. */}
+                  {selectedLog.payloadFetched === false && (
+                    <div data-testid="detail-archived-evidence">
+                      <label className="text-sm font-medium">Raw Log</label>
+                      <ArchivedEvidence id={selectedLog.id} timestamp={selectedLog.timestamp} tenantId={selectedLog.tenantId} onLoaded={applyEvidence} />
+                    </div>
+                  )}
                   {selectedLog.rawPayload?.raw && (
                     <div>
                       <div className="flex items-center justify-between mb-1">

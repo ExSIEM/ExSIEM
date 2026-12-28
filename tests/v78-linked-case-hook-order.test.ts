@@ -196,7 +196,9 @@ async function renderSection() {
   }
   ok(true, `a Chrome/Chromium binary is available (${execPath})`);
 
-  const browser = await pptr.launch({ headless: true, executablePath: execPath, args: ["--no-sandbox", "--disable-gpu", "--disable-dev-shm-usage"] });
+  // A short temp root for the launch: a long TMPDIR puts Chromium's socket path over its limit (tests/_browser.ts).
+  const { withShortTmp } = await import("./_browser");
+  const browser = await withShortTmp((env) => pptr.launch({ headless: true, executablePath: execPath, env, args: ["--no-sandbox", "--disable-gpu", "--disable-dev-shm-usage"] }));
   try {
     // Scenario 1 — the lookup resolves EMPTY: disabled "Case" → "Create Case".
     {

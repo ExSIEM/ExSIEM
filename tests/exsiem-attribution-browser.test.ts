@@ -52,7 +52,7 @@ import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { chromium, type APIRequestContext, type Browser, type BrowserContext, type Page } from "playwright-core";
-import { browserLaunchOptions, NO_BROWSER_HELP } from "./_browser";
+import { browserLaunchOptions, withShortTmp, NO_BROWSER_HELP } from "./_browser";
 import { BRAND_POWERED_BY } from "../shared/brand";
 
 const ROOT = join(dirname(fileURLToPath(import.meta.url)), "..");
@@ -331,7 +331,7 @@ async function coBranded(page: Page): Promise<boolean> {
     document.documentElement.style.getPropertyValue("--brand-primary").trim() === "#7c3aed", TENANT_LOGO);
 }
 
-const b = await chromium.launch(launchOpts).catch((e) => { console.error(NO_BROWSER_HELP); throw e; });
+const b = await withShortTmp((env) => chromium.launch({ ...launchOpts, env: env as Record<string, string> })).catch((e) => { console.error(NO_BROWSER_HELP); throw e; });
 scratch = await (await b.newContext()).newPage();
 const admin = await b.newContext();
 let api: APIRequestContext | null = null;

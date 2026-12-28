@@ -45,6 +45,19 @@ function nodeSection(os: InstallerOs): string {
   return body.slice(start, end);
 }
 
+/**
+ * The script under test is written FOR a platform; the host running the test
+ * need not be that platform. The macOS script accepts `arm64` or `x86_64` from
+ * `uname -m` and stops on anything else — so on a Linux ARM64 host, whose
+ * `uname -m` says `aarch64`, it left at the architecture check and never
+ * reached the missing-checksum message this test asserts (release report on
+ * c209b38: 25 assertions passed, 1 failed, on aarch64 only). The target's
+ * `uname` is what the script should see.
+ */
+const TARGET_UNAME: Record<string, string> = {
+  macos: `uname() { case "\${1:-}" in -m) echo arm64;; -s) echo Darwin;; *) command uname "$@";; esac; }`,
+};
+
 /** Run ensure_node under `path`, with download/progress stubbed to a recorder. */
 function runEnsureNode(os: InstallerOs, path: string) {
   const inst = mkdtempSync(join(T, "inst-"));
@@ -57,6 +70,7 @@ EXSIEM_URL=https://siem.test
 DL() { echo dl >> ${JSON.stringify(log)}; return 1; }
 PUB_DL() { echo dl >> ${JSON.stringify(log)}; return 1; }
 with_progress() { echo dl >> ${JSON.stringify(log)}; return 1; }
+${TARGET_UNAME[os] ?? ""}
 ${nodeSection(os)}
 ensure_node
 echo "NODE_BIN=$NODE_BIN"

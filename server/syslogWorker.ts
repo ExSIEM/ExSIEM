@@ -378,6 +378,8 @@ export interface WorkerEntry {
   // ECS tree built worker-side from the parse result (universal normalization).
   // Absent on fastLane/noise/unparsed entries.
   normalizedPayload?: Record<string, unknown>;
+  /** The format parse threw: the entry carries the header's defaults, and this says why. */
+  parseError?: string;
 }
 
 // ── Main worker function ──────────────────────────────────────────────────────
@@ -451,6 +453,7 @@ export default function({ lines, sourceIp, fastLane, srcTzOffsetMin }: { lines: 
     let effectiveLevel = level;
     let effectiveCategory = category;
     let normalizedPayload: Record<string, unknown> | undefined;
+    let parseError: string | undefined;
 
     try {
       // sourceKey = sourceIp + hostname + appName: per-source parser-affinity
@@ -485,7 +488,14 @@ export default function({ lines, sourceIp, fastLane, srcTzOffsetMin }: { lines: 
         // worker thread (parallel across the pool, off the main event loop).
         normalizedPayload = normalizeParsedLine(p as any, undefined, syslog.raw) as Record<string, unknown> | undefined;
       }
-    } catch { /* keep defaults */ }
+    } catch (e: any) {
+      // Keep the header's defaults — the line is stored either way — but say that
+      // the format parse THREW. Swallowed without a trace, a parser that fails on
+      // one machine and not another shows up only as "fewer host names found":
+      // the release report on c209b38 measured 8 body-named samples on an ARM64
+      // host where this corpus gives 424, and nothing recorded why.
+      parseError = String(e?.message ?? e).slice(0, 200);
+    }
 
     const score = scoreMsg(parsedMessage, effectiveLevel, effectiveCategory);
 
@@ -509,6 +519,7 @@ export default function({ lines, sourceIp, fastLane, srcTzOffsetMin }: { lines: 
       effectiveLevel, effectiveCategory, score,
       sourceIp, line: lineNo,
       normalizedPayload,
+      ...(parseError ? { parseError } : {}),
     });
   }
 
