@@ -119,6 +119,8 @@ jobs:
       - run: npm ci
 
       # ── The point of this runner: the Windows branches, on Windows ────────
+      - name: 'The server can listen here: reusePort only where Node supports it (it raises ENOTSUP on Windows and macOS)'
+        run: npx tsx tests/the-server-starts-where-node-refuses-reuseport.test.ts
       - name: 'Windows executable: built from the runner''s own node.exe (signature stripped), run, installed as a SYSTEM scheduled task, config DACL read back with icacls, uninstalled'
         run: npx tsx tests/agent-exe-build.test.ts
       - name: 'Installer generators: the PowerShell installers parse under Windows PowerShell 5.1; the shell installers pass bash -n'
@@ -252,6 +254,8 @@ jobs:
         env:
           EXSIEM_PKG_REAL_INSTALL: "1"
         run: npx tsx tests/a-mac-pkg-is-a-valid-installer-package.test.ts
+      - name: 'The server can listen here: reusePort only where Node supports it (it raises ENOTSUP on Windows and macOS)'
+        run: npx tsx tests/the-server-starts-where-node-refuses-reuseport.test.ts
       - name: 'File actions on a real (case-insensitive) macOS filesystem: collect, quarantine, restore; a symlinked parent into /usr/bin is refused'
         run: npx tsx tests/agent-file-actions.test.ts
       - name: 'The agent boots on macOS as a real process and survives a persisted non-list logSources'

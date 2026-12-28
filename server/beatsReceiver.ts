@@ -90,6 +90,7 @@ import { DEFAULT_TENANT_ID } from "@shared/schema";
 import { structuredRecordFields } from "./lib/structuredRecord";
 import { processIngestedLogs, authorizeIngestApiKey, type IngestableLog } from "./routes";
 import { normalizeLevel } from "./parsers/common";
+import { REUSE_PORT } from "./lib/reusePort";
 
 const log = createChildLogger("beats");
 
@@ -1456,9 +1457,9 @@ export function startBeatsReceiver(): void {
   }
 
   // reusePort mirrors the syslog listener so every cluster worker can bind on
-  // kernels/Node builds that support it; where it isn't supported the cluster
-  // module's shared-handle round-robin achieves the same distribution.
-  (_server as any).listen({ port: BEATS_PORT, host: BEATS_BIND, reusePort: true }, () => {
+  // kernels that support it; elsewhere Node refuses the option (ENOTSUP), so it
+  // is off there and the cluster module's shared handle distributes instead.
+  (_server as any).listen({ port: BEATS_PORT, host: BEATS_BIND, reusePort: REUSE_PORT }, () => {
     beatsStats.listening = true;
     _beatsRetryMs = 0;
     setHealthFact("listener_down:beats", 0);

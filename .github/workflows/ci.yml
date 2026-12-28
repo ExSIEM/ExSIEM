@@ -1605,6 +1605,9 @@ jobs:
         name: Agent installer artifacts (all five formats generate; the .deb payload is unpacked and inspected for every manifest file)
         run: npx tsx tests/agent-installer-artifacts.test.ts
       - if: *j4s3
+        name: The server listens with reusePort only where Node supports it (Linux here; the Windows and macOS halves run in platform-gates.yml)
+        run: npx tsx tests/the-server-starts-where-node-refuses-reuseport.test.ts
+      - if: *j4s3
         name: Windows agent executable (the SEA pipeline is built with this runner's own node AND RUN — installs itself, writes a 0600 config; a bytes-only check cannot see the version mismatch that segfaults on launch)
         run: npx tsx tests/agent-exe-build.test.ts
       - if: *j4s3

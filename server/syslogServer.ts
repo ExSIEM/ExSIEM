@@ -54,6 +54,7 @@ import type { WorkerEntry } from "./syslogWorker";
 import { DEFAULT_TENANT_ID } from "@shared/schema";
 import { RESOLVED_WORKER_COUNT } from "./cluster";
 import { syslogSenderTrusted, noteUntrustedSyslogSender } from "./syslogSourceTrust";
+import { REUSE_PORT } from "./lib/reusePort";
 
 // Master enable switch. This module is imported at top level by index.ts, so
 // without the guard SYSLOG_ENABLED=false still built the full Piscina parser
@@ -1577,7 +1578,7 @@ export function startSyslogServer(opts: { held?: boolean } = {}): void {
   const earlyTaken = cluster.isPrimary ? takeEarlySocket() : null;
   const openUdp = (early: typeof earlyTaken) => {
   // reusePort only — see syslogEarlyIntake.ts open(): with reuseAddr a later socket could take the port's datagrams.
-  const sock = early ? early.socket : dgram.createSocket({ type: "udp4", reusePort: true } as any);
+  const sock = early ? early.socket : dgram.createSocket({ type: "udp4", reusePort: REUSE_PORT } as any);
   udpServer = sock;
   if (!early) _ownUdp.add(sock);
 
@@ -1721,7 +1722,7 @@ export function startSyslogServer(opts: { held?: boolean } = {}): void {
   // Bind the CONFIGURED TCP port. This used to bind SYSLOG_PORT, so the
   // documented SYSLOG_TCP_PORT setting was silently ignored and TCP clients
   // pointed at it got ECONNREFUSED (audit DEF-001).
-  (server as any).listen({ port: SYSLOG_TCP_PORT, host: "0.0.0.0", reusePort: true }, () => {
+  (server as any).listen({ port: SYSLOG_TCP_PORT, host: "0.0.0.0", reusePort: REUSE_PORT }, () => {
     listenerUp("tcp");
     sysLog.info(`[Syslog] TCP listener on port ${SYSLOG_TCP_PORT}${SYSLOG_TCP_PORT !== SYSLOG_PORT ? ` (UDP on ${SYSLOG_PORT})` : ""}`);
   });

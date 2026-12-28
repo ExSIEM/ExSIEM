@@ -12,7 +12,7 @@
  *
  * So server/syslogEarlyIntakeBoot.ts is imported second in server/index.ts
  * (after the timezone pin, which reads no socket), and this module imports
- * nothing but node built-ins. In the
+ * nothing but node built-ins and lib/reusePort (which imports nothing). In the
  * primary process — which is also the only process when there are no workers —
  * it binds the port at once and keeps what arrives in memory. Nothing is
  * parsed or processed here: the pipeline that does that is not loaded yet.
@@ -65,6 +65,7 @@ import dgram from "node:dgram";
 import { closeSync, fsyncSync, mkdirSync, openSync, renameSync, unlinkSync, utimesSync, writeSync } from "node:fs";
 import { join } from "node:path";
 import { isMainThread } from "node:worker_threads";
+import { REUSE_PORT } from "./lib/reusePort";
 
 export interface EarlyLine { ip: string; d: string }
 
@@ -311,7 +312,7 @@ function open(fromStore: number[] = FD_STORE ? inheritedSyslogFds() : []): void 
     // datagram. Measured 2026-12-28: a second socket with only reuseAddr, bound
     // to a port this one was reading, received 200 of 200 lines; this one, 0,
     // with no error anywhere. Without it that bind fails with EADDRINUSE.
-    const s = dgram.createSocket({ type: "udp4", reusePort: true } as any);
+    const s = dgram.createSocket({ type: "udp4", reusePort: REUSE_PORT } as any);
     let bound = false;
     G.onDatagram = onDatagram;
     s.on("message", onDatagram);

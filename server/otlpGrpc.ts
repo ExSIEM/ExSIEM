@@ -44,6 +44,7 @@ import {
 import { decodeOtlpLogs, decodeOtlpMetrics, decodeOtlpTraces } from "./otlpProtobuf";
 
 import { otlpAckOutcome, INGEST_BUSY_RETRY_AFTER_SECONDS, type IngestAckInput, type OtlpSignal } from "./lib/ingestAckContract";
+import { REUSE_PORT } from "./lib/reusePort";
 
 const grpcLog = createChildLogger("otlp-grpc");
 
@@ -402,7 +403,7 @@ export function startOtlpGrpcServer(deps: OtlpGrpcDeps): void {
   });
 
   // reusePort so every cluster worker can bind :4317 (matches the main server).
-  srv.listen({ port, host: bind, reusePort: true }, () => {
+  srv.listen({ port, host: bind, reusePort: REUSE_PORT }, () => {
     grpcLog.info(`OTLP/gRPC receiver on ${bind}:${port} (h2c — terminate TLS upstream or use exporter tls.insecure; + health/reflection)`);
   });
   server = srv;

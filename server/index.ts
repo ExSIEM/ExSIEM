@@ -182,6 +182,7 @@ import { clickhouse } from "./clickhouseClient";
 import { startEdrCollectors, stopEdrCollectors } from "./edrCollectors";
 import { apiLimiter, enforceTenantIsolation } from "./security";
 import { BRAND_HASHTAG, BRAND_PRODUCT, BRAND_VENDOR } from "@shared/brand";
+import { REUSE_PORT } from "./lib/reusePort";
 
 // ── Process-level error handlers ─────────────────────────────────────────────
 // Catch async errors that escape all route try/catch blocks
@@ -1182,7 +1183,7 @@ async function startServer(): Promise<void> {
         const r = workerRole();
         server.listen(r === "ingest"
           ? { port: 0, host: "127.0.0.1" }
-          : { port, host: _apiHost.host, reusePort: true });
+          : { port, host: _apiHost.host, reusePort: REUSE_PORT });
       }, 1000);
       return;
     }
@@ -2237,7 +2238,7 @@ async function startServer(): Promise<void> {
     });
   };
 
-  server.listen({ port: _listenPort, host: _listenHost, reusePort: _role !== "ingest" }, () => {
+  server.listen({ port: _listenPort, host: _listenHost, reusePort: REUSE_PORT && _role !== "ingest" }, () => {
     void onListening();
   });
 }
