@@ -786,6 +786,40 @@ or over an archived range as a number to four (`498.4493`); an average above
 100,000,000 failed outright. A numeric statistic is now a number to four
 places however it is worked out.
 
+**A pipe before an aggregate decides which rows it sees** (2026-12-28).
+`head 10 | stats count` is 10, `sort bytes desc | head 10 | stats sum(bytes)`
+is the sum of the ten largest, and `sample`, `tail`, `fields`, `table`,
+`streamstats`, `delta`, `accum` and `fillnull` written before an aggregate are
+applied first, in the order they are written. The aggregate used to be worked
+out from the search and its `where` filters alone and these pipes were dropped
+— `head 10 | stats count` counted every matching event. A `head N` or `tail N`
+names how many rows that is. With any of the others and no limit, the engine
+reads up to 50,000 rows, newest first, and when more matched the result says
+the statistic is over the rows read. `fillnull value=X <fields>` before an
+aggregate is exact over every matching row (it is the `eval` of each field).
+
+**A filter after an `eval` or `fillnull` reads the new value.**
+`eval user = coalesce(user, "none") | where user = none` used to filter on the
+stored column and find nothing; so did a statistic of a column an `eval`
+assigned (`eval port = coalesce(port, 0) | stats avg(port)` averaged the
+column as stored).
+
+**`dedup a, b` keeps one row per pair.** It kept one row per `a`.
+
+**`top` and `rare` rank one field.** `top 3 user by category` dropped the `by`
+and is now refused with the query to write instead.
+
+**A row search ranked by a field ranks the archive too.**
+`logs last 90d | sort bytes desc | head 10` returned the ten largest of the
+resident tier and called the answer complete. When the range reaches the
+archive and every matching row can be read together (up to 50,000), the rows
+of every tier are ranked and the receipt says *ranked by bytes over every
+matching event, resident and archived*. When more match than that, the answer
+is PostgreSQL's exact ranking of the resident tier — as it was — but it is now
+marked incomplete and says the archived events were not ranked. A range inside
+the warm tier is PostgreSQL's own ranking, exact for any number of rows, as
+before. The same holds for `sort … | head N` written before an aggregate.
+
 **A join is applied before an aggregate that follows it.**
 `logs | join source=alerts on sourceIp keep severity | count by join_severity`
 counts the joined rows. Until 2026-12-25 the count ran first, over rows that had

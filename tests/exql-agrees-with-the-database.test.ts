@@ -215,6 +215,14 @@ try {
     const wantBoth = new Map((await sqlRows(`SELECT level k, to_char(min(timestamp), ${iso}) || ' ' || to_char(max(timestamp), ${iso}) v ${BASE} GROUP BY 1`)).map((x: any) => [x.k, x.v]));
     ok(both.rows.length === wantBoth.size && both.rows.every((x: any) => wantBoth.get(x.level) === `${x.min_timestamp} ${x.max_timestamp}`), `stats count, min(timestamp), max(timestamp) by level — first and last seen  [${both.rows[0]?.min_timestamp}]`);
   } catch (e: any) { ok(false, `first and last seen  [threw: ${String(e.message).slice(0, 120)}]`); }
+  // 2026-12-28: a pipe before an aggregate decides its rows (server/exqlRowOrder.ts).
+  await scalar("head 10 | stats count", `logs ${W} | head 10 | stats count`, "10");
+  await scalar("sort port desc | head 10 | stats sum(port)", `logs ${W} | sort port desc | head 10 | stats sum(port)`, `(SELECT sum(port) FROM (SELECT port ${BASE} AND port IS NOT NULL ORDER BY port DESC LIMIT 10) t)`);
+  await scalar("where … | tail 25 | stats sum(port)", `logs ${W} | where level = error | tail 25 | stats sum(port)`, `(SELECT sum(port) FROM (SELECT port ${BASE} AND level = 'error' ORDER BY timestamp ASC LIMIT 25) t)`);
+  await groups("fillnull value=none user | stats count by user", `logs ${W} | fillnull value=none user | stats count by user`, `coalesce("user", 'none')`);
+  await scalar("fillnull value=0 port | stats avg(port)", `logs ${W} | fillnull value=0 port | stats avg(port)`, "round(avg(coalesce(port, 0))::numeric, 4)");
+  await scalar("eval user = coalesce(user, none) | where user = none | stats count", `logs ${W} | eval user = coalesce(user, "none") | where user = none | stats count`, "count(*)", `"user" IS NULL`);
+  await scalar("dedup user, category | stats count", `logs ${W} | dedup user, category | stats count`, `(SELECT count(*) FROM (SELECT DISTINCT "user", category ${BASE}) t)`);
   for (const fn of ["avg", "sum", "min", "max"] as const) {
     await groups(`timechart span=1d ${fn}(port)`, `logs ${W} | timechart span=1d ${fn}(port)`, `to_char(date_trunc('day', timestamp), 'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"')`, `round(${fn}(port)::numeric, 4)`); // to the engine's four places, then compared at two
   }

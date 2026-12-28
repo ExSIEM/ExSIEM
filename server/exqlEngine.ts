@@ -138,7 +138,7 @@ const _CH_PRIMARY_ON = /^(1|on|true)$/i.test(process.env.EXQL_CH_PRIMARY ?? "");
 // The bounded-count settings and ExQLExecuteOptions live in ./exqlCountBudget
 // (moved out whole to keep this module under the size ratchet).
 import { exqlCountBudget, type ExQLExecuteOptions, type ExQLSampleInfo } from "./exqlCountBudget";
-import { exactWhenSampled, fitPool, wheresStillToApply } from "./exqlSlicedAggregate"; import { chainOf, runChain, chainProblems } from "./exqlChainedAggregate"; import { CHART_VALUE_FNS, CHART_PARTS_FN, partsSql, partsFromSql, chartCells } from "./exqlChartValue"; import { statCell, timesWritten, statNumber, timeSql } from "./exqlTimeStatistics"; import { completeFromArchive, completeRowTotal, archiveReadFacts } from "./exqlArchiveAggregate"; import { outcomeCounts, type OutcomeCounts } from "./lib/eventOutcome"; import { pipeArgProblems, isJoinableSource, applyJoinPipe, joinPrecedesAggregate, JOIN_RIGHT_ROWS } from "./exqlPipeArgChecks";
+import { exactWhenSampled, fitPool, wheresStillToApply } from "./exqlSlicedAggregate"; import { chainOf, rowsChain, runChain, chainProblems, rankedAcrossTiers } from "./exqlChainedAggregate"; import { fillnullAsEval, overwrittenBefore, rankProblems } from "./exqlRowOrder"; import { CHART_VALUE_FNS, CHART_PARTS_FN, partsSql, partsFromSql, chartCells } from "./exqlChartValue"; import { statCell, timesWritten, statNumber, timeSql } from "./exqlTimeStatistics"; import { completeFromArchive, completeRowTotal, archiveReadFacts } from "./exqlArchiveAggregate"; import { outcomeCounts, type OutcomeCounts } from "./lib/eventOutcome"; import { pipeArgProblems, isJoinableSource, applyJoinPipe, joinPrecedesAggregate, JOIN_RIGHT_ROWS } from "./exqlPipeArgChecks";
 export { exqlCountBudget, type ExQLExecuteOptions };
 
 const log = createChildLogger("exql");
@@ -3274,7 +3274,7 @@ function clientSafeExqlError(err: unknown): string {
 }
 
 export async function executeExQL(query: string, tenantId: string | null, offset = 0, execOpts?: ExQLExecuteOptions): Promise<ExQLResult> {
-  const _sd = { core: _executeExQLCore, pipes: (q: string) => parseExQL(q).pipes, match: applyInMemoryFilter, run: (r: any[], ps: any[]) => applyPostProcessing(r, ps as Pipe[]) }; const _ad = { ..._sd, archiveOff: () => clickhouse.isEnabled, range: (q: string) => parseExQL(q).timeRange }; const _ch = chainOf(query); const res = _ch ? await runChain(query, _ch, { execute: (q: string) => executeExQL(q, tenantId, 0, execOpts), pipes: _sd.pipes, run: _sd.run }) : await completeRowTotal(await completeFromArchive(await exactWhenSampled(query, tenantId, offset, execOpts, _sd), query, tenantId, execOpts, _ad), query, tenantId, execOpts, _ad);
+  const _sd = { core: _executeExQLCore, pipes: (q: string) => parseExQL(q).pipes, match: applyInMemoryFilter, run: (r: any[], ps: any[]) => applyPostProcessing(r, ps as Pipe[]) }; const _ad = { ..._sd, archiveOff: () => clickhouse.isEnabled, range: (q: string) => parseExQL(q).timeRange }; query = fillnullAsEval(query); const _ch = chainOf(query) ?? rowsChain(query); const _cd = { execute: (q: string) => executeExQL(q, tenantId, 0, execOpts), pipes: _sd.pipes, run: _sd.run, match: _sd.match, ranksItself: () => clickhouse.isEnabled }; const res = await rankedAcrossTiers(_ch ? await runChain(query, _ch, _cd) : await completeRowTotal(await completeFromArchive(await exactWhenSampled(query, tenantId, offset, execOpts, _sd), query, tenantId, execOpts, _ad), query, tenantId, execOpts, _ad), query, offset, _cd);
   // Surface non-fatal validation warnings (unknown command, where-field or
   // grouping key the engine could not honour) on every result, from whichever
   // source path built it — INCLUDING A FAILED ONE. `timechart span=1h count by
@@ -3577,7 +3577,7 @@ async function _executeExQLCore(query: string, tenantId: string | null, offset =
             const f = normalizeSecLogFilter(pipe.args as Filter);
             if (IOC_VIRTUAL_FIELDS.has(f.field)) {
               iocVirtualWheres.push(f);
-            } else if (!SECURITY_LOG_DB_FIELDS.has(f.field) && !f.field.startsWith("np.") && !f.field.startsWith("rp.")) {
+            } else if ((!SECURITY_LOG_DB_FIELDS.has(f.field) && !f.field.startsWith("np.") && !f.field.startsWith("rp.")) || overwrittenBefore(parsed.pipes, pipe, f.field)) { // exqlRowOrder.ts
               (isPostAggregateWhere(parsed.pipes, pipe, f.field, IOC_VIRTUAL_FIELDS) ? postAggWheres : computedWheres).push(f);
             } else if (f.fieldRef && computedFieldNames.has(f.value)) {
               // Value references a computed field (e.g. threatScore > avg_threat) → must be in-memory
@@ -3646,7 +3646,7 @@ async function _executeExQLCore(query: string, tenantId: string | null, offset =
             || (rawByFieldsAgg[i] && computedFieldNames.has(rawByFieldsAgg[i]))
           ) || !!(singleRawField && computedFieldNames.has(singleRawField));
           const fnField = aggPipe.args.fnField;
-          const hasNonDbFnField = fnField && !SECURITY_LOG_DB_FIELDS.has(fnField) && !fnField.startsWith("np.") && !fnField.startsWith("rp.");
+          const hasNonDbFnField = fnField && ((!SECURITY_LOG_DB_FIELDS.has(fnField) && !fnField.startsWith("np.") && !fnField.startsWith("rp.")) || computedFieldNames.has(fnField) || computedFieldNames.has(aggPipe.args.fnText)); // an eval that assigns a column is the value
           const needsInMemAgg = hasNonDbByField || hasNonDbFnField || computedWheres.length > 0
             || !!(iocPipeAhead && iocVirtualWheres.length > 0)
             || !!makeresultsPipeAheadAgg
@@ -3771,7 +3771,7 @@ async function _executeExQLCore(query: string, tenantId: string | null, offset =
         const txPipeAhead = parsed.pipes.find(p => (p.type as string) === "transaction");
         const multistatsPipeAhead = parsed.pipes.find(p => (p.type as string) === "multistats");
         const inMemStatsPipeAhead = (aggPipe && (
-          (aggPipe.args.fnField && !SECURITY_LOG_DB_FIELDS.has(aggPipe.args.fnField)) ||
+          (aggPipe.args.fnField && (!SECURITY_LOG_DB_FIELDS.has(aggPipe.args.fnField) || computedFieldNames.has(aggPipe.args.fnField))) ||
           (Array.isArray(aggPipe.args.byFields) && aggPipe.args.byFields.some((f: string) => !SECURITY_LOG_DB_FIELDS.has(f))) ||
           computedWheres.length > 0 ||
           !!(iocPipeAhead && iocVirtualWheres.length > 0)
@@ -3805,7 +3805,7 @@ async function _executeExQLCore(query: string, tenantId: string | null, offset =
         const eventstatsBeforeDedup = dedupPipeAhead && parsed.pipes.some((p, i) =>
           (p.type as string) === "eventstats" && i < dedupPipeIdx
         );
-        const useDistinctOnDedup = dedupPipeAhead && dedupIsDbField && !eventstatsBeforeDedup;
+        const useDistinctOnDedup = dedupPipeAhead && dedupIsDbField && !eventstatsBeforeDedup && !(dedupPipeAhead.args.fields?.length > 1); // DISTINCT ON reads one field
         const dedupCol = useDistinctOnDedup ? (securityLogs as any)[dedupField!] : null;
 
         // ── `tail N` end-selection ───────────────────────────────────────────────
@@ -7118,7 +7118,7 @@ export function computeStreamStats(
     let a = groups.get(key);
     if (!a) { a = { n: 0, numCount: 0, sum: 0, sumSq: 0, min: Infinity, max: -Infinity, mean: 0, m2: 0, distinct: new Set(), freq: new Map(), modeVal: null, modeN: -1, firstVal: null, hasFirst: false, lastVal: null, rawWindow: [], sortedNums: [] }; groups.set(key, a); }
     const raw = fnField !== undefined ? r[fnField] : r;
-    a.n++;
+    if (raw != null) a.n++;
     if (!a.hasFirst) { a.firstVal = raw; a.hasFirst = true; }
     a.lastVal = raw;
     // O(1) cumulative numeric accumulators (same predicate as computeStatValue).
@@ -8911,7 +8911,7 @@ export function validateExQL(query: string): ExQLValidation {
     // non-numeric count is clamped/defaulted and the intended field can be
     // silently replaced by "source".
     if (cmd === "top" || cmd === "rare") {
-      const arg = parts[1];
+      const arg = parts[1]; for (const e of rankProblems(cmd, seg)) { argErrors.push(e); warnings.push(e); }
       if (arg !== undefined && (!/^\d+$/.test(arg) || parseInt(arg, 10) <= 0)) {
         argErrors.push(`${cmd} ${arg}`);
         warnings.push(`Invalid ${cmd} argument "${arg}" — syntax is "${cmd} N field" with a positive count (e.g. "${cmd} 10 ${parts[2] ?? "source"}").`);

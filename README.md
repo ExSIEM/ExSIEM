@@ -1676,6 +1676,16 @@ Four things it will not do:
   max(timestamp) as last by user` gives first seen and last seen as times on
   every tier, `count(user)` counts the events that have a user rather than all
   of them, and a number is a number to four places however it is worked out.
+- **Pipes run in the order you wrote them.** `head 10 | stats count` is 10, and
+  `sort bytes desc | head 10 | stats sum(bytes)` is the sum of the ten largest —
+  a limit, sample, field list, running total or `fillnull` before an aggregate
+  used to be dropped, so the aggregate covered every matching event. A filter
+  after an `eval` reads the value the `eval` gave. `dedup a, b` keeps one row
+  per pair, not per `a`. And `logs last 90d | sort bytes desc | head 10` ranks
+  the archive's rows as well as the resident ones when they can be read together
+  (up to 50,000 matches); past that it is PostgreSQL's ranking of the resident
+  tier, now marked incomplete. It used to return the ten largest still in
+  PostgreSQL and call that the answer either way.
 - **It never presents a sample as the whole result.** Facets are counted from the
   returned page, so when the result set is larger the panel says
   *"counted from the 200 rows returned of 40,000 — a sample, not the whole

@@ -232,7 +232,7 @@ async function main(): Promise<void> {
     {
       const dc = await run("last 7d | stats dc(host.name) by level");
       const label = Object.keys(dc.rows?.[0] ?? {}).find((k) => k !== "level");
-      ok(label === "dc_np.host.name", `the label names the field asked for, not the group field  [${label}]`);
+      ok(label === "dc_host.name", `the label names the field asked for, as it was written, not the group field  [${label}]`);
       ok((dc.rows ?? []).every((r: any) => Number(r[label!]) === HOSTS.length),
         `…and the value is the distinct host count, not 1  [${JSON.stringify(dc.rows)}]`);
 

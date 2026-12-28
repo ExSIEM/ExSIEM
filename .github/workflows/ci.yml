@@ -5285,6 +5285,10 @@ jobs:
         run: npx tsx tests/a-statistic-answers-what-was-asked.test.ts
         timeout-minutes: 10
       - if: *j10s6
+        name: A pipe before an aggregate decides its rows
+        run: npx tsx tests/a-pipe-before-an-aggregate-decides-its-rows.test.ts
+        timeout-minutes: 10
+      - if: *j10s6
         name: A search holds across the archive
         run: npx tsx tests/a-search-holds-across-the-archive.test.ts
         timeout-minutes: 10

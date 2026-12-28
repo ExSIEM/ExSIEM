@@ -9497,7 +9497,7 @@ function goCaseWords(src: string, probe: string): string[] {
   ok(!/const running = new Map<string, any\[\]>\(\)/.test(ssRegion),
     "exqlEngine.ts: streamstats must not carry the old per-row growing-window rescan loop");
   const csIdx = eng.indexOf('export function computeStreamStats');
-  const csRegion = eng.slice(csIdx, csIdx + 3200);
+  const csRegion = eng.slice(csIdx, csIdx + 3400); // the function's switch; widened when count(field) added a guard above it
   ok(/case "dc": case "distinct": v = a\.distinct\.size/.test(csRegion)
     && /case "stddev": case "std":/.test(csRegion)
     && /case "values": case "list": v = computeStatValue\(fn, a\.rawWindow\)/.test(csRegion)
