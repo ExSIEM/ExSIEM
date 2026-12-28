@@ -1,0 +1,96 @@
+name: Windows agent end to end
+
+# The Windows agent, installed the way an administrator installs it, against a
+# real ExSIEM server, on real Windows. tests/windows-agent-end-to-end.test.ts
+# says step by step what it proves: the console creates and configures the
+# agent, the server builds ExSIEMAgent.exe, the exe installs itself as the
+# SYSTEM scheduled task, enrols, and then Windows Event Log, process creation,
+# Run-key persistence, file integrity, the decoy port and canary file
+# (deception → honeypot → critical alert), live query, kill_process,
+# block_ip/unblock_ip through Windows Firewall and --uninstall are each
+# exercised and read back.
+#
+# The server runs on the same runner because the agent must reach it; ExSIEM
+# servers are deployed on Linux, and nothing this lane asserts depends on the
+# server's operating system. PostgreSQL is the one the windows-latest image
+# ships (stopped by default).
+#
+# The runner is ephemeral and its changes are scoped: an audit policy turned
+# on, one Run-key value, a firewall rule for a documentation address
+# (192.0.2.77, RFC 5737), all removed again. isolate_host is not run — it would
+# cut the runner off from GitHub.
+on:
+  workflow_dispatch:
+  pull_request:
+    paths:
+      - agent/**
+      - server/agentExe.ts
+      - server/agentInstaller.ts
+      - server/deceptionEngine.ts
+      - tests/windows-agent-end-to-end.test.ts
+      - .github/workflows/windows-agent-e2e.yml
+  push:
+    branches: [main]
+    paths:
+      - agent/**
+      - server/agentExe.ts
+      - server/agentInstaller.ts
+      - server/deceptionEngine.ts
+      - tests/windows-agent-end-to-end.test.ts
+      - .github/workflows/windows-agent-e2e.yml
+
+permissions:
+  contents: read
+
+concurrency:
+  group: windows-agent-e2e-${{ github.ref }}-${{ github.ref == 'refs/heads/main' && github.sha || 'shared' }}
+  cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
+
+jobs:
+  windows-agent-e2e:
+    runs-on: windows-latest
+    timeout-minutes: 60
+    defaults:
+      run:
+        shell: bash
+    env:
+      DATABASE_URL: postgresql://exsiem_we:exsiem_we_pw@127.0.0.1:5432/exsiem_we
+      SESSION_SECRET: ci-session-secret-for-windows-agent-lane-only
+      FIELD_ENCRYPTION_KEY: ci-field-encryption-key-for-windows-agent-lane-0000
+    steps:
+      - name: Check out with the line endings the repository has (no autocrlf)
+        run: git config --global core.autocrlf false
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: 22
+          cache: npm
+      - name: Start the image's PostgreSQL and create a fresh database
+        shell: pwsh
+        run: |
+          $svc = Get-Service -Name "postgresql*" | Select-Object -First 1
+          if (-not $svc) { throw "no PostgreSQL service on this image" }
+          Set-Service -Name $svc.Name -StartupType Manual
+          Start-Service -Name $svc.Name
+          $psql = Join-Path $env:PGBIN "psql.exe"
+          $env:PGPASSWORD = "root"
+          for ($i = 0; $i -lt 30; $i++) { & (Join-Path $env:PGBIN "pg_isready.exe") -h 127.0.0.1 -q; if ($LASTEXITCODE -eq 0) { break }; Start-Sleep 2 }
+          & $psql -h 127.0.0.1 -U postgres -v ON_ERROR_STOP=1 -c "CREATE ROLE exsiem_we LOGIN PASSWORD 'exsiem_we_pw';" -c "GRANT pg_read_all_stats TO exsiem_we;" -c "CREATE DATABASE exsiem_we OWNER exsiem_we;"
+          if ($LASTEXITCODE -ne 0) { throw "creating the database failed" }
+          & $psql -h 127.0.0.1 -U postgres -d exsiem_we -v ON_ERROR_STOP=1 -c "CREATE EXTENSION IF NOT EXISTS pg_trgm;"
+          if ($LASTEXITCODE -ne 0) { throw "pg_trgm is unavailable" }
+      - run: npm ci
+      - run: npm run build
+      - name: Boot the server, then install and exercise the real Windows agent
+        run: |
+          npx drizzle-kit push --force
+          NODE_ENV=production PUBLIC_BASE_URL=http://127.0.0.1:5217 COOKIE_SECURE=false EXSIEM_OFFLINE=true CLUSTER_WORKERS=1 WEB_CONCURRENCY=1 PORT=5217 node dist/index.js > windows-agent-lane-server.log 2>&1 &
+          SRV=$!
+          for i in $(seq 1 90); do curl -sf -o /dev/null http://127.0.0.1:5217/api/health && break; sleep 2; done
+          set +e
+          npx tsx tests/windows-agent-end-to-end.test.ts http://127.0.0.1:5217 windows-agent-lane-server.log
+          RC=$?
+          set -e
+          kill "$SRV" 2>/dev/null || true
+          if [ "$RC" -ne 0 ]; then echo "===== server log ====="; tail -120 windows-agent-lane-server.log; fi
+          exit "$RC"

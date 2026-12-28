@@ -141,7 +141,17 @@ export function stripAuthenticode(pe: Buffer): Buffer {
 }
 
 /** The unsigned win-x64 `node.exe` for NODE_DIST_VERSION, cached between builds. */
-export async function ensureWindowsNodeBase(): Promise<string> {
+// One download at a time: on Windows the blob builder IS this base, so a build
+// asks for it twice at once, and two downloads into one file corrupt it.
+let windowsBaseInFlight: Promise<string> | null = null;
+export function ensureWindowsNodeBase(): Promise<string> {
+  if (!windowsBaseInFlight) {
+    windowsBaseInFlight = prepareWindowsNodeBase().finally(() => { windowsBaseInFlight = null; });
+  }
+  return windowsBaseInFlight;
+}
+
+async function prepareWindowsNodeBase(): Promise<string> {
   const cache = exeCacheDir();
   const stripped = join(cache, `node-${NODE_DIST_VERSION}-win-x64-unsigned.exe`);
   if (existsSync(stripped)) return stripped;
@@ -164,6 +174,19 @@ export async function ensureWindowsNodeBase(): Promise<string> {
 }
 
 /**
+ * The esbuild executable to spawn. On Linux and macOS npm swaps the native
+ * binary into esbuild/bin/esbuild; on Windows that path stays esbuild's
+ * JavaScript wrapper, which Windows cannot execute, and the native binary is
+ * the platform package's esbuild.exe.
+ */
+function esbuildBinary(): string {
+  if (process.platform === "win32") {
+    try { return req.resolve(`@esbuild/win32-${process.arch}/esbuild.exe`); } catch { /* fall through */ }
+  }
+  return req.resolve("esbuild/bin/esbuild");
+}
+
+/**
  * A linux-x64 `node` of the SAME version, used only to generate the blob.
  * See the header: a version mismatch here is a segfault on the endpoint.
  *
@@ -177,6 +200,14 @@ export async function ensureWindowsNodeBase(): Promise<string> {
 export async function ensureBlobBuilderNode(): Promise<string> {
   if (process.version === NODE_DIST_VERSION && process.arch === "x64" && process.platform === "linux") {
     return process.execPath;
+  }
+  // A server on Windows x64 (the Windows agent end-to-end lane runs the server
+  // on the same runner as the agent) cannot run a linux-x64 node, but the base
+  // it injects into IS a node.exe of the pinned version and runs here, so it
+  // generates its own blob. tests/agent-exe-build.test.ts proves that pairing on
+  // windows-latest with the runner's node.exe as both halves.
+  if (process.platform === "win32" && process.arch === "x64") {
+    return ensureWindowsNodeBase();
   }
   const cache = exeCacheDir();
   const bin = join(cache, `node-${NODE_DIST_VERSION}-linux-x64-bin`);
@@ -283,7 +314,7 @@ export function buildSeaExecutable(o: { base: string; builderNode: string; baked
     const bundle = join(work, "agent-sea.cjs");
     // esbuild's bin is a NATIVE binary, not a script — running it through
     // process.execPath makes Node try to parse an ELF header as JavaScript.
-    execFileSync(req.resolve("esbuild/bin/esbuild"), [
+    execFileSync(esbuildBinary(), [
       entry, "--bundle", "--platform=node", "--target=node22", "--format=cjs",
       `--define:__EXSIEM_SEA_CONFIG__=${JSON.stringify(o.baked)}`,
       `--outfile=${bundle}`,

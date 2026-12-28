@@ -1,0 +1,355 @@
+/** ExSIEM — release regression test. */
+/**
+ * The Windows agent, installed the way an administrator installs it, against a
+ * running ExSIEM server, doing what the agent promises on a real Windows host:
+ *
+ *   1. the console creates the agent and its features are switched on centrally
+ *      (PATCH /api/agents/:id/config) before anything is installed;
+ *   2. ExSIEMAgent.exe is downloaded from the server's own installer route
+ *      (GET /api/agents/:id/installer?os=windows-exe — the server builds it),
+ *      run with no arguments, and installs itself as the SYSTEM scheduled task;
+ *   3. it enrols with the machine's own hostname and heartbeats;
+ *   4. Windows Event Log: an Application event and a failed logon (4625) written
+ *      on this host arrive in the SIEM;
+ *   5. process telemetry (4688): a uniquely named process started here arrives;
+ *   6. persistence: a Run-key value added here is reported;
+ *   7. file integrity: a file written under a watched directory is reported;
+ *   8. deception: a connection to a decoy port becomes a critical alert and an
+ *      endpoint honeypot in the Deception dashboard; touching a canary file does
+ *      the same;
+ *   9. live query: the console asks the host for its processes and gets rows;
+ *  10. active response: kill_process kills a process; block_ip writes a Windows
+ *      Firewall rule and unblock_ip removes it;
+ *  11. --uninstall removes the task, the process and the install directory.
+ *
+ * Isolation (isolate_host) is NOT exercised: on a CI runner it would cut the
+ * runner's own connection to GitHub. Its command plan is pinned by
+ * tests/agent-actions*.test.ts.
+ *
+ * On Linux the same script runs the agent's JavaScript directly (no installer,
+ * no Windows-only steps) so the harness itself can be debugged without a
+ * Windows machine; every Windows-only step is reported as skipped there.
+ *
+ * usage: DATABASE_URL=… npx tsx tests/windows-agent-end-to-end.test.ts <base-url> <server-log>
+ *        against a running server on a fresh database; the first admin is
+ *        registered with the bootstrap token read from <server-log>.
+ */
+import { spawn, spawnSync } from "node:child_process";
+import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync, appendFileSync } from "node:fs";
+import { connect } from "node:net";
+import { hostname, tmpdir } from "node:os";
+import { dirname, join } from "node:path";
+import { fileURLToPath } from "node:url";
+import pg from "pg";
+
+const [BASE, SERVER_LOG] = process.argv.slice(2).filter((a) => !a.startsWith("--"));
+if (!BASE || !SERVER_LOG || !process.env.DATABASE_URL) {
+  console.log("usage: DATABASE_URL=… npx tsx tests/windows-agent-end-to-end.test.ts <base-url> <server-log>");
+  process.exit(2);
+}
+const IS_WIN = process.platform === "win32";
+const REPO = join(dirname(fileURLToPath(import.meta.url)), "..");
+const STARTED = Date.now();
+const RUN = STARTED.toString(36);
+const MARK = `exsiem-e2e-${RUN}`;
+const EMAIL = "winagent@local.test";
+const PASSWORD = "WinAgentLane1234!";
+let passed = 0, failed = 0, skipped = 0;
+const ok = (c: unknown, m: string) => { if (c) { passed++; console.log(`  ✓ ${m}`); } else { failed++; console.log(`  ✗ FAIL: ${m}`); } };
+const skip = (m: string) => { skipped++; console.log(`  - skipped: ${m}`); };
+const note = (m: string) => console.log(`  · ${m}`);
+const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
+const db = new pg.Pool({ connectionString: process.env.DATABASE_URL });
+
+let cookie = "";
+async function api(path: string, init: RequestInit & { json?: unknown } = {}) {
+  const headers: Record<string, string> = { ...(init.headers as Record<string, string> ?? {}) };
+  if (init.json !== undefined) headers["content-type"] = "application/json";
+  if (cookie) headers["cookie"] = cookie;
+  const res = await fetch(`${BASE}${path}`, { ...init, headers, body: init.json !== undefined ? JSON.stringify(init.json) : init.body });
+  const sc = res.headers.getSetCookie?.() ?? [];
+  if (sc.length) cookie = sc.map((c) => c.split(";")[0]).join("; ");
+  const buf = Buffer.from(await res.arrayBuffer());
+  const text = buf.toString("utf8"); let json: any = null; try { json = JSON.parse(text); } catch { /* not JSON */ }
+  return { status: res.status, json, text, buf, headers: res.headers };
+}
+/** Poll until fn returns a truthy value or ms elapse; returns the last value. */
+async function waitFor<T>(fn: () => Promise<T>, ms: number, every = 3000): Promise<T> {
+  const t = Date.now(); let v = await fn();
+  while (!v && Date.now() - t < ms) { await sleep(every); v = await fn(); }
+  return v;
+}
+const run = (cmd: string, args: string[]) => {
+  const r = spawnSync(cmd, args, { encoding: "utf8", windowsHide: true });
+  return { code: r.status, out: `${r.stdout ?? ""}${r.stderr ?? ""}`.trim() };
+};
+const ps = (script: string) => run("powershell.exe", ["-NoProfile", "-NonInteractive", "-Command", script]);
+
+let tenantId = "";
+/** Events of this tenant whose whole row (message, source, payload…) mentions `needle`. */
+async function eventsMentioning(needle: string, extra = ""): Promise<any[]> {
+  const r = await db.query(
+    `SELECT s.source, s.category, s.level, s.message FROM security_logs s
+      WHERE s.tenant_id = $1 AND to_jsonb(s)::text ILIKE $2 AND s.timestamp >= $3 ${extra} ORDER BY s.timestamp DESC LIMIT 20`,
+    [tenantId, `%${needle}%`, new Date(STARTED - 60_000)]);
+  return r.rows;
+}
+const show = (rows: any[]) => rows.slice(0, 2).map((r) => `[${r.source}/${r.category}/${r.level}] ${String(r.message).slice(0, 110)}`).join(" | ") || "(none)";
+
+// ── Where things live on this host ──────────────────────────────────────────
+const work = mkdtempSync(join(tmpdir(), "exsiem-win-e2e-"));
+const FIM_DIR = IS_WIN ? `C:\\ProgramData\\exsiem-e2e-fim-${RUN}` : join(work, "fim");
+const CANARY = IS_WIN ? `C:\\ProgramData\\exsiem-e2e-canary-${RUN}\\passwords.txt` : join(work, "canary", "passwords.txt");
+const DECOY_PORT = 2323;
+const RUN_KEY = "HKLM\\Software\\Microsoft\\Windows\\CurrentVersion\\Run";
+const RUN_VALUE = `ExsiemE2E${RUN}`;
+const INSTALL_DIR = join(process.env.ProgramFiles || "C:\\Program Files", "ExSIEM Agent");
+const EXE = join(INSTALL_DIR, "ExSIEMAgent.exe");
+let linuxAgent: ReturnType<typeof spawn> | undefined;
+const agentOut: string[] = [];
+const victims: ReturnType<typeof spawn>[] = [];
+
+async function cleanup(): Promise<void> {
+  for (const v of victims) { try { v.kill(); } catch { /* gone */ } }
+  if (IS_WIN) {
+    run("reg", ["delete", RUN_KEY, "/v", RUN_VALUE, "/f"]);
+    run("netsh", ["advfirewall", "firewall", "delete", "rule", "name=ExSIEM Block 192.0.2.77"]);
+    if (existsSync(EXE)) run(EXE, ["--uninstall"]);
+    for (const d of [FIM_DIR, dirname(CANARY)]) { try { rmSync(d, { recursive: true, force: true }); } catch { /* best effort */ } }
+  }
+  try { linuxAgent?.kill("SIGTERM"); } catch { /* gone */ }
+  try { rmSync(work, { recursive: true, force: true }); } catch { /* best effort */ }
+  await db.end().catch(() => undefined);
+}
+
+try {
+  console.log(`\nwindows-agent-end-to-end against ${BASE} on ${process.platform} (run ${RUN}, host ${hostname()})`);
+
+  // ── 0. a first admin, as a new installation gets one ────────────────────────
+  const logText = () => { try { return readFileSync(SERVER_LOG, "utf8").replace(/\x1b\[[0-9;]*m/g, ""); } catch { return ""; } };
+  // A rerun against the same server finds the admin already there.
+  const already = (await api("/api/auth/login", { method: "POST", json: { email: EMAIL, password: PASSWORD } })).status === 200;
+  if (!already) {
+    const token = await waitFor(async () => /FIRST-ADMIN BOOTSTRAP TOKEN[^\n]*\n+\s*(\S+)/.exec(logText())?.[1] ?? "", 20000, 500);
+    ok(!!token, `the first-admin bootstrap token is in the server log (${SERVER_LOG}, ${logText().length} bytes)`);
+    const reg = await api("/api/auth/register", { method: "POST", json: { email: EMAIL, password: PASSWORD, firstName: "Win", lastName: "Agent", bootstrapToken: token } });
+    ok(reg.status < 300, `the first admin registers (${reg.status}${reg.status >= 300 ? ` ${reg.text.slice(0, 120)}` : ""})`);
+  }
+  const login = await api("/api/auth/login", { method: "POST", json: { email: EMAIL, password: PASSWORD } });
+  ok(login.status === 200, `signed in (${login.status})`);
+  const EULA_VERSION = /export const EULA_VERSION = "([^"]+)"/.exec(readFileSync(join(REPO, "client/src/components/EulaModal.tsx"), "utf8"))?.[1] ?? "2.0";
+  await api("/api/auth/accept-eula", { method: "POST", json: { version: EULA_VERSION } }).catch(() => undefined);
+  const me = await api("/api/auth/user");
+  tenantId = me.json?.tenantId ?? me.json?.user?.tenantId ?? "";
+  ok(!!tenantId, `tenant resolved (${tenantId})`);
+
+  // ── 1. the agent is created in the console and configured centrally ─────────
+  console.log("\n1. the console creates the agent and switches its features on centrally");
+  const HOST = IS_WIN ? (process.env.COMPUTERNAME || hostname()) : `linux-lane-${RUN}`;
+  const ag = await api("/api/agents", { method: "POST", json: { name: `win-e2e-${RUN}`, type: "endpoint", hostname: HOST } });
+  const agentId: string = ag.json?.id;
+  ok(ag.status === 201 && !!agentId, `POST /api/agents → ${ag.status}, id ${agentId}`);
+  const config = {
+    enableFim: true, enableFimRealtime: true, fimPaths: [FIM_DIR], fimIntervalSecs: 30,
+    enableWinEventLog: true, winlogChannels: ["Application", "Security", "System"], winlogPollSecs: 15,
+    enableProcessExec: true, procExecPollSecs: 2,
+    enablePersistence: true, persistPollSecs: 30,
+    enableDecoy: true, decoyPorts: `${DECOY_PORT}=telnet`, decoyFiles: CANARY,
+    enableLiveQuery: true, queryPollSecs: 10,
+    enableActiveResponse: true, actionPollSecs: 10,
+  };
+  const cfg = await api(`/api/agents/${agentId}/config`, { method: "PATCH", json: config });
+  ok(cfg.status < 300, `PATCH /api/agents/:id/config accepted the feature set (${cfg.status}${cfg.status >= 300 ? ` ${cfg.text.slice(0, 200)}` : ""})`);
+
+  // ── 2. install ──────────────────────────────────────────────────────────────
+  console.log("\n2. the agent is installed");
+  if (IS_WIN) {
+    // The audit policy a Windows administrator turns on for 4625 and 4688; the
+    // runner ships with neither, and the agent can only read what Windows logs.
+    for (const sub of ["Logon", "Process Creation"]) {
+      const a = run("auditpol", ["/set", `/subcategory:${sub}`, "/success:enable", "/failure:enable"]);
+      ok(a.code === 0, `auditpol: ${sub} auditing on (${a.out.split("\n")[0]})`);
+    }
+    run("reg", ["add", "HKLM\\Software\\Microsoft\\Windows\\CurrentVersion\\Policies\\System\\Audit", "/v", "ProcessCreationIncludeCmdLine_Enabled", "/t", "REG_DWORD", "/d", "1", "/f"]);
+
+    const t0 = Date.now();
+    const dl = await api(`/api/agents/${agentId}/installer?os=windows-exe`);
+    ok(dl.status === 200 && dl.buf.length > 1_000_000 && dl.buf.subarray(0, 2).toString() === "MZ",
+      `GET /api/agents/:id/installer?os=windows-exe → ${dl.status}, ${dl.buf.length} bytes, built by the server in ${Math.round((Date.now() - t0) / 1000)} s${dl.status !== 200 ? ` — ${dl.text.slice(0, 300)}` : ""}`);
+    const downloaded = join(work, "ExSIEMAgent.exe");
+    writeFileSync(downloaded, dl.buf);
+    const inst = await new Promise<{ code: number | null; out: string }>((resolve) => {
+      const c = spawn(downloaded, [], { stdio: ["ignore", "pipe", "pipe"], windowsHide: true });
+      let out = ""; c.stdout.on("data", (d) => { out += d; }); c.stderr.on("data", (d) => { out += d; });
+      const t = setTimeout(() => { try { c.kill(); } catch { /* gone */ } }, 180_000);
+      c.on("close", (code) => { clearTimeout(t); resolve({ code, out }); });
+    });
+    ok(inst.code === 0 && /DONE — this endpoint is installed and talking to ExSIEM/.test(inst.out),
+      `running the downloaded ExSIEMAgent.exe installs it (exit ${inst.code}): ${inst.out.trim().split("\n").filter(Boolean).slice(-4).join(" / ")}`);
+    const task = ps("$t = Get-ScheduledTask -TaskName 'ExSIEM Agent' -ErrorAction Stop; \"$($t.State)|$($t.Principal.UserId)|$($t.Actions[0].Execute)\"");
+    ok(/^Running\|.*SYSTEM.*\|.*ExSIEMAgent\.exe/i.test(task.out), `the "ExSIEM Agent" task runs the installed copy as SYSTEM (${task.out})`);
+  } else {
+    // The harness on Linux: the same agent code, run directly with the key the
+    // console returned when it created the agent.
+    const key: string = ag.json?.apiKey ?? "";
+    const manifest = readFileSync(join(REPO, "server/agentInstaller.ts"), "utf8").match(/export const RUNTIME_JS = \[([^\]]*)\]/)![1].match(/"([^"]+)"/g)!.map((s) => s.replace(/"/g, ""));
+    for (const f of manifest) copyFileSync(join(REPO, "agent", f), join(work, f));
+    linuxAgent = spawn(process.execPath, ["exsiem-agent.js"], { cwd: work, env: { ...process.env, EXSIEM_URL: BASE, EXSIEM_API_KEY: key, EXSIEM_AGENT_NAME: `win-e2e-${RUN}`, AGENT_HOSTNAME: HOST, EXSIEM_SELFUPDATE: "0", EXSIEM_SERVICE_MANAGED: "0" }, stdio: ["ignore", "pipe", "pipe"] });
+    linuxAgent.stdout!.on("data", (b) => agentOut.push(String(b))); linuxAgent.stderr!.on("data", (b) => agentOut.push(String(b)));
+    ok(!!key, "the agent runs from the repository's agent/*.js (Linux harness)");
+  }
+  const AGENT_ID = agentId;
+
+  // ── 3. online ───────────────────────────────────────────────────────────────
+  console.log("\n3. the agent enrols and heartbeats");
+  const rec = await waitFor(async () => {
+    const g = await api(`/api/agents/${AGENT_ID}`);
+    return g.status < 300 && /^(online|active)$/.test(g.json?.status ?? "") ? g.json : null;
+  }, 90000);
+  ok(!!rec, `the agent is online (status ${rec?.status ?? "never online"})`);
+  ok(String(rec?.hostname ?? "").toLowerCase() === HOST.toLowerCase(), `…reporting this machine's hostname (${rec?.hostname} vs ${HOST})`);
+  if (!rec) note(`agent output: ${agentOut.join("").slice(-800).replace(/\s+/g, " ")}`);
+  // The features armed at boot from the central config. Give the collectors a
+  // first cycle (a decoy listener binds, the event-log cursor seeds at newest).
+  await sleep(20000);
+
+  // ── 4. Windows Event Log ────────────────────────────────────────────────────
+  console.log("\n4. Windows Event Log events written here arrive in the SIEM");
+  if (IS_WIN) {
+    const ec = run("eventcreate", ["/T", "ERROR", "/ID", "901", "/L", "APPLICATION", "/SO", "ExSIEME2E", "/D", MARK]);
+    ok(ec.code === 0, `eventcreate wrote an Application event carrying ${MARK} (${ec.out.split("\n")[0]})`);
+    const app = await waitFor(() => eventsMentioning(MARK).then((r) => r.length ? r : null), 90000);
+    ok(!!app, `the Application event arrived: ${show(app ?? [])}`);
+    const badUser = `nouser${RUN}`;
+    run("net", ["use", "\\\\127.0.0.1\\IPC$", `/user:${badUser}`, "wrong-password-e2e"]);
+    const fl = await waitFor(() => eventsMentioning(badUser).then((r) => r.length ? r : null), 90000);
+    ok(!!fl && fl.some((r) => /4625|fail/i.test(JSON.stringify(r))), `a failed logon (4625) for ${badUser} arrived: ${show(fl ?? [])}`);
+  } else skip("Windows Event Log (Windows only)");
+
+  // ── 5. process telemetry ────────────────────────────────────────────────────
+  console.log("\n5. a process started here is reported with its command line");
+  const PROC = `exv${RUN}`;
+  const victimPath = join(work, IS_WIN ? `${PROC}.exe` : PROC);
+  copyFileSync(process.execPath, victimPath);
+  const startVictim = () => { const v = spawn(victimPath, ["-e", "setInterval(() => {}, 1 << 30)"], { stdio: "ignore", windowsHide: true }); victims.push(v); return v; };
+  const v1 = startVictim();
+  if (IS_WIN) {
+    const pe = await waitFor(() => eventsMentioning(PROC).then((r) => r.length ? r : null), 90000);
+    ok(!!pe, `the process ${PROC}.exe was reported: ${show(pe ?? [])}`);
+  } else skip("process-creation telemetry (the Windows source is 4688/Sysmon)");
+
+  // ── 6. persistence ──────────────────────────────────────────────────────────
+  console.log("\n6. a Run-key autostart added here is reported");
+  if (IS_WIN) {
+    const ra = run("reg", ["add", RUN_KEY, "/v", RUN_VALUE, "/t", "REG_SZ", "/d", `C:\\Users\\Public\\${RUN_VALUE}.exe`, "/f"]);
+    ok(ra.code === 0, `reg add ${RUN_KEY}\\${RUN_VALUE}`);
+    const pr = await waitFor(() => eventsMentioning(RUN_VALUE).then((r) => r.length ? r : null), 120000);
+    ok(!!pr, `the new autostart was reported: ${show(pr ?? [])}`);
+  } else skip("Run-key persistence (Windows only)");
+
+  // ── 7. file integrity ───────────────────────────────────────────────────────
+  console.log("\n7. a file written under a watched directory is reported");
+  mkdirSync(FIM_DIR, { recursive: true });
+  const fimFile = join(FIM_DIR, `${MARK}.txt`);
+  await sleep(3000);
+  writeFileSync(fimFile, "first\n");
+  await sleep(4000);
+  appendFileSync(fimFile, "changed\n");
+  const fim = await waitFor(() => eventsMentioning(`${MARK}.txt`).then((r) => r.length ? r : null), 120000);
+  ok(!!fim, `the change to ${fimFile} was reported: ${show(fim ?? [])}`);
+
+  // ── 8. deception ────────────────────────────────────────────────────────────
+  console.log("\n8. endpoint deception: a decoy port and a canary file");
+  const bannerAndSend = await new Promise<string>((resolve) => {
+    const s = connect(DECOY_PORT, "127.0.0.1");
+    let got = "";
+    s.on("data", (d) => { got += d.toString(); });
+    s.on("connect", () => { setTimeout(() => s.write(`root ${MARK}\r\n`), 500); setTimeout(() => s.end(), 1500); });
+    s.on("error", (e) => resolve(`error: ${e.message}`));
+    s.on("close", () => resolve(got || "(connected, no banner)"));
+    setTimeout(() => { s.destroy(); resolve(got || "(timeout)"); }, 8000);
+  });
+  ok(!/^error/.test(bannerAndSend), `the decoy listener on port ${DECOY_PORT} accepted a connection (${bannerAndSend.replace(/\s+/g, " ").slice(0, 60)})`);
+  const dEv = await waitFor(() => eventsMentioning(String(DECOY_PORT), "AND s.category = 'deception'").then((r) => r.length ? r : null), 90000);
+  // security_logs.level tops out at "error"; the severity that matters is the alert's, checked below.
+  ok(!!dEv && dEv.some((r) => r.level === "error" && r.source === "decoy"), `the decoy hit is a deception event at the highest log level: ${show(dEv ?? [])}`);
+  const hp = await waitFor(async () => (await db.query(`SELECT name, honeypot_type, trigger_count FROM honeypots WHERE tenant_id = $1 AND lower(path) = lower($2)`, [tenantId, `agent://${HOST}/${DECOY_PORT}`])).rows[0] ?? null, 60000);
+  ok(!!hp && hp.trigger_count >= 1, `…the trap registered itself as an endpoint honeypot (${hp ? `${hp.name}, ${hp.honeypot_type}, ${hp.trigger_count} hit(s)` : "no honeypot row"})`);
+  const decoyAlert = await waitFor(async () => {
+    const al = await api(`/api/siem/alerts?limit=100`);
+    const list: any[] = Array.isArray(al.json) ? al.json : (al.json?.alerts ?? al.json?.data ?? []);
+    return list.find((a) => /decoy|honeypot|deception/i.test(`${a.title} ${a.description} ${a.category}`) &&
+      new Date(a.createdAt ?? a.timestamp ?? 0).getTime() >= STARTED - 5000) ?? null;
+  }, 60000);
+  ok(decoyAlert?.severity === "critical", `…and raised a critical alert (${decoyAlert ? `${decoyAlert.severity}: ${String(decoyAlert.title).slice(0, 90)}` : "no alert"})`);
+  const canaryPlanted = await waitFor(async () => existsSync(CANARY), 30000, 1000);
+  ok(canaryPlanted, `the canary file was planted at ${CANARY}`);
+  if (canaryPlanted) {
+    appendFileSync(CANARY, `touched ${MARK}\n`);
+    const cEv = await waitFor(() => eventsMentioning("passwords.txt", "AND s.category = 'deception'").then((r) => r.length ? r : null), 90000);
+    ok(!!cEv, `touching the canary is a deception event: ${show(cEv ?? [])}`);
+    const cHp = await waitFor(async () => (await db.query(`SELECT name, trigger_count FROM honeypots WHERE tenant_id = $1 AND honeypot_type = 'canary_file' AND path LIKE $2`, [tenantId, `agent-canary://${HOST}/%passwords.txt`])).rows.find((r: any) => r.trigger_count >= 1) ?? null, 60000);
+    ok(!!cHp, `…and the agent's canary is registered as a triggered honeypot (${cHp ? `${cHp.name}, ${cHp.trigger_count} hit(s)` : "none"})`);
+  }
+
+  // ── 9. live query ───────────────────────────────────────────────────────────
+  console.log("\n9. live query: the console asks the host what is running");
+  const lq = await api(`/api/agents/${AGENT_ID}/queries`, { method: "POST", json: { queryType: "processes", params: {}, reason: "windows agent lane" } });
+  ok(lq.status < 300, `POST /api/agents/:id/queries → ${lq.status}${lq.status >= 300 ? ` ${lq.text.slice(0, 160)}` : ""}`);
+  const lqDone = await waitFor(async () => (await db.query(`SELECT status, row_count, result FROM agent_queries WHERE agent_id = $1 ORDER BY created_at DESC LIMIT 1`, [AGENT_ID])).rows.find((q: any) => ["completed", "failed", "expired"].includes(q.status)) ?? null, 90000);
+  ok(lqDone?.status === "completed" && lqDone.row_count > 0, `the agent answered with ${lqDone?.row_count ?? "?"} processes (${lqDone?.status ?? "no answer"})`);
+  ok(JSON.stringify(lqDone?.result ?? "").includes(PROC), `…and ${PROC} is among them`);
+
+  // ── 10. active response ─────────────────────────────────────────────────────
+  console.log("\n10. active response: kill a process, block and unblock an address");
+  const actionDone = async (type: string) => waitFor(async () => {
+    const acts = await api(`/api/agents/${AGENT_ID}/actions`);
+    const a = (Array.isArray(acts.json) ? acts.json : []).find((x: any) => x.actionType === type);
+    return a && ["completed", "failed", "expired"].includes(a.status) ? a : null;
+  }, 90000);
+  const alive = (pid: number) => { try { process.kill(pid, 0); return true; } catch { return false; } };
+  ok(alive(v1.pid!), `${PROC} (pid ${v1.pid}) is running`);
+  const kp = await api(`/api/agents/${AGENT_ID}/actions`, { method: "POST", json: { actionType: "kill_process", params: { pid: v1.pid }, reason: "windows agent lane: kill the test process" } });
+  ok(kp.status < 300, `kill_process queued (${kp.status}${kp.status >= 300 ? ` ${kp.text.slice(0, 160)}` : ""})`);
+  const kDone = await actionDone("kill_process");
+  ok(kDone?.status === "completed", `the agent executed kill_process (${kDone?.status ?? "no result"}${kDone?.result ? ` — ${JSON.stringify(kDone.result).slice(0, 160)}` : ""})`);
+  ok(!(await waitFor(async () => !alive(v1.pid!), 10000, 500)) === false, `…and ${PROC} is gone`);
+  if (IS_WIN) {
+    const bi = await api(`/api/agents/${AGENT_ID}/actions`, { method: "POST", json: { actionType: "block_ip", params: { ip: "192.0.2.77" }, reason: "windows agent lane: block a documentation address" } });
+    ok(bi.status < 300, `block_ip queued (${bi.status})`);
+    const bDone = await actionDone("block_ip");
+    ok(bDone?.status === "completed", `the agent executed block_ip (${bDone?.status ?? "no result"}${bDone?.result?.message ? ` — ${bDone.result.message}` : ""})`);
+    const rule = run("netsh", ["advfirewall", "firewall", "show", "rule", "name=all"]);
+    ok(/192\.0\.2\.77/.test(rule.out), "…and Windows Firewall has a rule for 192.0.2.77");
+    const ub = await api(`/api/agents/${AGENT_ID}/actions`, { method: "POST", json: { actionType: "unblock_ip", params: { ip: "192.0.2.77" }, reason: "windows agent lane: lift the block" } });
+    ok(ub.status < 300, `unblock_ip queued (${ub.status})`);
+    const uDone = await actionDone("unblock_ip");
+    ok(uDone?.status === "completed", `the agent executed unblock_ip (${uDone?.status ?? "no result"})`);
+    const rule2 = run("netsh", ["advfirewall", "firewall", "show", "rule", "name=all"]);
+    ok(!/192\.0\.2\.77/.test(rule2.out), "…and the rule is gone");
+  } else skip("block_ip / unblock_ip through Windows Firewall (Windows only)");
+
+  // ── 11. uninstall ───────────────────────────────────────────────────────────
+  console.log("\n11. --uninstall removes everything it installed");
+  if (IS_WIN) {
+    const un = run(EXE, ["--uninstall"]);
+    ok(un.code === 0, `ExSIEMAgent.exe --uninstall (exit ${un.code}): ${un.out.split("\n").slice(-2).join(" / ")}`);
+    const task = ps("Get-ScheduledTask -TaskName 'ExSIEM Agent' -ErrorAction SilentlyContinue | Measure-Object | % Count");
+    ok(task.out.trim() === "0", `the scheduled task is gone (${task.out})`);
+    const proc = run("tasklist", ["/FI", "IMAGENAME eq ExSIEMAgent.exe"]);
+    ok(!/ExSIEMAgent\.exe/i.test(proc.out), "no ExSIEMAgent.exe process is left");
+    ok(await waitFor(async () => !existsSync(EXE), 20000, 1000), `${EXE} is removed`);
+  } else skip("--uninstall of the scheduled task (Windows only)");
+} catch (e: any) {
+  failed++;
+  console.log(`  ✗ FAIL: the lane threw: ${e?.stack ?? e}`);
+} finally {
+  if (failed && agentOut.length) note(`agent output tail: ${agentOut.join("").slice(-1500).replace(/\s+/g, " ")}`);
+  if (failed && IS_WIN) {
+    const log = join(INSTALL_DIR, "agent.log");
+    for (const f of [log, join(INSTALL_DIR, "install.log")]) if (existsSync(f)) note(`${f} tail: ${readFileSync(f, "utf8").slice(-2500)}`);
+  }
+  await cleanup();
+}
+console.log(`\n${failed ? "✗" : "✓"} windows-agent-end-to-end: ${passed} passed, ${failed} failed, ${skipped} skipped`);
+process.exit(failed ? 1 : 0);
