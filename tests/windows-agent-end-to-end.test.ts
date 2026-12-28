@@ -281,8 +281,11 @@ try {
     ok(!!app, `the Application event arrived: ${show(app ?? [])}`);
     const badUser = `nouser${RUN}`;
     run("net", ["use", "\\\\127.0.0.1\\IPC$", `/user:${badUser}`, "wrong-password-e2e"]);
-    const fl = await waitFor(() => eventsMentioning(badUser).then((r) => r.length ? r : null), 90000);
-    ok(!!fl && fl.some((r) => /4625|fail/i.test(JSON.stringify(r))), `a failed logon (4625) for ${badUser} arrived: ${show(fl ?? [])}`);
+    // Wait for the LOGON event itself: the net.exe process start (process
+    // telemetry) names the same user and usually arrives first.
+    const isFailedLogon = (r: any) => r.source !== "process-exec" && /4625|fail/i.test(JSON.stringify(r));
+    const fl = await waitFor(() => eventsMentioning(badUser).then((r) => r.some(isFailedLogon) ? r.filter(isFailedLogon) : null), 90000);
+    ok(!!fl, `a failed logon (4625) for ${badUser} arrived: ${show(fl ?? [])}`);
   } else skip("Windows Event Log (Windows only)");
 
   // ── 5. process telemetry ────────────────────────────────────────────────────

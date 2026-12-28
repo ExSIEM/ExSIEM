@@ -159,6 +159,9 @@ try {
   const rm = seaSrc.slice(seaSrc.indexOf("function removeInstallDir"), seaSrc.indexOf("function restartAgent"));
   ok(/Wait-Process -Id \(\[int\]\$env:EXSIEM_PS_PARENT\)/.test(winui.PS_REMOVE_DIR_LATER) && /Add-Content -LiteralPath \$env:EXSIEM_PS_LOG/.test(winui.PS_REMOVE_DIR_LATER) && /EXSIEM_PS_PARENT: String\(process\.pid\)/.test(rm),
     "the folder's delayed removal waits for the uninstaller to exit, and writes why when it cannot remove it");
+  ok(/const parked = parkRunningExecutable\(/.test(rm) && /fs\.renameSync\(exePath, to\)/.test(rm) && /fs\.rmSync\(target, \{ recursive: true, force: true \}\);\n\s+if \(!fs\.existsSync\(target\)\) say/.test(rm),
+    "the running executable moves out of the folder (Windows allows a move, not a delete), so the folder itself is removed before uninstall returns");
+  ok(/Note \('removal started/.test(winui.PS_REMOVE_DIR_LATER) && /Note 'removal finished'/.test(winui.PS_REMOVE_DIR_LATER), "the detached step records that it started and how it ended");
   ok(/if \(name\.toLowerCase\(\) === selfName\) continue;/.test(rm), "everything but the running executable is removed at once, not left to the detached step");
   ok(/checkWindowsInstallDir\(dir, process\.env\)/.test(rm) && /reparsePointOn\(target\)/.test(rm) && /EXE_NAME\)\) && !fs\.existsSync\(path\.join\(target, "agent-config\.json"\)/.test(rm),
     "it deletes only a directory the install policy allows, that holds the agent, and that is not a junction");

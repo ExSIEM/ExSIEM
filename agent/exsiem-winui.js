@@ -119,16 +119,20 @@ const PS_ARP_REMOVE = "Remove-Item -LiteralPath $env:EXSIEM_PS_ARPKEY -Recurse -
 // itself, retries for 60 s, and when it still fails it writes the reason to
 // EXSIEM_PS_LOG (in %TEMP%), which --uninstall names.
 const PS_REMOVE_DIR_LATER = [
-  "$dir = $env:EXSIEM_PS_DIR",
+  "$dir = $env:EXSIEM_PS_DIR; $file = $env:EXSIEM_PS_FILE",
+  "function Note($m) { try { Add-Content -LiteralPath $env:EXSIEM_PS_LOG -Value ((Get-Date -Format o) + ' ' + $m) } catch { } }",
+  "Note ('removal started: folder=' + $dir + ' moved-exe=' + $file)",
   "try { Wait-Process -Id ([int]$env:EXSIEM_PS_PARENT) -Timeout 60 -ErrorAction SilentlyContinue } catch { }",
   "$last = ''",
   "for ($i = 0; $i -lt 60; $i++) {",
-  "  try { if (Test-Path -LiteralPath $dir) { [System.IO.Directory]::Delete($dir, $true) } } catch { $last = $_.Exception.Message }",
-  "  if (-not (Test-Path -LiteralPath $dir)) { exit 0 }",
+  "  if ($file -and (Test-Path -LiteralPath $file)) { try { [System.IO.File]::Delete($file) } catch { $last = $_.Exception.Message } }",
+  "  if ($dir -and (Test-Path -LiteralPath $dir)) { try { [System.IO.Directory]::Delete($dir, $true) } catch { $last = $_.Exception.Message } }",
+  "  if (-not ($file -and (Test-Path -LiteralPath $file)) -and -not ($dir -and (Test-Path -LiteralPath $dir))) { Note 'removal finished'; exit 0 }",
   "  Start-Sleep -Seconds 1",
   "}",
-  "$left = (Get-ChildItem -LiteralPath $dir -Recurse -Force -ErrorAction SilentlyContinue | Select-Object -First 10 | ForEach-Object { $_.FullName }) -join '; '",
-  "try { Add-Content -LiteralPath $env:EXSIEM_PS_LOG -Value ((Get-Date -Format o) + ' could not remove ' + $dir + ': ' + $last + ' | still there: ' + $left) } catch { }",
+  "$left = ''",
+  "if ($dir -and (Test-Path -LiteralPath $dir)) { $left = (Get-ChildItem -LiteralPath $dir -Recurse -Force -ErrorAction SilentlyContinue | Select-Object -First 10 | ForEach-Object { $_.FullName }) -join '; ' }",
+  "Note ('could not remove: ' + $last + ' | folder: ' + $left + ' | moved-exe present: ' + [bool]($file -and (Test-Path -LiteralPath $file)))",
   "exit 1",
 ].join("\n");
 

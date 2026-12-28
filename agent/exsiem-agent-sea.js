@@ -1813,14 +1813,52 @@ function removeInstallDir(dir) {
   }
   if (stuck.length) warn(`  files      could not remove yet: ${stuck.join(", ")} — retried after this window closes`);
   const removalLog = path.join(os.tmpdir(), "exsiem-agent-uninstall.log");
-  const data = { EXSIEM_PS_DIR: target, EXSIEM_PS_PARENT: String(process.pid), EXSIEM_PS_LOG: removalLog };
+
+  // Windows will not delete a running executable, but it will MOVE one within
+  // its volume. So this executable steps out of the folder (into the Windows
+  // temp directory on the same drive), the folder is removed now, and only the
+  // moved file is left to the detached step. On the Windows runner the folder
+  // outlived a detached delete of the whole thing; this way it never depends on it.
+  const parked = parkRunningExecutable(path.resolve(process.execPath), target);
+  if (parked && !stuck.length) {
+    try {
+      fs.rmSync(target, { recursive: true, force: true });
+      if (!fs.existsSync(target)) say(`  files      ${target} removed`);
+    } catch (e) { warn(`  files      could not remove ${target} yet (${e.code || e.message}) — retried after this window closes`); }
+  }
+  const leftover = fs.existsSync(target) ? target : null;
+  const data = {
+    EXSIEM_PS_DIR: leftover || "", EXSIEM_PS_FILE: parked || "",
+    EXSIEM_PS_PARENT: String(process.pid), EXSIEM_PS_LOG: removalLog,
+  };
+  if (!leftover && !parked) return;
   assertNoDataInScript(winui.PS_REMOVE_DIR_LATER, data);
   const child = spawn("powershell.exe", powerShellArgs(winui.PS_REMOVE_DIR_LATER), {
     detached: true, stdio: "ignore", windowsHide: true, env: { ...process.env, ...data },
   });
   child.unref();
-  say(`  files      ${target} is removed a few seconds after this window closes`);
-  say(`             (if it is still there a minute later, the reason is in ${removalLog})`);
+  if (leftover) {
+    say(`  files      ${target} is removed a few seconds after this window closes`);
+    say(`             (if it is still there a minute later, the reason is in ${removalLog})`);
+  }
+}
+
+/**
+ * Move the running executable out of the install folder, to a directory on the
+ * same drive (a running image can be renamed, not deleted). Returns where it
+ * went, or null when no same-drive directory took it.
+ */
+function parkRunningExecutable(exePath, dir) {
+  const root = path.parse(dir).root.toLowerCase();
+  const candidates = [
+    process.env.SystemRoot && path.join(process.env.SystemRoot, "Temp"),
+    os.tmpdir(),
+  ].filter((d) => d && path.parse(d).root.toLowerCase() === root && fs.existsSync(d));
+  for (const d of candidates) {
+    const to = path.join(d, `ExSIEMAgent-removed-${process.pid}-${Date.now()}.exe`);
+    try { fs.renameSync(exePath, to); return to; } catch { /* try the next */ }
+  }
+  return null;
 }
 
 /** --restart: stop and start the task, then report what ExSIEM last heard. */
