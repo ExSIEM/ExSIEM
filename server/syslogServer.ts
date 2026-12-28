@@ -1939,7 +1939,7 @@ function adoptEarlyLines(items: EarlyLine[]): void {
 
 /** Datagrams this process read off a syslog UDP socket — for the account it gives when it stops. */
 let _udpRead = 0;
-let _accountGiven = false;
+let _accountLogged = false;
 /**
  * One line, on the way out, saying what this process read off the wire and
  * what became of it. A restart is judged by comparing what was SENT with what
@@ -1950,8 +1950,8 @@ let _accountGiven = false;
  * by the time the process leaves.
  */
 function giveSyslogAccount(): void {
-  if (_accountGiven) return;
-  _accountGiven = true;
+  if (_accountLogged) return;
+  _accountLogged = true;
   const j = _rawJournal?.stats();
   try {
     process.stdout.write(`[Syslog] account: listener read ${_udpRead} datagram(s) off the socket; ${_earlyStats.adopted} early line(s) taken over, ${_earlyStats.leftoverLines} replayed from a previous process's early file; ` +

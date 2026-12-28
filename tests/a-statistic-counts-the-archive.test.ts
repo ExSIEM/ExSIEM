@@ -48,7 +48,8 @@ console.log("\n1. A statistic from a table of values is the statistic of the val
   const FNS = ["count", "sum", "sumsq", "avg", "mean", "min", "max", "median", "dc", "distinct", "stddev", "std", "variance", "range", "p0", "p1", "p25", "p50", "p75", "p90", "p95", "p99", "p100"];
   let seed = 20261227;
   const rnd = () => (seed = (seed * 1103515245 + 12345) % 2147483648) / 2147483648;
-  let tables = 0, wrong: string[] = [];
+  let tables = 0;
+  const wrong: string[] = [];
   for (let t = 0; t < 300; t++) {
     const distinct = 1 + Math.floor(rnd() * 12);
     const pairs: Array<[unknown, number]> = [];
@@ -179,7 +180,7 @@ try {
     const after = await run(`logs ${W} | stats dc(user) as u by category | where category = "network"`);
     ok(after.rows.length === 1 && Number(after.rows[0].u) === stat("dc", wantBy.get("network")!, (r) => r.user) && complete(after), `a filter on the group written after the statistic  [${JSON.stringify(after.rows)}]`);
     const sorted = await run(`logs ${W} | stats p75(port) as p by user | sort p desc | head 3`);
-    const wantTop = [...groups(ALL, (r) => String(r.user))].map(([k, g]) => Number(stat("p75", g, (r) => r.port))).sort((x, y) => y - x).slice(0, 3);
+    const wantTop = [...groups(ALL, (r) => String(r.user))].map(([, g]) => Number(stat("p75", g, (r) => r.port))).sort((x, y) => y - x).slice(0, 3);
     ok(sorted.rows.length === 3 && sorted.rows.every((x: any, i: number) => Number(x.p) === wantTop[i]) && complete(sorted), `sorted and cut once, over the merged groups  [${JSON.stringify(sorted.rows.map((x: any) => x.p))} / ${wantTop}]`);
     const wide = await run(`logs ${W} | stats dc(message)`);
     ok(last(wide.rows[0]) === ALL.length && complete(wide), `dc(message): ${ALL.length} values, ${hot.length} of them resident — more than one aggregate read returns, taken in pieces  [${JSON.stringify(wide.rows[0])} ${String(wide.plan?.reason).slice(0, 60)}]`);

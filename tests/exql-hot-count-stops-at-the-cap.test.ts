@@ -139,7 +139,7 @@ async function main(): Promise<void> {
       const ROOT = path.resolve(import.meta.dirname, "..");
       const read = (p: string) => fs.readFileSync(path.join(ROOT, p), "utf8").replace(/\/\*[\s\S]*?\*\//g, "").replace(/^\s*\/\/.*$/gm, "");
       const routes = read("server/routes/featureRoutes.ts");
-      ok((routes.match(/executeExQL\(enriched, tenantId, pageOffset, \{ boundedHotCount: req\.body\?\.boundedCount === true \}\)/g) ?? []).length === 2,
+      ok((routes.match(/executeExQL\(enriched, tenantId, pageOffset, \{ boundedHotCount: req\.body\?\.boundedCount === true, /g) ?? []).length === 2,
         "the two structured query routes pass it only when the request asks");
       const others = ["server/savedSearches.ts", "server/huntWorkbenchRoutes.ts", "server/threatHuntingRoutes.ts", "server/agenticAI.ts", "server/inheritedSavedSearches.ts", "server/routes.ts"];
       const asking = others.filter((f) => /boundedHotCount/.test(read(f)));

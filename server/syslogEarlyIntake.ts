@@ -403,10 +403,10 @@ export function takeEarlySocket(): { socket: dgram.Socket; lines: EarlyLine[]; /
  */
 function handOverTo(worker: import("node:cluster").Worker): void {
   const s = G.sock;
-  if (G.handingOver) return;
+  if (G.handingOver || (!s && G.kept.length === 0)) return;
   // The socket went to a worker that then left with lines unacknowledged: they
   // are back in `kept`, and the next listener to announce itself gets them.
-  if (!s) { if (G.kept.length > 0) sendLines(worker); return; }
+  if (!s) { sendLines(worker); return; }
   G.handingOver = true;
   worker.send({ type: "syslog-early-socket" }, s as any, (err: Error | null) => {
     G.handingOver = false;
@@ -431,10 +431,10 @@ function handOverTo(worker: import("node:cluster").Worker): void {
 function sendLines(worker: import("node:cluster").Worker): void {
   const lines = takeKept();
   if (lines.length === 0) { settleEarlyFile(); return; }
-  let gone = false;
+  let settled = false;
   const back = () => {
-    if (gone) return;
-    gone = true;
+    if (settled) return;
+    settled = true;
     worker.removeListener("message", onAck);
     if (G.unacked.length === 0) return;
     stats.error = `handover: the worker went away with ${G.unacked.length} line(s) not acknowledged — kept for the next listener`;
@@ -450,7 +450,7 @@ function sendLines(worker: import("node:cluster").Worker): void {
   worker.once("exit", back);
   void (async () => {
     for (let i = 0; i < lines.length; i += HANDOVER_CHUNK) {
-      if (gone || !worker.isConnected()) { back(); return; }
+      if (settled || !worker.isConnected()) { back(); return; }
       worker.send({ type: "syslog-early-lines", items: lines.slice(i, i + HANDOVER_CHUNK), ack: true });
       await turn();
     }

@@ -209,7 +209,7 @@ async function readVersusStored(node: ChildProcess, logFile: string, spool: stri
   const stored = seq.have.size + sentinel.have.size;
   const waiting = new Set<string>();
   for (const f of filesUnder(spool)) {
-    let text = ""; try { text = readFileSync(f, "utf8"); } catch { continue; }
+    let text: string; try { text = readFileSync(f, "utf8"); } catch { continue; }
     for (const hit of text.matchAll(new RegExp(`${marker} (seq|sentinel) (\\d+) end`, "g"))) waiting.add(`${hit[1]} ${hit[2]}`);
   }
   console.log(`    read off the socket: ${read} (early intake ${early.join(" + ") || 0}; listeners ${listener.join(" + ") || 0}); stored ${stored}; still on disk under the spool ${waiting.size}`);
