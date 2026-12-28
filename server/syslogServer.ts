@@ -28,6 +28,7 @@ import dgram from "dgram";
 import cluster from "node:cluster";
 import { setHealthFact } from "./nodeHealth";
 import { takeEarlySocket, forgetStoredSyslogSocket, earlyJournalDir, EARLY_FILE_ENV, type EarlyLine } from "./syslogEarlyIntake";
+import { detachFromPortGroup } from "./lib/udpPortGroup";
 import { adoptEarlyLeftovers } from "./syslogEarlyLeftovers";
 import { ledgerRefuse } from "./ingestLedger";
 import { readFileSync } from "fs";
@@ -1528,6 +1529,9 @@ function handleRawMessage(data: Buffer, sourceIp: string): void {
 let udpServer: dgram.Socket | null = null;
 /** Cluster only: the socket the primary opened before any worker existed (syslogEarlyIntake). */
 let udpAdopted: dgram.Socket | null = null;
+/** UDP sockets this process created and nobody else holds — the only ones that may leave the port's group (lib/udpPortGroup.ts). */
+const _ownUdp = new WeakSet<dgram.Socket>();
+const _leftGroup = new WeakSet<dgram.Socket>();
 let tcpServer: net.Server | null = null;
 
 // Newline framing (splitCompleteLines) and RFC 6587 octet counting live in
@@ -1575,6 +1579,7 @@ export function startSyslogServer(opts: { held?: boolean } = {}): void {
   // reusePort only — see syslogEarlyIntake.ts open(): with reuseAddr a later socket could take the port's datagrams.
   const sock = early ? early.socket : dgram.createSocket({ type: "udp4", reusePort: true } as any);
   udpServer = sock;
+  if (!early) _ownUdp.add(sock);
 
   sock.on("message", onUdpMessage);
   sock.on("error", (err) => {
@@ -1842,6 +1847,7 @@ function keepForNextStart(data: Buffer, sourceIp: string): void {
  * are read first: until two event-loop turns in a row bring nothing, or 300 ms.
  */
 export async function closeSyslogIntake(): Promise<void> {
+  await leaveSyslogPortGroup();
   if ((udpServer || udpAdopted) && _stopping) {
     const deadline = Date.now() + 300;
     let quiet = 0;
@@ -1852,6 +1858,33 @@ export async function closeSyslogIntake(): Promise<void> {
     }
   }
   closeSyslogIntakeNow();
+}
+
+/**
+ * A worker's own socket leaves the port's group before it is closed, and is
+ * read until it is quiet. What the kernel hands a socket between its last read
+ * and its close is lost with it; taken out of the group first, it is handed
+ * nothing more, and the lines go to the socket the workers share — which the
+ * next process reads, or the service manager keeps (lib/udpPortGroup.ts has
+ * the measurement).
+ *
+ * Only for a worker, only for the socket it created itself, and only while the
+ * shared socket is there to take what follows. In one process there is no
+ * other socket: leaving the group would refuse lines that are read and
+ * journaled today.
+ */
+export async function leaveSyslogPortGroup(): Promise<void> {
+  const own = udpServer;
+  if (!cluster.isWorker || !own || !udpAdopted || !_ownUdp.has(own) || _leftGroup.has(own)) return;
+  _leftGroup.add(own);
+  if (!(await detachFromPortGroup(own))) return;
+  const deadline = Date.now() + 100;
+  let quiet = 0;
+  while (quiet < 2 && Date.now() < deadline) {
+    const before = _udpRead;
+    await new Promise<void>((r) => setImmediate(r));
+    quiet = _udpRead === before ? quiet + 1 : 0;
+  }
 }
 
 /** The same without reading what is queued — for the forced exit, which cannot wait. */

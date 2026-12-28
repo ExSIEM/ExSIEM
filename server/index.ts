@@ -43,7 +43,7 @@ import { wsManager } from "./websocket";
 import { getSessionStore, getSession, isAuthenticated } from "./auth";
 import passport from "passport";
 import { setCycleWatchLogger } from "./cycleWatch";
-import { startSyslogServer, releaseSyslogHold, closeSyslogIntake, closeSyslogIntakeNow, stopSyslogServerKeepingEverything, getSyslogListenerState } from "./syslogServer";
+import { startSyslogServer, releaseSyslogHold, closeSyslogIntake, closeSyslogIntakeNow, stopSyslogServerKeepingEverything, leaveSyslogPortGroup, getSyslogListenerState } from "./syslogServer";
 import { HEC_PATH_PREFIXES, hecRawBody, hecAuthBeforeBody } from "./hecReceiver";
 import { startBeatsReceiver, stopBeatsReceiver } from "./beatsReceiver";
 import { startFileTailer, stopFileTailer } from "./fileTailer";
@@ -379,7 +379,7 @@ async function startServer(): Promise<void> {
     if (stopWhileStartingStarted) return; // a second signal of the same stop
     stopWhileStartingStarted = true;
     log(`${signal} received while still starting — what was accepted is journaled for the next start`);
-    void drainEarlyIntake().catch(() => {}).then(() => {
+    void drainEarlyIntake().catch(() => {}).then(() => leaveSyslogPortGroup()).catch(() => {}).then(() => {
       try { stopSyslogServerKeepingEverything(); } catch (e: any) { log(`syslog stop while starting failed: ${e?.message ?? String(e)}`); }
       try { batchLogWriter.spillPendingToSpoolSync(); } catch { /* exiting */ }
       process.exit(0);
