@@ -804,7 +804,9 @@ function createProcTree(options = {}) {
     };
     scan("Security", "EventID=4688");
     // Sysmon operational channel — present only if Sysmon is installed.
-    scan("Microsoft-Windows-Sysmon/Operational", "EventID=1");
+    // Only where Sysmon is installed (start() found its channel): elsewhere each
+    // poll started a wevtutil that could only fail, on the agent's event loop.
+    if (source === "eventlog+sysmon") scan("Microsoft-Windows-Sysmon/Operational", "EventID=1");
     maybeEmitDropSummary();
   }
 

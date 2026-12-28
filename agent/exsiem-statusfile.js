@@ -108,6 +108,11 @@ function createStatusFile(options) {
         if (Number.isFinite(c.sent)) state.eventsSent = c.sent;
         if (Number.isFinite(c.queued)) state.eventsQueued = c.queued;
         if (Number.isFinite(c.dropped)) state.eventsDropped = c.dropped;
+        // Which side is slow when events back up: the server (delivery time)
+        // or this agent (event-loop stalls). Milliseconds.
+        if (Number.isFinite(c.deliveryMsAvg)) state.deliveryMsAvg = c.deliveryMsAvg;
+        if (Number.isFinite(c.deliveryMsMax)) state.deliveryMsMax = c.deliveryMsMax;
+        if (Number.isFinite(c.loopLagMaxMs)) state.loopLagMaxMs = c.loopLagMaxMs;
       }
       return write();
     },

@@ -108,8 +108,27 @@ async function diagnosePipeline(what: string) {
     const newest = r.rows.reduce((m: number, x: any) => Math.max(m, new Date(x.newest).getTime()), 0);
     note(`pipeline at "${what}": ${total} events stored since the lane began, newest stamped ${newest ? Math.round((Date.now() - newest) / 1000) + "s ago" : "never"}; by source: ${r.rows.map((x: any) => `${x.source}=${x.n}`).join(", ")}`);
   } catch (e: any) { note(`pipeline query failed: ${e.message}`); }
+  // The server's own speed, measured from here: three 100-event batches from a
+  // throwaway agent, timed. ~150 ms each on a Linux workstation.
+  try {
+    const probe = await api("/api/agents", { method: "POST", json: { name: `probe-${RUN}`, type: "endpoint", hostname: `probe-${RUN}` } });
+    const key = probe.json?.apiKey;
+    if (key) {
+      const auth = { authorization: `Bearer ${key}` };
+      await api("/api/agents/register", { method: "POST", headers: auth, json: { hostname: `probe-${RUN}`, os: "windows", version: "probe" } });
+      const times: string[] = [];
+      for (let b = 0; b < 3; b++) {
+        const batch = Array.from({ length: 100 }, (_, i) => ({ message: `exec: probe${b}-${i}.exe`, source: "process-exec", level: "info", category: "process", hostname: `probe-${RUN}`, timestamp: new Date().toISOString(), metadata: { pid: i, comm: `probe${i}.exe` } }));
+        const t = Date.now();
+        const r = await api("/api/agents/logs", { method: "POST", headers: auth, json: batch });
+        times.push(`${Date.now() - t}ms/${r.status}`);
+      }
+      note(`the server takes, per 100-event agent batch sent from here: ${times.join(" ")}`);
+      await api(`/api/agents/${probe.json.id}`, { method: "DELETE" }).catch(() => undefined);
+    }
+  } catch (e: any) { note(`server probe failed: ${e.message}`); }
   if (IS_WIN) {
-    try { const st = JSON.parse(readFileSync(join(INSTALL_DIR, "status.json"), "utf8")); note(`agent status.json: sent=${st.eventsSent} queued=${st.eventsQueued} dropped=${st.eventsDropped} lastContact=${st.lastContactAt} lastFailure=${st.lastFailure ?? "none"}`); } catch (e: any) { note(`status.json unreadable: ${e.message}`); }
+    try { const st = JSON.parse(readFileSync(join(INSTALL_DIR, "status.json"), "utf8")); note(`agent status.json: sent=${st.eventsSent} queued=${st.eventsQueued} dropped=${st.eventsDropped} deliveryMs(avg/max)=${st.deliveryMsAvg}/${st.deliveryMsMax} loopLagMax=${st.loopLagMaxMs}ms lastContact=${st.lastContactAt} lastFailure=${st.lastFailure ?? "none"}`); } catch (e: any) { note(`status.json unreadable: ${e.message}`); }
     try { const lg = readFileSync(join(INSTALL_DIR, "agent.log"), "utf8").split("\n").filter(Boolean).slice(-15).join(" ⏎ "); note(`agent.log: ${lg.slice(-1500)}`); } catch (e: any) { note(`agent.log unreadable: ${e.message}`); }
   }
 }

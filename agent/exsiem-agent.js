@@ -1603,6 +1603,25 @@ async function drainSpool() {
 // slice lengths — duplicating some events and PERMANENTLY LOSING the segment in
 // between (the spool exists precisely to guarantee at-least-once). Serialize.
 let flushInProgress = false;
+// How long a delivery takes, and how long the event loop goes without a turn.
+// On the Windows runner the agent delivered ~5 events/s while the server takes
+// ~150 ms a batch elsewhere: these two numbers say which side is slow — a
+// slow server shows in deliveryMs, a blocked agent (synchronous wevtutil /
+// PowerShell) in loopLagMaxMs. Reported in the [status] line and status.json.
+const delivery = { n: 0, sumMs: 0, maxMs: 0, loopLagMaxMs: 0 };
+{
+  let expected = Date.now() + 500;
+  const lagTimer = setInterval(() => {
+    const t = Date.now();
+    delivery.loopLagMaxMs = Math.max(delivery.loopLagMaxMs, t - expected);
+    expected = t + 500;
+  }, 500);
+  if (lagTimer.unref) lagTimer.unref();
+}
+function deliverySummary() {
+  return { deliveryMsAvg: delivery.n ? Math.round(delivery.sumMs / delivery.n) : 0, deliveryMsMax: delivery.maxMs, loopLagMaxMs: Math.max(0, delivery.loopLagMaxMs) };
+}
+
 async function flushQueue() {
   if (flushInProgress) return; // another flush is draining; this tick's data stays queued
   flushInProgress = true;
@@ -1616,11 +1635,14 @@ async function flushQueue() {
     while (logQueue.length > 0) {
       const batch = logQueue.splice(0, BATCH_SIZE);
       try {
+        const sentAt = Date.now();
         await sendWithRetry(
           `${config.url}/api/agents/logs`,
           "POST",
           batch,
         );
+        const took = Date.now() - sentAt;
+        delivery.n++; delivery.sumMs += took; delivery.maxMs = Math.max(delivery.maxMs, took);
         stats.totalSent += batch.length;
       } catch (err) {
         stats.lastError = err.message;
@@ -3731,7 +3753,7 @@ const statusFile = STATUS_FILE_PATH ? createStatusFile({
 function noteContact(kind, ok, detail) {
   if (!statusFile) return;
   try {
-    statusFile.counters({ sent: stats.totalSent, queued: logQueue.length, dropped: stats.totalDropped });
+    statusFile.counters({ sent: stats.totalSent, queued: logQueue.length, dropped: stats.totalDropped, ...deliverySummary() });
     if (ok) statusFile.contactOk(kind, serverAgentId || detail);
     else statusFile.contactFailed(kind, detail);
   } catch { /* the status file is a convenience; it never stops the agent */ }
@@ -5535,8 +5557,11 @@ function logStatus() {
     `[status] uptime=${uptimeStr} sent=${stats.totalSent} dropped=${stats.totalDropped}` +
     ` queue=${logQueue.length} cycles=${stats.cycleCount}` +
     (logSpool.hasData() ? ` spool=${Math.round(logSpool.sizeBytes() / 1024)}KB` : "") +
-    (stats.lastError ? ` lastError="${stats.lastError}"` : ""),
+    (stats.lastError ? ` lastError="${stats.lastError}"` : "") +
+    (() => { const d = deliverySummary(); return ` deliveryMs(avg/max)=${d.deliveryMsAvg}/${d.deliveryMsMax} loopLagMax=${d.loopLagMaxMs}ms`; })(),
   );
+  // Per status interval: the next line describes the next interval.
+  delivery.n = 0; delivery.sumMs = 0; delivery.maxMs = 0; delivery.loopLagMaxMs = 0;
 }
 
 // ── Shutdown ──────────────────────────────────────────────────────────────────

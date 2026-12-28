@@ -454,6 +454,20 @@ section("Windows: a busy host is not left behind");
   assert(burstSeen === DEFAULT_MAX_EVENTS_PER_SEC, `win burst: a real 120-in-one-second burst is capped at ${DEFAULT_MAX_EVENTS_PER_SEC} (${burstSeen})`);
 }
 
+// Where Sysmon is not installed, a poll never asks its channel: each such read
+// was a wevtutil that could only fail, run synchronously on the agent's loop.
+{
+  const h = makeProcTree({ platform: "win32", sysmonPresent: false });
+  h.pt.start(); h.pt.stop();
+  for (let i = 0; i < 3; i++) { h.clock.t += 30_000; (h.pt as any).pollWindows(); }
+  assert(!h.execCalls.some((c) => c.startsWith("wevtutil qe Microsoft-Windows-Sysmon")), `win no sysmon: the Sysmon channel is never queried (${h.execCalls.filter((c) => /qe Microsoft-Windows-Sysmon/.test(c)).length} reads)`);
+  assert(h.execCalls.some((c) => c.startsWith("wevtutil qe Security")), "win no sysmon: Security 4688 is still read");
+  const hs = makeProcTree({ platform: "win32", sysmonPresent: true });
+  hs.pt.start(); hs.pt.stop();
+  for (let i = 0; i < 2; i++) { hs.clock.t += 30_000; (hs.pt as any).pollWindows(); }
+  assert(hs.execCalls.some((c) => c.startsWith("wevtutil qe Microsoft-Windows-Sysmon")), "win sysmon: with Sysmon installed its channel is read");
+}
+
 // ── Exec -> pre-detection (lineage rule fires) ────────────────────────────────
 section("Exec -> pre-detection");
 {
