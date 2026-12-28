@@ -295,6 +295,15 @@ try {
   if (IS_WIN) {
     const pe = await waitFor(() => eventsMentioning(PROC).then((r) => r.length ? r : null), 90000);
     ok(!!pe, `the process ${PROC}.exe was reported: ${show(pe ?? [])}`);
+    if (!pe) {
+      // Say what DID arrive, so a miss is diagnosable from the log alone.
+      const bySource = await db.query(
+        `SELECT s.source, count(*)::int AS n, max(s.message) FILTER (WHERE s.source = 'process-exec') AS sample FROM security_logs s
+          WHERE s.tenant_id = $1 AND s.timestamp >= $2 GROUP BY s.source ORDER BY n DESC LIMIT 12`, [tenantId, new Date(STARTED - 60_000)]);
+      note(`events since the lane started, by source: ${bySource.rows.map((r: any) => `${r.source}=${r.n}`).join(", ") || "(none)"}`);
+      const sample = bySource.rows.find((r: any) => r.source === "process-exec");
+      if (sample) note(`a process-exec event: ${String(sample.sample).slice(0, 200)}`);
+    }
   } else skip("process-creation telemetry (the Windows source is 4688/Sysmon)");
 
   // ── 6. persistence ──────────────────────────────────────────────────────────

@@ -393,8 +393,15 @@ function createWinLog(options = {}) {
   let started = false;
   let cursors = new Map();     // cursorKey(spec) → last shipped EventRecordID
   const missing = new Set();   // channels this host does not have
-  let rateWindowStart = now();
-  let rateCount = 0;
+  // The ceiling is a token bucket: maxPerSec tokens a second of wall time, held
+  // up to one poll's worth (maxPerPoll). It was a one-second window, and a poll
+  // spends its whole batch inside one second — so every poll shipped at most
+  // maxPerSec events whatever its interval: 50 per 15 s poll, 3.3 a second, and
+  // a busy Security log (any build or CI machine) fell further behind on every
+  // poll, reporting what happened there later and later. The average stays
+  // maxPerSec; only the per-poll lumping is allowed.
+  let tokens = maxPerSec;
+  let tokensAt = now();
   let dropped = 0;         // dropped inside the current reporting window
   let totalDropped = 0;    // cumulative, for the health surface
   let totalShipped = 0;
@@ -439,9 +446,12 @@ function createWinLog(options = {}) {
 
   function allowedByRate() {
     const t = now();
-    if (t - rateWindowStart >= 1000) { rateWindowStart = t; rateCount = 0; }
-    if (rateCount >= maxPerSec) { dropped++; totalDropped++; return false; }
-    rateCount++;
+    if (t > tokensAt) {
+      tokens = Math.min(Math.max(maxPerSec, maxPerPoll), tokens + ((t - tokensAt) / 1000) * maxPerSec);
+      tokensAt = t;
+    }
+    if (tokens < 1) { dropped++; totalDropped++; return false; }
+    tokens -= 1;
     return true;
   }
 
@@ -526,10 +536,10 @@ function createWinLog(options = {}) {
         log(`channel ${spec.name} failed this poll (${e && e.message}) — cursor unchanged, retried next poll`);
       }
     }
-    if (dropped > 0 && now() - rateWindowStart < 1000) {
+    if (dropped > 0) {
       // Report the loss rather than dropping silently; the rate limit exists so
       // one noisy channel cannot flood the queue.
-      log(`${dropped} event(s) dropped by the ${maxPerSec}/s ceiling — raise WINLOG_MAX_EVENTS_PER_SEC or narrow WINLOG_CHANNELS`);
+      log(`${dropped} event(s) held back by the ${maxPerSec}/s ceiling and read again next poll — if this repeats, the agent is falling behind: raise WINLOG_MAX_EVENTS_PER_SEC or narrow WINLOG_CHANNELS`);
       dropped = 0;
     }
     return shipped;

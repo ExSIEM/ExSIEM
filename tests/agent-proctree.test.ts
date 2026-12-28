@@ -399,6 +399,61 @@ section("Rate limiting");
   assert(DEFAULT_MAX_EVENTS_PER_SEC === 50, "rate: sane default cap");
 }
 
+// ── A busy Windows host: its backlog drains, and only a real burst is capped ──
+// The Windows runner of the windows-agent-e2e lane starts more processes than one
+// 200-event read per 30 s could carry, and the 50/s cap was counted against the
+// poll's own clock, so a poll's batch all fell in one second. A process started
+// there was never reported. Here: 10 execs a second for 45 s (450), polled the
+// way the agent polls, against a stand-in wevtutil that honours the cursor and
+// the /c cap — every one must arrive, in two polls, with nothing dropped.
+section("Windows: a busy host is not left behind");
+{
+  const t0 = Date.parse("2026-12-28T10:00:00.000Z");
+  const all = Array.from({ length: 450 }, (_, i) => ({ at: t0 + 100 * (i + 1), pid: 1000 + i }));
+  const xml = (e: { at: number; pid: number }) =>
+    `<Event xmlns='http://schemas.microsoft.com/win/2004/08/events/event'><System><EventID>4688</EventID>` +
+    `<TimeCreated SystemTime='${new Date(e.at).toISOString()}'/></System><EventData>` +
+    `<Data Name='SubjectUserName'>runner</Data><Data Name='NewProcessId'>0x${e.pid.toString(16)}</Data>` +
+    `<Data Name='NewProcessName'>C:\\w\\p${e.pid}.exe</Data><Data Name='ProcessId'>0x4</Data>` +
+    `<Data Name='ParentProcessName'>C:\\Windows\\explorer.exe</Data><Data Name='CommandLine'>p${e.pid}.exe --go</Data></EventData></Event>`;
+  const clock = { t: t0 };
+  const events: any[] = [];
+  let reads = 0;
+  const pt = createProcTree({
+    platform: "win32", now: () => clock.t, emit: (ev: any) => events.push(ev), log: () => {}, evalProcess: () => [],
+    exec: (cmd: string) => {
+      if (cmd.includes(" gli ")) throw new Error("no sysmon");
+      if (!cmd.startsWith("wevtutil qe Security")) return "";
+      reads++;
+      const cur = /@SystemTime > '([^']+)'/.exec(cmd);
+      const after = cur ? Date.parse(cur[1]) : 0;
+      const cap = Number(/\/c:(\d+)/.exec(cmd)![1]);
+      return all.filter((e) => e.at > after && e.at <= clock.t).slice(0, cap).map(xml).join("");
+    },
+    readFile: () => { throw new Error("ENOENT"); }, readFileBuf: () => { throw new Error("ENOENT"); },
+    readlink: () => { throw new Error("EINVAL"); }, readdir: () => [],
+  });
+  pt.start();
+  pt.stop();                      // the internal timer is not under test; drive the polls by hand
+  const poll = () => (pt as any).pollWindows();
+  poll();                         // seeds the cursor at t0, emits nothing
+  clock.t = t0 + 30_000; poll();  // 300 execs are waiting
+  clock.t = t0 + 45_000; poll();  // 150 more
+  const execs = events.filter((e) => e.source === "process-exec" && e.message.startsWith("exec:"));
+  const drops = events.filter((e) => /rate limit exceeded/.test(e.message || ""));
+  assertEq(execs.length, 450, "win busy: all 450 execs of 45 s at 10/s are reported");
+  assert(drops.length === 0, `win busy: nothing is dropped for being polled in one go (${drops.map((d) => d.message).join("; ")})`);
+  assert(execs.some((e) => e.metadata.comm === "p1449.exe"), "win busy: the newest exec is reported on the poll it happened before");
+  assert(reads >= 3, `win busy: a full batch is followed by another read in the same poll (${reads} reads)`);
+
+  // A real burst — 120 execs inside one second of event time — is still capped.
+  const burst = Array.from({ length: 120 }, (_, i) => ({ at: t0 + 60_000 + i * 5, pid: 5000 + i }));
+  all.push(...burst);
+  clock.t = t0 + 75_000; poll();
+  const burstSeen = events.filter((e) => e.source === "process-exec" && /p5\d{3}\.exe/.test(e.metadata?.comm || "")).length;
+  assert(burstSeen === DEFAULT_MAX_EVENTS_PER_SEC, `win burst: a real 120-in-one-second burst is capped at ${DEFAULT_MAX_EVENTS_PER_SEC} (${burstSeen})`);
+}
+
 // ── Exec -> pre-detection (lineage rule fires) ────────────────────────────────
 section("Exec -> pre-detection");
 {

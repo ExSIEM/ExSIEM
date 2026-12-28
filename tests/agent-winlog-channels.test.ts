@@ -242,6 +242,28 @@ async function main() {
       ok(wl.droppedCount() >= 1, "…with the loss counted rather than silent");
     }
 
+    // A busy channel keeps up. The ceiling is an average over wall time, so a
+    // poll every 15 s may ship 15 s worth — it shipped one second's worth, 50 per
+    // poll, and a Security log with more than 3.3 events a second (the Windows
+    // CI runner's 4688s) fell further behind on every poll.
+    {
+      const emitted: any[] = [];
+      const many = (from: number, n: number) => Array.from({ length: n }, (_, i) => evt(from + i, 1, 4)).join("");
+      const { exec } = makeExec({ newest: 100, batches: { Security: [many(101, 300), many(401, 300)] } });
+      const clock = { t: 5_000_000 };
+      const wl = createWinLog({
+        platform: "win32", channels: ["Security"], maxEventsPerSec: 50, exec, log: () => {},
+        emit: (e: any) => emitted.push(e), readState: () => "", writeState: () => {}, now: () => clock.t,
+      });
+      wl.start(); wl.poll();          // seed
+      clock.t += 15_000;
+      eq(wl.poll(), 300, "a 15-second poll ships 15 seconds' worth at 50/s (300), not one second's (50)");
+      clock.t += 1_000;
+      const second = wl.poll();
+      ok(300 + second <= 50 * 16 + 50, `…while the average stays at the ceiling: ${300 + second} in 16 s, never more than 50/s plus the opening second`);
+      ok(second < 300, `…and the bucket does not refill to a whole poll in one second (${second})`);
+    }
+
     // A corrupt cursor file re-seeds instead of refusing to collect or replaying.
     {
       const emitted: any[] = [];

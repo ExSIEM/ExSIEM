@@ -71,6 +71,9 @@ const MAX_CMDLINE_LEN = 4096;
 
 // Rate limiting: a fork-bomb / build server must not flood the SIEM.
 const DEFAULT_MAX_EVENTS_PER_SEC = 50;
+// Windows: events per wevtutil read, and reads per poll when each comes back full.
+const WIN_BATCH = 200;
+const WIN_MAX_BATCHES = 10;
 const RATE_SUMMARY_MIN_INTERVAL_MS = 10_000; // at most one drop-summary per 10s
 
 // /proc-poll bounds
@@ -282,6 +285,9 @@ function createProcTree(options = {}) {
   const platform = options.platform || process.platform;
   const auditKey = options.auditKey || AUDIT_KEY;
   const auditLogPath = options.auditLogPath || process.env.EXSIEM_AUDIT_LOG || DEFAULT_AUDIT_LOG;
+  // The Windows event-log read follows procExecPollSecs, between 10 s and 30 s
+  // (it was a fixed 30 s): each read starts wevtutil, so not faster than that.
+  const winPollMs = () => Math.min(30, Math.max(10, Number(options.pollSecs) || 30)) * 1000;
   const maxEventsPerSec = options.maxEventsPerSec > 0 ? options.maxEventsPerSec : DEFAULT_MAX_EVENTS_PER_SEC;
   const tailIntervalMs = options.tailIntervalMs > 0 ? options.tailIntervalMs : 2000;
   const now = options.now || (() => Date.now());
@@ -367,9 +373,14 @@ function createProcTree(options = {}) {
   }
 
   // ── Rate-limited emit + pre-detection fan-out ──
-  function rateAllows() {
-    const t = now();
-    if (t - rateWindowStart >= 1000) {
+  // `atMs` is when the exec HAPPENED, where the source says (the Windows event
+  // log). A 30-second poll hands over up to 30 seconds of execs at once; counted
+  // against the clock of the poll they all fell in one second and everything
+  // past the first maxEventsPerSec was dropped — on a busy Windows host, most
+  // of them. Counted by their own time, only a real burst is capped.
+  function rateAllows(atMs) {
+    const t = Number.isFinite(atMs) ? atMs : now();
+    if (Math.abs(t - rateWindowStart) >= 1000) {
       rateWindowStart = t;
       rateCount = 0;
     }
@@ -396,10 +407,10 @@ function createProcTree(options = {}) {
     }
   }
 
-  function emitExec(rec) {
+  function emitExec(rec, atMs) {
     try {
       if (!rec) return;
-      if (!rateAllows()) {
+      if (!rateAllows(atMs)) {
         dropped++;
         maybeEmitDropSummary();
         return;
@@ -718,17 +729,26 @@ function createProcTree(options = {}) {
   }
 
   // ── Windows 4688 / Sysmon 1 poll ──
-  function handleWindowsEvent(text) {
+  function handleWindowsEvent(text, atMs) {
     try {
       const rec = parseSysmon1(text) || parseWindows4688(text);
-      if (rec) emitExec(rec);
+      if (rec) emitExec(rec, atMs);
     } catch (e) {
       warnOnce("win-event", e);
     }
   }
 
   function pollWindows() {
+    // A full batch means more is waiting: read on, up to WIN_MAX_BATCHES per
+    // poll. One 200-event batch per 30 s is 6.7 execs/s, and a host that starts
+    // more than that — any build agent, any CI runner — fell further behind on
+    // every poll and never reported what it started now.
     const scan = (channel, query) => {
+      for (let batch = 0; batch < WIN_MAX_BATCHES; batch++) {
+        if (scanOnce(channel, query) < WIN_BATCH) return;
+      }
+    };
+    const scanOnce = (channel, query) => {
       try {
         const scanKey = `${channel}|${query}`;
         const cursor = winCursors.get(scanKey);
@@ -738,7 +758,7 @@ function createProcTree(options = {}) {
         // occurred.
         if (cursor === undefined) {
           winCursors.set(scanKey, new Date(now()).toISOString());
-          return;
+          return 0;
         }
         // Strict `>` (was `>=`) so the event sitting exactly on the cursor
         // boundary isn't re-fetched and re-emitted each poll.
@@ -755,9 +775,9 @@ function createProcTree(options = {}) {
         //      cursor compares UTC `@SystemTime`. The XML
         //      `<TimeCreated SystemTime='…Z'/>` attribute is UTC ISO-8601, safe
         //      to feed straight back into the `> cursor` filter.
-        const cmd = `wevtutil qe ${channel} "/q:*[System[(${query})${timeFilter}]]" /f:xml /rd:false /c:200 2>nul`;
+        const cmd = `wevtutil qe ${channel} "/q:*[System[(${query})${timeFilter}]]" /f:xml /rd:false /c:200 2>nul`;  // 200 = WIN_BATCH
         const out = String(deps.exec(cmd) || "");
-        if (!out.trim()) return;
+        if (!out.trim()) return 0;
         // Each record is a self-contained `<Event …>…</Event>` element (no XML
         // prolog, no wrapping root). `\b` after `<Event` avoids splitting on
         // `<EventID>`, `<EventData>`, `<EventRecordID>`.
@@ -769,8 +789,8 @@ function createProcTree(options = {}) {
         // watermark can't skip an un-returned tail on a quieter one.
         let maxSystemTime = null;
         for (const block of blocks) {
-          handleWindowsEvent(block);
           const tsMatch = block.match(/SystemTime=['"]([^'"]+)['"]/);
+          handleWindowsEvent(block, tsMatch ? Date.parse(tsMatch[1]) : undefined);
           if (tsMatch && (maxSystemTime === null || tsMatch[1] > maxSystemTime)) {
             maxSystemTime = tsMatch[1];
           }
@@ -778,7 +798,9 @@ function createProcTree(options = {}) {
         // Only advance on a parseable timestamp; otherwise keep the cursor and
         // re-fetch next poll (bounded duplicates) rather than risk skipping.
         if (maxSystemTime) winCursors.set(scanKey, maxSystemTime);
-      } catch (e) { warnOnce(`win-scan ${channel}`, e); }
+        // Nothing to advance on means the same batch would come back: stop reading.
+        return maxSystemTime ? blocks.length : 0;
+      } catch (e) { warnOnce(`win-scan ${channel}`, e); return 0; }
     };
     scan("Security", "EventID=4688");
     // Sysmon operational channel — present only if Sysmon is installed.
@@ -816,7 +838,7 @@ function createProcTree(options = {}) {
         source = "eventlog"; // 4688 (+ Sysmon 1 if the channel exists)
         try { if (sysmonChannelPresent()) source = "eventlog+sysmon"; } catch {}
         if (!winTimer) {
-          winTimer = setInterval(() => { try { pollWindows(); } catch (e) { warnOnce("win-timer", e); } }, 30_000);
+          winTimer = setInterval(() => { try { pollWindows(); } catch (e) { warnOnce("win-timer", e); } }, winPollMs());
           if (winTimer.unref) winTimer.unref();
         }
       } else if (platform === "darwin") {
@@ -873,6 +895,7 @@ function createProcTree(options = {}) {
     ingestLine,
     handleWindowsEvent,
     pollProc,
+    pollWindows,
     pollPs,
     pollTail,
     flush: () => finalizeStale(true),
