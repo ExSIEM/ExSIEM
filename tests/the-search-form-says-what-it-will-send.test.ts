@@ -49,7 +49,7 @@ console.log("\n3. The page says it");
   ok(/\{barStatesWindow && \([\s\S]{0,200}Not applied — the query sets its own time range\./.test(page), "the time selector says when the query's own range overrides it");
   ok(/data-testid="searched-window"[\s\S]{0,260}formatDateTime\(searchResults\.window\.since\)/.test(page), "the window that was searched is shown above the results, through the one clock");
   ok(/runSearch\(RECENT_LOGS_QUERY\)[\s\S]{0,200}Show recent logs/.test(page), "Show recent logs runs with one click");
-  ok(/\{searchMode === "search" && \(\s*<details className="text-sm" data-testid="exact-templates">/.test(page) && /onClick=\{\(\) => setExqlText\(t\.query\)\}/.test(page), "exact mode offers exact templates, which fill the bar");
+  ok(/\{searchMode === "search" && \(\s*<details className=\{`text-sm \$\{fold\}`\} data-testid="exact-templates">/.test(page) && /onClick=\{\(\) => setExqlText\(t\.query\)\}/.test(page), "exact mode offers exact templates, which fill the bar");
   ok(/\{aiAvailable && searchMode === "ai" && \(\s*<div className="space-y-2">\s*<label className="text-sm font-medium">Sample Queries<\/label>/.test(page), "the prose samples are shown in Ask AI, where a model reads them");
   ok(/completeness: searchCompleteness\(result\.plan\), window: searchedWindow\(exqlQuery, filters\),/.test(src("server/routes.ts")), "the server reports the window it parsed from the executed query");
 }

@@ -35,6 +35,8 @@ import { localHealthFacts, mergeHealthFacts, sanitiseHealthFacts, summariseNodeH
 import cluster from "cluster";
 import { createChildLogger } from "./logger";
 import { sendToWorker, absorbWorkerErrors } from "./clusterSend";
+import { getEarlyIntakeStats } from "./syslogEarlyIntake";
+import { syslogCustodyPending, custodyFromPrimary, type EarlyIntakeView } from "./lib/syslogCustody";
 const clusterLog = createChildLogger("cluster");
 import os from "os";
 import v8 from "v8";
@@ -786,6 +788,19 @@ const _hangKilling = new Set<number>();
 // stats timer; each worker caches the latest snapshot here and getClusterStats()
 // reads it instead of the (empty) local workerStats.
 let workerCachedSnapshot: WorkerStats[] = [];
+// The primary's early syslog intake, as it last reported it (lib/syslogCustody.ts).
+let cachedEarlyIntake: EarlyIntakeView | null = null;
+
+/** The node's early syslog intake: this process's own when there are no workers, the primary's last report in a worker. */
+export function getNodeEarlyIntake(): EarlyIntakeView | null {
+  return cluster.worker ? cachedEarlyIntake : getEarlyIntakeStats();
+}
+
+/** Why this node is not yet processing what its syslog port received at start, or null. For readiness. */
+export function syslogCustodyReason(): string | null {
+  ensureWorkerStatsReceiver();
+  return cluster.worker ? custodyFromPrimary(cachedEarlyIntake, process.uptime() * 1000) : syslogCustodyPending(getEarlyIntakeStats());
+}
 let _workerStatsReceiverInit = false;
 function ensureWorkerStatsReceiver(): void {
   if (_workerStatsReceiverInit || !cluster.worker) return;
@@ -793,6 +808,7 @@ function ensureWorkerStatsReceiver(): void {
   process.on("message", (msg: any) => {
     if (msg?.type === "CLUSTER_STATS_SNAPSHOT" && Array.isArray(msg.snapshot)) {
       workerCachedSnapshot = msg.snapshot as WorkerStats[];
+      if (msg.earlyIntake && typeof msg.earlyIntake === "object") cachedEarlyIntake = msg.earlyIntake as EarlyIntakeView;
       if (msg.recycles) cachedRecycles = msg.recycles as RecycleCounts;
     }
     // Folded rate-limit state for every limiter, from the primary. Without
@@ -1042,7 +1058,7 @@ function setupPrimaryMetrics(): void {
     // send the raw map.
     const snapshot = Array.from(workerStats.values());
     for (const id in cluster.workers) {
-      sendToWorker(cluster.workers[id], { type: "CLUSTER_STATS_SNAPSHOT", snapshot, recycles: workerRecycles });
+      sendToWorker(cluster.workers[id], { type: "CLUSTER_STATS_SNAPSHOT", snapshot, recycles: workerRecycles, earlyIntake: getEarlyIntakeStats() });
     }
     // Apply the same staleness filter as getClusterStats() so a worker that died
     // between heartbeats can't keep contributing its last EPS to the total.

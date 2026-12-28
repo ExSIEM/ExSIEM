@@ -1,6 +1,7 @@
 "use client";
 
 import { createContext, useContext, useState, useEffect, lazy, Suspense } from "react";
+import { BUILD_COMMIT, buildTitle } from "@/lib/buildInfo";
 import { Link, useLocation } from "wouter";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { cn } from "@/lib/utils";
@@ -158,7 +159,7 @@ function Sidebar({ collapsed, criticalCount, branding }: SidebarProps) {
                 <span className="text-sm font-bold text-sky-400 tracking-wider">
                   {branding?.companyName ? branding.companyName.toUpperCase() : "EXSIEM"}
                 </span>
-                <span className="ml-1 text-[10px] font-mono text-slate-500 dark:text-slate-400">v{__APP_VERSION__}</span>
+                <span className={`${BUILD_COMMIT ? "block leading-none" : "ml-1"} whitespace-nowrap text-[10px] font-mono text-slate-500 dark:text-slate-400`} title={buildTitle()} data-testid="text-app-version">v{__APP_VERSION__}{BUILD_COMMIT ? ` · ${BUILD_COMMIT}` : ""}</span>
               </div>
             )}
           </>

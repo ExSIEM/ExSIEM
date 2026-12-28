@@ -23,6 +23,8 @@ export interface SearchPlanLike {
   degraded?: ReadonlyArray<{ tier: string; error: string }>;
   incomplete?: boolean;
   totalCountIsLowerBound?: boolean;
+  totalPending?: boolean;
+  totalProgress?: { before: string; start: string; counted: number };
 }
 
 export interface SearchCompleteness {
@@ -32,6 +34,12 @@ export interface SearchCompleteness {
   partial: boolean;
   /** totalCount is a floor: read it as "at least N". */
   totalIsLowerBound: boolean;
+  /**
+   * The floor can be completed: the archive holds too many events to count while
+   * the page waits, and asking again with `completeTotal` counts them. Present
+   * only when true.
+   */
+  totalPending?: boolean;
   /** Tiers that should have answered and did not, and why. */
   degraded: Array<{ tier: string; error: string }>;
   /** The engine's own account of how the query was answered. */
@@ -54,6 +62,7 @@ export function searchCompleteness(plan: SearchPlanLike | null | undefined): Sea
     tiers: [...plan.tiers],
     partial: plan.incomplete === true || degraded.length > 0,
     totalIsLowerBound: plan.totalCountIsLowerBound === true,
+    ...(plan.totalPending === true && plan.totalCountIsLowerBound === true ? { totalPending: true } : {}),
     degraded,
     reason: plan.reason,
   };

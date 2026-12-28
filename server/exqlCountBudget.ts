@@ -49,6 +49,16 @@ export interface ExQLExecuteOptions {
    */
   boundedHotCount?: boolean;
   /**
+   * Count a row search's total across the archive however many events it
+   * holds (exqlArchiveAggregate.ts completeRowTotal). Without it a total over
+   * more than ROW_TOTAL_MAX_ARCHIVE_ROWS archived events comes back as a
+   * labelled floor with `plan.totalPending`, so the page is not held up; the
+   * search screen then asks once more with this set.
+   */
+  completeTotal?: boolean;
+  /** With `completeTotal`: where the previous request's count stopped (exqlArchiveAggregate.ts TotalCursor). Unchecked input — read with readTotalCursor. */
+  totalCursor?: unknown;
+  /**
    * Run over this window instead of the one the query text names. Used by the
    * sliced aggregate (exqlSlicedAggregate.ts), which runs one query over
    * consecutive pieces of its window; `endExclusive` makes the pieces

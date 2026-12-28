@@ -159,12 +159,21 @@ try {
     // The bounds, with the engine's result shape and injected facts.
     const floor: any = { success: true, rows: [{ id: "a" }], totalCount: 300, plan: { tiers: ["hot_warm"], reason: "… no historical tier was read (the hot/warm tier filled the page) — totalCount counts hot/warm rows only, a LOWER BOUND", perTier: [], totalCountIsLowerBound: true } };
     const deps = (inArchive: number, core: any) => ({ core, pipes: (q: string) => (/\| head/.test(q) ? [{ type: "head" }] : []), match: () => true, run: (x: any[]) => x, archiveOff: () => false,
-      range: () => ({ start: new Date("2019-01-01T00:00:00Z") }), archiveRowsInWindow: async () => inArchive }) as any;
+      range: () => ({ start: new Date("2019-01-01T00:00:00Z") }), archiveRowsInWindow: async () => inArchive,
+      // One archive object holding them, in a stretch PostgreSQL also has events from: its record alone is not the count.
+      archiveObjects: async () => (inArchive ? [{ min: new Date("2019-06-01T00:00:00Z"), max: new Date("2019-06-02T00:00:00Z"), rows: inArchive }] : []), residentRowsIn: async () => true }) as any;
     const never = async () => { throw new Error("must not read"); };
     const none = await completeRowTotal(floor, "logs after 2019-01-01 | head 5", "t", undefined, deps(0, never));
     ok(none.totalCount === 300 && !(none as any).plan.totalCountIsLowerBound, "no archive object covers the window: the resident total is the total, and nothing is read");
     const big = await completeRowTotal(floor, "logs after 2019-01-01 | head 5", "t", undefined, deps(ROW_TOTAL_MAX_ARCHIVE_ROWS + 1, never));
-    ok(big === floor, `more than ${ROW_TOTAL_MAX_ARCHIVE_ROWS} archived events in the window: the labelled floor stands, and nothing is read`);
+    ok(big.totalCount === 300 && (big as any).plan.totalCountIsLowerBound === true && (big as any).plan.totalPending === true,
+      `more than ${ROW_TOTAL_MAX_ARCHIVE_ROWS} archived events in the window: the page is not held up — the labelled floor stands, marked as one that can be completed, and nothing is read`);
+    // The same search where PostgreSQL holds nothing from that stretch: the object's own record is the count.
+    const recorded = await completeRowTotal(floor, "logs after 2019-01-01 | head 5", "t", undefined, { ...deps(ROW_TOTAL_MAX_ARCHIVE_ROWS * 50, never), residentRowsIn: async () => false });
+    ok(recorded.totalCount === 300 + ROW_TOTAL_MAX_ARCHIVE_ROWS * 50 && !(recorded as any).plan.totalCountIsLowerBound && !(recorded as any).plan.totalPending && /archive's own records/.test((recorded as any).plan.reason),
+      `an unfiltered search over ${ROW_TOTAL_MAX_ARCHIVE_ROWS * 50} archived events in a stretch PostgreSQL holds nothing from: exact at once, from the archive's records, with nothing read  [${recorded.totalCount}]`);
+    const filtered = await completeRowTotal(floor, "logs after 2019-01-01 user:bob | head 5", "t", undefined, { ...deps(ROW_TOTAL_MAX_ARCHIVE_ROWS * 50, never), residentRowsIn: async () => false });
+    ok((filtered as any).plan.totalPending === true && filtered.totalCount === 300, "a search with a filter is never counted from records: it is marked pending, to be read");
     const capped = await completeRowTotal({ ...floor, plan: { ...floor.plan, reason: floor.plan.reason + "; the hot-tier count stopped at EXQL_CH_TOTAL_CAP=100000 matches — totalCount is a LOWER BOUND, not the number of matches" } }, "logs after 2019-01-01 | head 5", "t", undefined, deps(10, never));
     ok((capped as any).plan.totalCountIsLowerBound === true, "a total that stopped at the hot-tier count cap is not presented as exact");
     const dedup = await completeRowTotal(floor, "logs after 2019-01-01 | dedup user", "t", undefined, { ...deps(10, never), pipes: () => [{ type: "dedup" }] });

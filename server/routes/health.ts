@@ -1,5 +1,6 @@
 import { Request, Response } from 'express';
 import { createChildLogger } from "../logger";
+import { syslogCustodyReason, getNodeEarlyIntake } from '../cluster';
 const healthLog = createChildLogger("health");
 import { db, interactiveDb, isReplicaConfigured, isReplicaHealthy } from '../db';
 import { sql } from 'drizzle-orm';
@@ -23,6 +24,19 @@ const _appVersion = (() => {
     try { const v = readFileSync(c, 'utf8').trim(); if (v) return v; } catch { /* try next */ }
   }
   return '2.0.0';
+})();
+
+// The commit this server was built from (tools/write-build-info.cjs), or null
+// when the build did not record one. Read once: it cannot change under a
+// running process.
+const _appBuild: { commit: string; dirty: boolean } | null = (() => {
+  for (const root of [...(process.env.INSTALL_DIR ? [process.env.INSTALL_DIR] : []), process.cwd()]) {
+    try {
+      const info = JSON.parse(readFileSync(join(root, 'dist', 'build-info.json'), 'utf8'));
+      if (typeof info?.commit === 'string' && /^[0-9a-f]{7,40}$/.test(info.commit)) return { commit: info.commit, dirty: info.dirty === true };
+    } catch { /* try next */ }
+  }
+  return null;
 })();
 
 // Module-readiness cache. Tables either exist (drizzle-kit push applied the
@@ -67,6 +81,8 @@ export interface DetailedHealth {
   timestamp: string;
   uptime: number;
   version: string;
+  /** The commit this server was built from; null when the build did not record one. */
+  build: { commit: string; dirty: boolean } | null;
   environment: string;
   database: {
     status: string;
@@ -76,6 +92,8 @@ export interface DetailedHealth {
   memory: { used: number; total: number; external: number };
   modules: Record<string, 'ready' | 'degraded'>;
   ingest: any;
+  /** What the syslog port received before a listener existed, and whether a listener has it (lib/syslogCustody.ts). */
+  syslogEarlyIntake: unknown;
   responseTime: number;
 }
 
@@ -111,6 +129,7 @@ async function buildHealthData(): Promise<DetailedHealth> {
     timestamp: new Date().toISOString(),
     uptime: Math.floor(uptime),
     version: _appVersion,
+    build: _appBuild,
     environment: process.env.NODE_ENV || 'development',
     database: {
       status: dbStatus,
@@ -129,6 +148,7 @@ async function buildHealthData(): Promise<DetailedHealth> {
     },
     modules,
     ingest,
+    syslogEarlyIntake: getNodeEarlyIntake(),
     responseTime: Date.now() - startTime,
   };
 }
@@ -249,6 +269,15 @@ export async function readinessCheck(req: Request, res: Response) {
         reason: `ingest_${state}`,
         timestamp: new Date().toISOString(),
       });
+      return;
+    }
+
+    // A node whose syslog port has received lines that no listener has taken
+    // yet is not processing syslog: with workers the API can be answering while
+    // the ingest worker is still starting (lib/syslogCustody.ts).
+    const custody = syslogCustodyReason();
+    if (custody) {
+      res.status(503).json({ status: 'not_ready', reason: 'syslog_intake_starting', timestamp: new Date().toISOString() });
       return;
     }
 

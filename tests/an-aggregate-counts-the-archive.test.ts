@@ -32,7 +32,10 @@ process.env.COLD_STORAGE_PATH = COLD;
 let passed = 0, failed = 0;
 const ok = (c: unknown, m: string) => { if (c) { passed++; console.log(`  ✓ ${m}`); } else { failed++; console.log(`  ✗ ${m}`); } };
 
-const { archiveReadFacts, isResidentOnlyAggregate, completeFromArchive, ARCHIVE_PAGE } = await import("../server/exqlArchiveAggregate");
+const { archiveReadFacts, isResidentOnlyAggregate, completeFromArchive, __setArchiveLimitsForTests } = await import("../server/exqlArchiveAggregate");
+// The engine reads the archive 50,000 events a page; 10,000 here, so 12,500 seeded events take more than one.
+const ARCHIVE_PAGE = 10_000;
+__setArchiveLimitsForTests({ page: ARCHIVE_PAGE });
 
 console.log("\n1. The pieces (no database)");
 {
@@ -208,7 +211,12 @@ try {
   console.log("\n5. What it does not claim");
   {
     const dc = await run(`logs ${W} | stats dc(user) as users`);
-    ok(dc.success && dc.plan?.incomplete === true, "a distinct count does not add up across tiers — it keeps its incomplete receipt");
+    // A distinct count is worked out from its table of values since 2026-12-28
+    // (tests/a-statistic-counts-the-archive.test.ts); what still does not merge is
+    // a statistic that depends on the order of single events.
+    ok(dc.success && !dc.plan?.incomplete && Number(dc.rows[0]?.users) === new Set(ALL.map((x) => x.user)).size, `a distinct count is the number of users across every tier  [${JSON.stringify(dc.rows[0])}]`);
+    const fu = await run(`logs ${W} | stats first(user) as u`);
+    ok(fu.success && fu.plan?.incomplete === true, "first(user) depends on the order of single events — it keeps its incomplete receipt");
     const recent = await run(`logs last 1h | stats count by category`);
     ok(same(asMap(recent.rows, "category"), tally(hot, (x) => x.category)) && !recent.plan?.tiers?.includes("cold_parquet"), "a window inside the resident tiers does not touch the archive");
     // An archive object that cannot be read: the partial answer stands, labelled.

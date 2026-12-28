@@ -855,7 +855,7 @@ router.post("/exql/execute", exqlSearchLimiter, isAuthenticated, exqlInFlightCap
     // `boundedCount: true` (the Query screen sends it) lets the hot tier stop
     // counting at EXQL_CH_TOTAL_CAP and label the total "at least N"; an API
     // client that does not ask keeps the exact count.
-    const result = await executeExQL(enriched, tenantId, pageOffset, { boundedHotCount: req.body?.boundedCount === true });
+    const result = await executeExQL(enriched, tenantId, pageOffset, { boundedHotCount: req.body?.boundedCount === true, completeTotal: req.body?.completeTotal === true, totalCursor: req.body?.totalCursor });
     await attachZeroResultConsistency(result, query, enriched, tenantId);
     res.json({ ...result, query: result.query || enriched });
   } catch (error: any) {
@@ -924,7 +924,7 @@ router.post("/logs/exql", exqlSearchLimiter, isAuthenticated, exqlInFlightCap, e
     // `boundedCount: true` (the Query screen sends it) lets the hot tier stop
     // counting at EXQL_CH_TOTAL_CAP and label the total "at least N"; an API
     // client that does not ask keeps the exact count.
-    const result = await executeExQL(enriched, tenantId, pageOffset, { boundedHotCount: req.body?.boundedCount === true });
+    const result = await executeExQL(enriched, tenantId, pageOffset, { boundedHotCount: req.body?.boundedCount === true, completeTotal: req.body?.completeTotal === true, totalCursor: req.body?.totalCursor });
     await attachZeroResultConsistency(result, query, enriched, tenantId);
     res.json({ ...result, query: result.query || enriched });
   } catch (error: any) {

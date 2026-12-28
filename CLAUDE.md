@@ -193,6 +193,30 @@ built-in translator and two test fixtures, so after changing
 `tests/nl-keyword-searches-find-the-right-events.test.ts` fails when it is
 stale.
 
+## A UDP listener does not set reuseAddr, and nothing is deleted on a failed read
+
+Two rules from the syslog restart incident of 2026-12-28
+(`docs/audits/SYSLOG_RESTART_INCIDENT_2026-12-28.md`). Both losses were silent.
+
+- **No `reuseAddr` on a UDP socket.** On Linux a second UDP socket that sets it
+  can bind a port the first is reading, and is then handed every datagram:
+  measured, 200 of 200 lines to the newcomer, 0 to the listener, no error on
+  either side. The syslog sockets share their port with this service's own
+  sockets through `reusePort` alone; a flow listener given another listener's
+  port is refused at start (`server/lib/listenerPorts.ts`). A test that needs
+  ports takes them from `tests/_free-port.ts`, which checks UDP as well as TCP
+  and never returns the same port twice.
+- **"Could not read it" is not "it is empty".** A journal segment that failed to
+  read came back as an empty list, and an empty segment is what compaction
+  deletes. Anything that reads a file and then deletes it reads through a
+  result that can say *error* (`readJournalSegmentChecked`, `readEarlyFile`),
+  and keeps the file on error or on a short read. The same goes for handing
+  lines to another process: the sender keeps its copy until the receiver says
+  they are in its journal (`syslog-early-ack`).
+
+`tests/an-early-line-outlives-the-process-that-read-it.test.ts` and
+`tests/a-journal-keeps-what-it-could-not-read.test.ts` hold both.
+
 ## Both package managers have to work
 
 The repo ships `package-lock.json` **and** `pnpm-lock.yaml`, and a policy declared for

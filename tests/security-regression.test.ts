@@ -6519,7 +6519,7 @@ function goCaseWords(src: string, probe: string): string[] {
       "syslogServer.ts: a held line is journaled and kept, and the drain timer is not armed for it — F-001");
     ok(/if \(!_held && _heldQueue\.length === 0\) for \(const f of journal\.takeStale/.test(sy),
       "…and the journal retry does not replay lines that are being held (each would be stored twice)");
-    ok(/journal\.takeStale\(RAW_JOURNAL_RETRY_MS, \(t\) => _busyTok\.has\(t\)\)/.test(sy)
+    ok(/journal\.takeStale\(RAW_JOURNAL_RETRY_MS, \(t\) => _busyTok\.has\(t\) \|\| _mlHeldTok\.has\(t\)\)/.test(sy)
       && /for \(const t of tokens \?\? \[\]\) if \(t >= 0\) \{ _busyTok\.add\(t\);/.test(sy)
       && /finally \{\s*for \(const t of inHand\) _busyTok\.delete\(t\);/.test(sy),
       "…nor lines a batch still has in hand: a slow batch is not a failed one (a 5,000-line batch was stored twice)");

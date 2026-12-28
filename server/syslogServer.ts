@@ -27,12 +27,13 @@
 import dgram from "dgram";
 import cluster from "node:cluster";
 import { setHealthFact } from "./nodeHealth";
-import { takeEarlySocket, forgetStoredSyslogSocket, type EarlyLine } from "./syslogEarlyIntake";
+import { takeEarlySocket, forgetStoredSyslogSocket, earlyJournalDir, EARLY_FILE_ENV, type EarlyLine } from "./syslogEarlyIntake";
+import { adoptEarlyLeftovers } from "./syslogEarlyLeftovers";
 import { ledgerRefuse } from "./ingestLedger";
 import { readFileSync } from "fs";
 import fs from "node:fs";
 import path from "node:path";
-import { createIngestJournal, readJournalSegment, type IngestJournal } from "./ingestJournal";
+import { createIngestJournal, readJournalSegmentChecked, type IngestJournal } from "./ingestJournal";
 import { createSpoolOwnership, spoolOwnerFromEnv, spoolLeaseTtlMs } from "./spoolOwnership";
 import os from "os";
 import { fileURLToPath } from "url";
@@ -408,6 +409,13 @@ const _mlStartCache = new Map<string, RegExp>();
 // `tokens` are the journal tokens of the held lines: a held line is still only in
 // memory, so its journal entry stays open until the event it belongs to is stored.
 const _mlPending = new Map<string, { lines: string[]; bytes: number; timer: NodeJS.Timeout; tokens: number[] }>();
+// Journal tokens of lines the joiner is holding for their event to end. They are
+// in hand, like a batch being processed: the journal's stale retry must not take
+// their segment. It did whenever a source's flushMs was longer than the retry
+// interval — the held line was replayed, held again and stored once per replay
+// (measured 2026-12-28 with flushMs 10 s and a 2 s retry: the last line of a
+// 300-line stream stored three times).
+const _mlHeldTok = new Set<number>();
 
 // Exported for tests/syslog-multiline-redos.test.ts (ReDoS-guard regression).
 export function _mlStartRe(cfg: import("./sourceConfigCache").ResolvedSourceConfig): RegExp {
@@ -444,7 +452,7 @@ function _joinMultiline(rawLines: string[], cfg: import("./sourceConfigCache").R
   const maxBytes = ml.maxBytes ?? 32_768;
   const out: string[] = [];
   let pending = _mlPending.get(sourceIp);
-  if (pending) { clearTimeout(pending.timer); }
+  if (pending) { clearTimeout(pending.timer); for (const t of pending.tokens) _mlHeldTok.delete(t); }
   let cur: string[] = pending?.lines ?? [];
   let curBytes = pending?.bytes ?? 0;
   let curTok: number[] = pending?.tokens ?? [];
@@ -486,6 +494,7 @@ function _joinMultiline(rawLines: string[], cfg: import("./sourceConfigCache").R
         const p = _mlPending.get(sourceIp);
         if (p && p.lines === held) {
           _mlPending.delete(sourceIp);
+          for (const t of p.tokens) _mlHeldTok.delete(t);   // processBatch below takes them in hand itself
           if (held.length > 1) sourceEnforcementStats.multilineJoins += held.length - 1;
           // The held lines' journal entries close only when this event is stored.
           processBatch([held.join("\n")], sourceIp, undefined, p.tokens).catch((err: any) => {
@@ -495,6 +504,7 @@ function _joinMultiline(rawLines: string[], cfg: import("./sourceConfigCache").R
       }, ml.flushMs ?? 1_500);
       timer.unref();
       _mlPending.set(sourceIp, { lines: held, bytes: curBytes, timer, tokens: heldTok });
+      for (const t of heldTok) if (t >= 0) _mlHeldTok.add(t);
       if (tok) tok.held = heldTok;
     }
   } else {
@@ -1254,7 +1264,7 @@ function rawJournal(): IngestJournal<JournaledLine> | null {
     // slow batch is not a failed one. With the retry at 2 s, a 5,000-line batch
     // that took longer was replayed while it ran and stored twice.
     // Nor while stopping: the pool that would process them is being taken down.
-    if (!_stopping) if (!_held && _heldQueue.length === 0) for (const f of journal.takeStale(RAW_JOURNAL_RETRY_MS, (t) => _busyTok.has(t))) replayRawJournalFile(f);
+    if (!_stopping) if (!_held && _heldQueue.length === 0) for (const f of journal.takeStale(RAW_JOURNAL_RETRY_MS, (t) => _busyTok.has(t) || _mlHeldTok.has(t))) replayRawJournalFile(f);
     const st = journal.stats();
     if (st.lastError && st.lastError !== _rawJournalLastError) sysLog.warn(`[Syslog] line journal: ${st.lastError} (${st.unjournaled} line(s) not journaled so far; they are still processed)`);
     _rawJournalLastError = st.lastError;
@@ -1265,20 +1275,37 @@ function rawJournal(): IngestJournal<JournaledLine> | null {
 const RAW_JOURNAL_RETRY_MS = Math.max(1_000, parseInt(process.env.SYSLOG_JOURNAL_RETRY_MS ?? "60000", 10));
 let _rawJournalLastError: string | null = null;
 
-/** Feed a journal file's lines back through the normal path (which journals them afresh), then delete it. */
+/**
+ * Feed a journal file's lines back through the normal path (which journals them
+ * afresh), then delete it — and only then. A file that cannot be read stays; so
+ * does one whose lines did not all reach the current journal on disk, because it
+ * is still the only durable copy of them (EXSIEM-SYSLOG-122-02). Kept, it is
+ * replayed by the next start: a line may then be stored twice, never dropped.
+ */
 function replayRawJournalFile(file: string): boolean {
   try {
+    const read = readJournalSegmentChecked<JournaledLine>(file);
+    if (!read.ok) {
+      sysLog.warn(`[Syslog] could not read journal file ${file}: ${read.error} — it stays on disk and is replayed by the next start`);
+      return false;
+    }
     const byIp = new Map<string, string[]>();
-    for (const it of readJournalSegment<JournaledLine>(file)) {
+    for (const it of read.items) {
       if (!it || typeof it.l !== "string" || typeof it.ip !== "string") continue;
       const a = byIp.get(it.ip); if (a) a.push(it.l); else byIp.set(it.ip, [it.l]);
     }
+    const journal = rawJournal();
+    const notJournaledBefore = journal?.stats().unjournaled ?? 0;
     let n = 0;
     for (const [ip, lines] of byIp) { n += lines.length; if (_held) addToAccBuf(lines, ip); else feedReplayed(lines, ip); }
     // The lines are in the current journal segment now; only then does the old file go.
-    rawJournal()?.flush();
-    fs.unlinkSync(file);
+    const landed = journal ? journal.flush() && journal.stats().unjournaled === notJournaledBefore : true;
     syslogDropStats.journalReplayed += n;
+    if (!landed) {
+      sysLog.warn(`[Syslog] journal file ${file} was replayed, but its ${n} line(s) did not all reach the current journal (${journal?.stats().lastError ?? "not journaled"}) — it stays on disk as their durable copy`);
+      return true;
+    }
+    fs.unlinkSync(file);
     return true;
   } catch (e: any) {
     sysLog.warn(`[Syslog] could not replay journal file ${file}: ${e?.code ?? e?.message} — it stays on disk`);
@@ -1520,6 +1547,11 @@ export function startSyslogServer(opts: { held?: boolean } = {}): void {
     _held = true; _holdStats.held = 0; _holdStats.released = 0; _holdStats.heldSince = Date.now(); _holdStats.releasedAt = 0; _holdStats.reason = "";
   }
   rawJournal();
+  if (!_earlyLeftoverTimer) {
+    replayEarlyLeftovers();
+    _earlyLeftoverTimer = setInterval(() => { if (!_stopping) replayEarlyLeftovers(); }, 30_000);
+    _earlyLeftoverTimer.unref?.();
+  }
   // Double-start guard: the UDP socket binds with reuseAddr/reusePort, so a
   // second start would bind a SECOND listener in this process and every
   // datagram would be ingested once per listener (duplicate logs), not fail
@@ -1540,7 +1572,8 @@ export function startSyslogServer(opts: { held?: boolean } = {}): void {
   // has queued on it.
   const earlyTaken = cluster.isPrimary ? takeEarlySocket() : null;
   const openUdp = (early: typeof earlyTaken) => {
-  const sock = early ? early.socket : dgram.createSocket({ type: "udp4", reuseAddr: true, reusePort: true } as any);
+  // reusePort only — see syslogEarlyIntake.ts open(): with reuseAddr a later socket could take the port's datagrams.
+  const sock = early ? early.socket : dgram.createSocket({ type: "udp4", reusePort: true } as any);
   udpServer = sock;
 
   sock.on("message", onUdpMessage);
@@ -1617,7 +1650,8 @@ export function startSyslogServer(opts: { held?: boolean } = {}): void {
       );
     }
   };
-  if (early) { onUdpBound(); adoptEarlyLines(early.lines); }
+  // The early intake keeps its own copy of these lines until told they are in this journal.
+  if (early) { onUdpBound(); if (adoptEarlyLinesDurably(early.lines)) early.stored(); }
   else sock.bind(SYSLOG_PORT, "0.0.0.0", onUdpBound);
   };
   openUdp(earlyTaken);
@@ -1829,6 +1863,7 @@ export function closeSyslogIntakeNow(): void {
   // not done — a segment is replayed whole, and its done lines must not be
   // stored again by the next start.
   try { _rawJournal?.checkpoint(); _rawJournal?.compact(); } catch { /* reported by the journal's own stats */ }
+  if (_listenersStarted) giveSyslogAccount();
   if (_stopStats.keptForNextStart > 0 || _stopStats.notKept > 0) {
     sysLog.info(`[Syslog] ${_stopStats.keptForNextStart} line(s) arrived while stopping and are journaled for the next start` +
       (_stopStats.notKept > 0 ? `; ${_stopStats.notKept} could not be journaled and are lost` : ""));
@@ -1839,8 +1874,36 @@ export function closeSyslogIntakeNow(): void {
 // server/syslogEarlyIntake.ts opens the port at the top of the process and
 // keeps what arrives. Once the listener below is bound, they come here: in one
 // process directly, in a cluster as messages from the primary.
-const _earlyStats = { adopted: 0 };
+const _earlyStats = { adopted: 0, leftoverFiles: 0, leftoverLines: 0, leftoverTorn: 0, leftoverKept: 0 };
 export function getSyslogEarlyAdoptStats() { return { ..._earlyStats }; }
+
+/**
+ * Adopt early lines and say whether they are durably this listener's: journaled,
+ * and the journal's write landed. With no journal (the fast lane, or a
+ * development run) there is nothing more durable to wait for.
+ */
+function adoptEarlyLinesDurably(items: EarlyLine[]): boolean {
+  const journal = rawJournal();
+  const before = journal?.stats().unjournaled ?? 0;
+  adoptEarlyLines(items);
+  return journal ? journal.flush() && journal.stats().unjournaled === before : true;
+}
+
+/**
+ * Early lines a previous process received and never handed on
+ * (syslogEarlyLeftovers.ts): replayed at start, and looked for again every
+ * 30 s — a file in another instance's directory is taken only after a lease,
+ * and one that could not be read is tried again.
+ */
+let _earlyLeftoverTimer: ReturnType<typeof setInterval> | null = null;
+function replayEarlyLeftovers(): void {
+  const { root, own } = earlyJournalDir();
+  const r = adoptEarlyLeftovers({ root, own, live: process.env[EARLY_FILE_ENV] || null, leaseMs: spoolLeaseTtlMs() },
+    (lines) => adoptEarlyLinesDurably(lines), (m) => sysLog.warn(`[Syslog] ${m}`));
+  _earlyStats.leftoverFiles += r.files; _earlyStats.leftoverLines += r.lines; _earlyStats.leftoverTorn += r.torn; _earlyStats.leftoverKept = r.kept;
+  if (r.files > 0) sysLog.warn(`[Syslog] ${r.lines} line(s) the previous process had received before its listeners opened, and never handed on, were on disk in ${r.files} file(s) — replaying them` +
+    (r.torn ? ` (${r.torn} line(s) were torn by the stop that left them and could not be read)` : ""));
+}
 
 function adoptEarlyLines(items: EarlyLine[]): void {
   const byIp = new Map<string, string[]>();
@@ -1874,7 +1937,30 @@ function adoptEarlyLines(items: EarlyLine[]): void {
   if (!_held && _heldQueue.length > 0 && !_heldFeedTimer) void feedHeld();
 }
 
+/** Datagrams this process read off a syslog UDP socket — for the account it gives when it stops. */
+let _udpRead = 0;
+let _accountGiven = false;
+/**
+ * One line, on the way out, saying what this process read off the wire and
+ * what became of it. A restart is judged by comparing what was SENT with what
+ * is stored; that cannot tell "never read by any process" (the port was
+ * closed) from "read and let go" (a defect). With this, what each process read
+ * can be added up and set beside what is stored (restart investigation,
+ * section 4). Written to stdout directly: the logger's file may not be flushed
+ * by the time the process leaves.
+ */
+function giveSyslogAccount(): void {
+  if (_accountGiven) return;
+  _accountGiven = true;
+  const j = _rawJournal?.stats();
+  try {
+    process.stdout.write(`[Syslog] account: listener read ${_udpRead} datagram(s) off the socket; ${_earlyStats.adopted} early line(s) taken over, ${_earlyStats.leftoverLines} replayed from a previous process's early file; ` +
+      `journaled ${j?.appended ?? 0}, done ${j?.done ?? 0}, not journaled ${j?.unjournaled ?? 0}; ${_stopStats.keptForNextStart} kept for the next start, ${_stopStats.notKept} not kept\n`);
+  } catch { /* stdout is gone */ }
+}
+
 function onUdpMessage(msg: Buffer, rinfo: dgram.RemoteInfo): void {
+  _udpRead++;
   // Remember which socket this sender used, for source auto-discovery —
   // by the time processBatch resolves the tenant, the protocol is gone.
   noteSyslogProtocol(rinfo.address, "syslog_udp");
@@ -1901,7 +1987,10 @@ if (cluster.isWorker) {
   process.on("message", (msg: any, handle: any) => {
     if (!msg) return;
     if (msg.type === "syslog-early-socket" && handle && typeof handle.on === "function") adoptEarlySocket(handle as dgram.Socket);
-    else if (msg.type === "syslog-early-lines" && Array.isArray(msg.items)) adoptEarlyLines(msg.items);
+    else if (msg.type === "syslog-early-lines" && Array.isArray(msg.items)) {
+      // Acknowledged only once they are in this worker's journal: until then the primary keeps them.
+      if (adoptEarlyLinesDurably(msg.items) && msg.ack) { try { process.send?.({ type: "syslog-early-ack", n: msg.items.length }); } catch { /* the primary is gone; it kept them on disk */ } }
+    }
   });
 }
 

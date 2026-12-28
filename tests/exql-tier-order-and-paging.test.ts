@@ -170,9 +170,13 @@ try {
         // both tiers and is complete. It used to be PostgreSQL-only, labelled incomplete.
         ok(agg.success && !agg.plan?.incomplete && agg.plan?.tiers?.join() === "hot_warm,cold_parquet", `count by over 60 days reads the archive too and says so  [${agg.plan?.tiers?.join()}: ${agg.plan?.reason?.slice(0, 60)}]`);
         const dc: any = await executeExQL("logs source=order-gate last 60d | stats dc(user) as users", TENANT);
-        ok(dc.success && dc.plan?.incomplete === true, `a distinct count over 60 days, which does not add up across tiers, still carries an incomplete plan  [${dc.plan?.reason?.slice(0, 60)}]`);
+        // Since 2026-12-28 a distinct count and a timechart read the archive as well
+        // (server/exqlArchiveStatistics.ts): both tiers named, nothing incomplete.
+        ok(dc.success && !dc.plan?.incomplete && dc.plan?.tiers?.join() === "hot_warm,cold_parquet", `a distinct count over 60 days is worked out across both tiers  [${dc.plan?.reason?.slice(0, 60)}]`);
         const tc: any = await executeExQL("logs source=order-gate last 60d | timechart span=1d count", TENANT);
-        ok(tc.success && tc.plan?.incomplete === true && (tc.warnings ?? []).some((x: string) => /hot\/warm tier/.test(x)), `a 60-day timechart says its older buckets are hot-only  [${tc.plan?.reason?.slice(0, 80)}]`);
+        ok(tc.success && !tc.plan?.incomplete && tc.plan?.tiers?.join() === "hot_warm,cold_parquet" && !(tc.warnings ?? []).some((x: string) => /hot\/warm tier/.test(x)), `a 60-day timechart has the archive's buckets too  [${tc.plan?.reason?.slice(0, 80)}]`);
+        const fu: any = await executeExQL("logs source=order-gate last 60d | stats first(user) as u", TENANT);
+        ok(fu.success && fu.plan?.incomplete === true, `first(user), which depends on the order of single events, still carries an incomplete plan  [${fu.plan?.reason?.slice(0, 60)}]`);
       } finally { Object.defineProperty(clickhouse, "isEnabled", { get: realEnabled.get!.bind(clickhouse), configurable: true }); }
     }
 

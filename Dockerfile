@@ -24,6 +24,11 @@ WORKDIR /app
 COPY package*.json ./
 RUN npm ci --production=false
 COPY . .
+# The image build has no .git: name the commit to have it shown beside the
+# version (--build-arg BUILD_COMMIT=$(git rev-parse HEAD)). Unset, the version
+# is shown alone.
+ARG BUILD_COMMIT=""
+ENV BUILD_COMMIT=$BUILD_COMMIT
 RUN npm run build
 
 FROM node:22-alpine@sha256:2dcba0c1231f6aeb65339ab6c76a46f4c1e5f697de5a48243abdcbf50edbc498 AS production

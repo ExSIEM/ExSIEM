@@ -443,6 +443,24 @@ jobs:
       - if: *j3s3
         name: The service can read its public certificate
         run: npx tsx tests/the-service-can-read-its-public-certificate.test.ts
+      - if: *j3s3
+        name: A journal segment that could not be read is kept
+        run: npx tsx tests/a-journal-keeps-what-it-could-not-read.test.ts
+      - if: *j3s3
+        name: An early syslog line outlives the process that read it
+        run: npx tsx tests/an-early-line-outlives-the-process-that-read-it.test.ts
+      - if: *j3s3
+        name: Readiness waits for the syslog listener
+        run: npx tsx tests/readiness-waits-for-the-syslog-listener.test.ts
+      - if: *j3s3
+        name: A pending total is completed
+        run: npx tsx tests/a-pending-total-is-completed.test.ts
+      - if: *j3s3
+        name: The build says which commit it is
+        run: npx tsx tests/the-build-says-which-commit-it-is.test.ts
+      - if: *j3s3
+        name: The search page puts events on the first screen
+        run: npx tsx tests/the-search-page-puts-events-on-the-first-screen.test.ts
       # The documented first-run command, and the one this job just ran. An
       # override that names a direct dependency without matching its spec makes
       # `npm install` exit EOVERRIDE before installing anything — which shipped,
@@ -556,7 +574,7 @@ jobs:
       # browser half of this gate runs in http-integration (it needs Chromium
       # and a server).
       - if: *j3s3
-        name: 'The "Powered by ExSIEM" mark survives a rebrand (AppShell rendered for 5 roles × 5 brandings × both sidebar states; the guard''s verdict per hiding technique; CSS naming the mark refused at save; tenant styles leave with the shell)'
+        name: 'The "Powered by ExSIEM" mark survives a rebrand (AppShell rendered for 5 roles × 5 brandings × both sidebar states; the guard''s verdict per hiding technique; CSS naming the mark refused at save)'
         run: npx tsx tests/exsiem-attribution-always-shown.test.ts
       - if: *j3s3
         name: Agent Hub (one AGENT HUB sidebar section with every agent page beneath the hub, the live per-agent posture endpoint assembled honestly and analyst-gated, the hub page does not repeat the section)
@@ -863,7 +881,7 @@ jobs:
         name: Ingest spool reports exact durability and honours segmentMaxBytes
         run: npx tsx tests/ingest-spool-accounting.test.ts
       - if: *j3s3
-        name: 'The spools keep their events through I/O failures (server and agent: a read that fails does not delete the segment; a delete that fails stays in the accounting and is retried; a short write is finished or acknowledged as nothing; one oversized batch does not empty the agent spool)'
+        name: 'The spools keep their events through I/O failures (server and agent: a read that fails does not delete the segment; a delete that fails stays in the accounting and is retried)'
         run: npx tsx tests/spool-survives-io-failures.test.ts
       - if: *j3s3
         name: Offense triage context (risk seed, detection category, IOC count, MITRE techniques on correlation alerts)
@@ -1704,7 +1722,7 @@ jobs:
         name: Sigma dead-rule guard (a parenthesized condition imports as what it says; an unreadable, empty or over-wide one fails into errors[] not an enabled silent-blackout rule)
         run: npx tsx tests/sigma-dead-rule-guard.test.ts
       - if: *j4s3
-        name: 'A Sigma condition means what it says once imported (25 conditions — OR across fields, parentheses, exclusions of several conditions, 1 of / all of — checked against an independent evaluator on 48 events each through the engine''s own compileRule; an exclusion''s alternatives never both match)'
+        name: 'A Sigma condition means what it says once imported (25 conditions — OR across fields, parentheses, exclusions of several conditions, 1 of / all of)'
         run: npx tsx tests/a-sigma-condition-means-what-it-says.test.ts
       # ── Rule liveness: every one of these drives a REAL parsed line through the
       # REAL compiled matcher for a specific rule pack. Five of them existed for
@@ -1765,7 +1783,7 @@ jobs:
         name: ATT&CK Navigator layer export (format 4.5 shape; one colour + score per COVERED/BLIND/GAP/UNMONITORED, legend complete, BLIND never scores as COVERED; route beside the CSV export with the same middleware and read scopes; client uses apiDownload)
         run: npx tsx tests/attack-navigator-layer.test.ts
       - if: *j4s3
-        name: 'Sigma export round-trips (a rule exports as portable Sigma with its lossless native form under x-exsiem; export → import is exact while the body is untouched and the edited body wins otherwise; the importer now negates a single-field filter exactly instead of dropping it, and keeps catalogued field names)'
+        name: 'Sigma export round-trips (a rule exports as portable Sigma with its lossless native form under x-exsiem; export → import is exact while the body is untouched and the edited body wins otherwise)'
         run: npx tsx tests/sigma-export-roundtrip.test.ts
       - if: *j4s3
         name: Agent edge log pipeline (drop/sample/redact/enrich engine, deterministic sampling, fail-open, agent-own bypass)
@@ -1907,24 +1925,24 @@ jobs:
         name: Windows MSI property baking (per-agent and fleet bakes, re-bake replaces, IDT injection refused, source never modified)
         run: npx tsx tests/agent-msi-bake.test.ts
       - if: *j4s4
-        name: 'System → Certificates signs the Windows installers (every download route passes through the signer; an internal-CA or uploaded PFX certificate verifies against its own CA and no other, on a baked MSI too; configured-but-unable refuses rather than serving unsigned; keys encrypted at rest, never in a response; a change of HTTPS root is announced)'
+        name: 'System → Certificates signs the Windows installers (every download route passes through the signer; an internal-CA or uploaded PFX certificate verifies against its own CA and no other)'
         run: npx tsx tests/certificates-sign-the-agent-installers.test.ts
       - if: *j4s4
-        name: 'Certificates warn before they expire (the TLS probe reads the certificate nginx serves when SSL_CERT_PATH is unset; the internal CA warns 90 days out, code signing 30, expired is critical; an unreadable row is unknown, not absent)'
+        name: 'Certificates warn before they expire (the TLS probe reads the certificate nginx serves when SSL_CERT_PATH is unset; the internal CA warns 90 days out, code signing 30, expired is critical)'
         run: npx tsx tests/certificates-warn-before-they-expire.test.ts
       # After the msitools/wixl step above (its MSI half builds fixture packages);
       # PowerShell (pwsh) is preinstalled on the hosted Ubuntu image and runs the
       # PowerShell installer's certificate callback. Builds and RUNS the real
       # executable against an HTTPS server using install.sh's own certificate.
       - if: *j4s4
-        name: 'A Windows agent reaches a self-signed server (the server decides what to trust from its own handshake; the .exe, PowerShell and MSI installers carry it; the real executable installs and the agent it installed registers over verified TLS; WinHTTP proxy, TLS-inspection retry, UAC relaunch, agent.log)'
+        name: 'A Windows agent reaches a self-signed server (the server decides what to trust from its own handshake; the .exe, PowerShell and MSI installers carry it)'
         run: npx tsx tests/a-windows-agent-reaches-a-self-signed-server.test.ts
       # The same defect on the other side of the fleet: the macOS .command, the
       # Linux .sh, the one-line install-agent.sh and the .deb did not carry the
       # certificate, and stopped at their first curl/wget. Runs the REAL scripts
       # (launchctl/systemctl stubbed) and the agent each one installed.
       - if: *j4s4
-        name: 'A Mac or Linux agent reaches a self-signed server (the .command, .sh, install-agent.sh and .deb carry the certificate; each installs against install.sh''s certificate and the agent it installed registers over verified TLS; impostors refused; pin by key; wget path; Terminal, not double-click, on the Mac)'
+        name: 'A Mac or Linux agent reaches a self-signed server (the .command, .sh, install-agent.sh and .deb carry the certificate)'
         run: npx tsx tests/a-mac-or-linux-agent-reaches-a-self-signed-server.test.ts
       # A beta tester's Linux install waited 135 s on a dropped port 443 and then
       # printed only "Couldn't connect to server". The shell installers now stop
@@ -1937,7 +1955,7 @@ jobs:
       # back with a reader of its own, its BOM compared block for block with a
       # real Apple BOM, and its postinstall run as Installer runs it.
       - if: *j4s4
-        name: 'ExSIEMAgent.pkg is a valid macOS Installer package (xar + checksums, Distribution for x86_64 and arm64, BOM block for block against a real Apple BOM, Scripts carry the Terminal path''s own script; its postinstall installs an agent that registers over verified TLS)'
+        name: 'ExSIEMAgent.pkg is a valid macOS Installer package (xar + checksums, Distribution for x86_64 and arm64, BOM block for block against a real Apple BOM, Scripts carry the Terminal path''s own script)'
         run: npx tsx tests/a-mac-pkg-is-a-valid-installer-package.test.ts
       - if: *j4s4
         name: Agent connection-state (SLA-tied Online/Stale/Offline/Never boundaries, clock skew, clamp)
@@ -1952,62 +1970,62 @@ jobs:
         name: 'The Agents page starts on the double-click installer for the computer you browse from: ExSIEMAgent.pkg on a Mac, ExSIEMAgent.exe on Windows (the catalogue order decides; the documents name only options the page has)'
         run: npx tsx tests/each-computer-starts-on-its-double-click-installer.test.ts
       - if: *j4s4
-        name: 'An installed agent checks its host for vulnerabilities from the first day: inventory on by default (agent, server fleet default, Configure dialog), the daily scans run minutes after start and survive a restart, a 3 MiB inventory is read whole, a Mac reports its macOS version'
+        name: 'An installed agent checks its host for vulnerabilities from the first day: inventory on by default (agent, server fleet default, Configure dialog)'
         run: npx tsx tests/agents-scan-for-vulnerabilities-from-the-first-day.test.ts
       - if: *j4s4
         name: 'The dependency scan resolves nothing from a cut-short walk (and an empty list is never evidence, invariant 328), reads every pnpm package (v9 quoted scoped names, v5/v6 peer suffixes), skips Go module and gem caches'
         run: npx tsx tests/dependency-scan-trusts-only-a-finished-walk.test.ts
       - if: *j4s4
-        name: 'A removed app''s dependency findings close on the agent''s evidence that every lockfile that listed them is gone from disk (looked up by path, from a finished walk) — and an ecosystem merely absent from a list still resolves nothing (invariant 328)'
+        name: 'A removed app''s dependency findings close on the agent''s evidence that every lockfile that listed them is gone from disk (looked up by path, from a finished walk)'
         run: npx tsx tests/a-removed-apps-dependency-findings-close.test.ts
       - if: *j4s4
-        name: 'Packages installed without a lockfile are scanned: virtualenvs and other site-packages/dist-packages by their METADATA (never dpkg''s or rpm''s /usr/lib/python3/dist-packages), node_modules with no lockfile beside it and global npm prefixes, the installed version over a stale pin, no symlink followed, a deleted venv closes its findings, inside the walk''s caps'
+        name: 'Packages installed without a lockfile are scanned: virtualenvs and other site-packages/dist-packages by their METADATA (never dpkg''s or rpm''s /usr/lib/python3/dist-packages)'
         run: npx tsx tests/packages-installed-without-a-lockfile-are-scanned.test.ts
       - if: *j4s4
-        name: 'A deployed Java app''s .jar, .war and .ear files are read for their pom.properties (nested WEB-INF/lib and BOOT-INF/lib, shaded jars, never the whole file), so log4j-core-2.14.1.jar is CVE-2021-44228 with fix 2.15.0 (2.12.1 → 2.12.2); a jar without one is counted, never guessed; zip bombs, zip64, encrypted and damaged archives are skipped; distribution and cache jars are not read; a deleted Java app''s findings close'
+        name: 'A deployed Java app''s .jar, .war and .ear files are read for their pom.properties (nested WEB-INF/lib and BOOT-INF/lib, shaded jars, never the whole file)'
         run: npx tsx tests/java-archives-are-read-for-their-dependencies-and-log4shell-is-found.test.ts
       - if: *j4s4
-        name: 'Dependency version orderings agree with each ecosystem''s own implementation (PEP 440 = packaging, RubyGems = Gem::Version, Maven = ComparableVersion, Packagist = Composer + version_compare) on version pairs from OSV''s real archives; SemVer and NuGet by their specifications'
+        name: 'Dependency version orderings agree with each ecosystem''s own implementation (PEP 440 = packaging, RubyGems = Gem::Version, Maven = ComparableVersion)'
         run: npx tsx tests/osv-app-version.test.ts
       - if: *j4s4
-        name: 'A finding is marked fixed only by an inventory read whole: a listing cut off at its timeout or past the cap, a Mac without versions, a program without one, and the rescan of such a snapshot resolve nothing; the Agent Hub says No software listed / (partial) and counts NVD findings'
+        name: 'A finding is marked fixed only by an inventory read whole: a listing cut off at its timeout or past the cap, a Mac without versions, a program without one'
         run: npx tsx tests/vulnerability-scans-resolve-only-what-they-assessed.test.ts
       - if: *j4s4
-        name: 'Installed Windows/macOS software is matched to its own product, version and platform: an updater is not its product (Edge Update), Firefox ESR is firefox_esr, a build in parentheses is not the version, another platform''s CVE (target_sw, AND running-on) is not this host''s'
+        name: 'Installed Windows/macOS software is matched to its own product, version and platform: an updater is not its product (Edge Update), Firefox ESR is firefox_esr'
         run: npx tsx tests/installed-software-matches-its-own-product-and-platform.test.ts
       - if: *j4s4
-        name: 'A Mac''s own macOS release is matched against NVD (cpe:2.3:o:apple:macos / mac_os_x, asked for as an OS and held by the store); a release-less OS string, a release older than 10 and an entry for one security-update level resolve nothing'
+        name: 'A Mac''s own macOS release is matched against NVD (cpe:2.3:o:apple:macos / mac_os_x, asked for as an OS and held by the store); a release-less OS string'
         run: npx tsx tests/a-macs-own-macos-release-is-matched-against-nvd.test.ts
       - if: *j4s4
-        name: 'Oracle Java is matched by its release line and update: Windows'' names recognised, 8.0.3810.9 read as 8u381, oracle:jre and oracle:jdk, an exact entry an inclusive upper bound within its line, the Performance Pack another build, one finding per line'
+        name: 'Oracle Java is matched by its release line and update: Windows'' names recognised, 8.0.3810.9 read as 8u381, oracle:jre and oracle:jdk, an exact entry an inclusive upper bound within its line'
         run: npx tsx tests/oracle-java-is-matched-by-its-release-line.test.ts
       - if: *j4s4
         name: 'python.org''s Python on Windows is matched at the release its installer''s version encodes (3.12.7150.0 is 3.12.7; a pre-release undecided), where it used never to be matched'
         run: npx tsx tests/python-org-python-on-windows-is-matched-at-its-own-release.test.ts
       - if: *j4s4
-        name: 'Adobe Acrobat and Reader are matched on their own track: the build''s third segment picks Continuous (acrobat_dc / acrobat_reader_dc) or Classic (acrobat / acrobat_reader), only that sw_edition''s entries apply, findings keep their names'
+        name: 'Adobe Acrobat and Reader are matched on their own track: the build''s third segment picks Continuous (acrobat_dc / acrobat_reader_dc) or Classic (acrobat / acrobat_reader)'
         run: npx tsx tests/adobe-acrobat-is-matched-on-its-own-track.test.ts
       - if: *j4s4
-        name: 'Zoom Workplace and Docker Desktop are matched under every CPE NVD files them under (workplace_desktop, meetings, zoom; desktop, docker_desktop), one finding per CVE; a plug-in or add-in is not its product; the reference''s product count is the store''s'
+        name: 'Zoom Workplace and Docker Desktop are matched under every CPE NVD files them under (workplace_desktop, meetings, zoom; desktop, docker_desktop), one finding per CVE'
         run: npx tsx tests/zoom-and-docker-desktop-are-matched-under-every-cpe-nvd-uses.test.ts
       - if: *j4s4
-        name: 'A Mac''s Homebrew formulae (read from the Cellar, every keg, no casks) and MacPorts'' active ports are inventoried and matched by package name; a finding names the formula or port; an unreadable Cellar or a cut-off port listing is partial; one install listed twice is one finding'
+        name: 'A Mac''s Homebrew formulae (read from the Cellar, every keg, no casks) and MacPorts'' active ports are inventoried and matched by package name; a finding names the formula or port'
         run: npx tsx tests/macs-list-and-match-homebrew-and-macports-packages.test.ts
       - if: *j4s4
-        name: 'A Linux host''s snaps (/snap/<name>/current and its snap.yaml) and Flatpaks (the system''s and every user''s installation) are inventoried and matched against NVD by snap name or application ID; the distribution''s packages stay OSV''s; an unreadable read is partial; an ESR snap is firefox_esr'
+        name: 'A Linux host''s snaps (/snap/<name>/current and its snap.yaml) and Flatpaks (the system''s and every user''s installation) are inventoried and matched against NVD by snap name or application ID'
         run: npx tsx tests/linux-snaps-and-flatpaks-are-inventoried-and-matched-against-nvd.test.ts
       # PowerShell (pwsh) is preinstalled on the hosted Ubuntu image: section 1 runs the registry script in it.
       - if: *j4s4
         name: 'A Windows agent lists software installed for each signed-in user (HKEY_USERS), not only the machine''s: the registry script run in PowerShell, merged with Get-Package, partial when the registry listing is empty or cut off'
         run: npx tsx tests/windows-agents-list-software-installed-for-each-user.test.ts
       - if: *j4s4
-        name: 'A Windows agent lists the software of users who are signed out, from a COPY of their hive (never the live NTUSER.DAT): copied, loaded as HKU\ExSIEM_<sid>, read, unloaded, deleted, in try/finally; whole only when every signed-out profile was read'
+        name: 'A Windows agent lists the software of users who are signed out, from a COPY of their hive (never the live NTUSER.DAT): copied, loaded as HKU\ExSIEM_<sid>, read, unloaded, deleted, in try/finally'
         run: npx tsx tests/windows-agents-list-software-of-users-who-are-signed-out.test.ts
       - if: *j4s4
-        name: 'A Windows agent lists the Store and MSIX apps (Get-AppxPackage -AllUsers, run in PowerShell with a stand-in): no frameworks, resource packs, bundles or inbox system apps; partial unless the listing returned cleanly; the Store''s Python matched as python:python with its version translated'
+        name: 'A Windows agent lists the Store and MSIX apps (Get-AppxPackage -AllUsers, run in PowerShell with a stand-in): no frameworks, resource packs, bundles or inbox system apps'
         run: npx tsx tests/windows-agents-list-store-and-msix-apps.test.ts
       - if: *j4s4
-        name: 'A Windows host behind on updates carries every CVE it lacks: the agent reads the full build (UBR) from the registry, and the pending cumulative update carries every CVE of the MSRC window fixed in a newer build, not only its own month''s'
+        name: 'A Windows host behind on updates carries every CVE it lacks: the agent reads the full build (UBR) from the registry'
         run: npx tsx tests/a-windows-host-behind-on-updates-carries-every-cve-it-lacks.test.ts
       - if: *j4s4
         name: Windows event channels (cursor per channel, whitelisted specs, ship once, resume after restart, no Sysmon double-ship)
@@ -2072,10 +2090,10 @@ jobs:
         name: SOAR condition DSL handles interpolated literal LHS + real falsy values (no dead trueAction branch)
         run: npx tsx tests/soar-condition-expr.test.ts
       - if: *j4s4
-        name: 'Case triage contract — the case page still asks for the evidence (it fetched only 4 endpoints and never the offense artifacts), containment is offered only where an effector exists and a failure reports as one, a question outside the SOC never looks sent when nothing carried it, and the info-requests hook stays above the early returns (below it React threw and the whole case body vanished)'
+        name: 'Case triage contract — the case page still asks for the evidence (it fetched only 4 endpoints and never the offense artifacts)'
         run: npx tsx tests/case-triage-workflow.test.ts
       - if: *j4s4
-        name: 'SOAR console list contract — dense rows survive (the old card spent ~220px per playbook), the success rate is coloured by its value (22% wore a green check), no row action was lost to consolidation, and relativeTime is right at its boundaries'
+        name: 'SOAR console list contract — dense rows survive (the old card spent ~220px per playbook), the success rate is coloured by its value (22% wore a green check), no row action was lost to consolidation'
         run: npx tsx tests/soar-console-ui.test.ts
       - if: *j4s4
         name: 'SOAR authored-vocabulary contract — every config key the shipped playbook library writes is read, aliased, or declared unenforceable (584 of 1,256 were read by nothing: all 49 api_call endpoints, every query_logs timeRange)'
@@ -2307,13 +2325,13 @@ jobs:
         name: "CSV records and telemetry scope (v80 — a quoted newline is one record not two, in all three importers; process-global pipeline counters are admin-only; the Log Search TSV header and rows come from one column spec)"
         run: npx tsx tests/v80-csv-records-and-telemetry-scope.test.ts
       - if: *j4s4
-        name: "Platform-telemetry scope (v81 DEF-81-001 — every route reading getPipelineStats/batchLogWriter/getClusterStats/getFileTailerStats/os/process is ENUMERATED from source and must be admin-gated or redacted; withheld counters are absent, never zeroed)"
+        name: "Platform-telemetry scope (v81 DEF-81-001 — every route reading getPipelineStats/batchLogWriter/getClusterStats/getFileTailerStats/os/process is ENUMERATED from source and must be admin-gated or)"
         run: npx tsx tests/platform-telemetry-scope.test.ts
       - if: *j4s4
-        name: "An empty completion is never a valid inference (v84 — a model returning \"\" was recorded valid/non-escalated in ai_inference_events, crediting a broken model in the harness dashboard, the feedback loop and the audit trail; one shared isUsableCompletion for the inference path and the connection test)"
+        name: "An empty completion is never a valid inference (v84 — a model returning \"\" was recorded valid/non-escalated in ai_inference_events, crediting a broken model in the harness dashboard)"
         run: npx tsx tests/empty-completion-not-valid.test.ts
       - if: *j4s4
-        name: 'Offense-detail hook order (v78 EXPANDED-001 — LinkedCaseButton rendered in a REAL browser across the linked-case loading→resolved transition, which used to throw React #310 and replace the whole investigation workspace with the error boundary; plus a rules-of-hooks analyzer over all of client/src)'
+        name: 'Offense-detail hook order (v78 EXPANDED-001 — LinkedCaseButton rendered in a REAL browser across the linked-case loading→resolved transition)'
         run: |
           set -e
           # The gate mounts the real component in headless Chrome. A browser gate
@@ -3361,7 +3379,7 @@ jobs:
         name: Build Pebble (Let's Encrypt's test CA) for the ACME gate
         run: go install github.com/letsencrypt/pebble/v2/cmd/pebble@v2.8.0 github.com/letsencrypt/pebble/v2/cmd/pebble-challtestsrv@v2.8.0
       - if: ${{ !cancelled() && steps.setup6.outcome == 'success' }}
-        name: "Let's Encrypt from System → Certificates (real orders against Pebble: HTTP-01 answered by the app, nonce rejections retried, DNS names only, terms agreed, a private-root change confirmed before ordering; renewal only of the certificate it issued while served, never ordered when it cannot be installed, backing off 1/2/4 days)"
+        name: "Let's Encrypt from System → Certificates (real orders against Pebble: HTTP-01 answered by the app, nonce rejections retried, DNS names only, terms agreed)"
         env:
           EXSIEM_REQUIRE_PEBBLE: "1"
         run: PEBBLE_BIN="$(go env GOPATH)/bin" npx tsx tests/certificates-lets-encrypt.test.ts
@@ -3592,7 +3610,7 @@ jobs:
         name: 'Build 84 audit findings (grant revocation reaches every worker; compliance never says compliant on incomplete evidence and never truncates silently)'
         run: npx tsx tests/b84-audit-findings.test.ts
       - if: *j5s6
-        name: 'Tenant hierarchy reaches every worker (a link set to triage or a parent removed bites on the next request on EVERY cluster worker — real forked workers over real IPC, the EX84-005 fan-out; a worker without a fresh snapshot answers "unknown", never the stale role)'
+        name: 'Tenant hierarchy reaches every worker (a link set to triage or a parent removed bites on the next request on EVERY cluster worker — real forked workers over real IPC, the EX84-005 fan-out)'
         run: npx tsx tests/tenant-hierarchy-cluster-invalidation.test.ts
         timeout-minutes: 5
       - if: *j5s6
@@ -3789,7 +3807,7 @@ jobs:
         name: 'An agent run that finished is not failed over a missing closing bracket (the answer from live run 44770759988 is read as the finish it is; an answer cut off mid-thought, or a tool call, is never repaired)'
         run: npx tsx tests/agent-finish-missing-its-last-bracket.test.ts
       - if: *j5s6
-        name: 'An agent run stops repeating itself (the conversation from live run 44965717106: after the same call twice in a row the model is told to finish and no more steps are spent; a wrap-up answered with a tool call is asked once more; a run that never finishes is failed with what it answered, never given an invented summary)'
+        name: 'An agent run stops repeating itself (the conversation from live run 44965717106: after the same call twice in a row the model is told to finish and no more steps are spent)'
         run: npx tsx tests/agent-run-stops-repeating-itself.test.ts
       - if: *j5s6
         name: 'TimescaleDB is opt-in and drops nothing unasked (no hypertable conversion without ENABLE_TIMESCALEDB_HYPERTABLE=true; no retention policy without TIMESCALEDB_RETENTION_DAYS — it used to default to 365 days)'
@@ -3965,7 +3983,7 @@ jobs:
         name: Api key cannot manage login factors
         run: npx tsx tests/api-key-cannot-manage-login-factors.test.ts
       - if: *j5s6
-        name: 'exsiem-reset-password gets a locked-out admin back in (built into dist, installed by install.sh and exsiem-update, in both Docker images; live: the app''s own password rules and cost, lockout cleared, old sessions signed out, audit event; refuses a weak password, an SSO-only account and an unknown email; the prompt asks twice on a real terminal, never echoes, keeps a pasted second line)'
+        name: 'exsiem-reset-password gets a locked-out admin back in (built into dist, installed by install.sh and exsiem-update, in both Docker images; live: the app''s own password rules and cost)'
         run: npx tsx tests/exsiem-reset-password.test.ts
       - if: *j5s6
         name: Api key cannot subscribe to push
@@ -4525,37 +4543,37 @@ jobs:
         name: Staging table is write-ahead logged (accepted rows survive a crash; unlogged tables are converted; undurable staging is refused)
         run: npx tsx tests/staging-table-survives-a-crash.test.ts
       - if: *j10s5
-        name: 'The whole-event search index finds exactly the events the exact search finds (every term three ways against a real PostgreSQL: exact path, indexed path, the row-by-row matcher; negation; skipped for terms it cannot narrow or cannot be trusted for; off unless ENABLE_KEYWORD_SEARCH_INDEX=true)'
+        name: 'The whole-event search index finds exactly the events the exact search finds (every term three ways against a real PostgreSQL: exact path, indexed path, the row-by-row matcher; negation)'
         run: npx tsx tests/keyword-search-index-is-a-superset.test.ts
       - if: *j10s5
-        name: 'An AI model name is unique per tenant and endpoint, not across the installation (two tenants register the same model through the real storage layer; one tenant, two servers; a true duplicate is still one row; NULL tenant and endpoint still collide)'
+        name: 'An AI model name is unique per tenant and endpoint, not across the installation (two tenants register the same model through the real storage layer; one tenant, two servers)'
         run: npx tsx tests/ai-model-names-are-unique-per-tenant.test.ts
       - if: *j10s5
-        name: 'The default AI destination is one rule (the automatic task assignment picks the model the fallback would - local first when local is preferred, usable credentials - so seeding moves no task to a hosted provider; two seeders at once create each assignment once; a failed insert is reported)'
+        name: 'The default AI destination is one rule (the automatic task assignment picks the model the fallback would - local first when local is preferred)'
         run: npx tsx tests/ai-default-destination-is-one-rule.test.ts
       - if: *j10s5
         name: 'The build states its own heap, so a first install on a 2 GB host does not die with "Reached heap limit" (the web build is run here with the inherited heap starved to 768 MB)'
         run: npx tsx tests/build-does-not-depend-on-the-hosts-memory.test.ts
       - if: *j10s5
-        name: 'No bare require() in the server ES modules, and the cold-storage key file loads from a real ESM bundle (the production bundle has no require: the key FILE setting returned no key, the Google Cloud storage routes threw, and the cluster-CIDR allow-list was always false)'
+        name: 'No bare require() in the server ES modules, and the cold-storage key file loads from a real ESM bundle (the production bundle has no require: the key FILE setting returned no key)'
         run: npx tsx tests/no-bare-require-in-es-modules.test.ts
       - if: *j10s5
-        name: 'The Go processor image is built and run on branches still in security support, go.mod requires the same Go release, and CI builds, scans and records the image (it was golang:1.22 on alpine:3.20, both out of support; goes red on the day support for the pinned branches ends)'
+        name: 'The Go processor image is built and run on branches still in security support, go.mod requires the same Go release, and CI builds, scans and records the image (it was golang:1.22 on alpine:3.20)'
         run: npx tsx tests/go-processor-builds-on-supported-branches.test.ts
       - if: *j10s5
-        name: 'A model install is "installed" only when it is: EOF after one finished layer is not a completed pull, simultaneous starts begin one pull (also across worker processes), "done" requires the registered row read back, and a silent pull is stopped and frees the slot'
+        name: 'A model install is "installed" only when it is: EOF after one finished layer is not a completed pull, simultaneous starts begin one pull (also across worker processes)'
         run: npx tsx tests/ai-model-install-means-installed.test.ts
       - if: *j10s5
-        name: 'On a volume several instances share, every spool directory has one owner: two pods never replay the same segments, a backlog whose pod is gone is adopted exactly once, and adoption never evicts (Helm replicas all opened spool/w0)'
+        name: 'On a volume several instances share, every spool directory has one owner: two pods never replay the same segments, a backlog whose pod is gone is adopted exactly once'
         run: npx tsx tests/spool-directories-have-one-owner.test.ts
       - if: *j10s5
-        name: 'A message sent to a worker that has just died cannot kill the cluster primary (send() on a closed channel does not throw — it raised an uncaught ERR_IPC_CHANNEL_CLOSED in the primary, and one killed worker took the node down)'
+        name: 'A message sent to a worker that has just died cannot kill the cluster primary (send() on a closed channel does not throw — it raised an uncaught ERR_IPC_CHANNEL_CLOSED in the primary)'
         run: npx tsx tests/a-dying-worker-cannot-take-the-primary-down.test.ts
       - if: *j10s5
         name: 'The write-ahead journal keeps exactly what was accepted and not yet durable (a real SIGKILLed process leaves every undone item on disk; done means deleted; the disk bound never evicts)'
         run: npx tsx tests/ingest-journal.test.ts
       - if: *j10s5
-        name: 'The spool is fsynced on a timer by default, so a power cut costs at most a second of it (real fsync calls counted against a real spool directory: none inside the append, one per segment per pass, none when idle; os and always keep their meaning)'
+        name: 'The spool is fsynced on a timer by default, so a power cut costs at most a second of it (real fsync calls counted against a real spool directory: none inside the append, one per segment per pass)'
         run: npx tsx tests/the-spool-reaches-the-disk-on-a-timer.test.ts
       - if: *j10s5
         name: The small-first AI router escalates past a failing model (timeout, error, empty, invalid) and marks total failure
@@ -4581,7 +4599,7 @@ jobs:
         name: With no indicator present the breach risk index is zero
         run: npx tsx tests/breach-index-is-zero-without-evidence.test.ts
       - if: *j10s5
-        name: 'The breach index weights follow the evidence (observed late-stage behaviour outweighs ratios derived from alert volume; C2 + data staging + defense evasion saturated is not "minimal"; one escalated IOC alert on a quiet tenant is)'
+        name: 'The breach index weights follow the evidence (observed late-stage behaviour outweighs ratios derived from alert volume; C2 + data staging + defense evasion saturated is not "minimal")'
         run: npx tsx tests/breach-weights-follow-the-evidence.test.ts
 
       # Response: an approval says what started the run, what it will do and who
@@ -4790,25 +4808,25 @@ jobs:
         name: 'Tenant-switch authorization order (V88-001) — requireAdmin ran BEFORE the effective-role clamp on ~250 routes, admitting an MSSP home admin into a view-only customer tenant; the verdict is now order-independent'
         run: npx tsx tests/tenant-switch-authorization-order.test.ts
       - if: *j10s5
-        name: 'API-key schema upgrade path — 2.1234.0 added issued_role to the model and the migration file but NOT to the boot-time ADD COLUMN block, which is the path an EXISTING install takes; Drizzle then selected a column the upgraded table lacked and GET /api/api-keys answered 500. Every column the model names must survive a drop-and-boot'
+        name: 'API-key schema upgrade path — 2.1234.0 added issued_role to the model and the migration file but NOT to the boot-time ADD COLUMN block, which is the path an EXISTING install takes'
         run: npx tsx tests/api-key-schema-upgrade-path.test.ts
       - if: *j10s5
-        name: 'b43 audit findings — Windows event fields resolve identically across native XML, Winlogbeat and NXLog transports, and a negation reads the catalogued normalized tree while line-supplied rawPayload/labels can never SUPPRESS an alert. Was failing on main and invisible: this file was never wired into CI'
+        name: 'b43 audit findings — Windows event fields resolve identically across native XML, Winlogbeat and NXLog transports'
         run: npx tsx tests/b43-audit-findings.test.ts
       - if: *j10s5
-        name: 'BLADE offense find-or-create race — concurrent creators produce exactly one offense per (tenant,title). Also never wired into CI, and its teardown left tenants behind, which seedOutOfBoxRules() then tops up with the full rule pack on every boot'
+        name: 'BLADE offense find-or-create race — concurrent creators produce exactly one offense per (tenant,title). Also never wired into CI, and its teardown left tenants behind'
         run: npx tsx tests/blade-offense-find-or-create-race.test.ts
       - if: *j10s5
-        name: 'v91 audit — a bare free-text NOT compiled to its own POSITIVE (`logs NOT nginx` == `logs nginx`); a view-only tenant grant could REVOKE customer sessions because the mutation authorized on the stored role while V88-001 fixed only the reads beside it; and correlation groupBy/uniqueField were undeclared in the zod schema, so every authoring shape was accepted with a 201 and silently stripped'
+        name: 'v91 audit — a bare free-text NOT compiled to its own POSITIVE (`logs NOT nginx` == `logs nginx`)'
         run: npx tsx tests/v91-audit-findings.test.ts
       - if: *j10s5
-        name: 'Capped list reported as an estate total — dashboards folded their headline cards over list responses that stop at a LIMIT, so Attack Path Analysis read "500 / 499" on a tenant with 645 paths and 15 other pages did the same; totals are counted in SQL and every page in the sweep is pinned'
+        name: 'Capped list reported as an estate total — dashboards folded their headline cards over list responses that stop at a LIMIT'
         run: npx tsx tests/capped-list-not-reported-as-total.test.ts
       - if: *j10s5
-        name: 'Switched-session API key ceiling (V89-002) — a key minted inside a granted customer view stored the customer tenant against the owner id, and authentication rebuilt the owner HOME ADMIN role in that tenant; issuance now refuses and a key authenticates at its issued ceiling'
+        name: 'Switched-session API key ceiling (V89-002) — a key minted inside a granted customer view stored the customer tenant against the owner id'
         run: npx tsx tests/switched-session-api-key-ceiling.test.ts
       - if: *j10s5
-        name: 'Non-scalar field capability (V87-001/002) — 41 array + 8 object catalogue fields matched 0 rule conditions while the editor stored them enabled, and 2 catalogued fields were rejected by the search bar; all 49 still fail closed as entity keys'
+        name: 'Non-scalar field capability (V87-001/002) — 41 array + 8 object catalogue fields matched 0 rule conditions while the editor stored them enabled'
         run: npx tsx tests/non-scalar-field-capability.test.ts
       - if: *j10s5
         name: 'Structured negation resolution (V88-003) — an exclusion on a structured field read the flat column only, so not_equals/not_contains/not_regex all matched the very value they excluded; vendor labels still cannot suppress'
@@ -4817,10 +4835,10 @@ jobs:
         name: 'ExQL shortcut polarity (V88-002) — polarity was one boolean per FIELD, so `user:alice NOT user:bob` compiled to NOT IN (alice,bob) and returned nothing'
         run: npx tsx tests/exql-shortcut-polarity.test.ts
       - if: *j10s5
-        name: 'ExQL shortcut negation coverage (V89-001) — the v88 repair reached 7 alias families; the other 18 emitted a POSITIVE operator under NOT, so `logs NOT app:nginx` returned exactly the nginx rows it excluded. Every alias is now declared and negated centrally, or refuses'
+        name: 'ExQL shortcut negation coverage (V89-001) — the v88 repair reached 7 alias families; the other 18 emitted a POSITIVE operator under NOT'
         run: npx tsx tests/exql-shortcut-negation-coverage.test.ts
       - if: *j10s5
-        name: 'Rejected not_regex fails closed (V89-003) — a pattern the ReDoS gate REFUSED compiled to undefined, and the negation inverted that into a match on every scoped event; both evaluators now answer false and an unusable rule cannot be saved or stay enabled'
+        name: 'Rejected not_regex fails closed (V89-003) — a pattern the ReDoS gate REFUSED compiled to undefined, and the negation inverted that into a match on every scoped event'
         run: npx tsx tests/rejected-regex-fails-closed.test.ts
       - if: *j10s5
         name: 'Audit-trail tamper-evidence (AU-9 / PCI 10.5) — rewriting, deleting or back-dating a sealed audit event is detected, and recomputing the chain root does not help without the signing key'
@@ -4834,27 +4852,27 @@ jobs:
         run: npx tsx tests/audit-seal-late-arrival.test.ts
         timeout-minutes: 10
       - if: *j10s5
-        name: 'Audit seal slow writer (V87-003) — xmin records a transaction first WRITE, not its start, so an ordinary read-then-write request looked identical to a forgery and 409ed a clean trail; the seal-time open-transaction bound tells them apart, and says so when it cannot'
+        name: 'Audit seal slow writer (V87-003) — xmin records a transaction first WRITE, not its start, so an ordinary read-then-write request looked identical to a forgery and 409ed a clean trail'
         run: npx tsx tests/audit-seal-slow-writer.test.ts
         timeout-minutes: 10
       - if: *j10s5
-        name: 'Audit seal concurrent sealers (V90-003) — the periodic timer and the admin seal route (on another worker/node) share no in-process state, so two callers interleaving across the multi-statement protocol both derived the same seq and one seal failed, leaving the tail unsealed and the trail reporting a false divergence; the whole protocol now runs under one pg_advisory_xact_lock'
+        name: 'Audit seal concurrent sealers (V90-003) — the periodic timer and the admin seal route (on another worker/node) share no in-process state'
         run: npx tsx tests/audit-seal-concurrent-sealers.test.ts
         timeout-minutes: 10
       - if: *j10s5
-        name: 'Correlation-rule grouping persistence (V90-001, behavioural) — a rule authored through the documented API ({ threshold, groupBy }) stored threshold 1 because the handler destructured and dropped it; groupBy/uniqueField persist in ruleLogic, PATCH merges rather than erases, null clears, a conflicting top-level/nested pair is a 400, and every read mirrors them for the editor'
+        name: 'Correlation-rule grouping persistence (V90-001, behavioural) — a rule authored through the documented API ({ threshold, groupBy }) stored threshold 1 because the handler destructured and dropped it'
         run: npx tsx tests/correlation-rule-grouping-persistence.test.ts
         timeout-minutes: 10
       - if: *j10s5
-        name: 'Session revoke effective role (V90-002, behavioural) — a view-only MSSP grant cannot terminate the customer tenant''s sessions, and home administration still can; the v91 source gate pins the code shape, this one drives the route'
+        name: 'Session revoke effective role (V90-002, behavioural) — a view-only MSSP grant cannot terminate the customer tenant''s sessions, and home administration still can'
         run: npx tsx tests/session-revoke-effective-role.test.ts
         timeout-minutes: 10
       - if: *j10s5
-        name: 'Correlation-rule version history — every create/patch/delete/import and engine auto-disable writes an immutable snapshot with a field diff and an actor; a seeded rule gets its baseline captured on first edit; restore puts a rule (even a deleted one) back to exactly a chosen version through the same safety gates; history is tenant-scoped'
+        name: 'Correlation-rule version history — every create/patch/delete/import and engine auto-disable writes an immutable snapshot with a field diff and an actor'
         run: npx tsx tests/correlation-rule-versions.test.ts
         timeout-minutes: 10
       - if: *j10s5
-        name: 'Readiness model (ADM-01/02/07/08/09) — a tenant is "monitoring" only when a REAL source delivered (demo rows do not count), a channel PASSED a send test, a backup completed and every admin has MFA; the wizard writes through (invite creates a real account, channel test outcome is remembered), deployment shape is recorded, listener addresses come from the running config; tenant B sees only its own state'
+        name: 'Readiness model (ADM-01/02/07/08/09) — a tenant is "monitoring" only when a real source delivers and a detection can fire'
         run: npx tsx tests/readiness-model.test.ts
         timeout-minutes: 12
       - if: *j10s5
@@ -4862,11 +4880,11 @@ jobs:
         run: npx tsx tests/notification-channel-test-feedback.test.ts
         timeout-minutes: 10
       - if: *j10s5
-        name: 'Mobile "Enable Offense Alerts" reports the REAL server outcome — a rejected/unsaved push subscription used to be reported as "enabled" (fetch() does not throw on 4xx/5xx), so an on-call analyst trusted a device that would never be paged'
+        name: 'Mobile "Enable Offense Alerts" reports the REAL server outcome — a rejected/unsaved push subscription used to be reported as "enabled" (fetch() does not throw on 4xx/5xx)'
         run: npx tsx tests/mobile-push-subscribe-honesty.test.ts
         timeout-minutes: 10
       - if: *j10s5
-        name: 'Dark Web Monitoring "Refresh breach data" triggers the real manual-scan route instead of only re-reading the client cache — an analyst clicking it believed a fresh check ran; nothing new was ever checked. Pins the fixed button/mutation source and drives the real route''s pre-network guards (404 unknown domain, 403 DNS-unverified) over HTTP'
+        name: 'Dark Web Monitoring "Refresh breach data" triggers the real manual-scan route instead of only re-reading the client cache — an analyst clicking it believed a fresh check ran'
         run: npx tsx tests/dark-web-refresh-triggers-scan.test.ts
         timeout-minutes: 10
       - if: *j10s5
@@ -5109,15 +5127,15 @@ jobs:
           EXSIEM_TEST_PASSWORD: IntegTest1234!
           EXSIEM_TEST_PORT: "5098"
       - if: *j10s6
-        name: 'A node heals itself, live (two workers on a real PostgreSQL: ingest workers start as soon as the API worker listens, not after a 60 s fallback; a SIGKILLed ingest worker and a SIGKILLed API worker are replaced in their slot; a worker stopped cleanly loses nothing and is replaced too; two nodes with leader election — the leader is killed and the other takes over)'
+        name: 'A node heals itself, live (two workers on a real PostgreSQL: ingest workers start as soon as the API worker listens, not after a 60 s fallback)'
         run: npx tsx tests/a-node-heals-itself-live.test.ts
         timeout-minutes: 12
       - if: *j10s6
-        name: 'A killed node loses no accepted lines, live (SIGKILL with 200 entries waiting on a blocked database, and with 200 lines still unparsed: the next start stores all of them once; with the journal off the same kill loses them; a clean stop leaves the journal empty; a multi-line event held by the joiner survives the kill and one from a source that goes quiet is stored; the fast lane journals when asked)'
+        name: 'A killed node loses no accepted lines, live (SIGKILL with 200 entries waiting on a blocked database, and with 200 lines still unparsed: the next start stores all of them once)'
         run: npx tsx tests/a-killed-node-loses-no-accepted-lines.test.ts
         timeout-minutes: 22
       - if: *j10s6
-        name: 'A burst over a source rate cap is held, not dropped, live (20,000 lines in one second from one source are all stored once; with the journal off only the 5,000 under the cap are; 3,000 lines against a tenant cap of 500 a second are all stored too)'
+        name: 'A burst over a source rate cap is held, not dropped, live (20,000 lines in one second from one source are all stored once; with the journal off only the 5,000 under the cap are)'
         run: npx tsx tests/a-burst-over-the-source-rate-is-held-not-dropped.test.ts
         timeout-minutes: 18
       - if: *j10s6
@@ -5125,15 +5143,15 @@ jobs:
         run: npx tsx tests/a-deferred-burst-is-stored-in-minutes-not-hours.test.ts
         timeout-minutes: 15
       - if: *j10s6
-        name: 'The syslog port is open while the rule library loads, live (bound seconds after start instead of after the rules; 300 UDP and 300 TCP lines sent during the wait are not processed until it ends, then all stored once; a node killed while holding 200 lines stores them when started again)'
+        name: 'The syslog port is open while the rule library loads, live (bound seconds after start instead of after the rules; 300 UDP and 300 TCP lines sent during the wait are not processed until it ends)'
         run: npx tsx tests/the-syslog-port-is-open-while-the-rules-load.test.ts
         timeout-minutes: 14
       - if: *j10s6
-        name: 'A restart refuses only what no process could read, live (UDP stays open through the stop and what arrives is journaled; the port is opened by the primary before any worker exists and that socket is handed on, not reopened; a worker signalled twice finishes its stop; a stream across a restart loses nothing sent before the signal and nothing while a process had the port)'
+        name: 'A restart refuses only what no process could read, live (UDP stays open through the stop and what arrives is journaled)'
         run: npx tsx tests/a-restart-refuses-only-what-no-process-could-read.test.ts
         timeout-minutes: 16
       - if: *j10s6
-        name: 'A listener that could not bind is tried again, live (started with all five ingest ports taken: the node reports both syslog listeners down; once the ports are free syslog UDP and TCP, Beats, NetFlow and IPFIX open without a restart and lines are stored)'
+        name: 'A listener that could not bind is tried again, live (started with all five ingest ports taken: the node reports both syslog listeners down; once the ports are free syslog UDP and TCP, Beats)'
         run: npx tsx tests/a-listener-that-could-not-bind-is-tried-again.test.ts
         timeout-minutes: 16
       - if: *j10s6
@@ -5143,7 +5161,7 @@ jobs:
         name: 'A background job that never finishes is noticed (the watch on a controlled clock; facts merged across workers; read from source: every overlap guard in server/ goes through it)'
         run: npx tsx tests/a-background-job-that-never-finishes-is-noticed.test.ts
       - if: *j10s6
-        name: 'A server started without its database waits for it, live (the database is behind a relay that is closed at start: the process stays up with the syslog port bound, does not report ready, and stores every line once the relay opens)'
+        name: 'A server started without its database waits for it, live (the database is behind a relay that is closed at start: the process stays up with the syslog port bound, does not report ready)'
         run: npx tsx tests/a-server-started-without-its-database-waits-for-it.test.ts
         timeout-minutes: 12
       - if: *j10s6
@@ -5161,15 +5179,15 @@ jobs:
         name: 'Every shipped parser sample on both lanes (the header-only lane agrees with the full one or falls back to the sender address, never a second name; a header that parses is enough; the number that fall back does not grow)'
         run: npx tsx tests/the-header-only-lane-agrees-or-falls-back-to-the-sender.test.ts
       - if: *j10s6
-        name: 'Many tenants do not stall the node (a rule cache rebuild over tens of thousands of rules never holds the event loop; an unchanged library is not rebuilt at all and a changed rule is picked up; a firing rule is not a change; the seeder works in batches and the node is ready once every tenant has rules)'
+        name: 'Many tenants do not stall the node (a rule cache rebuild over tens of thousands of rules never holds the event loop; an unchanged library is not rebuilt at all and a changed rule is picked up)'
         run: npx tsx tests/many-tenants-do-not-stall-the-node.test.ts
         timeout-minutes: 15
       - if: *j10s6
-        name: 'Content packs and the tenant picker (rules and parsers exported as a signed file through the real routes: no ids, tenant or counters; a changed pack and a bad signature refused; an untrusted signer needs confirming; import stores what the editor stores, disabled, never over an existing row; many tenants in one request, and one tenant the caller may not manage refuses all of it; tenants chosen from a searchable list with a tick)'
+        name: 'Content packs and the tenant picker (rules and parsers exported as a signed file through the real routes; a changed pack and a bad signature refused; import stores what the editor stores, disabled)'
         run: npx tsx tests/content-packs-carry-rules-and-parsers.test.ts
         timeout-minutes: 15
       - if: *j10s6
-        name: 'The server says when it needs to grow (an hour of each worker''s measurements becomes advice per resource: nothing concluded before fifteen minutes, the fix named is the one that applies, the busiest worker and the added memory reach whichever process is asked, and "grow now" is a maintenance warning while an unmeasured server is not_verified)'
+        name: 'The server says when it needs to grow (an hour of each worker''s measurements becomes advice per resource: nothing concluded before fifteen minutes, the fix named is the one that applies)'
         run: npx tsx tests/the-server-says-when-it-needs-to-grow.test.ts
         timeout-minutes: 10
       - if: *j10s6
@@ -5251,6 +5269,18 @@ jobs:
         run: npx tsx tests/an-aggregate-counts-the-archive.test.ts
         timeout-minutes: 10
       - if: *j10s6
+        name: A held multi-line line is not replayed
+        run: npx tsx tests/a-held-multiline-line-is-not-replayed.test.ts
+        timeout-minutes: 5
+      - if: *j10s6
+        name: Log Search, clicked through in a browser
+        run: npx tsx tests/log-search-walkthrough-browser.test.ts
+        timeout-minutes: 12
+      - if: *j10s6
+        name: A statistic and a timechart count the archive
+        run: npx tsx tests/a-statistic-counts-the-archive.test.ts
+        timeout-minutes: 10
+      - if: *j10s6
         name: A search holds across the archive
         run: npx tsx tests/a-search-holds-across-the-archive.test.ts
         timeout-minutes: 10
@@ -5287,11 +5317,11 @@ jobs:
         run: npx tsx tests/the-database-disk-says-when-it-will-be-full.test.ts
         timeout-minutes: 10
       - if: *j10s6
-        name: 'The fleet says what it needs (every node''s capacity figures read together: most nodes short of CPU is more nodes, a few is uneven load, memory short is bigger nodes and never more of them, ingest behind with CPU to spare is the database; a node silent for two hours has left the fleet; one node speaks as this server)'
+        name: 'The fleet says what it needs (every node''s capacity figures read together: most nodes short of CPU is more nodes, a few is uneven load, memory short is bigger nodes and never more of them)'
         run: npx tsx tests/the-fleet-says-what-it-needs.test.ts
         timeout-minutes: 10
       - if: *j10s6
-        name: 'The syslog socket outlives a restart, live (this test holds the socket as systemd does: a stream across stop, a second of nothing and start has no line missing, with one process and with two workers; without the kept socket lines are lost; a fresh start hands its socket over through the real systemd-notify; a kept socket nobody will read is removed)'
+        name: 'The syslog socket outlives a restart, live (this test holds the socket as systemd does: a stream across stop, a second of nothing and start has no line missing, with one process and with two workers)'
         run: SOCKET_GATE_REQUIRE_NOTIFY=1 npx tsx tests/the-syslog-socket-outlives-a-restart.test.ts
         timeout-minutes: 25
       - id: setup7
@@ -5468,7 +5498,7 @@ jobs:
         name: "Per-user AI task ACL (granular feature allowlist)"
         run: npx tsx tests/ai-task-acl.test.ts
       - if: *j10s7
-        name: "v79 task-ACL and import parity (an AI call that names NO task is governed like any other, so a log_search-only analyst cannot reach a model via dashboard generation; both CSV importers validate through the shared insert schema)"
+        name: "v79 task-ACL and import parity (an AI call that names NO task is governed like any other, so a log_search-only analyst cannot reach a model via dashboard generation)"
         run: npx tsx tests/v79-task-acl-and-import-parity.test.ts
       - if: *j10s7
         name: "AI tenant lock (no cross-tenant model use)"
@@ -5489,7 +5519,7 @@ jobs:
         name: "MSSP analyst tenant grants (isolation spine honors grants fail-closed + fail-loud, live middleware exercise, superadmin-only durable-audited management)"
         run: npx tsx tests/mssp-tenant-grants.test.ts
       - if: *j10s7
-        name: "MSSP tenant hierarchy, phase 1 (real routes over HTTP: a parent tenant's users reach every descendant with their own role under manage links and at most analyst under any triage link — the most restrictive wins; never a parent, sibling or unrelated tenant; cycles and deleting a parent refused by the API and the database; a link change bites on the next request; superadmin, grants and API keys unchanged; every change audited; the overview's legend, table and graph render from the real API)"
+        name: "MSSP tenant hierarchy, phase 1 (real routes over HTTP: a parent's users reach every descendant, the most restrictive link wins; never a parent, sibling or unrelated tenant)"
         run: npx tsx tests/tenant-hierarchy-access.test.ts
         timeout-minutes: 10
       - if: *j10s7
@@ -5501,7 +5531,7 @@ jobs:
         run: npx tsx tests/tenant-suppression-propagation.test.ts
         timeout-minutes: 10
       - if: *j10s7
-        name: "MSSP tenant hierarchy, phase 2b — saved searches propagate (real routes + the real ExQL executor: a grandparent's propagated saved search is listed read-only in a leaf and RUNS there over the leaf's own events with nothing written to the owner's row and no alert raised; the owner's cache never reaches a child; an edit in the parent changes what the child runs; a link with propagation off removes it below; hidden until the links make it visible; opt-out parent-controlled; the unrelated tenant never sees it)"
+        name: "MSSP tenant hierarchy, phase 2b — saved searches propagate (real routes + the real ExQL executor: listed read-only in a leaf and run there over the leaf's own events; nothing written to the owner)"
         run: npx tsx tests/tenant-saved-search-propagation.test.ts
         timeout-minutes: 10
       - if: *j10s7
@@ -5523,7 +5553,7 @@ jobs:
         name: "Universal exact-title offense stitch (identical open incident absorbs recurrences across every automated creator; advisory-locked concurrency collapse; breaker gates creation, never stitching)"
         run: npx tsx tests/offense-title-stitch.test.ts
       - if: *j10s7
-        name: "V72 AI-search consistency (colon shortcut parses inside where instead of silent drop; zero-result probe presentation-independent; aggregate zero with matching evidence is unverified-zero, never a low-risk conclusion; generator preserves explicit indicators)"
+        name: "V72 AI-search consistency (colon shortcut parses inside where instead of silent drop; zero-result probe presentation-independent; aggregate zero with matching evidence is unverified-zero)"
         run: npx tsx tests/v72-ai-search-consistency.test.ts
       - if: *j10s7
         name: "Tiering drain reaches every object under a fully tied sort key (id tie-breaker; offset pagination cannot skip)"
@@ -5795,7 +5825,7 @@ jobs:
       # address the request named — a content developer's baseUrl, or any
       # signed-in user's forged X-Forwarded-Host — and reported what answered.
       - if: *j10s7
-        name: 'The agent-installer trust probe connects only to this server (a content developer''s baseUrl and a viewer''s forged X-Forwarded-Host reach no local listener; PUBLIC_BASE_URL and this host''s own address on a served port are still probed)'
+        name: 'The agent-installer trust probe connects only to this server (a content developer''s baseUrl and a viewer''s forged X-Forwarded-Host reach no local listener)'
         run: npx tsx tests/the-installer-trust-probe-connects-only-to-this-server.test.ts
       # /api/system-status averaged severity weights, so one critical offense
       # among twenty lows lit the top bar NOMINAL; the bell said "SIEM alerts".
@@ -5877,16 +5907,16 @@ jobs:
         name: Local OSV mirror — full, delta and import sync keep the data right and never claim to be fresher than they are
         run: npx tsx tests/osv-mirror-sync.test.ts
       - if: *j10s7
-        name: 'Linux findings name each CVE once (a USN or DSA that only bundles per-CVE records is not a second finding) and kernel CVEs need the kernel that runs (no headers of a foreign kernel: containers, WSL2); a mirror trimmed under older rules is read again once'
+        name: 'Linux findings name each CVE once (a USN or DSA that only bundles per-CVE records is not a second finding) and kernel CVEs need the kernel that runs (no headers of a foreign kernel: containers)'
         run: npx tsx tests/linux-findings-without-duplicates-or-a-foreign-kernel.test.ts
       - if: *j10s7
-        name: 'A Red Hat, SUSE or openSUSE host is matched against its own release (RHEL 9 mainline, SLES 15 SP5''s products and modules, Leap 15.5), not every release its vendor publishes: a patched host is not flagged through another release''s fix, and the fix named is its own (OSV''s own records, online and from the mirror)'
+        name: 'A Red Hat, SUSE or openSUSE host is matched against its own release (RHEL 9 mainline, SLES 15 SP5''s products and modules, Leap 15.5), not every release its vendor publishes'
         run: npx tsx tests/rhel-suse-and-opensuse-hosts-are-matched-against-their-own-release.test.ts
       - if: *j10s7
         name: 'A mirror narrowed to one release (OSV_MIRROR_ECOSYSTEMS=Red Hat:enterprise_linux:9, openSUSE:Leap 15.6) answers that release''s hosts, offline; SUSE and RHEL 10 need the family'
         run: npx tsx tests/a-mirror-narrowed-to-one-release-answers-that-releases-hosts.test.ts
       - if: *j10s7
-        name: 'An agent''s npm, PyPI, Maven, Go, RubyGems, Packagist, crates.io and NuGet dependencies are assessed from the mirror with no network (OSV''s own records; SEMVER ranges and registry version lists kept; canonical names; auto mode mirrors what the fleet reports)'
+        name: 'An agent''s npm, PyPI, Maven, Go, RubyGems, Packagist, crates.io and NuGet dependencies are assessed from the mirror with no network (OSV''s own records)'
         run: npx tsx tests/dependency-scans-work-offline-from-the-mirror.test.ts
       - if: *j10s7
         name: Local OSV mirror — a scan answered locally gives the findings the online lookup would, and falls back online when it cannot
@@ -6019,31 +6049,31 @@ jobs:
         name: "The three agentic counting rules fire on the burst and not below it (threshold minus one, and the same count spread over different hosts or identities, raise nothing; the next event from one group raises exactly one alert)"
         run: npx tsx tests/the-agentic-counting-rules-fire-on-the-burst-and-not-below-it.test.ts
       - if: *j10s8
-        name: "An agent that obeys a planted instruction trips the wire (the address is unguessable and on PUBLIC_BASE_URL; one request raises one alert naming where the text was planted; a link-preview service is reported as that, at medium; the answer gives nothing away; other tenants and non-admins see nothing; switched off, it is gone)"
+        name: "An agent that obeys a planted instruction trips the wire (the address is unguessable and on PUBLIC_BASE_URL; one request raises one alert naming where the text was planted)"
         run: npx tsx tests/an-agent-that-obeys-a-planted-instruction-trips-the-wire.test.ts
       - if: *j10s8
-        name: "A planted credential that is used says where it was planted (six file shapes, each a long random value carried once; admin-only and tenant-scoped; the value in a command line or a CloudTrail record raises one alert naming the file and the log, without the value; another tenant's log and a switched-off decoy raise nothing)"
+        name: "A planted credential that is used says where it was planted (six file shapes, each a long random value carried once; admin-only and tenant-scoped)"
         run: npx tsx tests/a-planted-credential-that-is-used-says-where-it-was-planted.test.ts
       - if: *j10s8
-        name: "An incident is asked of the other tenants (the pattern is the offense's unusual actions and public addresses; one account doing most of it inside the span is a match, spread over weeks or split between accounts is not; live with a real hierarchy: a parent finds the child where it repeats and nothing outside its scope; single-tenant is told how to ask)"
+        name: "An incident is asked of the other tenants (the pattern is the offense's unusual actions and public addresses; one account doing most of it inside the span is a match)"
         run: npx tsx tests/an-incident-is-asked-of-the-other-tenants.test.ts
       - if: *j10s8
-        name: "A containment says what it would interrupt (an account working round the clock is unattended and high; a person is not; a port with many clients is a shared service; what the logs never mention is unknown, never safe; live route, tenant-scoped; shown in the confirmation dialog)"
+        name: "A containment says what it would interrupt (an account working round the clock is unattended and high; a person is not; a port with many clients is a shared service)"
         run: npx tsx tests/a-containment-says-what-it-would-interrupt.test.ts
       - if: *j10s8
-        name: "The agents running in the estate are listed (an agent started directly, through a shell, an interpreter or a package runner; tool servers; model API traffic; a paced shell; ordinary programs are not agents; tenant-scoped; the database pattern admits every evidence line)"
+        name: "The agents running in the estate are listed (an agent started directly, through a shell, an interpreter or a package runner; tool servers; model API traffic; a paced shell)"
         run: npx tsx tests/the-agents-running-in-the-estate-are-listed.test.ts
       - if: *j10s8
-        name: "A log line written to be misread is reported (a forged record after an encoded line break, hidden text, a note to the reader; stack traces, colour codes, right-to-left text and honest ticketing lines are not; nothing over the real-record parser corpus; one alert per source and kind in the window)"
+        name: "A log line written to be misread is reported (a forged record after an encoded line break, hidden text, a note to the reader; stack traces, colour codes)"
         run: npx tsx tests/a-log-line-written-to-be-misread-is-reported.test.ts
       - if: *j10s8
-        name: "A detection that went blind is reported once (covered then, blind now: one alert naming techniques, rules and the telemetry that stopped; a rule switched off, an already-blind technique and a new rule without telemetry are not decays; an uncomputable look alerts on nothing and forgets nothing)"
+        name: "A detection that went blind is reported once (covered then, blind now: one alert naming techniques, rules and the telemetry that stopped; a rule switched off)"
         run: npx tsx tests/a-detection-that-went-blind-is-reported-once.test.ts
       - if: *j10s8
-        name: "An account out of its own pace is noticed (a day's variety of actions at several times its busiest window: reported, high across systems; too little history, an automation account at its usual rate, a spell only twice the busiest and a loop are not; live through the real analysis cycle)"
+        name: "An account out of its own pace is noticed (a day's variety of actions at several times its busiest window: reported, high across systems; too little history, an automation account at its usual rate)"
         run: npx tsx tests/an-account-out-of-its-own-pace-is-noticed.test.ts
       - if: *j10s8
-        name: "A shell driven at a model's pace is noticed (one fresh shell per command, steady and varied: reported, critical with discovery and credential files; a build, a loop, a person, configuration management and a fast script are not; live through the real analysis cycle; established after three days)"
+        name: "A shell driven at a model's pace is noticed (one fresh shell per command, steady and varied: reported, critical with discovery and credential files; a build, a loop, a person)"
         run: npx tsx tests/a-shell-driven-at-a-models-pace-is-noticed.test.ts
       - if: *j10s8
         name: "Tenant hierarchy changes invalidate every worker's cache via NOTIFY (OPS-13)"
@@ -6904,16 +6934,16 @@ jobs:
         name: 'The README one-liner gets past the deployment-mode question (curl | sudo bash: stdin is the pipe at EOF; a bare read ended the install with exit 1 and no message — run with no terminal, and with a terminal behind the pipe)'
         run: npx tsx tests/piped-install-asks-on-the-terminal.test.ts
       - if: *j23s3
-        name: 'The Docker trial sets itself up (quickstart.sh try: the bootstrap token read from the server output, an admin registered, demo data loaded; nothing done to an install that already has an account — run against a stand-in server; docker-trial.yml runs the real stack)'
+        name: 'The Docker trial sets itself up (quickstart.sh try: the bootstrap token read from the server output, an admin registered, demo data loaded; nothing done to an install that already has an account)'
         run: npx tsx tests/docker-trial-sets-itself-up.test.ts
       - if: *j23s3
-        name: 'Every compose file that runs ClickHouse probes it the way that works (clickhouse-client first, 127.0.0.1 not localhost, three minutes for a first boot — the old probe failed the first real Docker trial with "container exsiem-clickhouse is unhealthy")'
+        name: 'Every compose file that runs ClickHouse probes it the way that works (clickhouse-client first, 127.0.0.1 not localhost, three minutes for a first boot)'
         run: npx tsx tests/clickhouse-healthcheck-is-the-same-everywhere.test.ts
       - if: *j23s3
-        name: 'The Log Simulator sends what generate_seclogs sends, through the syslog listener (limits held; a past-days run carries past header times across the whole window and never a bare line; the log-type filter holds; live runs one at a time and stop; a missing listener is reported; admin-only, tenant-checked)'
+        name: 'The Log Simulator sends what generate_seclogs sends, through the syslog listener (limits held; a past-days run carries past header times across the whole window and never a bare line)'
         run: npx tsx tests/log-simulator-sends-through-syslog.test.ts
       - if: *j23s3
-        name: 'The root scratch directory never lives under a TMPDIR someone else can change (EXSIEM-109-014: an inherited TMPDIR owned by, or writable by, another account is ignored; every other root temp file is inside the 0700 directory)'
+        name: 'The root scratch directory never lives under a TMPDIR someone else can change (EXSIEM-109-014: an inherited TMPDIR owned by, or writable by, another account is ignored)'
         run: npx tsx tests/root-scratch-ignores-an-untrusted-tmpdir.test.ts
       - if: *j23s3
         name: "The ShellCheck info/style backlog only shrinks (pinned ShellCheck installed above)"
@@ -6922,7 +6952,7 @@ jobs:
         name: 'A fresh install does not open the Beats listener (EXSIEM-108-001: a new .env gets BEATS_ENABLED=false unless --enable-beats; an upgrade keeps its value; the block builder is executed)'
         run: npx tsx tests/a-fresh-install-does-not-open-beats.test.ts
       - if: *j23s3
-        name: 'The Beats ufw rule follows the Beats setting (EXSIEM-109-015: a re-run that leaves Beats off closes the 5044 the installer recorded; an upgrade that keeps it on does not open it to the world; one decision feeds the .env and the firewall)'
+        name: 'The Beats ufw rule follows the Beats setting (EXSIEM-109-015: a re-run that leaves Beats off closes the 5044 the installer recorded; an upgrade that keeps it on does not open it to the world)'
         run: npx tsx tests/the-beats-firewall-rule-follows-the-beats-setting.test.ts
       - if: *j23s3
         name: 'install.sh declares every command it shells out to, in ONE list (sudo, openssl and fuser had no guard and were in neither prerequisite list; the online and offline lists had already drifted over msitools)'
@@ -6940,13 +6970,13 @@ jobs:
         name: The MSI fetch authenticates for a PRIVATE repository (a private release asset 404s on the public URL)
         run: npx tsx tests/fetch-agent-msi-private-repo.test.ts
       - if: *j23s3
-        name: 'Downloads come from the public release repository, never the source repository (the MSI fetch and the version check read only there, EXSIEM_RELEASE_DOWNLOADS=off makes no request, a new download from the source repository fails here, and no install or update document still describes the private beta)'
+        name: 'Downloads come from the public release repository, never the source repository (the MSI fetch and the version check read only there, EXSIEM_RELEASE_DOWNLOADS=off makes no request)'
         run: npx tsx tests/downloads-come-from-the-release-repository.test.ts
       - if: *j23s3
-        name: 'Uninstaller tears down PM2-managed installs BEFORE the process kill, and reports a surviving PM2 boot unit (older installs ran under pm2 startup + pm2 save, so a plain kill was resurrected on the next line and on every reboot)'
+        name: 'Uninstaller tears down PM2-managed installs BEFORE the process kill, and reports a surviving PM2 boot unit (older installs ran under pm2 startup + pm2 save)'
         run: npx tsx tests/uninstall-pm2-teardown.test.ts
       - if: *j23s3
-        name: 'uninstall.sh removes what install.sh creates (EXSIEM-109-002: the final backup is written where the service account cannot steer it; --keep-data keeps the keys to its data; a database node''s client rules, pg_hba lines and tuning go; nginx''s site log goes; every path install.sh writes is classified)'
+        name: 'uninstall.sh removes what install.sh creates (EXSIEM-109-002: the final backup is written where the service account cannot steer it; --keep-data keeps the keys to its data)'
         run: npx tsx tests/uninstall-removes-what-install-creates.test.ts
       - if: *j23s3
         name: 'The installer never stands a fake model in for a real one'
@@ -6955,16 +6985,16 @@ jobs:
       # RHEL" workflow, which runs when install.sh, uninstall.sh or pg-tune.sh
       # changes. This holds, on every push, the rules that lane found and depends on.
       - if: *j23s3
-        name: 'install.sh supports Red Hat Enterprise Linux, Rocky Linux and AlmaLinux 9 and 10 (loopback ident becomes password auth; firewalld records only what the installer added and uninstall closes exactly that; SELinux stays enforcing and files are relabelled before systemd reads them; the unit''s writable directories exist before its first start; no third-party repository)'
+        name: 'install.sh supports Red Hat Enterprise Linux, Rocky Linux and AlmaLinux 9 and 10 (loopback ident becomes password auth)'
         run: npx tsx tests/installer-supports-the-rhel-family.test.ts
       - if: *j23s3
-        name: 'exsiem-update asks whether there is memory to build BEFORE it changes anything (3 GB of available memory plus free swap; below it the update stops with no rollback point made and no file replaced, and prints the swap commands; two overrides)'
+        name: 'exsiem-update asks whether there is memory to build BEFORE it changes anything (3 GB of available memory plus free swap; below it the update stops with no rollback point made and no file replaced)'
         run: npx tsx tests/update-checks-memory-before-it-changes-anything.test.ts
       - if: *j23s3
-        name: "An update keeps dependencies the lockfile did not change (first run installs and stamps; same lockfile and Node: no npm, no snapshot, tree untouched; a changed lockfile, another Node, missing build tools or EXSIEM_UPDATE_REINSTALL_DEPS=1 reinstall; an unclean install leaves no stamp)"
+        name: "An update keeps dependencies the lockfile did not change (first run installs and stamps; same lockfile and Node: no npm, no snapshot, tree untouched; a changed lockfile, another Node)"
         run: npx tsx tests/an-update-keeps-dependencies-the-lockfile-did-not-change.test.ts
       - if: *j23s3
-        name: 'Every system install.sh accepts has a lane that runs a whole install on it (Installer on Ubuntu, Installer on RHEL) and neither can pass idle: the firewall is required, the reboot is proved, a refused update changes nothing, and a step the installer skips fails the job'
+        name: 'Every system install.sh accepts has a lane that runs a whole install on it (Installer on Ubuntu, Installer on RHEL) and neither can pass idle: the firewall is required, the reboot is proved'
         run: npx tsx tests/install-lanes-prove-the-install.test.ts
       - if: *j23s3
         name: install.sh waits for the dpkg lock instead of failing (unattended-upgrades on a fresh VM)

@@ -11,6 +11,7 @@
  */
 
 import { setHealthFact } from "./nodeHealth";
+import { flowPortClash } from "./lib/listenerPorts";
 import { cycleWatch } from "./cycleWatch";
 import dgram from "dgram";
 import { createChildLogger } from "./logger";
@@ -861,7 +862,12 @@ export function getNetflowListenersDown(): number[] { return [..._flowListenersD
 let _flowStopped = false;
 
 function createSocket(port: number, label: string, retryDelayMs = 0): dgram.Socket {
-  const sock = dgram.createSocket({ type: "udp4", reuseAddr: true });
+  // No SO_REUSEADDR: with it this socket could be bound to a port another UDP
+  // listener is already reading — the syslog port, if the two were ever given
+  // the same number — and would then be handed every datagram sent to it, with
+  // no error on either side (syslogEarlyIntake.ts open()). A port in use now
+  // fails the bind, which is reported and retried below.
+  const sock = dgram.createSocket({ type: "udp4" });
   let bound = false;
   let retired = false;
   sock.once("listening", () => {
@@ -952,8 +958,15 @@ export function startNetflowCollector(): void {
   // without the relation.
 
   _flowStopped = false;
-  sock2055 = createSocket(NETFLOW_PORT, "NetFlow v5/v9");
-  sock4739 = createSocket(IPFIX_PORT,   "IPFIX/v10");
+  // A flow port that is also the syslog port would take the syslog datagrams.
+  const clash = flowPortClash({ netflow: NETFLOW_PORT, ipfix: IPFIX_PORT, syslog: parseInt(process.env.SYSLOG_PORT ?? "5514", 10), syslogEnabled: process.env.SYSLOG_ENABLED !== "false" });
+  for (const c of clash) {
+    _flowListenersDown.add(c.port);
+    setHealthFact(`listener_down:${c.which}`, 1);
+    nfLog.error(`${c.label} is configured on port ${c.port}, which is ${c.with} — it is NOT opened: one UDP port cannot serve both, and the second listener would take the first one's traffic. Give it a port of its own (${c.env}).`);
+  }
+  if (!clash.some((c) => c.which === "netflow")) sock2055 = createSocket(NETFLOW_PORT, "NetFlow v5/v9");
+  if (!clash.some((c) => c.which === "ipfix")) sock4739 = createSocket(IPFIX_PORT,   "IPFIX/v10");
 
   // Pre-load tenant ID
   getFirstTenantId().catch(() => {});

@@ -21,9 +21,21 @@ try {
   // placeholder here is harmless (the server never consumes __APP_VERSION__).
 }
 
+// The commit this build was made from (tools/write-build-info.cjs writes it just
+// before Vite runs). Absent — a dev server, or this file evaluated inside the
+// bundled server — the shell shows the version alone.
+let appBuild = "";
+try {
+  const info = JSON.parse(readFileSync(path.resolve(import.meta.dirname, "dist", "build-info.json"), "utf-8"));
+  if (typeof info?.short === "string" && /^[0-9a-f]{7}$/.test(info.short)) appBuild = info.short + (info.dirty ? "+" : "");
+} catch {
+  // no build record
+}
+
 export default defineConfig({
   define: {
     __APP_VERSION__: JSON.stringify(appVersion),
+    __APP_BUILD__: JSON.stringify(appBuild),
   },
   plugins: [
     react(),

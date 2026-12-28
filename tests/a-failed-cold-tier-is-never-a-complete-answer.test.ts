@@ -191,11 +191,16 @@ try {
   // Five cold rows; `| head 2` with one hot row leaves the cold read a limit of 1.
   await coldObject("five", [0, 1, 2, 3, 4].map((k) => ({ id: `c${k}`, at: now - (40 + k) * 864e5, action: k === 4 ? "deny" : "allow" })));
   r = await executeExQL(`logs source=${SRC} last 95d | head 2`, TENANT);
-  ok(r.rows.length === 2 && r.plan?.totalCountIsLowerBound === true && /cold read filled its row limit/.test(r.plan?.reason ?? ""),
-    `a cold read that filled its limit: the total (${r.totalCount}) is marked a lower bound`);
+  // The read stopped at its limit, so the total it could give was a floor ("at
+  // least 2"). Since 2026-12-28 that floor is completed: the archive is counted
+  // (server/exqlArchiveAggregate.ts completeRowTotal), and the total is the number
+  // of matching events — one resident, five archived. The flag itself is pinned
+  // in section 1 (noteColdReadShortfall).
+  ok(r.rows.length === 2 && r.totalCount === 6 && !r.plan?.totalCountIsLowerBound && r.plan?.tiers?.includes("cold_parquet"),
+    `a cold read that filled its limit: the total is counted across the archive, not left at the size of the page  [${r.totalCount}; ${String(r.plan?.reason).slice(0, 70)}]`);
   r = await executeExQL(`logs source=${SRC} last 95d | where action=deny | head 1`, TENANT);
-  ok(r.plan?.totalCountIsLowerBound === true && (ids(r) === "c4" || r.plan?.incomplete === true),
-    `with a residual filter: either the exact match, or the plan says matches past the limit are missing  [${ids(r)}; ${r.plan?.reason}]`);
+  ok((ids(r) === "c4" && r.totalCount === 1 && !r.plan?.totalCountIsLowerBound) || r.plan?.incomplete === true,
+    `with a residual filter: the one match and a total of 1 — or the plan says matches past the limit are missing  [${ids(r)}; total ${r.totalCount}; ${r.plan?.reason}]`);
 
   console.log("\n── 4. a long-range query whose page Postgres filled ──");
   await pool.query(`INSERT INTO security_logs (id, tenant_id, timestamp, source, level, category, message, action) VALUES ($1,$2,NOW() - interval '1 minute',$3,'info','network','hot 2','allow')`, [`${TENANT}-hot2`, TENANT, SRC]);

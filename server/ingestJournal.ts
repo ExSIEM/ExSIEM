@@ -72,7 +72,7 @@ export interface IngestJournal<T> {
   done(token: number): void;
   doneMany(tokens: ArrayLike<number>): void;
   /** Write what is buffered now (also happens at the end of every event-loop turn). */
-  flush(): void;
+  flush(): boolean;
   /** Segment files left by a previous process, oldest first. Each is returned once; the caller replays it and deletes it. */
   takeLeftovers(): string[];
   /**
@@ -119,18 +119,46 @@ interface Segment {
   bytes: number;
   openedAt: number;
   closed: boolean;
+  /** A write to this segment failed: the file no longer holds item i on line i, so "done" cannot be matched to lines. */
+  holed?: boolean;
 }
 
-/** Read every item in a journal (or spool) segment file. A torn last line is skipped. */
-export function readJournalSegment<T>(file: string): T[] {
-  const out: T[] = [];
+/** What reading a segment file gave: its items, or the reason it could not be read. */
+export type SegmentRead<T> = { ok: true; items: T[]; /** lines that were not whole JSON */ torn: number } | { ok: false; error: string };
+
+/**
+ * Read every item in a journal (or spool) segment file, and say whether the
+ * read worked.
+ *
+ * "Could not be read" and "holds nothing" used to be the same answer — an
+ * empty array — and a caller that deletes an empty segment then deleted one it
+ * had merely failed to read: a single EIO during compaction removed the only
+ * copy of an unfinished line, with no error recorded (EXSIEM-SYSLOG-122-02).
+ * A line that is not whole JSON is counted in `torn`, not hidden: at the end of
+ * a file a kill left behind that is expected; anywhere else it is damage.
+ */
+export function readJournalSegmentChecked<T>(file: string): SegmentRead<T> {
   let text: string;
-  try { text = fs.readFileSync(file, "utf8"); } catch { return out; }
+  try { text = fs.readFileSync(file, "utf8"); }
+  catch (e: any) { return { ok: false, error: String(e?.code ?? e?.message ?? e) }; }
+  const items: T[] = [];
+  let torn = 0;
   for (const line of text.split("\n")) {
     if (!line) continue;
-    try { out.push(JSON.parse(line) as T); } catch { /* torn by the kill that left this file */ }
+    try { items.push(JSON.parse(line) as T); } catch { torn++; }
   }
-  return out;
+  return { ok: true, items, torn };
+}
+
+/**
+ * Read every item in a segment file; a torn last line is skipped. THROWS when
+ * the file cannot be read — a caller that goes on to delete the file must not
+ * mistake that for an empty one.
+ */
+export function readJournalSegment<T>(file: string): T[] {
+  const r = readJournalSegmentChecked<T>(file);
+  if (!r.ok) throw Object.assign(new Error(`cannot read ${path.basename(file)}: ${r.error}`), { code: r.error });
+  return r.items;
 }
 
 export function createIngestJournal<T>(options: IngestJournalOptions): IngestJournal<T> {
@@ -209,19 +237,30 @@ export function createIngestJournal<T>(options: IngestJournalOptions): IngestJou
     }
   }
 
-  function writePending(): void {
+  /** Write what has been appended and not yet written. False when any of it did not reach the file. */
+  function writePending(): boolean {
     scheduled = false;
-    if (pending.length === 0 || fd === null) { pending = []; pendingBytes = 0; return; }
+    if (pending.length === 0) return true;
+    if (fd === null) {
+      st.lastError = `write: no open segment for ${pending.length} appended item(s)`;
+      pending = []; pendingBytes = 0;
+      return false;
+    }
     const buf = Buffer.from(pending.join(""), "utf8");
     pending = []; pendingBytes = 0;
     try {
       let off = 0;
       while (off < buf.length) off += fs.writeSync(fd, buf, off, buf.length - off);
       if (always) fs.fsyncSync(fd);
+      return true;
     } catch (e: any) {
       // The items stay in the pipeline and are processed as usual; only the
       // safety net under them is missing, and that is reported.
       st.lastError = `write: ${e?.code ?? e?.message}`;
+      // What follows goes to a new segment: this one's lines no longer line up
+      // with its item numbers.
+      if (current) { current.holed = true; closeCurrent(); }
+      return false;
     }
   }
 
@@ -237,13 +276,27 @@ export function createIngestJournal<T>(options: IngestJournalOptions): IngestJou
    * (or the rewrite failed and the original stays).
    */
   function extractUndone(s: Segment, now: number, inPlace = false): string | null {
-    const items = readJournalSegment<unknown>(s.file);
+    // The segment is rewritten from what is READ back. A read that failed, or
+    // came back short of what was appended, says nothing about what is in the
+    // file — the file stays, the segment stays tracked, and it is tried again.
+    const read = readJournalSegmentChecked<unknown>(s.file);
+    if (!read.ok) { st.lastError = `read ${path.basename(s.file)}: ${read.error} — the segment is kept as it is`; return null; }
+    const items = read.items;
+    if (s.holed) {
+      // Which line is which item is not known: everything readable is kept for
+      // the retry. Some of it may be stored twice; none of it is dropped.
+      if (items.length === 0) { segments.delete(s.seq); try { fs.unlinkSync(s.file); } catch { /* gone */ } return null; }
+      for (let i = 0; i < 8 * s.doneBits.length; i++) s.doneBits[i >> 3] = 0;
+      s.count = items.length;
+    } else if (items.length < s.count || read.torn > 0) {
+      st.lastError = `read ${path.basename(s.file)}: ${items.length} whole item(s) of ${s.count} appended${read.torn ? `, ${read.torn} damaged line(s)` : ""} — the segment is kept as it is`;
+      return null;
+    }
     const undone: string[] = [];
     for (let i = 0; i < items.length && i < s.count; i++) {
       if (!(s.doneBits[i >> 3] & (1 << (i & 7)))) undone.push(JSON.stringify(items[i]) + "\n");
     }
-    segments.delete(s.seq);
-    if (undone.length === 0) { try { fs.unlinkSync(s.file); } catch { /* gone */ } return null; }
+    if (undone.length === 0) { segments.delete(s.seq); try { fs.unlinkSync(s.file); } catch { /* gone */ } return null; }
     // Named like a segment, so the next start finds it as a leftover.
     // A retry is new work and is stamped now. A compaction keeps the segment's
     // own stamp, so the next start replays it where it was: before the segments
@@ -252,8 +305,11 @@ export function createIngestJournal<T>(options: IngestJournalOptions): IngestJou
       ? s.file.replace(/\.ndjson$/, "9.ndjson")
       : path.join(dir, `spool-${now}-${String(s.seq).padStart(6, "0")}9.ndjson`);
     try {
-      fs.writeFileSync(retry, undone.join(""), { mode: 0o600 });
+      // The new file is whole and on disk before the old one goes.
+      const out = fs.openSync(retry, "w", 0o600);
+      try { fs.writeSync(out, undone.join("")); fs.fsyncSync(out); } finally { fs.closeSync(out); }
       fs.unlinkSync(s.file);
+      segments.delete(s.seq);
       return retry;
     } catch (e: any) {
       // Could not rewrite it: leave the original where it is. It is found

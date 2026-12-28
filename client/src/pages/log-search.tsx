@@ -36,6 +36,9 @@ import { Link, useLocation, useSearch } from "wouter";
 import SIEMNavigation from "@/components/SIEMNavigation";
 import { SearchFacetsPanel, type SearchFacetsData } from "@/components/SearchFacets";
 import { SearchCompletenessReceipt, countWithBound } from "@/components/SearchCompleteness";
+import { totalCanBeCompleted, totalRequestBody, withTotalReply } from "@/lib/pendingTotal";
+import { formIsFolded, filterSummary, entriesViewFrom, ENTRIES_VIEW_KEY, type FormChoice, type EntriesView } from "@/lib/logSearchLayout";
+import { LogEventsTable } from "@/components/LogEventsTable";
 import type { SearchCompleteness } from "@shared/searchCompleteness";
 import { SweepTenantPicker, SweepNotSearchedPanel, sweepLimitOf } from "@/components/SweepTenantPicker";
 import { mergeSweepResults, notSearchedLabel, type SweepCapacity } from "@shared/sweep";
@@ -786,6 +789,29 @@ export default function LogSearchPage({ embedded = false }: { embedded?: boolean
   const [categoryFilter, setCategoryFilter] = useState("all");
   const [sourceFilter, setSourceFilter] = useState("all");
   const [searchResults, setSearchResults] = useState<SearchResult | null>(null);
+  // The first screen (lib/logSearchLayout.ts): the form folds once there are
+  // results, the summary is one line until opened, and events are a table.
+  const [formChoice, setFormChoice] = useState<FormChoice>(null);
+  const [summaryOpen, setSummaryOpen] = useState(false);
+  const [entriesView, setEntriesViewState] = useState<EntriesView>(() => { try { return entriesViewFrom(localStorage.getItem(ENTRIES_VIEW_KEY)); } catch { return "table"; } });
+  const formFolded = formIsFolded(formChoice, !!searchResults);
+  const fold = formFolded ? "hidden" : "";
+  const activeFilters = filterSummary({
+    queryStatesWindow: barStatesWindow, timeRange, startDate: customStartDate, endDate: customEndDate, logLevel, category: categoryFilter, source: sourceFilter,
+    quick: [["Host", fHost], ["Source IP", fSourceIp], ["Message", fText], ["User", fUser], ["Outcome", fOutcome === "any" ? "" : fOutcome]], quickApplied,
+  });
+  const setEntriesView = (v: EntriesView) => { setEntriesViewState(v); try { localStorage.setItem(ENTRIES_VIEW_KEY, v); } catch { /* private mode: the choice lasts for this page */ } };
+  // A total the page did not wait for (lib/pendingTotal.ts): ask for it once, and
+  // settle it — the exact number, or the floor as it was — only if this result is
+  // still the one on screen.
+  useEffect(() => {
+    if (!totalCanBeCompleted(searchResults)) return;
+    const asked = searchResults!;
+    let current = true;
+    const settle = (reply: any) => { if (current) setSearchResults((now) => (now === asked ? withTotalReply(asked, reply) : now)); };
+    apiJson<any>("/api/exql/execute", "POST", totalRequestBody(asked)).then(settle, () => settle(null));
+    return () => { current = false; };
+  }, [searchResults]);
   // Events, or a table of groups / projected rows — lib/resultShape.ts decides what is drawn and what it is called.
   const shape = useMemo(() => resultShape(searchResults?.logs, searchResults?.query), [searchResults]);
   // The fields the result on screen was RUN with, and the sweep a "Search the
@@ -1675,13 +1701,13 @@ export default function LogSearchPage({ embedded = false }: { embedded?: boolean
             </div>
           )}
           {/* Search Interface */}
-          <Card className="mb-8">
-            <CardHeader>
+          <Card className={formFolded ? "mb-4" : "mb-8"} data-testid="search-form" data-folded={formFolded ? "yes" : "no"}>
+            <CardHeader className={formFolded ? "pb-2" : undefined}>
               <CardTitle className="flex items-center gap-2">
                 <Search className="h-5 w-5" />
                 Log Search
               </CardTitle>
-              <CardDescription>
+              <CardDescription className={fold}>
                 {aiAvailable
                   ? "One search bar — exact ExQL syntax, never a model — with quick filters built in below it. Flip to Ask AI to describe what you're looking for in plain English instead; it always shows you the query it ran."
                   : "One search bar — exact ExQL syntax, with quick filters built in below it. Never involves a model."}
@@ -1763,7 +1789,7 @@ export default function LogSearchPage({ embedded = false }: { embedded?: boolean
                       }
                     }}
                     maxLength={EXQL_MAX_QUERY_CHARS}
-                    className="min-h-[80px] font-mono text-sm"
+                    className={`${formFolded ? "min-h-[44px] h-[44px]" : "min-h-[80px]"} font-mono text-sm`}
                   />
                   {exqlSuggestions.length > 0 && (
                     <div
@@ -1791,7 +1817,7 @@ export default function LogSearchPage({ embedded = false }: { embedded?: boolean
                     </div>
                   )}
                   </div>
-                  <p className="text-xs text-muted-foreground">Runs exactly what you type ({RUN_KEY_HINT}). Shortcuts like <code>sourceIp:</code>, <code>level:warn</code>, <code>"quoted text"</code>, <code>last 24h</code>; pipes like <code>| where</code>, <code>| count by</code>, <code>| head N</code>.</p>
+                  <p className={`text-xs text-muted-foreground ${fold}`}>Runs exactly what you type ({RUN_KEY_HINT}). Shortcuts like <code>sourceIp:</code>, <code>level:warn</code>, <code>"quoted text"</code>, <code>last 24h</code>; pipes like <code>| where</code>, <code>| count by</code>, <code>| head N</code>.</p>
                   {/* Team saved searches, runnable from Search mode: each stores the
                       executed ExQL, so a click puts it in the bar and runs it on the
                       range it carries. They used to be reachable only from the Ask AI
@@ -1820,7 +1846,7 @@ export default function LogSearchPage({ embedded = false }: { embedded?: boolean
                 {/* Quick filters — always shown beside the bar, not behind a
                     tab of their own. They build a query when the bar above is
                     empty; the bar is authoritative the moment it has text. */}
-                <div className="space-y-3 border-t pt-4" data-testid="filters-mode">
+                <div className={`space-y-3 border-t pt-4 ${fold}`} data-testid="filters-mode">
                   {/* The bar wins the moment it has text. The fields used to stay
                       filled and looking live beside a result they had no part in. */}
                   {!quickApplied && (
@@ -2005,7 +2031,7 @@ export default function LogSearchPage({ embedded = false }: { embedded?: boolean
               )}
 
               {/* Filters */}
-              <div className="grid grid-cols-2 md:grid-cols-3 lg:grid-cols-5 gap-4">
+              <div className={`grid grid-cols-2 md:grid-cols-3 lg:grid-cols-5 gap-4 ${fold}`} data-testid="search-filters">
                 <div className="space-y-2">
                   <label className="text-sm font-medium">Time Range</label>
                   {/* A query that states its own window runs over that window. The selector
@@ -2163,6 +2189,13 @@ export default function LogSearchPage({ embedded = false }: { embedded?: boolean
                 )}
               </div>
 
+              {/* The filters in force, on one line — and the way back to them when the form is folded. */}
+              <button type="button" className="flex w-full flex-wrap items-center gap-1.5 text-left text-xs text-muted-foreground hover:text-foreground" onClick={() => setFormChoice(formFolded)}
+                aria-expanded={!formFolded} data-testid="button-toggle-filters">
+                <span className="font-medium">{formFolded ? "▸ Filters and options" : "▾ Hide filters and options"}</span>
+                {formFolded && activeFilters.map((c) => <span key={c} className="rounded border px-1.5 py-px" data-testid="active-filter">{c}</span>)}
+              </button>
+
               {/* Search Button */}
               <div className="flex items-center justify-between">
                 <Button
@@ -2192,7 +2225,7 @@ export default function LogSearchPage({ embedded = false }: { embedded?: boolean
               {/* Exact templates: ExQL that runs as written. In exact mode the only
                   examples offered were prose that switched the page to Ask AI. */}
               {searchMode === "search" && (
-                <details className="text-sm" data-testid="exact-templates">
+                <details className={`text-sm ${fold}`} data-testid="exact-templates">
                   <summary className="cursor-pointer font-medium select-none">Example searches — exact ExQL, no AI</summary>
                   <div className="flex flex-wrap gap-2 mt-2">
                     {EXACT_TEMPLATES.map((t) => (
@@ -2535,14 +2568,24 @@ export default function LogSearchPage({ embedded = false }: { embedded?: boolean
               {/* Result summary — titled and labeled by provenance (HNA-002,
                   New-Analyst Log Search Assessment, 2026-10-01); see
                   summaryProvenance above for why. */}
-              <Card>
-                <CardHeader>
-                  <CardTitle className="flex items-center gap-2">
-                    <Shield className="h-5 w-5" />
-                    {summaryProvenance.title}
+              <Card data-testid="result-summary" data-open={summaryOpen ? "yes" : "no"}>
+                <CardHeader className={summaryOpen ? undefined : "py-3"}>
+                  <CardTitle className={`flex items-center gap-2 ${summaryOpen ? "" : "text-sm"}`}>
+                    <Shield className={summaryOpen ? "h-5 w-5" : "h-4 w-4 shrink-0"} />
+                    <span className="shrink-0">{summaryProvenance.title}</span>
+                    {/* Folded: the summary's own sentence on one line, and the risk level; the rest is a click away. */}
+                    {!summaryOpen && (
+                      <>
+                        <span className="min-w-0 flex-1 truncate font-normal normal-case text-muted-foreground" title={searchResults.aiSummary ?? ""} data-testid="text-summary-line">{searchResults.aiSummary}</span>
+                        <Badge variant="outline" className={`shrink-0 ${getThreatLevelColor(searchResults.threatAnalysis?.riskLevel ?? "")}`}>{searchResults.threatAnalysis?.riskLevel ?? "unknown"}</Badge>
+                      </>
+                    )}
+                    <Button type="button" variant="ghost" size="sm" className="ml-auto h-7 shrink-0 px-2 text-xs" onClick={() => setSummaryOpen((v) => !v)} aria-expanded={summaryOpen} data-testid="button-toggle-summary">
+                      {summaryOpen ? "Hide details" : "Details"}
+                    </Button>
                   </CardTitle>
                 </CardHeader>
-                <CardContent className="space-y-4">
+                <CardContent className={`space-y-4 ${summaryOpen ? "" : "hidden"}`}>
                   <div className="prose max-w-none">
                     <p className="text-xs text-muted-foreground" data-testid="text-summary-provenance">
                       {summaryProvenance.blurb}
@@ -2604,18 +2647,22 @@ export default function LogSearchPage({ embedded = false }: { embedded?: boolean
               <SearchCompletenessReceipt completeness={searchResults.completeness} />
 
               {/* Results Statistics */}
-              <div className="grid grid-cols-1 md:grid-cols-4 gap-4">
+              <div className="grid grid-cols-2 md:grid-cols-4 gap-3" data-testid="result-stats">
                 <Card>
-                  <CardContent className="p-4">
+                  <CardContent className="px-3 py-2">
                     <div className="flex items-center gap-2">
                       <Database className="h-4 w-4 text-blue-600" />
                       <div>
-                        <p className="text-2xl font-bold" data-testid="text-total-count">
+                        <p className="text-xl font-bold leading-tight" data-testid="text-total-count">
                           {searchResults.completeness?.totalIsLowerBound && !searchResults.hotStoreFallback && (
                             <span className="text-base font-medium" data-testid="text-total-count-lower-bound">at least </span>
                           )}
                           {searchResults.totalCount ?? 0}
                         </p>
+                        {/* The floor is being completed (lib/pendingTotal.ts): say so, so "at least" is not read as final. */}
+                        {totalCanBeCompleted(searchResults) && (
+                          <p className="text-xs text-muted-foreground" data-testid="text-total-counting">counting the archive…{(searchResults as any).totalProgress ? ` ${formatNumber((searchResults as any).totalProgress.counted)} archived so far` : ""}</p>
+                        )}
                         {/* A shared "Total Logs" label over a number that is
                             sometimes the query's and sometimes the evidence
                             store's is the other half of the contradiction. */}
@@ -2628,11 +2675,11 @@ export default function LogSearchPage({ embedded = false }: { embedded?: boolean
                 </Card>
               
                 <Card>
-                  <CardContent className="p-4">
+                  <CardContent className="px-3 py-2">
                     <div className="flex items-center gap-2">
                       <Clock className="h-4 w-4 text-green-600" />
                       <div>
-                        <p className="text-2xl font-bold">{searchResults.executionTime}ms</p>
+                        <p className="text-xl font-bold leading-tight">{searchResults.executionTime}ms</p>
                         <p className="text-sm text-muted-foreground">Query Time</p>
                       </div>
                     </div>
@@ -2640,11 +2687,11 @@ export default function LogSearchPage({ embedded = false }: { embedded?: boolean
                 </Card>
               
                 <Card>
-                  <CardContent className="p-4">
+                  <CardContent className="px-3 py-2">
                     <div className="flex items-center gap-2">
                       <AlertTriangle className="h-4 w-4 text-orange-600" />
                       <div>
-                        <p className="text-2xl font-bold" data-testid="text-high-severity-count">
+                        <p className="text-xl font-bold leading-tight" data-testid="text-high-severity-count">
                           {resultStats.highRisk}
                         </p>
                         <p className="text-sm text-muted-foreground" title="Events at level error, severity critical or threat score ≥ 7 — the rule the Risk Level above is decided by, over the same rows.">
@@ -2656,11 +2703,11 @@ export default function LogSearchPage({ embedded = false }: { embedded?: boolean
                 </Card>
               
                 <Card>
-                  <CardContent className="p-4">
+                  <CardContent className="px-3 py-2">
                     <div className="flex items-center gap-2">
                       <Filter className="h-4 w-4 text-purple-600" />
                       <div>
-                        <p className="text-2xl font-bold">
+                        <p className="text-xl font-bold leading-tight">
                           {resultStats.sources}
                         </p>
                         <p className="text-sm text-muted-foreground">Sources</p>
@@ -2748,6 +2795,12 @@ export default function LogSearchPage({ embedded = false }: { embedded?: boolean
                         : `Log Entries (${(searchResults.logs ?? []).length})`}
                     </CardTitle>
                     <div className="flex items-center gap-2">
+                    {shape.kind === "events" && (
+                      <div className="flex rounded-md border" role="group" aria-label="How events are listed" data-testid="entries-view">
+                        <Button type="button" size="sm" variant={entriesView === "table" ? "default" : "ghost"} className="h-8 rounded-r-none px-2.5" aria-pressed={entriesView === "table"} onClick={() => setEntriesView("table")} data-testid="entries-view-table" title="One event a line; click a line for its detail">Table</Button>
+                        <Button type="button" size="sm" variant={entriesView === "cards" ? "default" : "ghost"} className="h-8 rounded-l-none px-2.5" aria-pressed={entriesView === "cards"} onClick={() => setEntriesView("cards")} data-testid="entries-view-cards" title="Every parsed field of each event">Cards</Button>
+                      </div>
+                    )}
                     <Button
                       variant={showRaw ? "default" : "outline"}
                       size="sm"
@@ -2869,6 +2922,15 @@ export default function LogSearchPage({ embedded = false }: { embedded?: boolean
                     </div>
                   ) : shape.kind !== "events" ? (
                     <ResultTable columns={shape.columns} rows={searchResults.logs ?? []} />
+                  ) : entriesView === "table" ? (
+                    <LogEventsTable
+                      logs={searchResults.logs ?? []}
+                      onSelectLog={openLogDetail}
+                      showRaw={showRaw}
+                      showTenant={!!searchResults.sweep || (isSuperAdmin && tenantScope === "all")}
+                      tenantNames={tenantNameById}
+                      levelClass={getLogLevelColor}
+                    />
                   ) : (
                     <LogResultsList
                       logs={searchResults.logs ?? []}

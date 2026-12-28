@@ -155,6 +155,76 @@ const holds = (pid: number, inode: number): boolean => {
   catch { return false; }
 };
 
+/**
+ * Every socket bound to the port and who has it — printed when a check on the
+ * port's sockets fails. CI run 52196929406 failed "it is the only one" and then
+ * lost every line the first process was sent; the log could not say whose the
+ * second socket was (docs/audits/SYSLOG_RESTART_INCIDENT_2026-12-28.md).
+ */
+const describeSockets = (port: number): string => socketsOn(port).map((inode) => {
+  const who: string[] = [];
+  for (const pid of readdirSync("/proc").filter((d) => /^\d+$/.test(d))) {
+    if (!holds(Number(pid), inode)) continue;
+    let cmd = ""; try { cmd = readFileSync(`/proc/${pid}/cmdline`, "utf8").replace(/\0/g, " ").trim().slice(0, 90); } catch { /* gone */ }
+    who.push(`pid ${pid} (${cmd})`);
+  }
+  return `inode ${inode}: ${who.join("; ") || "no process holds it"}`;
+}).join(" | ") || "none";
+
+/**
+ * Every sequence number stored for a marker — from the message AND the raw
+ * line, every occurrence. A source with multi-line joining on stores several
+ * lines as one event; crediting only the first number in each message counted
+ * the rest as missing (restart investigation, section 4).
+ */
+const storedSeqs = async (marker: string, word = "seq"): Promise<{ have: Set<number>; rows: number; joined: number }> => {
+  const re = new RegExp(`${marker} ${word} (\\d+) end`, "g");
+  const have = new Set<number>();
+  let joined = 0;
+  const rs = await q(`SELECT message, raw_payload::text AS raw FROM security_logs WHERE message LIKE $1 OR raw_payload::text LIKE $1`, [`%${marker} ${word} %`]);
+  for (const r of rs) {
+    const inRow = new Set<number>();
+    for (const text of [String(r.message ?? ""), String(r.raw ?? "")]) for (const m of text.matchAll(re)) inRow.add(Number(m[1]));
+    if (inRow.size > 1) joined++;
+    for (const n of inRow) have.add(n);
+  }
+  return { have, rows: rs.length, joined };
+};
+
+/**
+ * What the processes themselves say they read off the socket, set beside what
+ * is stored. "Sent" cannot tell a line no process ever read (the port was
+ * closed) from one a process read and let go; each process now prints its own
+ * count as it stops (`[Syslog] account:`), and every datagram any of them read
+ * must be stored — or still be on disk under the spool, waiting.
+ */
+async function readVersusStored(node: ChildProcess, logFile: string, spool: string, marker: string): Promise<void> {
+  try { process.kill(-node.pid!, "SIGTERM"); } catch { /* gone */ }
+  await Promise.race([new Promise<void>((r) => { if (node.exitCode !== null || node.signalCode !== null) r(); else node.once("exit", () => r()); }), sleep(40_000)]);
+  const log = readFileSync(logFile, "utf8");
+  const early = [...log.matchAll(/\[Syslog\] account: early intake read (\d+) datagram/g)].map((m) => Number(m[1]));
+  const listener = [...log.matchAll(/\[Syslog\] account: listener read (\d+) datagram/g)].map((m) => Number(m[1]));
+  const read = [...early, ...listener].reduce((a, b) => a + b, 0);
+  const seq = await storedSeqs(marker), sentinel = await storedSeqs(marker, "sentinel");
+  const stored = seq.have.size + sentinel.have.size;
+  const waiting = new Set<string>();
+  for (const f of filesUnder(spool)) {
+    let text = ""; try { text = readFileSync(f, "utf8"); } catch { continue; }
+    for (const hit of text.matchAll(new RegExp(`${marker} (seq|sentinel) (\\d+) end`, "g"))) waiting.add(`${hit[1]} ${hit[2]}`);
+  }
+  console.log(`    read off the socket: ${read} (early intake ${early.join(" + ") || 0}; listeners ${listener.join(" + ") || 0}); stored ${stored}; still on disk under the spool ${waiting.size}`);
+  ok(listener.length >= 1, `each process that stopped gave its account  [${early.length} early intake, ${listener.length} listener]`);
+  ok(read - stored <= waiting.size, `every datagram a process read is stored, or on disk waiting (${read} read, ${stored} stored, ${waiting.size} waiting)`);
+}
+
+/** What the database says about the loopback source — its settings decide how lines are joined, held and rate-limited. */
+const loopbackSource = async (): Promise<string> => {
+  try {
+    const rs = await q(`SELECT name, is_enabled, parser_config, max_events_per_second, burst_limit FROM log_ingestion_sources WHERE source_ip IN ('127.0.0.1', '127.0.0.0/8', '0.0.0.0/0')`);
+    return rs.length ? rs.map((r: any) => `${r.name}${r.is_enabled ? "" : " (disabled)"}: ${JSON.stringify(r.parser_config ?? {})} rate ${r.max_events_per_second ?? "-"}/${r.burst_limit ?? "-"}`).join(" | ") : "none";
+  } catch (e: any) { return `not read (${e?.message ?? e})`; }
+};
+
 // A process that stopped itself: the full stop, or — still waiting for its rule
 // library — the short one that keeps what it accepted for the next start.
 const STOPPED = /All engines stopped — exiting|received while still starting/g;
@@ -200,17 +270,17 @@ async function acrossARestart(workers: number): Promise<void> {
       const workerPids = readFileSync(`/proc/${node.pid}/task/${node.pid}/children`, "utf8").trim().split(/\s+/).filter(Boolean).map(Number);
       ok(workerPids.some((p) => holds(p, firstInode)), "and a worker reads it");
     } else {
-      ok(after.length === 1, "and it is the only one: the listener uses it instead of binding a second");
+      ok(after.length === 1, `and it is the only one: the listener uses it instead of binding a second  [${after.length === 1 ? 1 : describeSockets(SYSLOG)}]`);
     }
 
     // The stream.
     const sock = createSocket("udp4");
     const sentAt: number[] = [];
-    let sending = true;
+    let sending = true, transmitted = 0, sendErrors = 0;
     const sender = (async () => {
       while (sending) {
         const i = sentAt.length; sentAt.push(Date.now());
-        sock.send(`<14>${new Date().toISOString()} restart-host app[1]: ${marker} seq ${i} end`, SYSLOG, "127.0.0.1");
+        sock.send(`<14>${new Date().toISOString()} restart-host app[1]: ${marker} seq ${i} end`, SYSLOG, "127.0.0.1", (e) => { if (e) sendErrors++; else transmitted++; });
         await sleep(5);
       }
     })();
@@ -251,13 +321,23 @@ async function acrossARestart(workers: number): Promise<void> {
       sentinel = Number((await q(`SELECT count(*)::int AS n FROM security_logs WHERE message LIKE $1`, [`%${marker} sentinel %`]))[0].n) > 0;
     }
     sock.close();
-    ok(sentinel, "a line sent after the stream is stored — the new process is processing, not still holding");
+    ok(sentinel, `a line sent after the stream is stored — the new process is processing, not still holding${sentinel ? "" : `  [sockets on the port: ${describeSockets(SYSLOG)}]`}`);
     let last = -1, still = 0;
     for (let i = 0; i < 90 && still < 4; i++) { const n = await stored(); still = n === last ? still + 1 : 0; last = n; await sleep(2000); }
-    const have = new Set<number>((await q(`SELECT message FROM security_logs WHERE message LIKE $1`, [`%${marker} seq %`])).map((r: any) => Number(/seq (\d+) end/.exec(r.message)![1])));
-    const total = Number((await q(`SELECT count(*)::int AS n FROM security_logs WHERE message LIKE $1`, [`%${marker} seq %`]))[0].n);
-    const lost: number[] = [];
+    let { have, rows: total, joined } = await storedSeqs(marker);
+    let lost: number[] = [];
     for (let i = 0; i < sentAt.length; i++) if (!have.has(i)) lost.push(i);
+    // The cutoff above is a count that stopped moving. Before calling a line
+    // sent before the signal LOST, give what is still on disk — journaled, or
+    // spooled — time to be stored, and say which it was. Late is not lost; it
+    // is printed, with how many, so a slow recovery is seen for what it is.
+    const atCutoff = lost.filter((i) => sentAt[i] < tTerm - 50).length;
+    if (atCutoff > 0) {
+      for (let i = 0; i < 45; i++) { await sleep(2000); const again = await storedSeqs(marker); if (again.have.size === have.size && i > 5) break; ({ have, rows: total, joined } = again); }
+      lost = []; for (let i = 0; i < sentAt.length; i++) if (!have.has(i)) lost.push(i);
+      console.log(`    ${atCutoff} line(s) sent before the signal were missing when the count stopped moving; ${atCutoff - lost.filter((i) => sentAt[i] < tTerm - 50).length} of them were stored in the 90 s after — late, and reported as such`);
+    }
+    console.log(`    attempted ${sentAt.length}, handed to the kernel ${transmitted}, send errors ${sendErrors}; stored in ${total} row(s)${joined ? `, ${joined} of them holding several lines (multi-line joining)` : ""}; loopback Log Source: ${await loopbackSource()}`);
     const beforeSignal = lost.filter((i) => sentAt[i] < tTerm - 50).length;
     // "No process had the port" is from the old one's last moments (a worker
     // has exited and the primary notices within a quarter second; the process
@@ -278,12 +358,15 @@ async function acrossARestart(workers: number): Promise<void> {
       const rel = (xs: number[]) => xs.length ? `${Math.min(...xs.map((i) => sentAt[i] - tTerm))} to ${Math.max(...xs.map((i) => sentAt[i] - tTerm))} ms from the signal` : "none";
       console.log(`    of the ${lost.length} missing: ${waiting.length} are on disk under the spool, waiting (sent ${rel(waiting)}); ${lost.length - waiting.length} are nowhere (sent ${rel(lost.filter((i) => !onDisk.has(i)))})`);
     }
-    ok(sentAt.length > 1200, `the stream ran the whole time (${sentAt.length} lines)`);
+    // By its gaps, not its size: on a loaded host the sender is slower, and a count
+    // of lines measured the host (1,192 of the 1,200 asked for, 2026-12-28).
+    const widest = sentAt.reduce((m, t, i) => (i ? Math.max(m, t - sentAt[i - 1]) : 0), 0);
+    ok(sentAt.length > 400 && widest < 1000 && sentAt[0] < tTerm - 2000 && sentAt[sentAt.length - 1] > tBound + 2000, `the stream ran the whole time (${sentAt.length} lines, from before the stop until after the restart, never more than ${widest} ms apart)`);
     ok(beforeSignal === 0, `no line sent before the stop signal is missing (${beforeSignal})`);
     ok(outside === 0, `every missing line was sent while no process had the port (${outside} were not)`);
     ok(lost.length < sentAt.length / 2, "and most of the stream is there");
-    ok(total === have.size, `nothing is stored twice (${total} rows for ${have.size} lines)`);
-    if (total !== have.size) {
+    ok(total <= have.size, `nothing is stored twice (${total} rows for ${have.size} lines)`);
+    if (total > have.size) {
       const twice = (await q(`SELECT message FROM security_logs WHERE message LIKE $1 GROUP BY message HAVING count(*) > 1`, [`%${marker} seq %`])).map((r: any) => Number(/seq (\d+) end/.exec(r.message)![1])).sort((a, b) => a - b);
       for (const r of await q(`SELECT substring(message from 'seq [0-9]+') AS s, count(*)::int AS n, (extract(epoch from min(created_at)) * 1000)::bigint AS a, (extract(epoch from max(created_at)) * 1000)::bigint AS b FROM security_logs WHERE message LIKE $1 GROUP BY 1 HAVING count(*) > 1 ORDER BY min(created_at) LIMIT 12`, [`%${marker} seq %`])) {
         console.log(`    ${r.s}: ${r.n} rows, written ${Number(r.a) - tTerm} to ${Number(r.b) - tTerm} ms after the signal`);
@@ -291,6 +374,7 @@ async function acrossARestart(workers: number): Promise<void> {
       for (const r of await q(`SELECT n, count(*)::int AS lines FROM (SELECT count(*)::int AS n FROM security_logs WHERE message LIKE $1 GROUP BY message) x GROUP BY n ORDER BY n`, [`%${marker} seq %`])) console.log(`    ${r.lines} line(s) stored ${r.n} time(s)`);
       console.log(`    stored twice: ${twice.length} line(s), sent ${sentAt[twice[0]] - tTerm} to ${sentAt[twice[twice.length - 1]] - tTerm} ms after the signal (exit at ${tExit - tTerm}, bound at ${tBound - tTerm})`);
     }
+    await readVersusStored(node, logFile, spool, marker);
     if (failed > failedBefore && process.env.RESTART_GATE_KEEP_LOG) {
       const { copyFileSync } = await import("node:fs");
       copyFileSync(logFile, process.env.RESTART_GATE_KEEP_LOG);
@@ -313,6 +397,122 @@ console.log("\nB. two workers, a stream across a restart");
 if (part("b")) await acrossARestart(2);
 console.log("\nC. one process, the same");
 if (part("c")) await acrossARestart(1);
+
+// ── F. Stopped before any listener has taken what the port received ──────────
+// EXSIEM-SYSLOG-122-01. The process that opens the port first reads datagrams
+// into its own memory until a listener takes them. Stopped before that — a
+// restart ordered while the node is still starting — it exited with them: 585
+// received lines in the investigation's run, none journaled, and keeping the
+// socket across the restart did not bring them back (they had been read off
+// it). They are on disk now from the turn they arrive, and the next start
+// replays them. Here the node is stopped a second or two into its start, with
+// the stream already running.
+async function stoppedWhileStarting(workers: number, stopAfterMs: number): Promise<void> {
+  const PORT = await freePort(), SYSLOG = await freePort(), NETFLOW = await freePort(), IPFIX = await freePort();
+  const spool = join(base, `f-spool-${workers}`);
+  const logFile = join(base, `f-server-${workers}.log`);
+  const marker = `${run}-f${workers}`;
+  mkdirSync(join(base, `f-logs-${workers}`), { recursive: true });
+  const boot = (): ChildProcess => {
+    const fd = openSync(logFile, "a");
+    return spawn(process.execPath, ["--import", "./dist/syslog-early.js", "dist/index.js"], {
+      cwd: root, stdio: ["ignore", fd, fd], detached: true,
+      env: { ...process.env, NODE_ENV: "production", PORT: String(PORT), EXSIEM_OFFLINE: "true", CLUSTER_WORKERS: String(workers),
+             BEATS_ENABLED: "false", NETFLOW_PORT: String(NETFLOW), IPFIX_PORT: String(IPFIX), SYSLOG_PORT: String(SYSLOG),
+             INGEST_SPOOL_DIR: spool, EXSIEM_LOG_DIR: join(base, `f-logs-${workers}`), SYSLOG_JOURNAL_RETRY_MS: "2000" },
+    });
+  };
+  const ready = async () => { try { return (await fetch(`http://127.0.0.1:${PORT}/api/readiness`, { signal: AbortSignal.timeout(2000) })).ok; } catch { return false; } };
+  const earlyFiles = () => filesUnder(join(spool, "syslog-early"));
+  let node = boot();
+  const failedBefore = failed;
+  try {
+    let tFirst = 0;
+    for (let i = 0; i < 3000 && !tFirst; i++) { if (socketsOn(SYSLOG).length) tFirst = Date.now(); else await sleep(5); }
+    ok(tFirst > 0, "the port is bound");
+    const sock = createSocket("udp4");
+    const sentAt: number[] = [];
+    let sending = true, sendErrors = 0;
+    const sender = (async () => {
+      while (sending) {
+        const i = sentAt.length; sentAt.push(Date.now());
+        sock.send(`<14>${new Date().toISOString()} restart-host app[1]: ${marker} seq ${i} end`, SYSLOG, "127.0.0.1", (e) => { if (e) sendErrors++; });
+        await sleep(5);
+      }
+    })();
+    await sleep(stopAfterMs);
+    const handedOn = /arrived before the listeners were open/.test(readFileSync(logFile, "utf8"));
+    const tTerm = Date.now();
+    process.kill(-node.pid!, "SIGTERM");
+    const exited = await Promise.race([
+      new Promise<boolean>((r) => { if (node.exitCode !== null || node.signalCode !== null) r(true); else node.once("exit", () => r(true)); }),
+      sleep(45_000).then(() => false),
+    ]);
+    ok(exited, `the node, signalled ${stopAfterMs} ms into its start, stops`);
+    if (!exited) { try { process.kill(-node.pid!, "SIGKILL"); } catch { /* gone */ } await sleep(500); }
+    const tExit = Date.now();
+    const sentBefore = sentAt.filter((t) => t > tFirst + 100 && t < tTerm - 50).length;
+    const kept = earlyFiles();
+    console.log(`    stopped ${tExit - tTerm} ms after the signal; ${sentBefore} line(s) had been sent to the open port before it; a listener had ${handedOn ? "" : "NOT "}taken the early lines; ${kept.length} early-intake file(s) left on disk`);
+
+    node = boot();
+    let tBound = 0;
+    for (let i = 0; i < 3000 && !tBound; i++) { if (socketsOn(SYSLOG).length) tBound = Date.now(); else await sleep(5); }
+    ok(tBound > 0, "the next process binds the port");
+    await sleep(3000);
+    sending = false; await sender; await sleep(300);
+    let up = false;
+    for (let i = 0; i < 360 && !up; i++) { up = await ready(); if (!up) await sleep(500); }
+    ok(up, "and becomes ready");
+    let sentinel = false;
+    for (let i = 0; i < 150 && !sentinel; i++) {
+      if (i % 5 === 0) sock.send(`<14>${new Date().toISOString()} restart-host app[1]: ${marker} sentinel ${i} end`, SYSLOG, "127.0.0.1");
+      await sleep(2000);
+      sentinel = Number((await q(`SELECT count(*)::int AS n FROM security_logs WHERE message LIKE $1`, [`%${marker} sentinel %`]))[0].n) > 0;
+    }
+    sock.close();
+    ok(sentinel, `a line sent after the stream is stored${sentinel ? "" : `  [sockets on the port: ${describeSockets(SYSLOG)}]`}`);
+    // Past the sentinel, wait for what was replayed from disk: it is fed at a pace.
+    let last = -1, still = 0;
+    for (let i = 0; i < 90 && still < 4; i++) {
+      const n = Number((await q(`SELECT count(DISTINCT message)::int AS n FROM security_logs WHERE message LIKE $1`, [`%${marker} seq %`]))[0].n);
+      still = n === last ? still + 1 : 0; last = n; await sleep(2000);
+    }
+    const { have, rows: rowCount } = await storedSeqs(marker);
+    const lost: number[] = [];
+    for (let i = 0; i < sentAt.length; i++) if (!have.has(i)) lost.push(i);
+    const beforeSignal = lost.filter((i) => sentAt[i] > tFirst + 100 && sentAt[i] < tTerm - 50);
+    const outside = lost.filter((i) => sentAt[i] > tFirst + 100 && (sentAt[i] < tExit - 700 || sentAt[i] > tBound + 150)).length;
+    const onDisk = new Set<number>();
+    for (const f of filesUnder(spool)) {
+      let text = ""; try { text = readFileSync(f, "utf8"); } catch { continue; }
+      for (const hit of text.matchAll(new RegExp(`${marker} seq (\\d+) end`, "g"))) onDisk.add(Number(hit[1]));
+    }
+    console.log(`    sent ${sentAt.length} (${sendErrors} send error(s)), stored ${have.size}, missing ${lost.length} — ${lost.filter((i) => onDisk.has(i)).length} of them still on disk under the spool; loopback Log Source: ${await loopbackSource()}`);
+    ok(sentBefore > 50, `the stream was running before the stop (${sentBefore} lines)`);
+    ok(beforeSignal.length === 0, `no line sent to the open port before the stop signal is missing (${beforeSignal.length}${beforeSignal.length ? `: sent ${Math.min(...beforeSignal.map((i) => sentAt[i] - tTerm))} to ${Math.max(...beforeSignal.map((i) => sentAt[i] - tTerm))} ms from the signal` : ""})`);
+    ok(outside === 0, `every missing line was sent while no process had the port (${outside} were not)`);
+    ok(rowCount <= have.size, `nothing is stored twice (${rowCount} rows for ${have.size} lines)`);
+    ok(earlyFiles().length === 0, `the early-intake file is gone once its lines are in the journal  [${earlyFiles().length} left]`);
+    await readVersusStored(node, logFile, spool, marker);
+    if (failed > failedBefore) {
+      for (const f of [logFile, ...filesUnder(join(base, `f-logs-${workers}`)).filter((n) => /ExSIEM(-error[^/]*)?\.log$|ExSIEM\.error$/.test(n))]) {
+        for (const l of readFileSync(f, "utf8").split("\n")) if (/\[Syslog\]|\[Cluster\]|journal|replay|SIGTERM|engines stopped|still starting|Worker \d/i.test(l) && !/callAIForAnalysis|CLAMPED|Piscina/.test(l)) console.log(`    log: ${l.slice(0, 300)}`);
+      }
+    }
+  } finally {
+    try { process.kill(-node.pid!, "SIGTERM"); } catch { /* gone */ }
+    await sleep(2500);
+    try { process.kill(-node.pid!, "SIGKILL"); } catch { /* gone */ }
+    await q(`DELETE FROM security_logs WHERE message LIKE $1 OR message LIKE $2`, [`%${marker} seq %`, `%${marker} sentinel %`]).catch(() => {});
+  }
+}
+
+console.log("\nF. stopped while still starting, before a listener took what the port had received");
+if (part("f")) {
+  if (process.env.RESTART_GATE_F !== "1") await stoppedWhileStarting(2, 2500);
+  if (process.env.RESTART_GATE_F !== "2") await stoppedWhileStarting(1, 1200);
+}
 
 // ── D. A stop is obeyed whenever it arrives ──────────────────────────────────
 // The stop signal has one listener for the life of the process. When the
