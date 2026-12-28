@@ -130,6 +130,9 @@ try {
   // A rerun against the same server finds the admin already there.
   const already = (await api("/api/auth/login", { method: "POST", json: { email: EMAIL, password: PASSWORD } })).status === 200;
   if (!already) {
+    // What the registration page does first: GET setup-status is what makes the
+    // server issue (and print) the one-time token on a fresh install.
+    await api("/api/auth/setup-status");
     let token = await waitFor(async () => /FIRST-ADMIN BOOTSTRAP TOKEN[^\n]*\n+\s*(\S+)/.exec(logText())?.[1] ?? "", 20000, 1000);
     if (!token) {
       // On windows-latest the server's stderr (where the token is printed) reaches
