@@ -195,3 +195,47 @@ Done in `tests/a-restart-refuses-only-what-no-process-could-read.test.ts`:
 - "the stream ran the whole time" is judged by its gaps (never more than a
   second apart, from before the stop until after the restart), not by a line
   count that a loaded host could miss.
+
+## A fourth loss, found by the gate in CI the same day
+
+CI run 52354769863 (commit d3eec49, a search-only change) failed the gate's
+section F: a single-process node signalled 1.2 s into its start lost **five
+lines sent 56 to 76 ms before the signal**. The account was otherwise whole —
+804 datagrams read by three processes, 804 stored — so the five had never been
+read by anyone.
+
+Cause: `server/index.ts` `stopWhileStarting` called `process.exit(0)` in the
+turn the signal arrived in. A starting process loads its modules without
+returning to the event loop, so what was sent in that stretch is still in the
+socket's queue in the kernel, and an exit discards it. The early intake's own
+stop had read that queue since it was written; the server's stop, installed a
+moment later in the start, did not. On the CI runner the loop had been held for
+more than the 50 ms the gate allows around the signal; here it had not, which is
+why the same exit lost nothing locally.
+
+Fix: `drainEarlyIntake()` (`server/syslogEarlyIntake.ts`) — read until two 20 ms
+turns bring nothing new, for at most 1.5 s, then settle the early file —
+is now what both stops do before leaving. A stop that arrives during start under
+a stream that never pauses takes up to 1.5 s longer.
+
+Gate: `tests/an-early-line-outlives-the-process-that-read-it.test.ts` §7 holds
+the event loop for 600 ms, sends 200 lines into it, and stops the process while
+it is still held. With the drain all 200 are on disk; a stop that leaves in the
+same turn keeps 32 — one read's worth. The section also requires
+`stopWhileStarting` to drain before it exits.
+
+The drain runs only in the process whose early intake still holds the socket.
+The first version ran it in every process, and
+`tests/the-syslog-socket-outlives-a-restart.test.ts` failed twice in two runs
+(8 and 3 lines): a worker that was still starting waited 60 ms before closing
+its own socket, a socket closing elsewhere re-routed the sender to it in that
+time, and the lines sent 86 to 97 ms after the signal were closed with it. A
+worker, and a process whose listener has taken the socket, stop at once as
+before.
+
+Not changed: the cluster primary's stop — it waits for its workers before it
+exits, and reads the socket while it waits; no loss was measured there — and a
+single process that is stopped after its listener took the socket but before
+start-up finished, which closes that socket without a last read. The kept
+socket (the service manager's descriptor store) holds what is queued across
+that exit; without one, lines queued in that instant are not read.

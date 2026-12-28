@@ -9,6 +9,11 @@
  *                    acknowledges <n> chunks before exiting (all: every chunk)
  *   take             single process: take the socket and the lines
  *   stored           single process: say the taken lines are journaled
+ *   stopper <how>    install a second stop-signal listener, as the server does
+ *                    early in its start: "drain" reads the socket until it is
+ *                    quiet and then leaves (server/index.ts stopWhileStarting);
+ *                    "now" leaves in the turn the signal arrives in, as it did
+ *   block <ms>       hold the event loop for <ms>, as loading modules does
  */
 import cluster from "node:cluster";
 
@@ -30,6 +35,15 @@ if (cluster.isPrimary) {
       else if (cmd === "fork") cluster.fork({ ACK_CHUNKS: arg });
       else if (cmd === "take") { taken = m.takeEarlySocket(); say({ type: "taken", lines: taken?.lines.length ?? -1 }); }
       else if (cmd === "stored") { taken?.stored(); say({ type: "stored" }); }
+      else if (cmd === "stopper") {
+        process.on("SIGTERM", () => { if (arg === "drain") void m.drainEarlyIntake().then(() => process.exit(0)); else process.exit(0); });
+        say({ type: "stopper", how: arg });
+      } else if (cmd === "block") {
+        say({ type: "blocking", ms: Number(arg) });
+        const until = Date.now() + Number(arg);
+        while (Date.now() < until) { /* the event loop is not turning */ }
+        say({ type: "unblocked" });
+      }
     }
   });
   say({ type: "ready", file: process.env[m.EARLY_FILE_ENV] });

@@ -365,6 +365,47 @@ function open(fromStore: number[] = FD_STORE ? inheritedSyslogFds() : []): void 
 
 let stopSignalled = false;
 let leaving = false;
+
+/**
+ * Read what the kernel is still holding for the syslog port, then put what is
+ * owed on disk. For a process that is about to leave while it is still
+ * starting.
+ *
+ * A starting process loads its modules without returning to the event loop,
+ * so what was SENT in that time is in the socket's queue in the kernel —
+ * unread, and discarded when the process exits. The early stop above has read
+ * that queue since it was written; the server's own stop-while-starting
+ * (index.ts) did not, and exited at once. CI caught it on 2026-12-28: a node
+ * signalled 1.2 s into its start lost the five lines sent 56 to 76 ms before
+ * the signal — every datagram any process READ was stored, and those five
+ * were never read. (Locally the loop had been blocked for less than the 50 ms
+ * the gate allows around the signal, so the same exit lost nothing there.)
+ *
+ * The socket is read until two 20 ms turns bring nothing new, for at most
+ * `maxMs`: under a stream that never pauses this is the whole `maxMs`, which a
+ * stop during start can afford.
+ */
+export function drainEarlyIntake(maxMs = 1_500): Promise<void> {
+  // Only the process whose early intake still holds the socket has a queue to
+  // read. A worker, or a process whose listener has taken the socket, stops at
+  // once as it always did: waiting there keeps the worker's OWN socket in the
+  // port's group for those turns, and what is routed to it just before it
+  // closes is lost (measured the same day: a starting worker held 60 ms longer
+  // lost the three lines sent 86 to 97 ms after the signal).
+  if (!G.sock) { settleEarlyFile(); return Promise.resolve(); }
+  return new Promise<void>((resolve) => {
+    const until = Date.now() + maxMs;
+    let seen = -1, quiet = 0;
+    const t = setInterval(() => {
+      quiet = stats.received === seen ? quiet + 1 : 0;
+      seen = stats.received;
+      if (quiet < 2 && Date.now() <= until) return;
+      clearInterval(t);
+      settleEarlyFile();
+      resolve();
+    }, 20);
+  });
+}
 const turn = () => new Promise<void>((r) => setImmediate(r));
 
 /** Take the lines for a listener. They stay owed — in `unacked`, and in the file — until it acknowledges them. */
@@ -517,20 +558,13 @@ export function openEarlyIntake(): Promise<void> {
     // nothing new, for at most a second and a half; then the file is settled.
     if (process.listenerCount(sig) <= 1 && Object.keys(cluster.workers ?? {}).length === 0 && !leaving) {
       leaving = true;
-      const until = Date.now() + 1_500;
-      let seen = -1, quiet = 0;
-      const t = setInterval(() => {
-        quiet = stats.received === seen ? quiet + 1 : 0;
-        seen = stats.received;
-        if (quiet < 2 && Date.now() <= until) return;
-        clearInterval(t);
-        settleEarlyFile();
+      void drainEarlyIntake().then(() => {
         // The server may have installed its own stop while this waited. It was
         // not listening when the signal came, so it is given the signal now and
         // stops the way it knows how; otherwise this process simply leaves.
         if (process.listenerCount(sig) > 1) { try { process.kill(process.pid, sig); return; } catch { /* fall through */ } }
         process.exit(0);
-      }, 20);
+      });
     }
   });
   process.on("exit", () => {

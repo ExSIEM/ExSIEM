@@ -195,6 +195,37 @@ try {
     ok(JSON.stringify(flowPortClash({ netflow: 2055, ipfix: 2055, syslog: 5514, syslogEnabled: true }).map((c) => c.which)) === `["ipfix"]`, "nor an IPFIX port equal to the NetFlow port");
     ok(flowPortClash({ netflow: 2055, ipfix: 4739, syslog: 5514, syslogEnabled: true }).length === 0 && flowPortClash({ netflow: 5514, ipfix: 4739, syslog: 5514, syslogEnabled: false }).length === 0, "distinct ports — or syslog switched off — clash with nothing");
   }
+  console.log("\n7. Stopped while the event loop was busy: what the kernel holds is read before the process leaves");
+  {
+    // A starting server loads its modules without returning to the event loop,
+    // so lines sent in that time sit in the socket's queue in the kernel. CI
+    // lost five of them on 2026-12-28: the server's stop-while-starting exited
+    // in the turn the signal arrived in. Here the loop is held for 600 ms, 200
+    // lines are sent in the first 300 of it, and the stop arrives while it is
+    // still held — every one of them was sent to an open port before the signal.
+    const sentDuringBlock = async (how: string): Promise<{ read: number; onDisk: number }> => {
+      const n = await start(`busy-${how}`);
+      await n.ask(`stopper ${how}`, "stopper");
+      n.child.stdin!.write("block 600\n");
+      await n.wait("blocking");
+      const s = dgram.createSocket("udp4");
+      for (let i = 0; i < 200; i++) { await new Promise<void>((r) => s.send(`<14>early busy seq ${i} end`, n.port, "127.0.0.1", () => r())); if (i % 20 === 19) await sleep(25); }
+      n.child.kill("SIGTERM");
+      await n.gone; s.close();
+      const files = earlyFiles(n.spool);
+      return { read: files.length, onDisk: seqs(files.flatMap(linesIn)).size };
+    };
+    const drained = await sentDuringBlock("drain");
+    ok(drained.onDisk === 200, `a stop that reads the socket until it is quiet leaves all 200 on disk for the next start  [${drained.onDisk}]`);
+    const now = await sentDuringBlock("now");
+    ok(now.onDisk < 200, `…and one that leaves in the turn the signal arrives in does not: the measurement this guards  [${now.onDisk} of 200]`);
+    const index = fs.readFileSync(path.join(root, "server", "index.ts"), "utf8").replace(/\/\/[^\n]*/g, "");
+    const stop = /const stopWhileStarting = \(signal: NodeJS\.Signals\) => \{([\s\S]*?)\n  \};/.exec(index)?.[1] ?? "";
+    ok(/drainEarlyIntake\(\)/.test(stop) && stop.indexOf("drainEarlyIntake()") < stop.indexOf("process.exit(0)") && !/^\s*process\.exit\(0\);\s*$/m.test(stop.split("drainEarlyIntake()")[0]),
+      "the server's stop-while-starting reads the socket before it exits");
+    ok(/stopSyslogServerKeepingEverything\(\)/.test(stop.split("drainEarlyIntake()")[1] ?? ""), "…and only then puts what was accepted on disk");
+  }
+
 } catch (e: any) {
   failed++; console.log(`  ✗ FAIL: ${e?.stack ?? e}`);
 } finally {

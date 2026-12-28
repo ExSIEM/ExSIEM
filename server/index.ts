@@ -8,6 +8,7 @@ import { REQUESTED_TZ, TZ_WAS_OVERRIDDEN } from "./bootTimezone";
 // process loads, so a restart does not refuse datagrams while it does. See
 // server/syslogEarlyIntake.ts.
 import "./syslogEarlyIntakeBoot";
+import { drainEarlyIntake } from "./syslogEarlyIntake";
 import { startContainmentLeaseSweep, stopContainmentLeaseSweep } from "./containmentDispatch";
 import express, { type Request, Response, NextFunction } from "express";
 import compression from "compression";
@@ -367,11 +368,22 @@ async function startServer(): Promise<void> {
   // is held, and a held line is a journaled line: put the journal on disk,
   // spill anything already in the writer, and leave cleanly for the next start
   // to replay it.
+  //
+  // Not in the turn the signal arrives in, though: this process has been
+  // loading without returning to the event loop, so lines SENT before the
+  // signal are still in the socket's queue in the kernel, and an exit now
+  // discards them unread (drainEarlyIntake has the measurement). The socket is
+  // read until it is quiet, then everything accepted is put on disk.
+  let stopWhileStartingStarted = false;
   const stopWhileStarting = (signal: NodeJS.Signals) => {
+    if (stopWhileStartingStarted) return; // a second signal of the same stop
+    stopWhileStartingStarted = true;
     log(`${signal} received while still starting — what was accepted is journaled for the next start`);
-    try { stopSyslogServerKeepingEverything(); } catch (e: any) { log(`syslog stop while starting failed: ${e?.message ?? String(e)}`); }
-    try { batchLogWriter.spillPendingToSpoolSync(); } catch { /* exiting */ }
-    process.exit(0);
+    void drainEarlyIntake().catch(() => {}).then(() => {
+      try { stopSyslogServerKeepingEverything(); } catch (e: any) { log(`syslog stop while starting failed: ${e?.message ?? String(e)}`); }
+      try { batchLogWriter.spillPendingToSpoolSync(); } catch { /* exiting */ }
+      process.exit(0);
+    });
   };
   // ONE listener per signal for the life of the process, pointing at whichever
   // stop is current. Swapping listeners instead (remove the start-up one, add

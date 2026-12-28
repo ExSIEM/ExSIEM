@@ -99,6 +99,10 @@ const NOT_DRAINED: Record<string, string> = {
     "nothing in memory: the staging table is in Postgres and write-ahead logged, and each drain batch is an atomic CTE, " +
     "so rows still there at shutdown stay there; this export is the START-UP direction — it carries them into " +
     "security_logs when the mode has been turned off",
+  drainEarlyIntake:
+    "the stop-WHILE-STARTING direction (index.ts stopWhileStarting, and the early intake's own stop): it reads the syslog " +
+    "socket's queue before a process that has no listener yet exits. gracefulShutdown is only installed once start-up " +
+    "has finished, by which time the listener owns that socket and closeSyslogIntake() reads it until it is quiet",
   drainLaneWith:
     "the ingest queue lives in Postgres and the drain move is an atomic CTE, so an interrupted lane leaves " +
     "its rows queued for the next drainer; this export is the per-lane test seam",
