@@ -68,7 +68,7 @@ console.log("\n1. A statistic from a table of values is the statistic of the val
   }
   ok(wrong.length === 0, `${tables} random tables × ${FNS.length} statistics agree with the engine's own function over the values written out  [${wrong.slice(0, 2).join(" | ")}]`);
   ok(weightedStat("values", [["b", 2], [null, 9], ["a", 1], ["b", 4]]) === "b, a" && weightedStat("mode", [["b", 2], ["a", 5], ["b", 4]]) === "b", "values lists each value once; mode is the value most events carry");
-  ok(weightedStat("p95", []) === 0 && weightedStat("dc", [[null, 4]]) === 0 && weightedStat("count", [[null, 4], ["x", 1]]) === 5, "an empty table, an all-null field, and a count of events");
+  ok(weightedStat("p95", []) === 0 && weightedStat("dc", [[null, 4]]) === 0 && weightedStat("count", [[null, 4], ["x", 1]]) === 1 && weightedStat("count", [[1, 4], [1, 1]]) === 5, "an empty table, an all-null field, a count of the events that carry the field, and a count of events");
   ok(worksFromTable("p99") && worksFromTable("dc") && !worksFromTable("first") && !worksFromTable("last") && !worksFromTable("list"), "first, last and list depend on the order of single events and are not worked out from a table");
 }
 
@@ -81,7 +81,7 @@ console.log("\n2. Which queries have a table, and which a chart");
   ok(b && /by category, user, port \|/.test(b.sub) && b.groups === 1 && b.fns.map((f) => f.column).join() === ",1,2", `several statistics share one table  [${b?.sub}]`);
   const c = tp(`logs last 90d | where port > 100 | stats median(port) by category | where category = "network"`);
   ok(c && c.pre.length === 3 && /where category = "network"/.test(c.pre[2]), "a row filter before the statistic, and one on a log column after it, decide which rows are in the table");
-  ok(tp(`logs last 90d | stats count by user`) === null && tp(`logs last 90d | stats sum(port), avg(port)`) === null, "a query whose parts add up directly is left to the direct merge");
+  ok(tp(`logs last 90d | stats count by user`) === null && tp(`logs last 90d | stats sum(port), max(port)`) === null && tp(`logs last 90d | stats avg(port)`) === null, "a query whose parts add up directly is left to the direct merge");
   ok(tp(`logs last 90d | stats first(user)`) === null && tp(`logs last 90d | stats dc(user), list(user)`) === null, "first / list have no table");
   ok(tp(`logs last 90d | dedup user | stats dc(port)`) === null, "a pipe that reads across rows before the statistic has no table");
   const cp = (q: string) => chartPlan(q, pipesOf(q));

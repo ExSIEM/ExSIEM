@@ -34,6 +34,7 @@
  * tests/a-statistic-counts-the-archive.test.ts
  */
 import { splitPipesSafe } from "./exqlTextHelpers";
+import { CHART_VALUE_FNS, CHART_PARTS_FN, noParts, addValue, addParts, partsFromRow, chartValue } from "./exqlChartValue";
 import { ROW_LOCAL } from "./exqlSlicedAggregate";
 import { isTrailingRowFilter } from "./exqlExactAggregate";
 
@@ -42,6 +43,7 @@ type PipeLike = { type: string; args: any };
 export type Weighted = [value: unknown, events: number];
 
 const ADDITIVE = new Set(["count", "sum", "min", "max", "avg", "mean"]);
+const MERGED_AS_WRITTEN = new Set(["count", "sum", "min", "max"]);
 const FROM_TABLE = new Set(["count", "sum", "sumsq", "avg", "mean", "min", "max", "median", "dc", "distinct", "stddev", "std", "variance", "range", "values", "mode"]);
 const isPercentile = (fn: string) => /^p\d{1,3}$/.test(fn);
 /** True for a statistic that can be worked out from a table of values and counts. */
@@ -73,7 +75,7 @@ function percentileOf(sorted: Array<[number, number]>, total: number, p: number)
 export function weightedStat(fn: string, pairs: readonly Weighted[]): number | string | null {
   let events = 0;
   for (const [, w] of pairs) events += w;
-  if (fn === "count") return events;
+  if (fn === "count") { let n = 0; for (const [v, w] of pairs) if (v != null) n += w; return n; } // count(field): the events that carry it
 
   if (fn === "dc" || fn === "distinct" || fn === "values" || fn === "mode") {
     const seen = new Map<string, { value: unknown; events: number }>();
@@ -145,7 +147,11 @@ export function tablePlan(query: string, pipes: readonly PipeLike[]): TablePlan 
     ? (agg.args?.fns ?? []).map((f: any) => ({ fn: String(f.fn).toLowerCase(), field: f.field }))
     : [{ fn: String(agg.args?.fn ?? "count").toLowerCase(), field: agg.args?.rawFnField ?? agg.args?.fnField }];
   if (stated.length === 0 || !stated.every((f) => worksFromTable(f.fn))) return null;
-  if (stated.every((f) => ADDITIVE.has(f.fn))) return null; // adds up: exqlSlicedAggregate's plan merges it directly
+  // What adds up is merged directly by exqlSlicedAggregate's plan: count, sum, min and max in any number, an
+  // average alone. An average BESIDE another statistic is not — `stats avg(port), sum(port)` fell between the
+  // two plans and stayed a resident-only answer — so it is worked out from the table here.
+  const direct = agg.type === "multistats" ? MERGED_AS_WRITTEN : ADDITIVE;
+  if (stated.every((f) => direct.has(f.fn))) return null;
   const text = segs[at + 1].trim();
   const byText = /\sby\s+(.+)$/i.exec(text)?.[1]?.trim();
   const by = byText ? byText.split(",").map((s) => s.trim()).filter(Boolean) : [];
@@ -153,7 +159,7 @@ export function tablePlan(query: string, pipes: readonly PipeLike[]): TablePlan 
   const columns = [...by];
   const fns: TablePlan["fns"] = [];
   for (const f of stated) {
-    if (f.fn === "count") { fns.push({ fn: "count", column: null }); continue; }
+    if (f.fn === "count" && !f.field) { fns.push({ fn: "count", column: null }); continue; }
     const field = String(f.field ?? "");
     if (!/^[\w.]+$/.test(field)) return null;
     let i = columns.indexOf(field);
@@ -207,7 +213,11 @@ const TIMECHART_POST = new Set(["delta", "accum", "eventstats", "streamstats", "
 /** Most buckets a timechart returns; the newest are kept. */
 export const TIMECHART_MAX_BUCKETS = 10_000;
 
-export interface ChartPlan { sub: string; pre: string[]; spanMs: number; by: string | null; post: PipeLike[]; cuts: PipeLike[] }
+export interface ChartPlan {
+  sub: string; pre: string[]; spanMs: number; by: string | null; post: PipeLike[]; cuts: PipeLike[];
+  /** The statistic of a field the chart draws (exqlChartValue.ts) — null for a count. */
+  value: { fn: string; field: string; label: string } | null;
+}
 
 /** A `timechart` whose buckets can be added across tiers — or null. */
 export function chartPlan(query: string, pipes: readonly PipeLike[]): ChartPlan | null {
@@ -216,7 +226,11 @@ export function chartPlan(query: string, pipes: readonly PipeLike[]): ChartPlan 
   const at = pipes.findIndex((p) => p.type === "timechart");
   if (at < 0) return null;
   const tc = pipes[at];
-  if (String(tc.args?.fn ?? "count").toLowerCase() !== "count") return null;
+  const fn = String(tc.args?.fn ?? "count").toLowerCase();
+  const field = String(tc.args?.fnField ?? "");
+  // A value is read off the archive's rows by column name, so it has to be one.
+  if (fn !== "count" && (!CHART_VALUE_FNS.has(fn) || !/^\w+$/.test(field))) return null;
+  const value = fn === "count" ? null : { fn, field, label: String(tc.args?.fnLabel || `${fn}_${field}`) };
   // The chart reads its filters from the search and `where`; nothing else may shape the rows.
   if (pipes.slice(0, at).some((p) => p.type !== "where" && p.type !== "where_or")) return null;
   const after = pipes.slice(at + 1);
@@ -226,7 +240,9 @@ export function chartPlan(query: string, pipes: readonly PipeLike[]): ChartPlan 
   const minutes = Math.min(Math.max(1, Number(tc.args?.spanMinutes) || 60), 525_600);
   const pre = segs.slice(0, at + 1).map((x) => x.trim());
   return {
-    sub: [...pre, segs[at + 1].trim()].join(" | "), pre, spanMs: minutes * 60_000, by,
+    // For a value the resident tier is asked for each bucket's four numbers, which add up; its own answer does not.
+    sub: [...pre, value ? `timechart span=${minutes}m ${CHART_PARTS_FN}(${value.field})${by ? ` by ${by}` : ""}` : segs[at + 1].trim()].join(" | "),
+    pre, spanMs: minutes * 60_000, by, value,
     post: after.filter((p) => TIMECHART_POST.has(p.type)), cuts: after.filter((p) => p.type === "head" || p.type === "tail"),
   };
 }
@@ -240,7 +256,9 @@ export function addToChart(into: Map<string, any>, rows: readonly any[], plan: C
     const bucket = Number.isFinite(t) ? new Date(Math.floor(t / plan.spanMs) * plan.spanMs).toISOString() : null;
     const by = plan.by ? (r[plan.by] ?? null) : null;
     const k = bucketKey(bucket, by), have = into.get(k);
-    if (have) have.count += 1; else into.set(k, { _bucket: bucket, ...(plan.by ? { [plan.by]: by } : {}), count: 1 });
+    let cell = have;
+    if (cell) cell.count += 1; else into.set(k, cell = { _bucket: bucket, ...(plan.by ? { [plan.by]: by } : {}), count: 1, ...(plan.value ? { __parts: noParts() } : {}) });
+    if (plan.value) addValue(cell.__parts, r[plan.value.field]);
   }
 }
 
@@ -251,7 +269,11 @@ export function addBuckets(into: Map<string, any>, buckets: readonly any[], plan
     if (!b || !("_bucket" in b) || !Number.isFinite(n)) return false;
     const by = plan.by ? (b[plan.by] ?? null) : null;
     const k = bucketKey(b._bucket ?? null, by), have = into.get(k);
-    if (have) have.count += n; else into.set(k, { _bucket: b._bucket ?? null, ...(plan.by ? { [plan.by]: by } : {}), count: n });
+    const parts = plan.value ? partsFromRow(b) : null;
+    if (plan.value && !parts) return false;
+    let cell = have;
+    if (cell) cell.count += n; else into.set(k, cell = { _bucket: b._bucket ?? null, ...(plan.by ? { [plan.by]: by } : {}), count: n, ...(plan.value ? { __parts: noParts() } : {}) });
+    if (parts) addParts(cell.__parts, parts);
   }
   return true;
 }
@@ -260,6 +282,8 @@ export function addBuckets(into: Map<string, any>, buckets: readonly any[], plan
 export function finishChart(merged: Map<string, any>, plan: ChartPlan, run: (rows: any[], pipes: PipeLike[]) => any[]): any[] {
   let rows = [...merged.values()].sort((a, b) => ((a._bucket ?? "") < (b._bucket ?? "") ? -1 : (a._bucket ?? "") > (b._bucket ?? "") ? 1 : 0));
   if (rows.length > TIMECHART_MAX_BUCKETS) rows = rows.slice(-TIMECHART_MAX_BUCKETS);
+  const v = plan.value;
+  if (v) rows = rows.map(({ __parts, ...cell }) => ({ ...cell, [v.label]: chartValue(v.fn, __parts) }));
   if (plan.post.length) rows = run(rows, plan.post);
   for (const p of plan.cuts) rows = p.type === "head" ? rows.slice(0, p.args.n) : p.args.n > 0 ? rows.slice(-p.args.n) : [];
   return rows;

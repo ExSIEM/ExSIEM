@@ -7481,7 +7481,7 @@ function goCaseWords(src: string, probe: string): string[] {
   const ex = stripComments(read("server/exqlEngine.ts"));
   // Was: `default: return rows.length` and `new Set(rows.map(r => r[fnField])).size` (dc
   // counted null). Now delegates to computeStatValue (null-excluding, all fns).
-  ok(/const computeAgg = \(rows: any\[\]\): number \| string \| null =>\s*\n\s*computeStatValue\(fn, fnField \? rows\.map\(r => r\[fnField\]\) : rows\);/.test(ex) &&
+  ok(/const computeAgg = \(rows: any\[\]\): number \| string \| null =>\s*\n\s*computeStatValue\(fn, fnField \? rows\.map\(r => statCell\(r, fnField, fn\)\) : rows\);/.test(ex) &&
      !/case "dc": case "distinct": return new Set\(rows\.map\(r => r\[fnField\]\)\)\.size;/.test(ex),
     "exqlEngine in-memory stats: computeAgg must delegate to computeStatValue (all fns, null-excluded dc)");
 }

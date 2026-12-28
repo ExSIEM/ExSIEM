@@ -138,7 +138,7 @@ const _CH_PRIMARY_ON = /^(1|on|true)$/i.test(process.env.EXQL_CH_PRIMARY ?? "");
 // The bounded-count settings and ExQLExecuteOptions live in ./exqlCountBudget
 // (moved out whole to keep this module under the size ratchet).
 import { exqlCountBudget, type ExQLExecuteOptions, type ExQLSampleInfo } from "./exqlCountBudget";
-import { exactWhenSampled, fitPool, wheresStillToApply } from "./exqlSlicedAggregate"; import { completeFromArchive, completeRowTotal, archiveReadFacts } from "./exqlArchiveAggregate"; import { outcomeCounts, type OutcomeCounts } from "./lib/eventOutcome"; import { pipeArgProblems, isJoinableSource, applyJoinPipe, joinPrecedesAggregate, JOIN_RIGHT_ROWS } from "./exqlPipeArgChecks";
+import { exactWhenSampled, fitPool, wheresStillToApply } from "./exqlSlicedAggregate"; import { chainOf, runChain, chainProblems } from "./exqlChainedAggregate"; import { CHART_VALUE_FNS, CHART_PARTS_FN, partsSql, partsFromSql, chartCells } from "./exqlChartValue"; import { statCell, timesWritten, statNumber, timeSql } from "./exqlTimeStatistics"; import { completeFromArchive, completeRowTotal, archiveReadFacts } from "./exqlArchiveAggregate"; import { outcomeCounts, type OutcomeCounts } from "./lib/eventOutcome"; import { pipeArgProblems, isJoinableSource, applyJoinPipe, joinPrecedesAggregate, JOIN_RIGHT_ROWS } from "./exqlPipeArgChecks";
 export { exqlCountBudget, type ExQLExecuteOptions };
 
 const log = createChildLogger("exql");
@@ -2623,11 +2623,11 @@ function _parseExQLRaw(rawQuery: string): ParsedQuery {
         if (byIdx < 0) {
           // stats without by → single-row aggregate across all matched rows
           const field = fnField || "source";
-          pipes.push({ type: "stats", args: { fn, field, fnField, fnAlias, totalOnly: true } });
+          pipes.push({ type: "stats", args: { fn, field, fnField, fnText: fnMatch?.[2], fnAlias, totalOnly: true } });
         } else {
           // Support multi-field GROUP BY: "stats count by category, level"
           const field = byFields[0] || "source";
-          pipes.push({ type: "stats", args: { fn, field, byFields, rawByFields, fnField, fnAlias } });
+          pipes.push({ type: "stats", args: { fn, field, byFields, rawByFields, fnField, fnText: fnMatch?.[2], fnAlias } });
         }
         break;
       }
@@ -2755,7 +2755,7 @@ function _parseExQLRaw(rawQuery: string): ParsedQuery {
         // timechart span=1h count  OR  timechart span=15m count by source
         const spanMatch = seg.match(/span=(\d+)(w|d|h|m|s)/i);
         const byIdx = parts.indexOf("by");
-        const fn = parts.find(p => ["count", "avg", "sum", "min", "max"].includes(p.toLowerCase())) || "count";
+        const fnM = /\b(count|avg|sum|min|max|parts)\b(?:\s*\(\s*([\w.]+)\s*\))?/i.exec(seg.replace(/^\s*timechart\b/i, "").replace(/\bspan=\S+/i, "").replace(/\sby\s[\s\S]*$/i, "")), fn = fnM?.[1].toLowerCase() || "count"; // exqlChartValue.ts
         const byField = byIdx > 0 ? normalizeField(parts[byIdx + 1]) : undefined;
         let spanMinutesRaw = spanMatch
           ? (spanMatch[2].toLowerCase() === "w" ? parseInt(spanMatch[1]) * 10080
@@ -2766,7 +2766,7 @@ function _parseExQLRaw(rawQuery: string): ParsedQuery {
           : 60;
         // Cap: 1 min minimum, 52 weeks (525,600 min) maximum
         const spanMinutes = Math.min(Math.max(1, spanMinutesRaw), 525_600);
-        pipes.push({ type: "timechart", args: { spanMinutes, fn, byField } });
+        pipes.push({ type: "timechart", args: { spanMinutes, fn, byField, fnField: fnM?.[2] ? normalizeField(fnM[2]) : undefined, fnLabel: fnM?.[2] ? `${fn}_${fnM[2]}` : undefined } });
         break;
       }
       case "format": {
@@ -3274,7 +3274,7 @@ function clientSafeExqlError(err: unknown): string {
 }
 
 export async function executeExQL(query: string, tenantId: string | null, offset = 0, execOpts?: ExQLExecuteOptions): Promise<ExQLResult> {
-  const _sd = { core: _executeExQLCore, pipes: (q: string) => parseExQL(q).pipes, match: applyInMemoryFilter, run: (r: any[], ps: any[]) => applyPostProcessing(r, ps as Pipe[]) }; const _ad = { ..._sd, archiveOff: () => clickhouse.isEnabled, range: (q: string) => parseExQL(q).timeRange }; const res = await completeRowTotal(await completeFromArchive(await exactWhenSampled(query, tenantId, offset, execOpts, _sd), query, tenantId, execOpts, _ad), query, tenantId, execOpts, _ad);
+  const _sd = { core: _executeExQLCore, pipes: (q: string) => parseExQL(q).pipes, match: applyInMemoryFilter, run: (r: any[], ps: any[]) => applyPostProcessing(r, ps as Pipe[]) }; const _ad = { ..._sd, archiveOff: () => clickhouse.isEnabled, range: (q: string) => parseExQL(q).timeRange }; const _ch = chainOf(query); const res = _ch ? await runChain(query, _ch, { execute: (q: string) => executeExQL(q, tenantId, 0, execOpts), pipes: _sd.pipes, run: _sd.run }) : await completeRowTotal(await completeFromArchive(await exactWhenSampled(query, tenantId, offset, execOpts, _sd), query, tenantId, execOpts, _ad), query, tenantId, execOpts, _ad);
   // Surface non-fatal validation warnings (unknown command, where-field or
   // grouping key the engine could not honour) on every result, from whichever
   // source path built it — INCLUDING A FAILED ONE. `timechart span=1h count by
@@ -3293,7 +3293,7 @@ export async function executeExQL(query: string, tenantId: string | null, offset
     const all = [...engineWarnings, ...v.warnings, ...subnetOnAddressFieldWarnings(query), ...(emptyBucket ? [emptyBucket] : []), ...(clockNote ? [clockNote] : [])];
     if (all.length) res.warnings = [...new Set(all)];
   }
-  return res;
+  return timesWritten(res, _sd.pipes(query)); // exqlTimeStatistics.ts
 }
 
 async function _executeExQLCore(query: string, tenantId: string | null, offset = 0, execOpts?: ExQLExecuteOptions): Promise<ExQLResult> {
@@ -5980,13 +5980,13 @@ export function applyPostProcessing(rows: any[], pipes: Pipe[], lateWheres?: Fil
   const inMemStatsPipe = pipes.find(p => p.type === "stats");
   if (inMemStatsPipe) {
     const { fn = "count", fnField, byFields, rawByFields, fnAlias, totalOnly } = inMemStatsPipe.args;
-    const aggLabel = fnAlias || (fnField ? `${fn}_${fnField}` : "count");
+    const aggLabel = fnAlias || (fnField ? `${fn}_${inMemStatsPipe.args.fnText ?? fnField}` : "count");
     // Route through the shared aggregator so median/stddev/variance/pN/values/list/…
     // compute the real statistic — the old switch fell through to `rows.length` (a
     // row count masquerading as the requested agg) and its `dc` counted null as a
     // distinct value (off-by-one vs SQL count(distinct) / multistats).
     const computeAgg = (rows: any[]): number | string | null =>
-      computeStatValue(fn, fnField ? rows.map(r => r[fnField]) : rows);
+      computeStatValue(fn, fnField ? rows.map(r => statCell(r, fnField, fn)) : rows);
     // A numeric aggregate is rounded to 4dp for display parity; string/null results
     // (values/list/first/last/mode) pass through unchanged.
     const fmtAgg = (v: number | string | null): number | string | null =>
@@ -6524,14 +6524,14 @@ export function applyPostProcessing(rows: any[], pipes: Pipe[], lateWheres?: Fil
         groupMap.set(key, { keys, vals: {} });
       }
       const grp = groupMap.get(key)!;
-      for (const { field, as: alias } of fns) {
+      for (const { fn, field, as: alias } of fns) {
         if (!grp.vals[alias]) grp.vals[alias] = [];
         // Store the RAW value (not Number-coerced). String aggregations
         // (values/list/first/last/mode) and distinct need the original value;
         // numeric functions coerce per-fn below. Previously every value was
         // forced through Number() here, so distinct(sourceIp) collapsed all IPs
         // to 0 and first/last/values/list silently returned a count.
-        grp.vals[alias].push(field ? r[field] : 1);
+        grp.vals[alias].push(field ? statCell(r, field, fn) : 1);
       }
     }
     result = [];
@@ -6549,7 +6549,7 @@ export function applyPostProcessing(rows: any[], pipes: Pipe[], lateWheres?: Fil
           .map((v: any) => Number(v));
         const sorted = fn.startsWith("p") || fn === "median" ? [...nums].sort((a, b) => a - b) : nums;
         switch (fn) {
-          case "count":   row[alias] = arr.length; break;
+          case "count":   row[alias] = arr.filter((v: any) => v != null).length; break;
           case "sum":     row[alias] = nums.reduce((a: number, b: number) => a + b, 0); break;
           case "sumsq":   row[alias] = nums.reduce((a: number, b: number) => a + b * b, 0); break;
           case "avg": case "mean": row[alias] = nums.length ? parseFloat((nums.reduce((a: number, b: number) => a + b, 0) / nums.length).toFixed(4)) : 0; break;
@@ -7022,7 +7022,7 @@ export function computeStatValue(fn: string, arr: any[]): number | string | null
     .map((v: any) => Number(v));
   const sorted = fn.startsWith("p") || fn === "median" ? [...nums].sort((a, b) => a - b) : nums;
   switch (fn) {
-    case "count":   return arr.length;
+    case "count":   return arr.filter((v: any) => v != null).length;
     case "sum":     return nums.reduce((a, b) => a + b, 0);
     case "sumsq":   return nums.reduce((a, b) => a + b * b, 0);
     case "avg": case "mean": return nums.length ? parseFloat((nums.reduce((a, b) => a + b, 0) / nums.length).toFixed(4)) : 0;
@@ -8514,8 +8514,8 @@ async function executeAggregation(
     // A numeric aggregate over a text extraction needs the guarded cast.
     const fldSql = fldSqlRaw && isAggregatableJsonbPath(fld ?? undefined)
       && !["values", "list", "first", "last", "mode", "dc", "distinct", "distinct_count", "min", "max"].includes(fn2)
-      ? jsonbNumericExpr(fldSqlRaw) : fldSqlRaw;
-    const alias = pipe.args.fnAlias || (rawFnField ? `${fn2}_${rawFnField}` : "count");
+      ? jsonbNumericExpr(fldSqlRaw) : timeSql(fn2, fld, fldSqlRaw);
+    const alias = pipe.args.fnAlias || (rawFnField ? `${fn2}_${pipe.args.fnText ?? rawFnField}` : "count");
     let aggExpr2: any;
     // Arbitrary percentile p<N> (p25/p75/p80/…). The tokenizer accepts p\d{1,3} and the
     // in-memory multistats path computes any of them, but this SQL switch only special-cased
@@ -8525,10 +8525,10 @@ async function executeAggregation(
     const pMatch2 = /^p(\d{1,3})$/.exec(fn2);
     if (pMatch2) {
       const frac = Math.min(1, Math.max(0, Number(pMatch2[1]) / 100));
-      aggExpr2 = fldSql ? sql<number>`percentile_cont(${sql.raw(String(frac))}) within group (order by ${sql.raw(fldSql)}::numeric)::numeric(10,2)` : sql`null`;
+      aggExpr2 = fldSql ? sql<number>`percentile_cont(${sql.raw(String(frac))}) within group (order by ${sql.raw(fldSql)}::numeric)::numeric(30,4)` : sql`null`;
     } else
     switch (fn2) {
-      case "avg":      aggExpr2 = fldSql ? sql<number>`avg(${sql.raw(fldSql)})::numeric(10,2)` : sql<number>`avg(1)::numeric(10,2)`; break;
+      case "avg":      aggExpr2 = fldSql ? sql<number>`avg(${sql.raw(fldSql)})::numeric(30,4)` : sql<number>`avg(1)::numeric(30,4)`; break;
       case "sum":      aggExpr2 = fldSql ? sql<number>`sum(${sql.raw(fldSql)})::numeric` : sql<number>`0`; break;
       case "min":      aggExpr2 = fldSql ? sql`min(${sql.raw(fldSql)})` : sql`null`; break;
       case "max":      aggExpr2 = fldSql ? sql`max(${sql.raw(fldSql)})` : sql`null`; break;
@@ -8536,24 +8536,24 @@ async function executeAggregation(
       case "distinct_count":
       case "distinct": aggExpr2 = fldSql ? sql<number>`count(distinct ${sql.raw(fldSql)})::int` : sql<number>`count(*)::int`; break;
       case "p50":
-      case "median":   aggExpr2 = fldSql ? sql<number>`percentile_cont(0.5) within group (order by ${sql.raw(fldSql)}::numeric)::numeric(10,2)` : sql`null`; break;
-      case "p90":      aggExpr2 = fldSql ? sql<number>`percentile_cont(0.9) within group (order by ${sql.raw(fldSql)}::numeric)::numeric(10,2)` : sql`null`; break;
-      case "p95":      aggExpr2 = fldSql ? sql<number>`percentile_cont(0.95) within group (order by ${sql.raw(fldSql)}::numeric)::numeric(10,2)` : sql`null`; break;
-      case "p99":      aggExpr2 = fldSql ? sql<number>`percentile_cont(0.99) within group (order by ${sql.raw(fldSql)}::numeric)::numeric(10,2)` : sql`null`; break;
-      case "mean":     aggExpr2 = fldSql ? sql<number>`avg(${sql.raw(fldSql)})::numeric(10,2)` : sql<number>`avg(1)::numeric(10,2)`; break;
-      case "stddev":   aggExpr2 = fldSql ? sql<number>`stddev_pop(${sql.raw(fldSql)}::numeric)::numeric(10,2)` : sql`null`; break;
-      case "variance": aggExpr2 = fldSql ? sql<number>`var_pop(${sql.raw(fldSql)}::numeric)::numeric(10,2)` : sql`null`; break;
-      case "range":    aggExpr2 = fldSql ? sql<number>`(max(${sql.raw(fldSql)}::numeric) - min(${sql.raw(fldSql)}::numeric))::numeric(10,2)` : sql`null`; break;
+      case "median":   aggExpr2 = fldSql ? sql<number>`percentile_cont(0.5) within group (order by ${sql.raw(fldSql)}::numeric)::numeric(30,4)` : sql`null`; break;
+      case "p90":      aggExpr2 = fldSql ? sql<number>`percentile_cont(0.9) within group (order by ${sql.raw(fldSql)}::numeric)::numeric(30,4)` : sql`null`; break;
+      case "p95":      aggExpr2 = fldSql ? sql<number>`percentile_cont(0.95) within group (order by ${sql.raw(fldSql)}::numeric)::numeric(30,4)` : sql`null`; break;
+      case "p99":      aggExpr2 = fldSql ? sql<number>`percentile_cont(0.99) within group (order by ${sql.raw(fldSql)}::numeric)::numeric(30,4)` : sql`null`; break;
+      case "mean":     aggExpr2 = fldSql ? sql<number>`avg(${sql.raw(fldSql)})::numeric(30,4)` : sql<number>`avg(1)::numeric(30,4)`; break;
+      case "stddev":   aggExpr2 = fldSql ? sql<number>`stddev_pop(${sql.raw(fldSql)}::numeric)::numeric(30,4)` : sql`null`; break;
+      case "variance": aggExpr2 = fldSql ? sql<number>`var_pop(${sql.raw(fldSql)}::numeric)::numeric(30,4)` : sql`null`; break;
+      case "range":    aggExpr2 = fldSql ? sql<number>`(max(${sql.raw(fldSql)}::numeric) - min(${sql.raw(fldSql)}::numeric))::numeric(30,4)` : sql`null`; break;
       case "sumsq":    aggExpr2 = fldSql ? sql<number>`sum(${sql.raw(fldSql)}::numeric * ${sql.raw(fldSql)}::numeric)` : sql`null`; break;
       case "mode":     aggExpr2 = fldSql ? sql<string>`mode() within group (order by ${sql.raw(fldSql)})` : sql`null`; break;
-      case "values":   aggExpr2 = fldSql ? sql<string>`array_to_string(array_agg(distinct ${sql.raw(fldSql)}), ',')` : sql`null`; break;
+      case "values":   aggExpr2 = fldSql ? sql<string>`array_to_string(array_agg(distinct ${sql.raw(fldSql)}), ', ')` : sql`null`; break;
       case "list":     aggExpr2 = fldSql ? sql<string>`array_to_string(array_agg(${sql.raw(fldSql)}), ',')` : sql`null`; break;
       case "first":    aggExpr2 = fldSql ? sql<string>`(array_agg(${sql.raw(fldSql)} ORDER BY ctid ASC))[1]` : sql`null`; break;
       case "last":     aggExpr2 = fldSql ? sql<string>`(array_agg(${sql.raw(fldSql)} ORDER BY ctid DESC))[1]` : sql`null`; break;
-      default:         aggExpr2 = sql<number>`count(*)::int`; break;
+      default:         aggExpr2 = fn2 === "count" && fldSqlRaw ? sql<number>`count(${sql.raw(fldSqlRaw)})::int` : sql<number>`count(*)::int`; break; // count(field): the events that carry it
     }
     const [result] = await db.select({ value: aggExpr2 }).from(table).where(where);
-    const val = result?.value ?? 0;
+    const val = statNumber(fn2, result?.value ?? 0);
     let totalOnlyRows: any[] = finishAggregate([{ [alias]: val }], pipe, allPipes, { match: applyInMemoryFilter, run: (r, ps) => applyPostProcessing(r, ps as Pipe[]) }).rows;
     if (allPipes) {
       const postPipes = allPipes.filter(p => ["table", "fields"].includes(p.type as string));
@@ -8579,7 +8579,7 @@ async function executeAggregation(
   const aggSqlRaw = fieldSqlExpr(aggField);
   const aggSql = isAggregatableJsonbPath(aggField)
     && !["values", "list", "first", "last", "mode", "dc", "distinct", "min", "max"].includes((pipe.args.fn || "count").toLowerCase())
-    ? jsonbNumericExpr(aggSqlRaw) : aggSqlRaw;
+    ? jsonbNumericExpr(aggSqlRaw) : timeSql(aggFn, aggField, aggSqlRaw)!;
   const limit = groupReadLimit(pipe);
   const isRare = pipe.type === "rare";
 
@@ -8591,35 +8591,35 @@ async function executeAggregation(
   const pMatch = /^p(\d{1,3})$/.exec(aggFn);
   if (pMatch) {
     const frac = Math.min(1, Math.max(0, Number(pMatch[1]) / 100));
-    aggExpr = sql<number>`percentile_cont(${sql.raw(String(frac))}) within group (order by ${sql.raw(aggSql)}::numeric)::numeric(10,2)`;
+    aggExpr = sql<number>`percentile_cont(${sql.raw(String(frac))}) within group (order by ${sql.raw(aggSql)}::numeric)::numeric(30,4)`;
     aggLabel = `${aggFn}_${aggField}`;
   } else
   switch (aggFn) {
-    case "avg":      aggExpr = sql<number>`avg(${sql.raw(aggSql)})::numeric(10,2)`;                            aggLabel = `avg_${aggField}`; break;
+    case "avg":      aggExpr = sql<number>`avg(${sql.raw(aggSql)})::numeric(30,4)`;                            aggLabel = `avg_${aggField}`; break;
     case "sum":      aggExpr = sql<number>`sum(${sql.raw(aggSql)})::numeric`;                                   aggLabel = `sum_${aggField}`; break;
     case "min":      aggExpr = sql<number>`min(${sql.raw(aggSql)})`;                                            aggLabel = `min_${aggField}`; break;
     case "max":      aggExpr = sql<number>`max(${sql.raw(aggSql)})`;                                            aggLabel = `max_${aggField}`; break;
     case "distinct": aggExpr = sql<number>`count(distinct ${sql.raw(aggSql)})::int`;                            aggLabel = `distinct_${aggField}`; break;
     case "dc":       aggExpr = sql<number>`count(distinct ${sql.raw(aggSql)})::int`;                            aggLabel = `dc_${aggField}`; break;
     case "p50":
-    case "median":   aggExpr = sql<number>`percentile_cont(0.5) within group (order by ${sql.raw(aggSql)}::numeric)::numeric(10,2)`; aggLabel = `p50_${aggField}`; break;
-    case "p90":      aggExpr = sql<number>`percentile_cont(0.9) within group (order by ${sql.raw(aggSql)}::numeric)::numeric(10,2)`; aggLabel = `p90_${aggField}`; break;
-    case "p95":      aggExpr = sql<number>`percentile_cont(0.95) within group (order by ${sql.raw(aggSql)}::numeric)::numeric(10,2)`; aggLabel = `p95_${aggField}`; break;
-    case "p99":      aggExpr = sql<number>`percentile_cont(0.99) within group (order by ${sql.raw(aggSql)}::numeric)::numeric(10,2)`; aggLabel = `p99_${aggField}`; break;
-    case "stddev":   aggExpr = sql<number>`stddev_pop(${sql.raw(aggSql)}::numeric)::numeric(10,2)`;             aggLabel = `stddev_${aggField}`; break;
-    case "variance": aggExpr = sql<number>`var_pop(${sql.raw(aggSql)}::numeric)::numeric(10,2)`;                aggLabel = `variance_${aggField}`; break;
-    case "range":    aggExpr = sql<number>`(max(${sql.raw(aggSql)}::numeric) - min(${sql.raw(aggSql)}::numeric))::numeric(10,2)`; aggLabel = `range_${aggField}`; break;
-    case "values":   aggExpr = sql<string>`array_to_string(array_agg(distinct ${sql.raw(aggSql)}), ',')`;              aggLabel = `values_${aggField}`; break;
+    case "median":   aggExpr = sql<number>`percentile_cont(0.5) within group (order by ${sql.raw(aggSql)}::numeric)::numeric(30,4)`; aggLabel = `p50_${aggField}`; break;
+    case "p90":      aggExpr = sql<number>`percentile_cont(0.9) within group (order by ${sql.raw(aggSql)}::numeric)::numeric(30,4)`; aggLabel = `p90_${aggField}`; break;
+    case "p95":      aggExpr = sql<number>`percentile_cont(0.95) within group (order by ${sql.raw(aggSql)}::numeric)::numeric(30,4)`; aggLabel = `p95_${aggField}`; break;
+    case "p99":      aggExpr = sql<number>`percentile_cont(0.99) within group (order by ${sql.raw(aggSql)}::numeric)::numeric(30,4)`; aggLabel = `p99_${aggField}`; break;
+    case "stddev":   aggExpr = sql<number>`stddev_pop(${sql.raw(aggSql)}::numeric)::numeric(30,4)`;             aggLabel = `stddev_${aggField}`; break;
+    case "variance": aggExpr = sql<number>`var_pop(${sql.raw(aggSql)}::numeric)::numeric(30,4)`;                aggLabel = `variance_${aggField}`; break;
+    case "range":    aggExpr = sql<number>`(max(${sql.raw(aggSql)}::numeric) - min(${sql.raw(aggSql)}::numeric))::numeric(30,4)`; aggLabel = `range_${aggField}`; break;
+    case "values":   aggExpr = sql<string>`array_to_string(array_agg(distinct ${sql.raw(aggSql)}), ', ')`;              aggLabel = `values_${aggField}`; break;
     case "list":     aggExpr = sql<string>`array_to_string(array_agg(${sql.raw(aggSql)}), ',')`;                      aggLabel = `list_${aggField}`; break;
     case "first":    aggExpr = sql<string>`(array_agg(${sql.raw(aggSql)} ORDER BY ctid ASC))[1]`;                     aggLabel = `first_${aggField}`; break;
     case "last":     aggExpr = sql<string>`(array_agg(${sql.raw(aggSql)} ORDER BY ctid DESC))[1]`;                    aggLabel = `last_${aggField}`; break;
-    case "mean":     aggExpr = sql<number>`avg(${sql.raw(aggSql)})::numeric(10,2)`;                                   aggLabel = `mean_${aggField}`; break;
+    case "mean":     aggExpr = sql<number>`avg(${sql.raw(aggSql)})::numeric(30,4)`;                                   aggLabel = `mean_${aggField}`; break;
     case "mode":     aggExpr = sql<string>`mode() within group (order by ${sql.raw(aggSql)})`;                         aggLabel = `mode_${aggField}`; break;
     case "sumsq":    aggExpr = sql<number>`sum(${sql.raw(aggSql)}::numeric * ${sql.raw(aggSql)}::numeric)`;            aggLabel = `sumsq_${aggField}`; break;
-    default:         aggExpr = sql<number>`count(*)::int`;                                                                aggLabel = "count"; break;
+    default:         aggExpr = aggFn === "count" && isAggFieldDb ? sql<number>`count(${sql.raw(aggSqlRaw)})::int` : sql<number>`count(*)::int`; aggLabel = "count"; break;
   }
   // Apply user-specified alias (e.g. "stats sum(port) as total_port")
-  if (pipe.args.fnAlias) aggLabel = pipe.args.fnAlias;
+  if (pipe.args.fnAlias) aggLabel = pipe.args.fnAlias; else if (isAggFieldDb && (aggLabel !== "count" || aggFn === "count")) aggLabel = `${aggFn}_${pipe.args.fnText ?? rawAggFnField}`; // the field as it was written
 
   const orderExpr = isRare ? asc(aggExpr) : desc(aggExpr);
   // Build composite select: one column per group field + the aggregate
@@ -8745,32 +8745,23 @@ async function executeTimechart(
   // 10k buckets covers hourly over a year and 1-min over ~7 days; rows are
   // re-sorted ascending below so downstream delta/accum/streamstats stay correct.
   const TIMECHART_MAX_BUCKETS = 10_000;
-  let results: any[];
-  if (byField && byFieldSql) {
-    results = await db
-      .select({
-        bucket: sql<string>`to_timestamp(floor(extract(epoch from timestamp) / ${spanSeconds}) * ${spanSeconds})`,
-        groupValue: sql.raw(byFieldSql),
-        count: sql<number>`count(*)::int`,
-      })
-      .from(table).where(where)
-      .groupBy(sql`1`, sql.raw(byFieldSql))
-      .orderBy(sql`1 desc`).limit(TIMECHART_MAX_BUCKETS);
-  } else {
-    results = await db
-      .select({
-        bucket: sql<string>`to_timestamp(floor(extract(epoch from timestamp) / ${spanSeconds}) * ${spanSeconds})`,
-        count: sql<number>`count(*)::int`,
-      })
-      .from(table).where(where)
-      .groupBy(sql`1`)
-      .orderBy(sql`1 desc`).limit(TIMECHART_MAX_BUCKETS);
-  }
+  // The four numbers a bucket's sum/avg/min/max is made of (exqlChartValue.ts); none for a plain count.
+  const vq = pipe.args.fnField && (CHART_VALUE_FNS.has(pipe.args.fn) || pipe.args.fn === CHART_PARTS_FN) ? partsSql(fieldSqlExpr(safeField(pipe.args.fnField))) : null;
+  const results: any[] = await db
+    .select({
+      bucket: sql<string>`to_timestamp(floor(extract(epoch from timestamp) / ${spanSeconds}) * ${spanSeconds})`,
+      ...(byFieldSql ? { groupValue: sql.raw(byFieldSql) } : {}),
+      count: sql<number>`count(*)::int`,
+      ...(vq ? { vs: sql.raw(vq.vs), vn: sql.raw(vq.vn), vlo: sql.raw(vq.vlo), vhi: sql.raw(vq.vhi) } : {}),
+    })
+    .from(table).where(where)
+    .groupBy(...(byFieldSql ? [sql`1`, sql.raw(byFieldSql)] : [sql`1`]))
+    .orderBy(sql`1 desc`).limit(TIMECHART_MAX_BUCKETS);
 
   let rows: any[] = results.map((r: any) => ({
     _bucket: r.bucket ? new Date(r.bucket).toISOString() : null,
     ...(byField ? { [byField]: r.groupValue } : {}),
-    count: r.count,
+    count: r.count, ...chartCells(pipe.args, vq ? partsFromSql(r) : null),
   }));
 
   // Re-sort ascending by bucket (ISO strings sort chronologically). The query
@@ -8881,7 +8872,7 @@ export function validateExQL(query: string): ExQLValidation {
   const parsedForValidation = parseExQL(query);
   // A clause the parser refuses (an unreadable Boolean leaf, a SQL OFFSET — Q24)
   // is refused by the executor, so the validator does not call the query valid.
-  for (const e of parsedForValidation.parseErrors ?? []) argErrors.push(`cannot be parsed: ${e}`);
+  for (const e of parsedForValidation.parseErrors ?? []) argErrors.push(`cannot be parsed: ${e}`); for (const e of chainProblems(query)) { argErrors.push(e); warnings.push(e); }
   const computedFields = pipelineComputedFieldNames(parsedForValidation.pipes);
   // EXQL-BLADE-001: a BLADE source (anomalies/profiles/assets/rules/users/
   // playbooks/agents) only recognizes a narrow, source-specific set of

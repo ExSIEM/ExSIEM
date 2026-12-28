@@ -637,7 +637,7 @@ Pipes transform results after the initial query. Chain as many as you need with 
 | `multistats` | `multistats count, avg(score) by source, category` | Multiple aggregates, multiple group keys |
 | `eventstats` | `eventstats avg(field) as name by group` | Compute aggregate and append to every row |
 | `streamstats` | `streamstats count(field) as name by group` | Running statistic appended to each row |
-| `timechart` | `timechart span=1h count [by field]` | Time-bucketed histogram |
+| `timechart` | `timechart span=1h count [by field]`, `timechart span=1h avg(bytes)` | Time-bucketed count, or sum/avg/min/max of a field |
 
 **Stat functions for `stats` / `multistats`:** `count` `avg` `sum` `min` `max` `distinct` `dc` `stddev` `variance` `range` `median` `p50` `p90` `p95` `p99` `values` `list` `first` `last` `mode` `sumsq`
 
@@ -705,7 +705,7 @@ Pipes transform results after the initial query. Chain as many as you need with 
 | Pipe | Syntax | Description |
 |---|---|---|
 | `format` | `format json\|csv\|table` | Output format hint |
-| `timechart` | `timechart span=15m count by source` | Time-bucketed chart data |
+| `timechart` | `timechart span=15m count by source`, `timechart span=1h sum(bytes)` | Time-bucketed chart data: a count, or sum/avg/min/max of a field |
 
 ---
 

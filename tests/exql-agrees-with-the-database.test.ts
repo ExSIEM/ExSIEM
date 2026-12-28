@@ -199,6 +199,25 @@ try {
     ["p50", "percentile_cont(0.5) within group (order by port)"], ["p95", "percentile_cont(0.95) within group (order by port)"], ["range", "max(port) - min(port)"], ["stddev", "stddev_pop(port)"]] as const) {
     await scalar(`stats ${fn}(port)`, `logs ${W} category=firewall | stats ${fn}(port)`, expr, "category = 'firewall'");
   }
+  // 2026-12-28: an aggregate of an aggregate, a count of a field, first/last seen, a timechart of a value.
+  await scalar("stats count by port | stats count", `logs ${W} | stats count by port | stats count`, "count(distinct coalesce(port, -1))");
+  await scalar("count by sourceIp | where count > 400 | stats count", `logs ${W} | count by sourceIp | where count > 400 | stats count`, `(SELECT count(*) FROM (SELECT source_ip ${BASE} GROUP BY 1 HAVING count(*) > 400) g)`);
+  await scalar("count by source | stats sum(count)", `logs ${W} | count by source | stats sum(count)`, "count(*)");
+  await scalar("stats count(user) — the events that have one", `logs ${W} | stats count(user)`, `count("user")`);
+  await groups("stats count(user) by source", `logs ${W} | stats count(user) by source`, "source", `count("user")`);
+  await groups("stats count, count(port) by source", `logs ${W} | stats count, count(port) by source`, "source", "count(port)");
+  try {
+    const iso = `'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"'`;
+    const last = await exql(`logs ${W} | stats max(timestamp) by source`);
+    const wantLast = new Map((await sqlRows(`SELECT source k, to_char(max(timestamp), ${iso}) v ${BASE} GROUP BY 1`)).map((x: any) => [x.k, x.v]));
+    ok(last.rows.length === wantLast.size && last.rows.every((x: any) => wantLast.get(x.source) === x.max_timestamp), `stats max(timestamp) by source — last seen  [${last.rows[0]?.max_timestamp}]`);
+    const both = await exql(`logs ${W} | stats count, min(timestamp), max(timestamp) by level`);
+    const wantBoth = new Map((await sqlRows(`SELECT level k, to_char(min(timestamp), ${iso}) || ' ' || to_char(max(timestamp), ${iso}) v ${BASE} GROUP BY 1`)).map((x: any) => [x.k, x.v]));
+    ok(both.rows.length === wantBoth.size && both.rows.every((x: any) => wantBoth.get(x.level) === `${x.min_timestamp} ${x.max_timestamp}`), `stats count, min(timestamp), max(timestamp) by level — first and last seen  [${both.rows[0]?.min_timestamp}]`);
+  } catch (e: any) { ok(false, `first and last seen  [threw: ${String(e.message).slice(0, 120)}]`); }
+  for (const fn of ["avg", "sum", "min", "max"] as const) {
+    await groups(`timechart span=1d ${fn}(port)`, `logs ${W} | timechart span=1d ${fn}(port)`, `to_char(date_trunc('day', timestamp), 'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"')`, `round(${fn}(port)::numeric, 4)`); // to the engine's four places, then compared at two
+  }
   await groups("stats avg(port) by source", `logs ${W} | stats avg(port) by source`, "source", "avg(port)");
   await groups("stats max(port) by category", `logs ${W} | stats max(port) by category`, "category", "max(port)");
   await groups("stats distinct(user) by source", `logs ${W} | stats distinct(user) by source`, "source", `count(distinct "user")`);

@@ -94,7 +94,7 @@ export function slicePlan(query: string, pipes: readonly PipeLike[]): { sub: str
     const by = /\sby\s+(.+)$/i.exec(aggText)?.[1];
     if (!/^[\w.]+$/.test(field)) return null;
     const sub = [...pre, `eval __n = if(isnum(${field}), 1, 0)`, `stats sum(${field}) as __s, sum(__n) as __n${by ? ` by ${by}` : ""}`, "head 100000"].map((x) => x.trim()).join(" | ");
-    return { sub, pre, agg, merge: "sum", rank: null, avgAs: String(agg.args?.fnAlias ?? `${fn}_${agg.args?.fnField}`) };
+    return { sub, pre, agg, merge: "sum", rank: null, avgAs: String(agg.args?.fnAlias ?? `${fn}_${agg.args?.fnText ?? agg.args?.fnField}`) };
   }
   if (!MERGEABLE_STATS.has(fn)) return null;
   if (agg.type === "top" || agg.type === "rare") {

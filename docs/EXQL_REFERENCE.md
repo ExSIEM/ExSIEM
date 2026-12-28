@@ -506,13 +506,13 @@ execution notes read directly from the implementation:
 | `top` | `top N <field>` | `N` clamped 1–1000; field defaults to `source` |
 | `rare` | `rare N <field>` | Least-frequent instead of most-frequent |
 | `count` | `count by <field>` | `count` alone = total row count; `count as alias`; multi-field `count by f1,f2` delegates to `multistats` |
-| `stats` | `stats [fn](<field>) by <groupField>` | Accepts comma- or space-separated multi-function lists (`stats count avg(x) max(x)`); more than one function auto-routes to `multistats`. No `by` = one aggregate row over all matches |
+| `stats` | `stats [fn](<field>) by <groupField>` | Accepts comma- or space-separated multi-function lists (`stats count avg(x) max(x)`); more than one function auto-routes to `multistats`. No `by` = one aggregate row over all matches. `count` counts events; `count(<field>)` counts the events that carry the field. `min(timestamp)` / `max(timestamp)` are first seen and last seen, written as ISO-8601 times (null when nothing matched). A result column is named `<fn>_<field>` with the field as it was written (`avg(bytes)` → `avg_bytes`). A second aggregate may follow — `stats count by port \| stats count` — and is worked out over every group of the first (see [§15](#15-gotchas)) |
 | `sort` | `sort <field> [asc\|desc]` | `+field`/plain = asc, `-field` = desc; `NULLS LAST` on both directions. A key that is NOT a database column (an `eval`/`risk` field, a `np.*` payload path) is ordered in memory over a bounded pool of up to 50,000 matching rows — with `head N` that is still the top N of the match set, and when the pool cannot hold the match set the result says so |
 | `head` / `tail` | `head N` / `tail N` | Non-numeric `N` defaults to 10; `0` or negative is clamped to **0 rows returned while `totalCount` still reports the full match count** — see [§15](#15-gotchas) |
 | `limit` | `limit N` | Aliases directly to a `head` pipe — not a distinct pipe type at runtime |
 | `sample` | `sample N` | Random N-row sample; default 100 |
 | `timeline` | `timeline` | Forces `ORDER BY timestamp DESC` |
-| `timechart` | `timechart span=1h count [by field]` | `span=<N><unit>` (`s/m/h/d/w`), clamped 1 min–52 weeks; function from `{count,avg,sum,min,max}`; adds a `_timeBucket` column via its own dedicated execution path |
+| `timechart` | `timechart span=1h count [by field]`, `timechart span=1h avg(<field>) [by field]` | `span=<N><unit>` (`s/m/h/d/w`), clamped 1 min–52 weeks. Charts a `count`, or the `sum`, `avg`, `min` or `max` of a field: each bucket then carries `count` and `<fn>_<field>`. A bucket in which no event has a number for the field has a null average, minimum and maximum (its sum is 0). Any other function — `dc(user)`, `p95(port)`, a bare `max` — is refused rather than counted |
 | `dedup` | `dedup <field>` | Comma-separated multi-field supported; defaults to `message` |
 | `table` | `table f1,f2,f3` | Projects to exactly the listed fields |
 | `fields` | `fields f1,f2` / `fields - f1 f2` | Include list, or exclude with `-` |
@@ -749,6 +749,42 @@ charted hourly buckets), `span=0s`, `eval x =`, `join source=<not a source>`
 read logs (`alerts | join source=logs …` never joined anything — start from
 the logs: `logs | join source=alerts on sourceIp keep severity`). Each is
 HTTP 400 with the reason from the search routes.
+
+**A statistic written without brackets, and a timechart function it does not
+chart, are refused too** (2026-12-28). `stats blah by category` and
+`stats sum by level` were read as `count`; `timechart span=1h avg(bytes)`,
+`sum(…)`, `dc(user)` and `p95(port)` all drew the number of events per bucket.
+A timechart now computes `sum`, `avg`, `min` and `max` of a field and refuses
+the rest; a `timechart` written after another aggregate is refused, because
+groups have no time to bucket.
+
+**An aggregate may follow an aggregate.**
+`logs last 30d | stats count by sourceIp | where count > 1000 | stats count`
+answers *how many sources sent more than a thousand events*. The first
+aggregate is worked out as it is alone — every tier, the archive included — and
+asked for all of its groups rather than the 50 a screen lists; everything from
+the second aggregate on runs over those rows. Until 2026-12-28 every aggregate
+after the first was dropped without a word and the first one's rows were
+returned. When the first aggregate matches more than 10,000 groups, the second
+covers the 10,000 largest and the result says so.
+
+**`count(<field>)` counts the events that carry the field.** It counted every
+event, the ones with no value included, so `stats count(user)` and
+`stats count` were the same number. Ungrouped or grouped, alone or beside
+other statistics, its column is `count_<field>` unless it is given a name with
+`as`.
+
+**First seen and last seen are times.** `stats min(timestamp) as first,
+max(timestamp) as last by user` gives ISO-8601 times on every tier, and sorts
+by them. Two statistics in one `stats` used to answer 0 for both, and over an
+archived range a number of milliseconds. `range(timestamp)` is the
+milliseconds between the first and the last event.
+
+**One statistic has one form.** A single `stats avg(port)` used to come back as
+text to two places (`"498.45"`), and the same average beside another statistic
+or over an archived range as a number to four (`498.4493`); an average above
+100,000,000 failed outright. A numeric statistic is now a number to four
+places however it is worked out.
 
 **A join is applied before an aggregate that follows it.**
 `logs | join source=alerts on sourceIp keep severity | count by join_severity`

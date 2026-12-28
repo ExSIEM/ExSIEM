@@ -35,6 +35,7 @@
  * tests/an-aggregate-counts-every-matching-row.test.ts runs each shape against
  * a seeded tenant and compares it with the database.
  */
+import { timeSql } from "./exqlTimeStatistics";
 import { sql } from "drizzle-orm";
 import { db } from "./db";
 import type { Filter } from "./exqlEngine";
@@ -228,7 +229,7 @@ const numeric = (expr: string): string =>
 
 /** One statistic as SQL, with the rounding and empty-group value the in-memory multistats gives. */
 function statSql(fn: string, expr: string | null): string | null {
-  if (fn === "count") return "count(*)::int";
+  if (fn === "count") return expr ? `count(${expr})::int` : "count(*)::int"; // count(field): the events that carry it
   if (!expr) return null;
   const n = numeric(expr);
   const pm = /^p(\d{1,3})$/.exec(fn);
@@ -282,7 +283,7 @@ export async function exactMultistats(opts: {
   const cols: string[] = [];
   for (const f of fns) {
     if (f.field && !usable(f.field)) return null;
-    const s = statSql(f.fn, f.field ? fieldSqlExpr(f.field) : null);
+    const s = statSql(f.fn, f.field ? timeSql(f.fn, f.field, fieldSqlExpr(f.field)) : null); // a time is read as milliseconds
     if (!s) return null;
     cols.push(s);
   }

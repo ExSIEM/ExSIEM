@@ -37,6 +37,11 @@ export function isJoinableSource(name: string): boolean {
 const TEXT_LOG_COLUMNS = new Set(["source", "level", "message", "sourceIp", "destinationIp", "src", "dst", "protocol", "action", "user",
   "category", "tenantId", "storageTier", "id", "sourceAgentType", "sourceAgentId", "ingestBatchId", "aiTriageModel"]);
 
+/** A statistic that can be written with no field: only a count is one. */
+const BARE_STATISTIC = /^count$/i;
+/** Statistics of a field's values: they have nothing to work on without one. */
+const NEEDS_A_FIELD = /^(?:sum|avg|mean|min|max|median|mode|stddev|std|variance|range|values|list|first|last|sumsq|dc|distinct|distinct_count|p\d{1,3})$/i;
+
 /**
  * The argument problems of one pipe segment (`cmd` is its first word,
  * lower-cased; `source` is what the query reads).
@@ -50,6 +55,29 @@ export function pipeArgProblems(cmd: string, segment: string, source = "logs"): 
       const m = /^(\d+)(w|d|h|m|s)$/i.exec(span);
       if (!m) out.push(`timechart: span "${span}" is not a span — write a whole number and a unit: span=30s, 5m, 1h, 1d, 1w`);
       else if (Number(m[1]) === 0) out.push(`timechart: span "${span}" is zero — the smallest bucket is span=1m`);
+    }
+  }
+  if (cmd === "timechart") {
+    // What is charted: nothing (a count), `count`, or sum/avg/min/max of a field.
+    // Anything else was read as a count and drawn as though it were the thing asked for.
+    const what = seg.replace(/^\s*timechart\b/i, "").replace(/\bspan\s*=\s*\S*/i, "").replace(/\sby\s[\s\S]*$/i, "").trim();
+    const m = /^(sum|avg|min|max)\(\s*([\w.]+)\s*\)$/i.exec(what);
+    if (what !== "" && !/^count$/i.test(what) && !m) {
+      out.push(`timechart: "${what}" is not something it charts — it draws a count, or the sum, avg, min or max of a field: timechart span=1h avg(bytes)`);
+    } else if (m && source === "logs" && TEXT_LOG_COLUMNS.has(m[2])) {
+      out.push(`timechart: ${m[1].toLowerCase()}(${m[2]}) — ${m[1].toLowerCase()} works on numbers and ${m[2]} is text, so every bucket would be empty. To chart how many: timechart span=1h count by ${m[2]}`);
+    }
+  }
+  if (cmd === "stats") {
+    // A word that is not a statistic, written without brackets, was read as `count`:
+    // `stats blah by category` answered with counts under the heading "count".
+    const body = seg.replace(/^\s*stats\b/i, "").replace(/\sby\s[\s\S]*$/i, "");
+    const rest = body.replace(/\b[A-Za-z_]\w*\s*\([^)]*\)/g, " ").replace(/\bas\s+\w+/gi, " ").split(/[\s,]+/).filter(Boolean);
+    for (const w of rest) {
+      if (BARE_STATISTIC.test(w)) continue;
+      out.push(NEEDS_A_FIELD.test(w)
+        ? `stats: ${w.toLowerCase()} needs a field — ${w.toLowerCase()}(bytes). Without one it would have been read as a count`
+        : `stats: "${w}" is not a statistic — it would have been read as a count. Write count, or a function of a field such as sum(bytes), avg(bytes), dc(user)`);
     }
   }
   if (cmd === "stats" && source === "logs") {

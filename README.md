@@ -1655,7 +1655,7 @@ Four things it will not do:
   that cannot be added up (a distinct count or percentile over a computed field)
   reads the newest 50,000 matching rows and, when more matched, says so. **ExQL
   is checked against the database**: `tests/exql-agrees-with-the-database.test.ts`
-  asks ExQL and PostgreSQL the same 106 questions over 60,000 events on every
+  asks ExQL and PostgreSQL the same questions — more than a hundred — over 60,000 events on every
   commit — filters, operators, boolean logic, grouping, statistics, computed
   fields, paging and time ranges — and requires the same answer. A grouped count
   lists 50 groups unless the query says `| head N`, and reports how many there are.
@@ -1666,6 +1666,16 @@ Four things it will not do:
   span that is not one (`timechart span=banana`), an `eval` with no expression, a
   `join` on a source that does not exist and a time range out of bounds are
   refused with the reason.
+- **A statistic is the one you wrote.** An aggregate can follow an aggregate —
+  `stats count by sourceIp | where count > 1000 | stats count` is *how many
+  sources sent more than a thousand events*, worked out over every group and
+  every tier; the second aggregate used to be dropped and the first one's rows
+  returned. `timechart span=1h avg(bytes)` charts the average (and `sum`, `min`,
+  `max`) per bucket, where every function used to draw the event count; a
+  function it does not chart is refused. `stats min(timestamp) as first,
+  max(timestamp) as last by user` gives first seen and last seen as times on
+  every tier, `count(user)` counts the events that have a user rather than all
+  of them, and a number is a number to four places however it is worked out.
 - **It never presents a sample as the whole result.** Facets are counted from the
   returned page, so when the result set is larger the panel says
   *"counted from the 200 rows returned of 40,000 — a sample, not the whole
