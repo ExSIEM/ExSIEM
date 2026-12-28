@@ -33,7 +33,7 @@
 import { sql } from "drizzle-orm";
 import type { ExQLResult } from "./exqlEngine";
 import type { ExQLExecuteOptions } from "./exqlCountBudget";
-import { slicePlan, mergeGroups, finishMerged, type SliceDeps } from "./exqlSlicedAggregate";
+import { slicePlan, mergeGroups, finishMerged, ROW_LOCAL, type SliceDeps } from "./exqlSlicedAggregate";
 import { splitPipesSafe } from "./exqlTextHelpers";
 
 /** Archive rows asked for per page — the row path's own ceiling. */
@@ -159,3 +159,65 @@ export async function completeFromArchive(
     return first; // completing is optional; the labelled partial answer is always available
   }
 }
+
+/** Most archived events (by the objects' own row counts) a row search's total will be completed over. */
+export const ROW_TOTAL_MAX_ARCHIVE_ROWS = 200_000;
+/** Pipes that shape or cut the page without changing how many events match. */
+const PAGE_ONLY = new Set(["sort", "head", "tail", "limit", "table", "fields"]);
+
+async function archiveRowsInWindowLive(tenantId: string, start: Date, end: Date): Promise<number> {
+  const { db } = await import("./db");
+  const res: any = await db.execute(sql`SELECT COALESCE(sum(row_count), 0)::bigint AS n FROM log_object_references WHERE tenant_id = ${tenantId} AND max_timestamp >= ${start} AND min_timestamp <= ${end}`);
+  return Number((res?.rows?.[0] ?? res?.[0])?.n ?? 0);
+}
+
+/**
+ * The total of a row search whose page was filled before the archive was read.
+ *
+ * `logs <five years> | head 5` shows the newest five events — all resident — and
+ * never opens the archive, so its total counted resident events only: 300 where
+ * 1,500 matched, labelled a lower bound. The page was right; the number was not
+ * the answer to "how many".
+ *
+ * The total is a count, and a count is completed across tiers above. So the
+ * same filters are counted once more as `… | stats count`, and that number
+ * replaces the floor. Bounded, because this runs on an interactive search:
+ *
+ *   - when no archive object covers the window, the resident total already is
+ *     the total — nothing is read;
+ *   - when the objects covering it hold more than ROW_TOTAL_MAX_ARCHIVE_ROWS
+ *     events, or the count comes back incomplete, the labelled floor stands.
+ */
+export async function completeRowTotal(
+  first: ExQLResult, query: string, tenantId: string | null, opts: ExQLExecuteOptions | undefined,
+  deps: ArchiveDeps & { archiveRowsInWindow?: (tenantId: string, start: Date, end: Date) => Promise<number> },
+): Promise<ExQLResult> {
+  const plan: any = (first as any).plan;
+  if (!tenantId || opts?.window || !first.success || !plan || plan.totalCountIsLowerBound !== true || plan.incomplete || deps.archiveOff()) return first;
+  if (!Array.isArray(plan.tiers) || plan.tiers.join() !== "hot_warm" || !/filled the page/.test(String(plan.reason)) || /EXQL_CH_TOTAL_CAP/.test(String(plan.reason))) return first; // a count that stopped at its cap is a floor of its own
+  try {
+    const pipes = deps.pipes(query);
+    let keep = 0;
+    while (keep < pipes.length && ROW_LOCAL.has(pipes[keep].type)) keep++;
+    if (pipes.slice(keep).some((p) => !PAGE_ONLY.has(p.type))) return first;
+    const range = deps.range(query);
+    if (!range?.start) return first;
+    const end = range.end ?? new Date();
+    const inArchive = await (deps.archiveRowsInWindow ?? archiveRowsInWindowLive)(tenantId, range.start, end);
+    const exact = (total: number, reason: string, tiers: string[]): ExQLResult => {
+      const { totalCountIsLowerBound: _floor, ...rest } = plan;
+      return { ...first, totalCount: total, plan: { ...rest, tiers, reason } as any };
+    };
+    if (inArchive === 0) return exact(first.totalCount ?? 0, "the window reaches past the warm tier, and no archive object covers it — the resident total is the total", ["hot_warm"]);
+    if (inArchive > ROW_TOTAL_MAX_ARCHIVE_ROWS) return first;
+    const countQuery = [...splitPipesSafe(query).slice(0, keep + 1), "stats count"].map((x) => x.trim()).join(" | ");
+    const counted = await completeFromArchive(await deps.core(countQuery, tenantId, 0, opts), countQuery, tenantId, opts, deps);
+    const cp: any = (counted as any).plan;
+    const n = Number((counted.rows?.[0] as any)?.count);
+    if (!counted.success || cp?.incomplete || !Array.isArray(cp?.tiers) || !cp.tiers.includes("cold_parquet") || !Number.isFinite(n) || n < (first.totalCount ?? 0)) return first;
+    return exact(n, "the hot/warm tier filled the page; the total was counted across the archive as well", ["hot_warm", "cold_parquet"]);
+  } catch {
+    return first;
+  }
+}
+

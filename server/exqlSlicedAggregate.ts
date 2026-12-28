@@ -51,7 +51,7 @@ export const SLICE_MAX_ROWS = 2_000_000;
 /** Longest a sliced aggregate may run before the sample stands. */
 export const SLICE_MAX_MS = 60_000;
 /** Pipes whose output for a row depends on that row alone. */
-const ROW_LOCAL = new Set(["where", "where_or", "eval", "rex", "extract", "bin", "replace", "coalesce", "fillnull",
+export const ROW_LOCAL = new Set(["where", "where_or", "eval", "rex", "extract", "bin", "replace", "coalesce", "fillnull",
   "len", "urldecode", "split", "concatv", "mvexpand", "join"]);
 const MERGEABLE_STATS = new Set(["count", "sum", "min", "max"]); // avg and mean: see slicePlan
 

@@ -316,6 +316,8 @@ export interface ExqlLeafFilter {
   value2?: string;
   /** Unquoted and identifier-shaped: may name a computed field (`where a > avg_a`). A quoted value never does. */
   fieldRef?: boolean;
+  /** Written in quotes where that matters: `= "null"` is the four letters, not the null test; `= ""` is the empty text. */
+  quoted?: boolean;
 }
 
 const WHERE_FIELD = String.raw`(@?[\w.]+(?:-[\w.]+)*)`;
@@ -355,9 +357,15 @@ export function parseOperatorLeaf(clause: string): ExqlLeafFilter | null {
     // =~ → regex (SPL-style), !~ → not_regex, == → =, like → ilike, not like → not_ilike
     const op = rawOp === "=~" ? "regex" : rawOp === "!~" ? "not_regex" : rawOp === "==" ? "="
       : rawOp === "like" ? "ilike" : rawOp === "not_like" ? "not_ilike" : rawOp;
-    const value = unquoteLiteral(w[5].trim(), w[4]);
-    const fieldRef = !w[4] && /^[A-Za-z_][\w.]*$/.test(value) ? true : undefined;
-    return { field: nf, rawField: w[1] !== nf ? w[1] : undefined, operator: op, value, ...(fieldRef ? { fieldRef } : {}) };
+    let value = unquoteLiteral(w[5].trim(), w[4]);
+    // `user = ""`: the value pattern needs a character between the quotes, so an
+    // empty pair arrives unquoted, as the two quote characters. It is the empty text.
+    let inQuotes = !!w[4];
+    if (!inQuotes && (value === '""' || value === "''")) { value = ""; inQuotes = true; }
+    const fieldRef = !inQuotes && /^[A-Za-z_][\w.]*$/.test(value) ? true : undefined;
+    // Marked only where it changes the meaning: "null" in quotes is the word, and "" is the empty text.
+    const quoted = inQuotes && (value === "" || value.toLowerCase() === "null") ? true : undefined;
+    return { field: nf, rawField: w[1] !== nf ? w[1] : undefined, operator: op, value, ...(fieldRef ? { fieldRef } : {}), ...(quoted ? { quoted } : {}) };
   }
   return null;
 }

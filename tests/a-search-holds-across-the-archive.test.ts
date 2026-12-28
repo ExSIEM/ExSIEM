@@ -144,6 +144,32 @@ try {
     for (let off = 0; off < want.length + 50; off += 50) { const r = await run(`logs ${W} user:bob | sort timestamp desc | head 50`, off); if (!r.success || !r.rows.length) break; seen.push(...r.rows.map((x: any) => x.id)); }
     ok(seen.join() === want.map((x) => x.id).join(), `${seen.length} of ${want.length}, no duplicate, newest first`);
   }
+
+  console.log("\n7. The total of a page the resident tier filled counts the archive too");
+  {
+    const { completeRowTotal, ROW_TOTAL_MAX_ARCHIVE_ROWS } = await import("../server/exqlArchiveAggregate");
+    const r = await run(`logs ${W} | head 5`);
+    ok(r.rows.length === 5 && r.totalCount === ALL.length && !r.plan?.totalCountIsLowerBound, `head 5 over every tier: 5 rows, total ${ALL.length} — it was ${hot.length}, a lower bound  [${r.totalCount}]`);
+    ok(r.plan?.tiers?.join() === "hot_warm,cold_parquet", `…and the receipt says the archive was counted  [${r.plan?.tiers?.join()}]`);
+    const f = await run(`logs ${W} user:bob | where port = 443 | sort timestamp desc | head 3 | table id,timestamp,user`);
+    const want = ALL.filter((x) => x.user === "bob" && x.port === 443);
+    ok(f.rows.length === 3 && f.totalCount === want.length && !f.plan?.totalCountIsLowerBound, `a filtered, projected page: total ${want.length}  [${f.totalCount}]`);
+    const recent = await run(`logs last 24h | head 5`);
+    ok(recent.totalCount === hot.filter((x) => x.ts > now - 864e5).length && !recent.plan?.tiers?.includes("cold_parquet"), "a window inside the resident tiers is not recounted");
+    // The bounds, with the engine's result shape and injected facts.
+    const floor: any = { success: true, rows: [{ id: "a" }], totalCount: 300, plan: { tiers: ["hot_warm"], reason: "… no historical tier was read (the hot/warm tier filled the page) — totalCount counts hot/warm rows only, a LOWER BOUND", perTier: [], totalCountIsLowerBound: true } };
+    const deps = (inArchive: number, core: any) => ({ core, pipes: (q: string) => (/\| head/.test(q) ? [{ type: "head" }] : []), match: () => true, run: (x: any[]) => x, archiveOff: () => false,
+      range: () => ({ start: new Date("2019-01-01T00:00:00Z") }), archiveRowsInWindow: async () => inArchive }) as any;
+    const never = async () => { throw new Error("must not read"); };
+    const none = await completeRowTotal(floor, "logs after 2019-01-01 | head 5", "t", undefined, deps(0, never));
+    ok(none.totalCount === 300 && !(none as any).plan.totalCountIsLowerBound, "no archive object covers the window: the resident total is the total, and nothing is read");
+    const big = await completeRowTotal(floor, "logs after 2019-01-01 | head 5", "t", undefined, deps(ROW_TOTAL_MAX_ARCHIVE_ROWS + 1, never));
+    ok(big === floor, `more than ${ROW_TOTAL_MAX_ARCHIVE_ROWS} archived events in the window: the labelled floor stands, and nothing is read`);
+    const capped = await completeRowTotal({ ...floor, plan: { ...floor.plan, reason: floor.plan.reason + "; the hot-tier count stopped at EXQL_CH_TOTAL_CAP=100000 matches — totalCount is a LOWER BOUND, not the number of matches" } }, "logs after 2019-01-01 | head 5", "t", undefined, deps(10, never));
+    ok((capped as any).plan.totalCountIsLowerBound === true, "a total that stopped at the hot-tier count cap is not presented as exact");
+    const dedup = await completeRowTotal(floor, "logs after 2019-01-01 | dedup user", "t", undefined, { ...deps(10, never), pipes: () => [{ type: "dedup" }] });
+    ok(dedup === floor, "a pipe that changes how many rows there are is left alone");
+  }
 } finally {
   await pool.query(`DELETE FROM log_object_references WHERE tenant_id = $1`, [T]).catch(() => undefined);
   await purgeTenant(pool as any, T).catch(() => undefined); await pool.query(`DELETE FROM tenants WHERE id = $1`, [T]).catch(() => undefined); await pool.end(); fs.rmSync(COLD, { recursive: true, force: true });

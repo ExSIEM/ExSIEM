@@ -523,7 +523,7 @@ export const EXQL_SYNTAX_HELP = {
     { shortcut: "cve:CVE-2024-XXXX",      description: "Search for CVE identifier in log messages" },
     { shortcut: "severity:critical",      description: "Filter by severity level" },
     { shortcut: "category:malware",       description: "Filter by event category" },
-    { shortcut: "action:block",           description: "Filter by firewall/policy action" },
+    { shortcut: "action:block",           description: "Filter by action — any value, e.g. action:login_success" },
     { shortcut: "app:nginx",              description: "Filter by application/service name in source" },
     { shortcut: "domain:evil.com",        description: "Filter hostname or message containing domain" },
     { shortcut: "email:user@corp.com",    description: "Filter user or message containing email address" },

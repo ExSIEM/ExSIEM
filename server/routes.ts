@@ -1,5 +1,5 @@
 import type { Express } from "express";
-import { customCssProblem } from "./brandingCss"; import { ownedRowExists, isMalformedInputError } from "./lib/requestInputGuard"; import { outcomeCounts, authFailureLine, firewallBlockLine, type OutcomeCounts } from "./lib/eventOutcome"; import { modelReadiness } from "./lib/aiModelReadiness";
+import { customCssProblem } from "./brandingCss"; import { ownedRowExists, isMalformedInputError } from "./lib/requestInputGuard"; import { outcomeCounts, authFailureLine, firewallBlockLine, type OutcomeCounts } from "./lib/eventOutcome"; import { modelReadiness } from "./lib/aiModelReadiness"; import { answerWithin, BRIEF_MODEL_WAIT_MS } from "./lib/answerWithin";
 import { fanOutAgentQuery, onAgentQueryCompleted, setAgentQueryPackIngest } from "./agentQueryPacks";
 import { registerAgentQueryPackRoutes } from "./routes/agentQueryPackRoutes";
 import { fluentbitRecordsToLogs, FluentbitRecordBudgetError } from "./fluentbitIngest";
@@ -20436,7 +20436,7 @@ ${briefCtx}
       // configured) both fall through to the deterministic template below.
       const briefUserId = (req as any).user?.claims?.sub ?? (req as any).user?.id ?? null;
       try {
-        const answer = await aiModelProvider.chat(
+        const answer = await answerWithin(aiModelProvider.chat( // the card waits BRIEF_MODEL_WAIT_MS, not the model's 60 s
           [{ role: "user", content: briefPrompt }],
           {
             tenantId,
@@ -20447,7 +20447,7 @@ ${briefCtx}
             // key when the tenant has configured no model of its own.
             allowEnvironmentFallback: false,
           },
-        );
+        ), BRIEF_MODEL_WAIT_MS);
         narrative = answer?.content ?? "";
       } catch { /* no model configured — deterministic template below */ }
       if (!narrative) {

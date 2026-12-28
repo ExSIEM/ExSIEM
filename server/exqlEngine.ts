@@ -76,7 +76,7 @@
  * #StumpIndustriesLLC;)
  */
 
-import { ipShortcutMatches, primaryIpShortcut, secondaryIpShortcuts, isIpEitherPair, subnetOnAddressFieldWarnings } from "./exqlIpShortcuts";
+import { encodeQuotedShortcutValues, decodeShortcutValues } from "./exqlShortcutValues"; import { ipShortcutMatches, primaryIpShortcut, secondaryIpShortcuts, isIpEitherPair, subnetOnAddressFieldWarnings } from "./exqlIpShortcuts";
 import { unsupportedFieldRefusal, ownField, planRowConditions, isNegLike, sourceEq, sourceLike, sourceInList, mitreTechniqueCond, scoreCond, textAnyOf, readRowAtom } from "./exqlAlertFields";
 import { regexTest, regexMayMatch } from "./lib/regexPrefilter";
 import { SEVERITY_RANK, SEVERITY_LEVEL_FIELDS, ORDERED_OPS, severityRankSatisfies, severityTokensFor } from "./exqlSeverity";
@@ -138,7 +138,7 @@ const _CH_PRIMARY_ON = /^(1|on|true)$/i.test(process.env.EXQL_CH_PRIMARY ?? "");
 // The bounded-count settings and ExQLExecuteOptions live in ./exqlCountBudget
 // (moved out whole to keep this module under the size ratchet).
 import { exqlCountBudget, type ExQLExecuteOptions, type ExQLSampleInfo } from "./exqlCountBudget";
-import { exactWhenSampled, fitPool, wheresStillToApply } from "./exqlSlicedAggregate"; import { completeFromArchive, archiveReadFacts } from "./exqlArchiveAggregate"; import { outcomeCounts, type OutcomeCounts } from "./lib/eventOutcome"; import { pipeArgProblems, isJoinableSource, applyJoinPipe, joinPrecedesAggregate, JOIN_RIGHT_ROWS } from "./exqlPipeArgChecks";
+import { exactWhenSampled, fitPool, wheresStillToApply } from "./exqlSlicedAggregate"; import { completeFromArchive, completeRowTotal, archiveReadFacts } from "./exqlArchiveAggregate"; import { outcomeCounts, type OutcomeCounts } from "./lib/eventOutcome"; import { pipeArgProblems, isJoinableSource, applyJoinPipe, joinPrecedesAggregate, JOIN_RIGHT_ROWS } from "./exqlPipeArgChecks";
 export { exqlCountBudget, type ExQLExecuteOptions };
 
 const log = createChildLogger("exql");
@@ -288,7 +288,7 @@ export interface Filter {
           | "not_regex" | "between" | "not_between" | "is_null" | "is_not_null" | "starts_with" | "ends_with"
           | "startswith" | "endswith" | "not_startswith" | "not_endswith" | "or_contains" | "not_or_contains" | "ilike" | "not_ilike" | "like" | "not_like"
           | "in_referenceset" | "not_in_referenceset";
-  value: string;
+  value: string; quoted?: boolean; // quoted: `= "null"` is the word and `= ""` the empty text (exqlBoolean.ts)
   value2?: string; // used by "between"
   /**
    * Reference-set membership (`in_referenceset` / `not_in_referenceset`): the
@@ -866,7 +866,7 @@ function parseExQL(rawQuery: string): ParsedQuery {
     _parseCache.set(rawQuery, cached);
     return withCurrentWindow(cached);
   }
-  const result = _parseExQLRaw(rawQuery);
+  const result = decodeShortcutValues(_parseExQLRaw(encodeQuotedShortcutValues(rawQuery))); // user:"bob smith" (exqlShortcutValues.ts)
   if (_parseCache.size >= _PARSE_CACHE_MAX) {
     _parseCache.delete(_parseCache.keys().next().value!);  // evict LRU (oldest = first in Map)
   }
@@ -1798,12 +1798,12 @@ function _parseExQLRaw(rawQuery: string): ParsedQuery {
     failed: "fail", succeeded: "success", successful: "success",
     logon_failed: "login_failed",
   };
-  const actionShortcutAll = [...maskForeignQuotedSpans(["action"]).matchAll(/\baction:(block(?:ed)?|allow(?:ed)?|deny|denied|permit(?:ted)?|drop(?:ped)?|pass(?:ed)?|reject(?:ed)?|login(?:_failed)?|logon(?:_failed)?|logoff|connect(?:ed)?|disconnect(?:ed)?|accept(?:ed)?|create(?:d)?|delete(?:d)?|modify|read|write|execute(?:d)?|scan|probe|quarantine(?:d)?|fail(?:ed)?|success(?:ful)?)\b/gi)];
+  const actionShortcutAll = [...maskForeignQuotedSpans(["action"]).matchAll(/\baction:([^\s()|]+)/gi)]; // ANY value: a list of verbs here dropped `action:login_success` unread and returned every event
   // `NOT action:allow` must EXCLUDE the allowed traffic (return the blocks/denies) —
   // same negation-omission bug as the user: shortcut above. Without this it pushed a
   // positive filter and returned ONLY the allowed rows.
   if (actionShortcutAll.length >= 1) {
-    const normAct = (raw: string) => { const v = raw.toLowerCase(); return [_actionNorm[v] ?? v]; };
+    const normAct = (raw: string) => raw.split(",").map((x) => x.trim().toLowerCase()).filter(Boolean).map((v) => _actionNorm[v] ?? v);
     const { pos, neg } = byPolarity(actionShortcutAll, normAct);
     pushPolarised("action", pos, neg, { one: "=", notOne: "!=", many: "in", notMany: "not_in" });
   }
@@ -3274,7 +3274,7 @@ function clientSafeExqlError(err: unknown): string {
 }
 
 export async function executeExQL(query: string, tenantId: string | null, offset = 0, execOpts?: ExQLExecuteOptions): Promise<ExQLResult> {
-  const _sd = { core: _executeExQLCore, pipes: (q: string) => parseExQL(q).pipes, match: applyInMemoryFilter, run: (r: any[], ps: any[]) => applyPostProcessing(r, ps as Pipe[]) }; const res = await completeFromArchive(await exactWhenSampled(query, tenantId, offset, execOpts, _sd), query, tenantId, execOpts, { ..._sd, archiveOff: () => clickhouse.isEnabled, range: (q) => parseExQL(q).timeRange });
+  const _sd = { core: _executeExQLCore, pipes: (q: string) => parseExQL(q).pipes, match: applyInMemoryFilter, run: (r: any[], ps: any[]) => applyPostProcessing(r, ps as Pipe[]) }; const _ad = { ..._sd, archiveOff: () => clickhouse.isEnabled, range: (q: string) => parseExQL(q).timeRange }; const res = await completeRowTotal(await completeFromArchive(await exactWhenSampled(query, tenantId, offset, execOpts, _sd), query, tenantId, execOpts, _ad), query, tenantId, execOpts, _ad);
   // Surface non-fatal validation warnings (unknown command, where-field or
   // grouping key the engine could not honour) on every result, from whichever
   // source path built it — INCLUDING A FAILED ONE. `timechart span=1h count by
@@ -7196,7 +7196,7 @@ function applyInMemoryFilter(row: any, f: Filter): boolean {
   switch (f.operator) {
     case "=": {
       // Null comparison: field = null → rawVal is null/undefined
-      if (f.value === null || cmpStr.toLowerCase() === "null") return rawVal === null || rawVal === undefined;
+      if (f.value === null || (cmpStr.toLowerCase() === "null" && !f.quoted)) return rawVal === null || rawVal === undefined;
       // Handle boolean comparison: ioc_match = true/false
       if (cmpStr.toLowerCase() === "true")  return rawVal === true || rawVal === "true" || rawVal === 1;
       if (cmpStr.toLowerCase() === "false") return rawVal === false || rawVal === "false" || rawVal === 0;
@@ -7204,7 +7204,7 @@ function applyInMemoryFilter(row: any, f: Filter): boolean {
     }
     case "!=": {
       // Null comparison: field != null → rawVal is not null/undefined
-      if (f.value === null || cmpStr.toLowerCase() === "null") return rawVal !== null && rawVal !== undefined;
+      if (f.value === null || (cmpStr.toLowerCase() === "null" && !f.quoted)) return rawVal !== null && rawVal !== undefined;
       if (cmpStr.toLowerCase() === "true")  return rawVal !== true && rawVal !== "true" && rawVal !== 1;
       if (cmpStr.toLowerCase() === "false") return rawVal === true || rawVal === "true" || rawVal === 1;
       return !eqStr(rowStr, cmpStr);
@@ -7740,10 +7740,10 @@ function buildCondition(table: any, filter: Filter): any {
     const noMember = (pattern: string) => sql`(${jsonExpr} IS NULL OR NOT ${anyMember(pattern)})`;
     switch (filter.operator) {
       case "=":
-        if (filter.value === null || filter.value === "null") return nullMember;
+        if (filter.value === null || (filter.value === "null" && !filter.quoted)) return nullMember;
         return anyMember(escapeLike(filter.value));
       case "!=":
-        if (filter.value === null || filter.value === "null") return sql`NOT ${nullMember}`;
+        if (filter.value === null || (filter.value === "null" && !filter.quoted)) return sql`NOT ${nullMember}`;
         return noMember(escapeLike(filter.value));
       case "contains":    return anyMember("%" + escapeLike(filter.value) + "%");
       case "not_contains":return noMember("%" + escapeLike(filter.value) + "%");
@@ -7861,11 +7861,11 @@ function buildCondition(table: any, filter: Filter): any {
   }
   switch (filter.operator) {
     case "=":
-      if (filter.value === null || filter.value === "null") return sql`${col} IS NULL`;
+      if (filter.value === null || (filter.value === "null" && !filter.quoted)) return sql`${col} IS NULL`;
       if (isBoolField) return sql`${col} = ${filter.value.toLowerCase() === "true"}`;
       return eq(col, filter.value);
     case "!=":
-      if (filter.value === null || filter.value === "null") return sql`${col} IS NOT NULL`;
+      if (filter.value === null || (filter.value === "null" && !filter.quoted)) return sql`${col} IS NOT NULL`;
       if (isBoolField) return sql`${col} != ${filter.value.toLowerCase() === "true"}`;
       // NULL-inclusive: under SQL 3-valued logic `col <> v` is NULL (excluded)
       // when col IS NULL, so a plain ne() silently drops every row where the

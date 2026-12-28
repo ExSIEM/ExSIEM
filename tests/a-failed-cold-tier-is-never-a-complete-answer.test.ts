@@ -201,8 +201,12 @@ try {
   await pool.query(`INSERT INTO security_logs (id, tenant_id, timestamp, source, level, category, message, action) VALUES ($1,$2,NOW() - interval '1 minute',$3,'info','network','hot 2','allow')`, [`${TENANT}-hot2`, TENANT, SRC]);
   r = await executeExQL(`logs source=${SRC} last 95d | head 2`, TENANT);
   ok(ids(r) === "hot1,hot2", `the page is the two newest rows  [${ids(r)}]`);
-  ok(!/within the \d+d warm-retention boundary/.test(r.plan?.reason ?? "") && /no historical tier was read/.test(r.plan?.reason ?? "") && r.plan?.totalCountIsLowerBound === true,
-    `the plan no longer claims the range is within the boundary; it says no historical tier was read and the total is a floor  [${r.plan?.reason}]`);
+  // Since 2026-12-27 the total of such a page is counted across the archive as
+  // well (completeRowTotal in server/exqlArchiveAggregate.ts): two resident rows
+  // and the five archived ones. Before that it was a floor — and before THAT the
+  // plan claimed the range was inside the boundary. Neither may come back.
+  ok(!/within the \d+d warm-retention boundary/.test(r.plan?.reason ?? "") && !r.plan?.totalCountIsLowerBound && r.plan?.tiers?.join() === "hot_warm,cold_parquet" && r.totalCount === 7,
+    `the plan does not claim the range is within the boundary, and the total counts the archive: 2 resident + 5 archived  [${r.totalCount}; ${r.plan?.reason}]`);
   r = await executeExQL(`logs source=${SRC} last 1h`, TENANT);
   ok(/within the \d+d warm-retention boundary — no long-range fanout needed/.test(r.plan?.reason ?? "") && !r.plan?.totalCountIsLowerBound,
     "a range inside the boundary still says so, unflagged");

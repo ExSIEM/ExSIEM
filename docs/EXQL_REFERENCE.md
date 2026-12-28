@@ -407,7 +407,7 @@ Shortcuts are `keyword:value` filters resolved by a dedicated registry
 | `cve:CVE-2024-XXXX` | Search for a CVE identifier |
 | `severity:critical` | Filter by severity |
 | `category:malware` | Filter by event category |
-| `action:block` | Filter by firewall/policy action |
+| `action:block` | Filter by action — any value (`action:login_success`, `action:file_write`), a comma list, or `NOT action:x`; the verb forms normalise (`blocked` → `block`, `allowed` → `allow`, `denied` → `deny`) |
 | `app:nginx` | Filter by application/service name |
 | `domain:evil.com` | Hostname or message contains the domain |
 | `email:user@corp.com` | User or message contains the email address |
@@ -1046,6 +1046,16 @@ rather than the page size, so `… | where port = 3389 | head 3` returns the new
 three that match (it returned the matches among the newest three rows of any kind).
 `hostname:` / `host:` and `process:` read `host.name` / `process.name` from the
 normalized document on archived rows as they do on resident ones.
+
+**Quoted shortcut values.** `user:"bob smith"`, `category:"my category"`,
+`hostname:"web 01"`, `action:"login failed"`, `level:"info"` and `app:"…"` filter on
+the text inside the quotes, spaces included. In a `where`, `= "null"` is the four
+letters (bare `= null` and `is null` are the null test) and `= ""` is the empty text.
+
+**A row search's total across tiers.** When resident events fill the page of a
+search whose window reaches into the archive, the total is counted across the
+archive as well, provided the archive objects covering the window hold at most
+200,000 events; beyond that the total stays a labelled lower bound.
 
 **A subnet on a single-address field.** `sourceIp:10.0.2.0/24` compares the address
 with that text and matches nothing; the result carries a warning naming

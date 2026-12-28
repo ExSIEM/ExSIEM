@@ -437,6 +437,9 @@ jobs:
       - if: *j3s3
         name: The search form says what it will send
         run: npx tsx tests/the-search-form-says-what-it-will-send.test.ts
+      - if: *j3s3
+        name: A dashboard card does not wait a minute
+        run: npx tsx tests/a-dashboard-card-does-not-wait-a-minute.test.ts
       # The documented first-run command, and the one this job just ran. An
       # override that names a direct dependency without matching its spec makes
       # `npm install` exit EOVERRIDE before installing anything — which shipped,
@@ -5251,6 +5254,10 @@ jobs:
       - if: *j10s6
         name: The tier count is one pass and kept
         run: npx tsx tests/the-tier-count-is-one-pass-and-kept.test.ts
+        timeout-minutes: 10
+      - if: *j10s6
+        name: A shortcut filters on what was typed
+        run: npx tsx tests/a-shortcut-filters-on-what-was-typed.test.ts
         timeout-minutes: 10
       - if: *j10s6
         name: The playbook builder sets what a step does
