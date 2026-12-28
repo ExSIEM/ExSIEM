@@ -65,6 +65,7 @@ const { createUsbMon } = require("./exsiem-usbmon");
 const { createAiClientCollector } = require("./exsiem-aiclient");
 const { createFwMon } = require("./exsiem-fwmon");
 const { createDecoy } = require("./exsiem-decoy");
+const { createStatusFile } = require("./exsiem-statusfile");
 const { createKmod } = require("./exsiem-kmod");
 const { createDnsMon } = require("./exsiem-dnsmon");
 const { createCryptoMine } = require("./exsiem-cryptomine");
@@ -3715,6 +3716,26 @@ const IS_SEA = (() => {
 // (verified: a SEA's __dirname is dirname(process.execPath)), and the directory
 // holding exsiem-agent.js otherwise. Both are the install directory.
 const INSTALL_DIR = __dirname;
+// status.json (exsiem-statusfile.js): what ExSIEM last answered, for the
+// installer's confirmation and the notification-area icon. On Windows it lives
+// beside the executable; elsewhere only where EXSIEM_STATUS_FILE points.
+const STATUS_FILE_PATH = process.env.EXSIEM_STATUS_FILE
+  || (PLATFORM === "win32" ? path.join(INSTALL_DIR, "status.json") : "");
+const statusFile = STATUS_FILE_PATH ? createStatusFile({
+  path: STATUS_FILE_PATH,
+  agentVersion: AGENT_VERSION,
+  hostname: config.hostname,
+  serverUrl: config.url,
+  installDir: INSTALL_DIR,
+}) : null;
+function noteContact(kind, ok, detail) {
+  if (!statusFile) return;
+  try {
+    statusFile.counters({ sent: stats.totalSent, queued: logQueue.length, dropped: stats.totalDropped });
+    if (ok) statusFile.contactOk(kind, serverAgentId || detail);
+    else statusFile.contactFailed(kind, detail);
+  } catch { /* the status file is a convenience; it never stops the agent */ }
+}
 const UPGRADE_STAGING_DIR = path.join(process.cwd(), "agent-upgrade-staging");
 const UPGRADE_BACKUP_DIR = path.join(process.cwd(), "agent-upgrade-backup");
 const UPGRADE_MARKER_PATH = path.join(process.cwd(), "agent-upgrade.marker");
@@ -3916,6 +3937,7 @@ const SELFPROTECT_RUNTIME_FILES = [
   "exsiem-files.js",
   "exsiem-persist-remove.js",
   "exsiem-decoy.js",
+  "exsiem-statusfile.js",
   "exsiem-aiclient.js",
   "sca-policies/linux-baseline.json",
 ];
@@ -4598,6 +4620,12 @@ function removeSelfFromEndpoint() {
       // even if the file deletion below is refused.
       steps.push(run("schtasks.exe", ["/Delete", "/TN", "ExSIEM Agent", "/F"])
         ? "scheduled task removed" : "scheduled task could not be removed");
+      // What the installer added around it: the status icon's sign-in entry
+      // and running copies, and the Settings → Apps entry. Absent is fine —
+      // an install without the icon, or a pre-window install, has none.
+      if (run("reg.exe", ["delete", "HKLM\\SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\Run", "/v", "ExSIEM Agent Tray", "/f"])) steps.push("status icon no longer starts at sign-in");
+      run("taskkill.exe", ["/IM", "ExSIEMAgentTray.exe", "/F"]);
+      if (run("reg.exe", ["delete", "HKLM\\SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\ExSIEMAgent", "/f"])) steps.push("Settings → Apps entry removed");
       // A detached cmd that outlives this process, waits for it to exit, then
       // deletes the directory — including the running executable, which Windows
       // will not let this process delete while it is running.
@@ -5104,9 +5132,11 @@ async function register() {
     // The answer carries our agent id and the server's signing key (pinned on
     // first contact, never replaced — see adoptServerIdentity).
     try { adoptServerIdentity(JSON.parse(res.body || "{}")); } catch { /* an empty or non-JSON answer changes nothing */ }
+    noteContact("register", true);
     return true;
   } catch (err) {
     console.warn("[agent] Registration failed (will retry on next start):", err.message);
+    noteContact("register", false, err.message);
     return false;
   }
 }
@@ -5141,8 +5171,10 @@ async function sendHeartbeat() {
     // Same answer shape as register(): an agent whose registration did not get
     // through at boot still learns its id and pins the key on the first heartbeat.
     try { adoptServerIdentity(JSON.parse(res.body || "{}")); } catch { /* an empty or non-JSON answer changes nothing */ }
-  } catch {
-    // Non-fatal
+    noteContact("heartbeat", true);
+  } catch (err) {
+    // Non-fatal — but kept, so the icon and --status can say why.
+    noteContact("heartbeat", false, err && err.message);
   }
 }
 

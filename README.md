@@ -2912,7 +2912,27 @@ installs anyway and says plainly that the server was not reached.
 
 It then starts the task and waits to confirm the agent is **actually running**,
 because starting a task proves the scheduler accepted it, not that the process
-survived.
+survived — and then for **ExSIEM itself to confirm it**: the installer is not
+finished until the server has accepted the running agent's registration or
+heartbeat, and it names the agent id the server gave it (`CONFIRMED by ExSIEM —
+agent id …`). An install the server never answers says `NOT CONFIRMED`, with the
+reason the agent last recorded, and exits non-zero (except under `--force`).
+
+**Double-clicked, it is a setup window.** It shows the server it will report to,
+each step as it happens, and the confirmation at the end, with **Open ExSIEM**
+and **Open install log** buttons. `--console` keeps the text installer; `--silent`
+shows nothing. The window offers, ticked, a **status icon in the notification
+area** for people at the machine — green when ExSIEM answered in the last three
+minutes, red (with a notification) when it has not. Its menu shows the agent's
+status, opens ExSIEM, and runs diagnostics or restarts the agent through the
+usual Administrator prompt; each person can turn it off for themselves (**Don't
+show this icon when I sign in**). It reads `status.json`, the one file in the
+install folder signed-in users may read, which carries no key, no token and
+nothing about the decoys. Unattended installs leave it off unless given
+`--with-tray`. The agent is listed in **Settings → Apps**, and **Uninstall** there
+(or `ExSIEMAgent.exe --uninstall`) now removes everything — the task, the running
+agent, the icon, the Apps entry and the install folder — not only the task.
+`ExSIEMAgent.exe --restart` restarts the agent and waits for ExSIEM to answer it.
 
 **How to tell it worked.** A console-subsystem executable launched from Explorer
 gets a window that closes the instant it exits — so on the first build a
@@ -2933,7 +2953,8 @@ where a rejected key or certificate now shows up). A failed install says so in
 words, leaves nothing running, and exits non-zero.
 
 **Every installer says what it is doing.** The `.exe`, the PowerShell script and
-the Linux and macOS scripts announce six numbered steps as they run — checking
+the Linux and macOS scripts announce six numbered steps as they run (the `.exe`
+a seventh: waiting for ExSIEM to confirm) — checking
 the machine, checking the connection to the server *before anything is written*,
 the Node runtime (which one it found, or how much of the download has arrived),
 downloading the agent with each file named, configuration and service

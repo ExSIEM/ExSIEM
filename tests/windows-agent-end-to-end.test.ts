@@ -194,15 +194,59 @@ try {
     const downloaded = join(work, "ExSIEMAgent.exe");
     writeFileSync(downloaded, dl.buf);
     const inst = await new Promise<{ code: number | null; out: string }>((resolve) => {
-      const c = spawn(downloaded, [], { stdio: ["ignore", "pipe", "pipe"], windowsHide: true });
+      // The setup window, for real: --gui opens it, and EXSIEM_UI_AUTOTEST makes
+      // it press Install (with the status icon ticked) and close itself when the
+      // installer is done, printing what it showed as GUI-… lines.
+      const c = spawn(downloaded, ["--gui"], { stdio: ["ignore", "pipe", "pipe"], windowsHide: true, env: { ...process.env, EXSIEM_UI_AUTOTEST: "1", EXSIEM_UI_AUTOTEST_TRAY: "1" } });
       let out = ""; c.stdout.on("data", (d) => { out += d; }); c.stderr.on("data", (d) => { out += d; });
-      const t = setTimeout(() => { try { c.kill(); } catch { /* gone */ } }, 180_000);
+      const t = setTimeout(() => { try { c.kill(); } catch { /* gone */ } }, 300_000);
       c.on("close", (code) => { clearTimeout(t); resolve({ code, out }); });
     });
     ok(inst.code === 0 && /DONE — this endpoint is installed and talking to ExSIEM/.test(inst.out),
       `running the downloaded ExSIEMAgent.exe installs it (exit ${inst.code}): ${inst.out.trim().split("\n").filter(Boolean).slice(-4).join(" / ")}`);
+    ok(/GUI-SHOWN-FORM/.test(inst.out), `the setup window was shown (not the console fallback): ${inst.out.split("\n").filter((l) => /^GUI-|setup window/.test(l)).join(" / ").slice(0, 300) || "no GUI- lines"}`);
+    ok(/GUI-DONE ok=True verdict=Installed and confirmed/.test(inst.out), `…and ended on the confirmed verdict: ${(/GUI-DONE[^\n]*/.exec(inst.out) ?? ["(none)"])[0].slice(0, 200)}`);
+    ok(/GUI-SHOWN lines=\d{2,}/.test(inst.out), `…having shown the installer's lines as they came (${(/GUI-SHOWN [^\n]*/.exec(inst.out) ?? ["(none)"])[0]})`);
+    ok(/CONFIRMED by ExSIEM — agent id /.test(inst.out), `the installer finished only once ExSIEM answered the agent: ${(/CONFIRMED by ExSIEM[^\n]*/.exec(inst.out) ?? ["(no confirmation line)"])[0].slice(0, 160)}`);
     const task = ps("$t = Get-ScheduledTask -TaskName 'ExSIEM Agent' -ErrorAction Stop; \"$($t.State)|$($t.Principal.UserId)|$($t.Actions[0].Execute)\"");
     ok(/^Running\|.*SYSTEM.*\|.*ExSIEMAgent\.exe/i.test(task.out), `the "ExSIEM Agent" task runs the installed copy as SYSTEM (${task.out})`);
+
+    // status.json: what the agent last heard, readable by signed-in users, secret-free.
+    const statusPath = join(INSTALL_DIR, "status.json");
+    const st = await waitFor(async () => { try { const j = JSON.parse(readFileSync(statusPath, "utf8")); return j.lastContactAt ? j : null; } catch { return null; } }, 60000, 2000);
+    ok(st && st.agentId === agentId, `status.json names this agent (${st?.agentId} vs ${agentId}), last contact ${st?.lastContactAt}`);
+    const stText = existsSync(statusPath) ? readFileSync(statusPath, "utf8") : "";
+    ok(stText && !/apiKey|enrollToken|uninstallToken|exs_|decoy|canary/i.test(stText), "…and carries no credential and nothing about the decoys");
+    const aclStatus = run("icacls", [statusPath]).out;
+    ok(/BUILTIN\\Users:\(R\)/i.test(aclStatus) && !/BUILTIN\\Users:\([^)]*[FMW]/i.test(aclStatus), `…readable (not writable) by Users: ${aclStatus.split("\n").slice(0, 4).join(" | ").replace(/\s+/g, " ")}`);
+    const aclCfg = run("icacls", [join(INSTALL_DIR, "agent-config.json")]).out;
+    ok(!/BUILTIN\\Users/i.test(aclCfg), "agent-config.json stays SYSTEM and Administrators only");
+
+    // The notification-area icon.
+    const trayExe = join(INSTALL_DIR, "ExSIEMAgentTray.exe");
+    const trayBytes = existsSync(trayExe) ? readFileSync(trayExe) : Buffer.alloc(0);
+    const sub = trayBytes.length > 0x40 ? trayBytes.readUInt16LE(trayBytes.readUInt32LE(0x3c) + 24 + 68) : -1;
+    ok(sub === 2, `ExSIEMAgentTray.exe is installed as a GUI-subsystem program, so no console opens at sign-in (subsystem ${sub})`);
+    const aclTray = run("icacls", [trayExe]).out;
+    ok(/BUILTIN\\Users:\(RX\)/i.test(aclTray), `…and signed-in users may run it (${aclTray.split("\n").slice(0, 4).join(" | ").replace(/\s+/g, " ")})`);
+    const runKey = run("reg", ["query", "HKLM\\SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\Run", "/v", "ExSIEM Agent Tray"]).out;
+    ok(/ExSIEMAgentTray\.exe/i.test(runKey), `it starts at every sign-in (HKLM Run: ${runKey.split("\n").find((l) => /REG_SZ/.test(l))?.trim() ?? "absent"})`);
+    const selfTest = await new Promise<string>((resolve) => {
+      const c = spawn(trayExe, [], { stdio: ["ignore", "pipe", "pipe"], windowsHide: true, env: { ...process.env, EXSIEM_UI_SELFTEST: "1" } });
+      let out = ""; c.stdout.on("data", (d) => { out += d; }); c.stderr.on("data", (d) => { out += d; });
+      const t = setTimeout(() => { try { c.kill(); } catch { /* gone */ } }, 60_000);
+      c.on("close", () => { clearTimeout(t); resolve(out); });
+      c.on("error", (e) => { clearTimeout(t); resolve(`spawn error: ${e.message}`); });
+    });
+    ok(/TRAY-SELFTEST state=ok rows=11 items=\d+ open=True/.test(selfTest), `the icon reads status.json, shows Connected, fills its status window and offers Open ExSIEM: ${selfTest.trim().slice(0, 220) || "(no output)"}`);
+
+    // Settings → Apps.
+    const arp = run("reg", ["query", "HKLM\\SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\ExSIEMAgent"]).out;
+    ok(/DisplayName\s+REG_SZ\s+ExSIEM Agent/.test(arp) && /UninstallString[^\n]*--uninstall/.test(arp), `it is listed in Settings → Apps with an Uninstall that runs --uninstall (${arp.split("\n").filter((l) => /DisplayName|DisplayVersion|UninstallString/.test(l)).map((l) => l.trim()).join(" | ")})`);
+
+    // --status reports the agent's own link, not only this command's.
+    const stOut = run(EXE, ["--status"]).out;
+    ok(/agent link\s+CONNECTED/.test(stOut), `--status reports the running agent's link to ExSIEM: ${(/agent link[^\n]*/.exec(stOut) ?? ["(none)"])[0].trim()}`);
   } else {
     // The harness on Linux: the same agent code, run directly with the key the
     // console returned when it created the agent.
@@ -345,15 +389,21 @@ try {
   } else skip("block_ip / unblock_ip through Windows Firewall (Windows only)");
 
   // ── 11. uninstall ───────────────────────────────────────────────────────────
-  console.log("\n11. --uninstall removes everything it installed");
+  console.log("\n11. --restart, then --uninstall removes everything it installed");
   if (IS_WIN) {
+    const rs = run(EXE, ["--restart"]);
+    ok(rs.code === 0 && /confirmed/.test(rs.out), `--restart restarts the task and waits for ExSIEM to answer (exit ${rs.code}): ${rs.out.split("\n").filter(Boolean).slice(-2).join(" / ")}`);
     const un = run(EXE, ["--uninstall"]);
     ok(un.code === 0, `ExSIEMAgent.exe --uninstall (exit ${un.code}): ${un.out.split("\n").slice(-2).join(" / ")}`);
     const task = ps("Get-ScheduledTask -TaskName 'ExSIEM Agent' -ErrorAction SilentlyContinue | Measure-Object | % Count");
     ok(task.out.trim() === "0", `the scheduled task is gone (${task.out})`);
     const proc = run("tasklist", ["/FI", "IMAGENAME eq ExSIEMAgent.exe"]);
     ok(!/ExSIEMAgent\.exe/i.test(proc.out), "no ExSIEMAgent.exe process is left");
-    ok(await waitFor(async () => !existsSync(EXE), 20000, 1000), `${EXE} is removed`);
+    ok(await waitFor(async () => !existsSync(INSTALL_DIR), 30000, 1000), `the install folder ${INSTALL_DIR} is removed (the running uninstaller deletes it after exiting)`);
+    const runGone = run("reg", ["query", "HKLM\\SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\Run", "/v", "ExSIEM Agent Tray"]);
+    ok(runGone.code !== 0, "the status icon no longer starts at sign-in");
+    const arpGone = run("reg", ["query", "HKLM\\SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\ExSIEMAgent"]);
+    ok(arpGone.code !== 0, "and the Settings → Apps entry is gone");
   } else skip("--uninstall of the scheduled task (Windows only)");
 } catch (e: any) {
   failed++;

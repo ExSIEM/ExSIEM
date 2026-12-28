@@ -37,7 +37,9 @@
 const fs = require("fs");
 const path = require("path");
 const os = require("os");
-const { execFileSync } = require("child_process");
+const { execFileSync, spawn } = require("child_process");
+const winui = require("./exsiem-winui.js");
+const { contactVerdict } = require("./exsiem-statusfile.js");
 
 // Replaced at build time by esbuild --define. The fallback keeps the file
 // runnable (and testable) when it has not been through the builder.
@@ -52,8 +54,11 @@ const EXE_NAME = "ExSIEMAgent.exe";
 // one look identical: a flash. The buffer is written to install.log, and the
 // window is held open on an interactive run (see finish()).
 const LOG = [];
-function say(line) { LOG.push(String(line)); console.log(line); }
-function warn(line) { LOG.push(`! ${line}`); console.error(line); }
+// When the setup window is open, every line also goes to it (installWithWindow).
+let UI_SINK = null;
+function toUi(msg) { if (UI_SINK) { try { UI_SINK(msg); } catch { /* the window went away; the console and the log still have it */ } } }
+function say(line) { LOG.push(String(line)); console.log(line); toUi({ t: "line", text: String(line) }); }
+function warn(line) { LOG.push(`! ${line}`); console.error(line); toUi({ t: "line", text: String(line), warn: true }); }
 
 /**
  * PowerShell, with the PROGRAM and the DATA kept apart.
@@ -1358,6 +1363,17 @@ async function status() {
     } catch (e) { healthy = false; warn(`  server       could not be checked: ${e.message}`); }
   }
 
+  // What ExSIEM last answered the RUNNING agent (status.json) — the reachability
+  // check above is this command's own connection, not the agent's.
+  const st = readStatusFile(path.join(dir, "status.json"));
+  if (st && st.schema) {
+    const v = contactVerdict(st, Date.now());
+    if (v.connected) say(`  agent link   CONNECTED — ${v.reason}${st.agentId ? ` (agent id ${st.agentId})` : ""}`);
+    else { healthy = false; warn(`  agent link   NOT CONNECTED — ${v.reason}`); }
+  } else if (fs.existsSync(exe)) {
+    say(`  agent link   not reported yet (status.json is written once the agent first reaches ExSIEM)`);
+  }
+
   // What the agent itself last said. The task runs with no console, so before
   // agent.log existed a rejected key or a TLS failure was visible nowhere.
   const tail = agentLogTail(path.join(dir, AGENT_LOG), 12);
@@ -1386,7 +1402,10 @@ async function status() {
  * looks identical to "registered fine" if nobody asks. Give it a few seconds and
  * ask.
  */
-function confirmRunning(waitMs, report) {
+/** Let the event loop run, so lines queued for the setup window reach it now. */
+function yieldToWindow(ms) { return new Promise((r) => setTimeout(r, ms || 0)); }
+
+async function confirmRunning(waitMs, report) {
   const deadline = Date.now() + (waitMs || 20000);
   const t0 = Date.now();
   let last = "";
@@ -1403,7 +1422,7 @@ function confirmRunning(waitMs, report) {
     // "Starting the agent" is the stall this file exists to prevent.
     polls++;
     if (report && polls % 3 === 0) report(`still waiting (${Math.round((Date.now() - t0) / 1000)}s) — task state ${state || "unknown"}`);
-    if (!ps("Start-Sleep -Seconds 2").ok) break;
+    await yieldToWindow(2000);
   }
   return { ok: false, state: String(last).split("|")[0] || "unknown", result: String(last).split("|")[1] || "" };
 }
@@ -1417,9 +1436,16 @@ async function install(opts) {
   // each ending in what it found or did, and the whole run timed.
   const t0 = Date.now();
   const secs = () => Math.round((Date.now() - t0) / 1000);
-  const STEPS = 6;
+  const STEPS = 7;
   let stepN = 0;
-  const step = (title) => { stepN++; say(""); say(`[${stepN}/${STEPS}] ${title}`); };
+  const step = async (title) => {
+    stepN++;
+    const ui = UI_SINK; UI_SINK = null;          // the window draws its own step header
+    say(""); say(`[${stepN}/${STEPS}] ${title}`);
+    UI_SINK = ui; toUi({ t: "step", n: stepN, of: STEPS, title });
+    await yieldToWindow();
+  };
+  const startedIso = new Date(t0).toISOString();
   const version = BAKED && BAKED.agentVersion ? BAKED.agentVersion : "unknown";
 
   const config = buildAgentConfig(BAKED, process.env, o.url);
@@ -1431,7 +1457,7 @@ async function install(opts) {
   say(`ExSIEM endpoint agent ${version} — installing on this computer (Windows / scheduled task)`);
   say(`  server     ${config.url}`);
 
-  step("Checking this machine");
+  await step("Checking this machine");
   if (process.platform === "win32" && !isElevated()) {
     throw new Error(
       "this installer needs Administrator rights: it writes to Program Files and registers a task that runs as " +
@@ -1451,7 +1477,7 @@ async function install(opts) {
   // than no agent: it looks installed, reports nothing, and nobody finds out
   // until someone needs the logs. Checking first also means a failure leaves the
   // endpoint exactly as it was.
-  step(`Checking the connection to ${config.url}`);
+  await step(`Checking the connection to ${config.url}`);
   if (anchorPem) {
     say(`  trust      ${o.caFile ? `the CA in ${o.caFile}` : "the server certificate this installer carries"}`);
   } else if (config.serverFingerprint) {
@@ -1481,7 +1507,7 @@ async function install(opts) {
   // Create it if it is not there, refuse it if it is there and untrustworthy,
   // and lock it down BEFORE the first write — the executable that lands inside
   // is the one the SYSTEM task launches at every boot.
-  step("Preparing the install folder");
+  await step("Preparing the install folder");
   prepareInstallDir(dir);
   say(`  secured    ${dir} — SYSTEM and Administrators only, read back from its DACL`);
 
@@ -1491,7 +1517,7 @@ async function install(opts) {
   const target = path.join(dir, EXE_NAME);
   let exeBytes = 0;
   try { exeBytes = fs.statSync(process.execPath).size; } catch { /* unknown size; the copy still says when it is done */ }
-  step(`Copying the agent${exeBytes ? ` (${Math.max(1, Math.round(exeBytes / 1048576))} MB)` : ""}`);
+  await step(`Copying the agent${exeBytes ? ` (${Math.max(1, Math.round(exeBytes / 1048576))} MB)` : ""}`);
   if (path.resolve(process.execPath) !== path.resolve(target)) {
     const c0 = Date.now();
     fs.copyFileSync(process.execPath, target);
@@ -1513,8 +1539,13 @@ async function install(opts) {
     try { fs.unlinkSync(caPath); } catch { /* none there */ }
   }
 
-  step("Writing configuration and registering the scheduled task");
+  await step("Writing configuration and registering the scheduled task");
   writeConfig(dir, config);
+  if (process.platform === "win32") {
+    prepareStatusFile(dir);
+    installTray(dir, o.tray === true);
+    registerInApps(dir, version, config.url);
+  }
   say(`  config     ${path.join(dir, "agent-config.json")} — ${config.enrollToken ? "enrolment token (this machine will request its own key)" : "agent key"}; readable by SYSTEM and Administrators only`);
   if (process.platform === "win32") {
     const taskState = registerTask(dir);
@@ -1531,23 +1562,157 @@ async function install(opts) {
   // accepted the task" and "the agent is running".
   let live = null;
   if (process.platform === "win32") {
-    step("Starting the agent");
-    live = confirmRunning(20000, (line) => say(`  ${line}`));
+    await step("Starting the agent");
+    live = await confirmRunning(20000, (line) => say(`  ${line}`));
     if (live.ok) say(`  agent      RUNNING (task "${TASK_NAME}")`);
     else warn(`  agent      NOT RUNNING (task state ${live.state}, last result ${live.result || "?"}) — ` +
       `its own output is in ${path.join(dir, AGENT_LOG)}`);
   }
 
+  // THE CONFIRMATION. "Running" says the process stayed up; it does not say
+  // ExSIEM is hearing from it. The agent writes status.json when the server
+  // answers its registration or heartbeat (exsiem-statusfile.js), so wait for
+  // an answer given AFTER this install began.
+  let confirmed = null;
+  if (process.platform === "win32") {
+    await step("Confirming with ExSIEM");
+    if (!pre.ok) {
+      warn("  confirm    skipped — the server was not reachable when this install started (--force)");
+    } else if (!live || !live.ok) {
+      warn("  confirm    skipped — the agent is not running");
+    } else {
+      confirmed = await waitForConfirmation(path.join(dir, "status.json"), startedIso, confirmWaitMs(), (l) => say(`  ${l}`));
+      if (confirmed.ok) {
+        say(`  confirmed  ExSIEM accepted this agent — ${confirmed.detail}`);
+      } else {
+        warn(`  confirm    NOT CONFIRMED — ${confirmed.detail}`);
+        warn(`             the agent keeps retrying; its own output is in ${path.join(dir, AGENT_LOG)}`);
+      }
+    }
+  }
+
   say("");
-  if (pre.ok && (!live || live.ok)) {
+  const ok = pre.ok && (!live || live.ok) && (!confirmed || confirmed.ok);
+  let verdict;
+  if (ok) {
+    verdict = confirmed
+      ? `Installed and confirmed: ExSIEM is receiving from this computer (agent ${version}, ${secs()}s).`
+      : `DONE — this endpoint is installed and talking to ExSIEM (ExSIEM agent ${version}, ${secs()}s).`;
     say(`DONE — this endpoint is installed and talking to ExSIEM (ExSIEM agent ${version}, ${secs()}s).`);
-    say(`It appears on the Agents page within a minute or two.`);
+    if (confirmed) say(`CONFIRMED by ExSIEM — ${confirmed.detail}.`);
+    say(`It is on the Agents page now.`);
   } else {
+    verdict = `Installed, but ExSIEM has NOT confirmed it is receiving from this computer (${secs()}s). See the lines above.`;
     say(`INSTALLED, but NOT confirmed talking to ExSIEM (${secs()}s). See the lines marked above.`);
   }
   say(`  installed to ${dir}`);
   say(`To check at any time, run:  "${path.join(dir, EXE_NAME)}" --status`);
+  LAST_INSTALL = { ok, verdict, dir, url: config.url };
   return dir;
+}
+
+let LAST_INSTALL = null;
+
+function confirmWaitMs() {
+  const s = parseInt(String(process.env.EXSIEM_CONFIRM_SECS || ""), 10);
+  return (Number.isFinite(s) && s > 0 ? s : 120) * 1000;
+}
+
+/** Read status.json; null when it is absent or not yet JSON (a write in progress). */
+function readStatusFile(file) {
+  try { return JSON.parse(fs.readFileSync(file, "utf8")); } catch { return null; }
+}
+
+/**
+ * Wait for the agent to record an answer from ExSIEM given at or after
+ * `sinceIso`. Asynchronous so the setup window keeps drawing while it waits.
+ */
+async function waitForConfirmation(file, sinceIso, waitMs, report) {
+  const since = Date.parse(sinceIso) - 2000; // the agent's clock is this machine's; allow rounding
+  const deadline = Date.now() + waitMs;
+  let polls = 0;
+  let st = null;
+  while (Date.now() < deadline) {
+    st = readStatusFile(file);
+    const at = st && st.lastContactAt ? Date.parse(st.lastContactAt) : NaN;
+    if (Number.isFinite(at) && at >= since) {
+      const id = st.agentId ? `agent id ${st.agentId}, ` : "";
+      return { ok: true, detail: `${id}${st.lastContactKind || "contact"} accepted at ${st.lastContactAt}`, status: st };
+    }
+    polls++;
+    if (report && polls % 5 === 0) {
+      report(`still waiting for ExSIEM to answer the agent (${Math.round((waitMs - (deadline - Date.now())) / 1000)}s)` +
+        (st && st.lastFailure ? ` — last problem: ${st.lastFailure}` : ""));
+    }
+    await yieldToWindow(2000);
+  }
+  const v = contactVerdict(st, Date.now());
+  return { ok: false, detail: st ? v.reason : "the agent has not written status.json", status: st };
+}
+
+/**
+ * status.json, created by the installer so the ACL is set ONCE: SYSTEM and
+ * Administrators full, the Users group read. The agent rewrites it in place,
+ * which keeps this ACL (exsiem-statusfile.js). It is the one file in the
+ * install directory a signed-in user may read, and it carries nothing secret.
+ */
+function prepareStatusFile(dir) {
+  const file = path.join(dir, "status.json");
+  fs.writeFileSync(file, "{}\n", { flag: "w" });
+  execFileSync("icacls.exe", [
+    file, "/inheritance:r",
+    "/grant:r", "*S-1-5-18:(F)",
+    "/grant:r", "*S-1-5-32-544:(F)",
+    "/grant:r", "*S-1-5-32-545:(R)",   // BUILTIN\Users — read, for the notification-area icon
+  ], { stdio: "ignore", windowsHide: true });
+  say(`  status     ${file} — readable by signed-in users (no credentials in it), written by the agent`);
+  return file;
+}
+
+/**
+ * The notification-area icon: a copy of this executable marked as a GUI
+ * program (so no console window opens at sign-in), started for every user at
+ * sign-in from HKLM\...\Run. Users may run that one file and nothing else in the
+ * folder. Off unless chosen: the setup window offers it (ticked), and an
+ * unattended install takes --tray.
+ */
+function installTray(dir, wanted) {
+  const trayExe = path.join(dir, winui.TRAY_EXE_NAME);
+  const runData = { EXSIEM_PS_RUNKEY: winui.RUN_KEY, EXSIEM_PS_RUNNAME: winui.TRAY_RUN_VALUE };
+  if (!wanted) {
+    ps(winui.PS_TRAY_AUTOSTART_OFF, runData);
+    try { fs.unlinkSync(trayExe); } catch { /* not there */ }
+    say(`  tray icon  not installed (choose it in the setup window, or pass --with-tray)`);
+    return false;
+  }
+  fs.writeFileSync(trayExe, winui.withGuiSubsystem(fs.readFileSync(process.execPath)));
+  execFileSync("icacls.exe", [
+    trayExe, "/inheritance:r",
+    "/grant:r", "*S-1-5-18:(F)",
+    "/grant:r", "*S-1-5-32-544:(F)",
+    "/grant:r", "*S-1-5-32-545:(RX)",  // BUILTIN\Users — run the icon, nothing more
+  ], { stdio: "ignore", windowsHide: true });
+  const r = ps(winui.PS_TRAY_AUTOSTART_ON, { ...runData, EXSIEM_PS_RUNCMD: `"${trayExe}"` });
+  if (!r.ok) { warn(`  tray icon  could not be set to start at sign-in: ${r.err.replace(/\s+/g, " ")}`); return false; }
+  say(`  tray icon  ${trayExe} — starts at sign-in for every user (HKLM Run "${winui.TRAY_RUN_VALUE}")`);
+  // And now, for whoever is at the console — through Explorer, so it runs as
+  // that person and not with this installer's Administrator token.
+  if (process.env.EXSIEM_UI_AUTOTEST !== "1") ps(winui.PS_START_TRAY_AS_USER, { EXSIEM_PS_TRAYEXE: trayExe });
+  return true;
+}
+
+/** The entry in Settings → Apps, whose Uninstall runs this executable's --uninstall. */
+function registerInApps(dir, version, url) {
+  const exe = path.join(dir, EXE_NAME);
+  let sizeKb = 0;
+  try { sizeKb = Math.round(fs.statSync(exe).size / 1024); } catch { /* unknown */ }
+  const r = ps(winui.PS_ARP_REGISTER, {
+    EXSIEM_PS_ARPKEY: winui.ARP_KEY, EXSIEM_PS_VERSION: String(version), EXSIEM_PS_DIR: dir,
+    EXSIEM_PS_EXE: exe, EXSIEM_PS_UNINSTALL: `"${exe}" --uninstall`, EXSIEM_PS_URL: String(url || ""),
+    EXSIEM_PS_SIZEKB: String(sizeKb),
+  });
+  if (r.ok) say(`  apps       listed in Settings → Apps as "ExSIEM Agent" (Uninstall runs --uninstall)`);
+  else warn(`  apps       could not add the Settings → Apps entry: ${r.err.replace(/\s+/g, " ")}`);
 }
 
 /**
@@ -1593,9 +1758,176 @@ function uninstallAuthorised(argv) {
 
 function uninstall() {
   const dir = process.env.EXSIEM_INSTALL_DIR || defaultInstallDir();
-  if (process.platform === "win32") ps(PS_UNREGISTER_TASK, { EXSIEM_PS_TASK: TASK_NAME });  // absent is not an error here
-  say(`ExSIEM agent task removed. Delete ${dir} to remove the files.`);
+  if (process.platform !== "win32") {
+    say(`ExSIEM agent task removed. Delete ${dir} to remove the files.`);
+    reportLegacyInstalls(dir);
+    return;
+  }
+  // In this order: nothing may restart the agent once its task is gone, and a
+  // running process holds its image open.
+  ps(winui.PS_TRAY_AUTOSTART_OFF, { EXSIEM_PS_RUNKEY: winui.RUN_KEY, EXSIEM_PS_RUNNAME: winui.TRAY_RUN_VALUE });
+  ps(winui.PS_STOP_AGENT, { EXSIEM_PS_TASK: TASK_NAME, EXSIEM_PS_SELFPID: String(process.pid) });
+  ps(PS_UNREGISTER_TASK, { EXSIEM_PS_TASK: TASK_NAME });  // absent is not an error here
+  ps(winui.PS_ARP_REMOVE, { EXSIEM_PS_ARPKEY: winui.ARP_KEY });
+  say(`ExSIEM agent task removed, the agent stopped, the status icon and the Settings → Apps entry removed.`);
+  removeInstallDir(dir);
   reportLegacyInstalls(dir);
+}
+
+/**
+ * Delete the install directory — only one this installer could have made: it
+ * passes the same directory policy the install applied, and it holds the
+ * agent. The running executable cannot delete itself, so when it lives inside
+ * the folder (Settings → Apps runs the installed copy) a detached PowerShell
+ * removes the folder once this process has exited.
+ */
+function removeInstallDir(dir) {
+  const judged = checkWindowsInstallDir(dir, process.env);
+  if (!judged.ok) { warn(`  files      left in place — ${dir} is not a directory this installer removes (${judged.reason.split("\n")[0]})`); return; }
+  const target = judged.dir;
+  if (!fs.existsSync(target)) { say(`  files      ${target} is already gone`); return; }
+  if (!fs.existsSync(path.join(target, EXE_NAME)) && !fs.existsSync(path.join(target, "agent-config.json"))) {
+    warn(`  files      left in place — ${target} does not hold an ExSIEM agent`);
+    return;
+  }
+  if (reparsePointOn(target)) { warn(`  files      left in place — ${target} is a junction or link`); return; }
+  const self = path.resolve(process.execPath).toLowerCase();
+  const inside = self.startsWith(target.toLowerCase() + "\\");
+  if (!inside) {
+    for (let i = 0; i < 10; i++) {
+      try { fs.rmSync(target, { recursive: true, force: true }); break; }
+      catch { ps("Start-Sleep -Seconds 1"); }
+    }
+    if (fs.existsSync(target)) warn(`  files      could not remove ${target} — a process still holds a file in it`);
+    else say(`  files      ${target} removed`);
+    return;
+  }
+  const data = { EXSIEM_PS_DIR: target };
+  assertNoDataInScript(winui.PS_REMOVE_DIR_LATER, data);
+  const child = spawn("powershell.exe", powerShellArgs(winui.PS_REMOVE_DIR_LATER), {
+    detached: true, stdio: "ignore", windowsHide: true, env: { ...process.env, ...data },
+  });
+  child.unref();
+  say(`  files      ${target} is removed a few seconds after this window closes`);
+}
+
+/** --restart: stop and start the task, then report what ExSIEM last heard. */
+async function restartAgent() {
+  const dir = process.env.EXSIEM_INSTALL_DIR || defaultInstallDir();
+  const since = new Date().toISOString();
+  say(`ExSIEM Agent — restarting the "${TASK_NAME}" task`);
+  const r = ps(winui.PS_RESTART_TASK, { EXSIEM_PS_TASK: TASK_NAME });
+  if (!r.ok) throw new Error(`Windows did not restart the task: ${r.err.replace(/\s+/g, " ")}`);
+  const live = await confirmRunning(20000, (l) => say(`  ${l}`));
+  if (!live.ok) throw new Error(`the agent did not stay running (task state ${live.state}, last result ${live.result || "?"}) — see ${path.join(dir, AGENT_LOG)}`);
+  say(`  agent      RUNNING`);
+  const c = await waitForConfirmation(path.join(dir, "status.json"), since, 60000, (l) => say(`  ${l}`));
+  if (!c.ok) throw new Error(`restarted, but ExSIEM has not answered it yet — ${c.detail}`);
+  say(`  confirmed  ${c.detail}`);
+  return true;
+}
+
+/**
+ * --tray (and ExSIEMAgentTray.exe with no arguments): the notification-area
+ * icon. It runs as the signed-in user, needs no Administrator rights, and
+ * reads status.json beside the agent.
+ */
+function runTray() {
+  const dir = path.dirname(process.execPath);
+  const data = {
+    EXSIEM_UI_STATUS: path.join(dir, "status.json"),
+    EXSIEM_UI_EXE: path.join(dir, EXE_NAME),
+  };
+  assertNoDataInScript(winui.TRAY_SCRIPT, data);
+  return new Promise((resolve) => {
+    const child = spawn("powershell.exe", ["-STA", ...powerShellArgs(winui.TRAY_SCRIPT)], {
+      stdio: ["ignore", "pipe", "pipe"], windowsHide: true, env: { ...process.env, ...data },
+    });
+    let out = "";
+    child.stdout.on("data", (d) => { out += d; });
+    child.stderr.on("data", (d) => { out += d; });
+    child.on("close", (code) => { if (out.trim()) console.log(out.trim()); resolve(code === 0 ? 0 : 1); });
+    child.on("error", (e) => { console.error(`the status icon could not start PowerShell: ${e.message}`); resolve(1); });
+  });
+}
+
+/**
+ * The setup window (exsiem-winui.js SETUP_SCRIPT) around install(). Resolves
+ * to the exit code, or null when the window could not be shown — the caller
+ * then installs in the console as before, so a machine where Windows Forms is
+ * unavailable is never left without an installer.
+ */
+function installWithWindow(opts) {
+  const version = BAKED && BAKED.agentVersion ? BAKED.agentVersion : "unknown";
+  const cfg = buildAgentConfig(BAKED, process.env, opts.url);
+  const data = {
+    EXSIEM_UI_SERVER: String(cfg.url || "(not set)"),
+    EXSIEM_UI_VERSION: String(version),
+    EXSIEM_UI_TRAY_DEFAULT: opts.tray === false ? "0" : "1",
+  };
+  assertNoDataInScript(winui.SETUP_SCRIPT, data);
+  return new Promise((resolve) => {
+    let child;
+    try {
+      child = spawn("powershell.exe", ["-STA", ...powerShellArgs(winui.SETUP_SCRIPT)], {
+        stdio: ["pipe", "pipe", "pipe"], env: { ...process.env, ...data },
+      });
+    } catch { resolve(null); return; }
+    let started = false;
+    let settled = false;
+    let code = 1;
+    let buf = "";
+    let errText = "";
+    const send = (msg) => { try { child.stdin.write(JSON.stringify(msg) + "\n"); } catch { /* window closed */ } };
+    child.stderr.on("data", (d) => { errText += d; });
+    child.on("error", () => { if (!settled) { settled = true; resolve(null); } });
+    child.stdout.on("data", async (d) => {
+      buf += d;
+      let nl;
+      while ((nl = buf.indexOf("\n")) >= 0) {
+        const line = buf.slice(0, nl).replace(/\r$/, "");
+        buf = buf.slice(nl + 1);
+        if (line.startsWith("GUI-")) { console.log(line); continue; }
+        if (line === "CANCEL" && !started) { code = 2; say("Setup was cancelled before anything was installed."); continue; }
+        if (line.startsWith("START") && !started) {
+          started = true;
+          let choice = {};
+          try { choice = JSON.parse(line.slice(5).trim() || "{}"); } catch { /* defaults */ }
+          UI_SINK = send;
+          try {
+            await install({ ...opts, tray: choice.tray === true });
+            code = LAST_INSTALL && LAST_INSTALL.ok ? 0 : 1;
+          } catch (e) {
+            code = 1;
+            warn("");
+            warn(`ExSIEM agent install FAILED: ${e && e.message ? e.message : e}`);
+            warn("Nothing was left running. Fix the cause above and run this executable again.");
+          }
+          const logged = writeInstallLog(process.env.EXSIEM_INSTALL_DIR || defaultInstallDir());
+          UI_SINK = null;
+          send({
+            t: "done", ok: code === 0,
+            verdict: code === 0 && LAST_INSTALL ? LAST_INSTALL.verdict
+              : (LAST_INSTALL ? LAST_INSTALL.verdict : "Setup did not finish. Nothing was left running — see the install log."),
+            url: LAST_INSTALL && /^https?:\/\//i.test(LAST_INSTALL.url) ? LAST_INSTALL.url : "",
+            log: logged || "",
+          });
+        }
+      }
+    });
+    child.on("close", (exitCode) => {
+      if (settled) return;
+      settled = true;
+      // The window never got as far as asking: PowerShell or Windows Forms is
+      // not usable here. Say so and let the console install run instead.
+      if (!started && code !== 2) {
+        warn(`The setup window could not be shown (${(errText.trim().split("\n").pop() || `exit ${exitCode}`).slice(0, 200)}); installing in this window instead.`);
+        resolve(null);
+        return;
+      }
+      resolve(code === 2 ? 0 : code);
+    });
+  });
 }
 
 function run() {
@@ -1712,9 +2044,19 @@ function relaunchElevated(args) {
 
 const HELP = `ExSIEM Agent installer
 
-  ${EXE_NAME}                install (double-click, or run as Administrator)
-  ${EXE_NAME} --status       is it installed, and is the task running?
-  ${EXE_NAME} --uninstall    remove the scheduled task (--token <t> when protected)
+  ${EXE_NAME}                install. Double-clicked, it opens the setup window,
+                             which finishes only when ExSIEM confirms it is
+                             receiving from this computer.
+  ${EXE_NAME} --console      install in this console window instead
+  ${EXE_NAME} --with-tray    also install the notification-area status icon
+                             (the setup window offers it, ticked)
+  ${EXE_NAME} --no-tray      install without it (the default when unattended)
+  ${EXE_NAME} --status       is it installed, running, and heard by ExSIEM?
+  ${EXE_NAME} --restart      restart the agent and wait for ExSIEM to answer it
+  ${EXE_NAME} --tray         show the notification-area status icon
+  ${EXE_NAME} --uninstall    remove everything: the task, the agent, the icon,
+                             the Settings → Apps entry and the install folder
+                             (--token <t> when protected)
   ${EXE_NAME} --version      print the agent version
   ${EXE_NAME} --silent       install with no window held open (GPO / Intune / SCCM)
   ${EXE_NAME} --force        install even if the server cannot be reached yet
@@ -1782,6 +2124,10 @@ async function main() {
   const silent = has("--silent", "/s", "--quiet", "/quiet", "/qn");
 
   if (argv.includes("--run")) return run();   // the task's entry point: never exits here
+  // The notification-area icon: --tray, or the GUI-subsystem copy started at
+  // sign-in with no arguments at all.
+  const trayCopy = path.basename(process.execPath).toLowerCase() === winui.TRAY_EXE_NAME.toLowerCase();
+  if (has("--tray") || (trayCopy && userArgs().length === 0)) return process.exit(await runTray());
   if (has("--help", "-h", "/?")) { console.log(HELP); return finish(0, silent); }
   if (has("--version")) { console.log(BAKED && BAKED.agentVersion ? BAKED.agentVersion : "unknown"); return finish(0, silent); }
 
@@ -1846,7 +2192,23 @@ async function main() {
       say(`scheduled task "${TASK_NAME}" re-registered (state ${state})`);
     }
     else if (has("--status")) code = (await status()) ? 0 : 1;
-    else await install({ force, url, proxy: proxy === null ? null : proxy.trim(), caPem, caFile });
+    else if (has("--restart")) await restartAgent();
+    else {
+      const tray = has("--with-tray") ? true : has("--no-tray") ? false : null;
+      const opts = { force, url, proxy: proxy === null ? null : proxy.trim(), caPem, caFile, tray };
+      // Double-clicked (an interactive console, nothing asked for in text):
+      // the setup window. --console keeps the text installer; --gui asks for the
+      // window explicitly (the Windows lane drives it with EXSIEM_UI_AUTOTEST=1).
+      const wantWindow = process.platform === "win32" && !silent && !has("--console") &&
+        (has("--gui") || (process.stdin.isTTY && process.stdout.isTTY));
+      let windowCode = null;
+      if (wantWindow) windowCode = await installWithWindow(opts);
+      if (windowCode !== null) return process.exit(windowCode);
+      await install({ ...opts, tray: tray === true });
+      // Not confirmed is a failure a deployment tool must see — except under
+      // --force, where an unreachable server is the stated expectation.
+      if (LAST_INSTALL && !LAST_INSTALL.ok && !force) code = 1;
+    }
   } catch (e) {
     code = 1;
     warn("");

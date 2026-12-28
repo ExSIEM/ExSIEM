@@ -188,8 +188,8 @@ async function main() {
 
     // ── 7. the Windows executable, read ─────────────────────────────────────
     section("7. the Windows executable's installer announces its steps and reports while it waits");
-    ok(/const STEPS = 6/.test(sea) && /say\(`\[\$\{stepN\}\/\$\{STEPS\}\] \$\{title\}`\)/.test(sea), "a numbered step helper exists");
-    for (const t of ["Checking this machine", "Checking the connection to", "Preparing the install folder", "Copying the agent", "Writing configuration and registering the scheduled task", "Starting the agent"]) {
+    ok(/const STEPS = 7/.test(sea) && /say\(`\[\$\{stepN\}\/\$\{STEPS\}\] \$\{title\}`\)/.test(sea), "a numbered step helper exists");
+    for (const t of ["Checking this machine", "Checking the connection to", "Preparing the install folder", "Copying the agent", "Writing configuration and registering the scheduled task", "Starting the agent", "Confirming with ExSIEM"]) {
       ok(sea.includes(`step(\`${t}`) || sea.includes(`step("${t}`), `step: ${t}`);
     }
     ok(/confirmRunning\(20000, /.test(sea) && /still waiting/.test(sea), "the 20-second wait for the task reports progress instead of going quiet");

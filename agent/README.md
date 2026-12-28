@@ -568,14 +568,38 @@ the installer and the thing the scheduled task runs:
 
 | | |
 |---|---|
-| `ExSIEMAgent.exe` | install: copy into `%ProgramFiles%\\ExSIEM Agent`, write a SYSTEM+Administrators-only `agent-config.json`, register and start the SYSTEM task |
-| `ExSIEMAgent.exe --status` | what is installed, and the scheduled task's state read back from Windows |
-| `ExSIEMAgent.exe --uninstall` | remove the task |
+| `ExSIEMAgent.exe` | install: copy into `%ProgramFiles%\\ExSIEM Agent`, write a SYSTEM+Administrators-only `agent-config.json`, register and start the SYSTEM task, then **wait for ExSIEM to confirm** it accepted the running agent. Double-clicked, this runs in a setup window |
+| `ExSIEMAgent.exe --console` | the same install as text in the console window, never the setup window |
+| `ExSIEMAgent.exe --with-tray` / `--no-tray` | install the notification-area status icon, or not (the window offers it ticked; unattended installs leave it off) |
+| `ExSIEMAgent.exe --status` | what is installed, the scheduled task's state read back from Windows, and what ExSIEM last answered the running agent |
+| `ExSIEMAgent.exe --restart` | restart the task and wait for ExSIEM to answer the agent |
+| `ExSIEMAgent.exe --tray` | show the status icon (what `ExSIEMAgentTray.exe` runs at sign-in) |
+| `ExSIEMAgent.exe --uninstall` | remove everything: the task, the running agent, the icon, the Settings → Apps entry and the install folder |
 | `ExSIEMAgent.exe --version` | the agent version baked in |
 | `ExSIEMAgent.exe --force` | install even though the server could not be reached (a machine imaged before it can see ExSIEM) |
 | `ExSIEMAgent.exe --url <addr>` | dial ExSIEM at this address instead of the one baked in at download time |
 | `ExSIEMAgent.exe --silent` | no window held open (`/S`, `/quiet`, `/qn` too) — for GPO / Intune / SCCM |
 | `ExSIEMAgent.exe --run` | the agent itself; what the task invokes, not for hand use |
+
+**What "confirmed" means.** The agent writes `status.json` beside itself each
+time ExSIEM accepts its registration or a heartbeat, and each time a contact
+fails (with the reason). The installer's last step waits — up to two minutes,
+`EXSIEM_CONFIRM_SECS` to change it — for an answer given *after the install
+began*, and only then prints `CONFIRMED by ExSIEM — agent id …`. Without one it
+says `NOT CONFIRMED`, names the agent's last recorded problem and exits 1
+(0 under `--force`, where an unreachable server was the stated expectation).
+`status.json` is the one file in the folder the Users group may read, because the
+status icon runs as the signed-in person: it holds the agent's version, host,
+server origin, agent id, contact times and event counters, and the agent refuses
+to write any field whose name looks like a key, token, password or decoy
+(`exsiem-statusfile.js`). It is rewritten in place so that ACL survives.
+
+**The status icon** (`ExSIEMAgentTray.exe`, a copy of the executable marked as a
+GUI program, so no console opens) is green when ExSIEM answered in the last three
+minutes and red otherwise, with a notification when that changes. Its menu shows
+the status, opens ExSIEM, and runs `--status` or `--restart` through the UAC
+prompt; it can do nothing else with the agent, and each user can stop it starting
+for themselves. It is started from `HKLM\\...\\Run` for every user.
 
 **The install directory is a trust boundary, and is treated as one.** The
 executable copies itself into the install directory and registers *that copy* as
