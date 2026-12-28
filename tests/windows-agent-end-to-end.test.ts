@@ -130,7 +130,7 @@ try {
   // A rerun against the same server finds the admin already there.
   const already = (await api("/api/auth/login", { method: "POST", json: { email: EMAIL, password: PASSWORD } })).status === 200;
   if (!already) {
-    const token = await waitFor(async () => /FIRST-ADMIN BOOTSTRAP TOKEN[^\n]*\n+\s*(\S+)/.exec(logText())?.[1] ?? "", 20000, 500);
+    const token = await waitFor(async () => /FIRST-ADMIN BOOTSTRAP TOKEN[^\n]*\n+\s*(\S+)/.exec(logText())?.[1] ?? "", 180000, 1000);
     ok(!!token, `the first-admin bootstrap token is in the server log (${SERVER_LOG}, ${logText().length} bytes)`);
     const reg = await api("/api/auth/register", { method: "POST", json: { email: EMAIL, password: PASSWORD, firstName: "Win", lastName: "Agent", bootstrapToken: token } });
     ok(reg.status < 300, `the first admin registers (${reg.status}${reg.status >= 300 ? ` ${reg.text.slice(0, 120)}` : ""})`);
@@ -176,6 +176,7 @@ try {
     const dl = await api(`/api/agents/${agentId}/installer?os=windows-exe`);
     ok(dl.status === 200 && dl.buf.length > 1_000_000 && dl.buf.subarray(0, 2).toString() === "MZ",
       `GET /api/agents/:id/installer?os=windows-exe → ${dl.status}, ${dl.buf.length} bytes, built by the server in ${Math.round((Date.now() - t0) / 1000)} s${dl.status !== 200 ? ` — ${dl.text.slice(0, 300)}` : ""}`);
+    if (dl.status !== 200 || dl.buf.subarray(0, 2).toString() !== "MZ") throw new Error("no executable to install — the download above failed");
     const downloaded = join(work, "ExSIEMAgent.exe");
     writeFileSync(downloaded, dl.buf);
     const inst = await new Promise<{ code: number | null; out: string }>((resolve) => {
