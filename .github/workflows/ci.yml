@@ -1605,6 +1605,9 @@ jobs:
         name: Agent installer artifacts (all five formats generate; the .deb payload is unpacked and inspected for every manifest file)
         run: npx tsx tests/agent-installer-artifacts.test.ts
       - if: *j4s3
+        name: A trap alert does not wait behind bulk telemetry (the agent's queue puts decoy, canary and detection events first and sends them at once)
+        run: npx tsx tests/a-trap-alert-does-not-wait-behind-bulk-telemetry.test.ts
+      - if: *j4s3
         name: The Windows agent's setup window and status icon (the real agent writes status.json, the confirmation the installer waits for; the window itself runs in windows-agent-e2e.yml)
         run: npx tsx tests/the-windows-agent-has-a-window-and-confirms-its-install.test.ts
       - if: *j4s3

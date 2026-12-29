@@ -1390,6 +1390,11 @@ function sleep(ms) {
 
 // ── Log queue ─────────────────────────────────────────────────────────────────
 let logQueue = [];
+// The first `urgentHead` entries of logQueue are URGENT events (isUrgentEvent),
+// kept ahead of bulk telemetry. On the Windows runner a canary hit sat behind
+// ~3,000 Security-log and process events and reached ExSIEM 90+ s late: a
+// trap's whole value is that someone hears about it now.
+let urgentHead = 0;
 const BATCH_SIZE = 100;
 // High-water mark for the in-memory live queue. A burst can enqueue faster than
 // a single flush drains, so past this many events we spill the OLDEST batch to
@@ -1453,10 +1458,32 @@ function enqueue(logEntry) {
 // out-runs the flush cadence without losing events (the spool is ordered,
 // at-least-once, and disk-cap managed). Falls back to unbounded growth only when
 // spooling is disabled, matching the pre-existing failure-path behavior.
+/**
+ * Events that must not wait behind bulk telemetry: a decoy or canary hit, a
+ * detection this agent raised itself, anything critical. Narrow on purpose —
+ * a priority lane everything qualifies for is no lane.
+ */
+function isUrgentEvent(event) {
+  return event.category === "deception" || event.source === "pre-detection" || event.level === "critical";
+}
+
+let urgentFlushScheduled = false;
 function pushToQueue(event) {
-  logQueue.push(event);
+  if (isUrgentEvent(event)) {
+    logQueue.splice(urgentHead, 0, event);
+    urgentHead++;
+    // Send now rather than at the next 5 s tick (flushQueue is single-flight:
+    // if a flush is running, it reaches this event in its next batch).
+    if (!urgentFlushScheduled) {
+      urgentFlushScheduled = true;
+      setImmediate(() => { urgentFlushScheduled = false; flushQueue().catch(() => {}); });
+    }
+  } else {
+    logQueue.push(event);
+  }
   if (logQueue.length > QUEUE_MAX_MEM && logSpool.enabled()) {
-    const batch = logQueue.splice(0, BATCH_SIZE);
+    // Spill the oldest BULK batch, never the urgent head.
+    const batch = logQueue.splice(urgentHead, BATCH_SIZE);
     // Honor the spool result. spoolFailedBatch returns false when the disk append
     // itself threw (disk error / read-only FS) — the batch is already spliced out
     // of the queue and can't be journaled, and the queue is over its memory cap so
@@ -1634,6 +1661,7 @@ async function flushQueue() {
     // agent OOMed. Loop until the queue empties or a send fails.
     while (logQueue.length > 0) {
       const batch = logQueue.splice(0, BATCH_SIZE);
+      urgentHead = Math.max(0, urgentHead - batch.length);
       try {
         const sentAt = Date.now();
         await sendWithRetry(
@@ -1650,7 +1678,11 @@ async function flushQueue() {
         // requeue when spooling is disabled (queueMaxDiskMb=0) or broken.
         if (!logSpool.enabled() || !spoolFailedBatch(batch)) {
           if (logQueue.length < 5000) {
-            logQueue = batch.concat(logQueue);
+            // Back in front, urgent events still first.
+            const batchUrgent = batch.filter(isUrgentEvent);
+            const batchBulk = batch.filter((e) => !isUrgentEvent(e));
+            logQueue = batchUrgent.concat(logQueue.slice(0, urgentHead), batchBulk, logQueue.slice(urgentHead));
+            urgentHead += batchUrgent.length;
           } else {
             stats.totalDropped += batch.length;
             reportEventLoss(
@@ -5636,6 +5668,7 @@ async function shutdown(signal) {
   if (logSpool.enabled() && logQueue.length > 0) {
     try {
       const leftover = logQueue.splice(0, logQueue.length);
+      urgentHead = 0;
       const { appended } = logSpool.append(leftover);
       console.log(`[queue] Persisted ${appended} undelivered events to the disk spool.`);
     } catch (e) {

@@ -402,6 +402,7 @@ try {
     appendFileSync(CANARY, `touched ${MARK}\n`);
     const cEv = await waitFor(() => eventsMentioning("passwords.txt", "AND s.category = 'deception'").then((r) => r.length ? r : null), 90000);
     ok(!!cEv, `touching the canary is a deception event: ${show(cEv ?? [])}`);
+    if (!cEv) await diagnosePipeline("touching the canary");
     const cHp = await waitFor(async () => (await db.query(`SELECT name, trigger_count FROM honeypots WHERE tenant_id = $1 AND honeypot_type = 'canary_file' AND path LIKE $2`, [tenantId, `agent-canary://${HOST}/%passwords.txt`])).rows.find((r: any) => r.trigger_count >= 1) ?? null, 60000);
     ok(!!cHp, `…and the agent's canary is registered as a triggered honeypot (${cHp ? `${cHp.name}, ${cHp.trigger_count} hit(s)` : "none"})`);
   }

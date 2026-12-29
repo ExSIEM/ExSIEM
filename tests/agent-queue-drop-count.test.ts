@@ -36,7 +36,7 @@ ok(/if\s*\(!spoolFailedBatch\([^)]*\)\)\s*\{[\s\S]*?stats\.totalDropped\s*\+=/.t
 ok(!/^\s*spoolFailedBatch\(logQueue\.splice\([^)]*\)\);\s*$/m.test(fn),
   "the splice result is no longer passed to spoolFailedBatch fire-and-forget");
 // The batch is captured so it can be counted.
-ok(/const batch = logQueue\.splice\(0, BATCH_SIZE\)/.test(fn),
+ok(/const batch = logQueue\.splice\((?:0|urgentHead), BATCH_SIZE\)/.test(fn),
   "the spilled batch is captured in a variable before spooling");
 
 console.log("\n=== the flush-path caller still drops+counts when appropriate (unchanged) ===");
