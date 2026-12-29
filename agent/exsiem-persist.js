@@ -63,7 +63,7 @@
 "use strict";
 
 const fs = require("fs");
-const { execSync } = require("child_process");
+const { execSync, exec: execCb } = require("child_process");
 
 // ── Bounds / defaults ─────────────────────────────────────────────────────────
 const DEFAULT_EXEC_TIMEOUT_MS = 8_000;
@@ -901,7 +901,15 @@ function createPersist(options = {}) {
     }
   }
 
+  // During pollAsync, commands are answered from a cache filled asynchronously;
+  // a command not yet in it is recorded and answered "" for this pass.
+  let execCache = null;
   function safeExec(cmd, name) {
+    if (execCache) {
+      if (execCache.done.has(cmd)) return execCache.done.get(cmd);
+      execCache.missing.add(cmd);
+      return "";
+    }
     try { return String(deps.exec(cmd, execTimeoutMs) || ""); }
     catch (e) { warnOnce(name, e); return ""; }
   }
@@ -1008,6 +1016,48 @@ function createPersist(options = {}) {
     try {
       let records;
       try { records = enumerate(); } catch (e) { warnOnce("enumerate", e); return; }
+      applyRecords(records);
+    } catch (e) {
+      warnOnce("poll", e);
+    }
+  }
+
+  /**
+   * The same cycle without blocking the caller's event loop. poll() runs every
+   * reg/schtasks/service/WMI query with execSync, one after another: on a
+   * Windows host that is ~20 s, every persistPollSecs, during which the agent
+   * cannot send — the Windows runner delivered ~5 events/s with 21.7 s loop
+   * stalls. Here the collectors run unchanged against a cache: a pass records
+   * the commands it needs, they run asynchronously, and the next pass reads
+   * their output — until a pass asks for nothing new (a later query can depend
+   * on an earlier result). An injected exec (tests) keeps the synchronous path.
+   */
+  let asyncInFlight = false;
+  async function pollAsync() {
+    if (options.exec && typeof options.execAsync !== "function") { poll(); return; }
+    const runAsync = typeof options.execAsync === "function" ? options.execAsync : execAsync;
+    if (asyncInFlight) return;            // a slow host: never overlap cycles
+    asyncInFlight = true;
+    try {
+      const done = new Map();
+      for (let pass = 0; pass < ASYNC_MAX_PASSES; pass++) {
+        const missing = new Set();
+        execCache = { done, missing };
+        let records;
+        try { records = enumerate(); } catch (e) { warnOnce("enumerate", e); return; } finally { execCache = null; }
+        if (missing.size === 0) { applyRecords(records); return; }
+        for (const cmd of missing) done.set(cmd, String((await runAsync(cmd, execTimeoutMs)) || ""));
+      }
+      warnOnce("async-passes", new Error(`persistence enumeration still asked for new commands after ${ASYNC_MAX_PASSES} passes; this cycle is skipped`));
+    } catch (e) {
+      warnOnce("poll-async", e);
+    } finally {
+      asyncInFlight = false;
+    }
+  }
+
+  function applyRecords(records) {
+    try {
       if (!Array.isArray(records)) records = [];
       if (baseline === null) {
         baseline = new Map(records.map((r) => [r.id, r]));
@@ -1039,6 +1089,7 @@ function createPersist(options = {}) {
     start,
     stop,
     poll,
+    pollAsync,
     isPollDriven,
     getSource: () => source,
     isStarted: () => started,
@@ -1048,6 +1099,18 @@ function createPersist(options = {}) {
     enumerate,
   };
 }
+
+/** One command, asynchronously, with poll()'s options; stdout even on a non-zero exit, "" on failure. */
+function execAsync(cmd, timeoutMs) {
+  return new Promise((resolve) => {
+    try {
+      execCb(cmd, { encoding: "utf8", timeout: timeoutMs, maxBuffer: 16 * 1024 * 1024, windowsHide: true }, (err, stdout) => {
+        resolve(typeof stdout === "string" ? stdout : "");
+      });
+    } catch { resolve(""); }
+  });
+}
+const ASYNC_MAX_PASSES = 6;
 
 module.exports = {
   createPersist,

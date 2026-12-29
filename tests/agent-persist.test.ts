@@ -395,6 +395,46 @@ section("Windows enumeration: Run keys + scheduled tasks");
   assertEq(task[0].command, "C:\\Temp\\evil.exe -run", "windows: task action captured");
 }
 
+// ── Windows: the poll does not block the event loop ──────────────────────────
+// poll() ran every reg/schtasks/service/WMI query with execSync — ~20 s a cycle
+// on the Windows runner, during which the agent could not send (21.7 s loop
+// stalls, ~5 events/s delivered). pollAsync() runs the same collectors against
+// commands executed asynchronously and must give the same result.
+section("Windows: pollAsync gives poll()'s result without blocking");
+{
+  const out: Record<string, string> = {
+    'CurrentVersion\\Run"': ["", "HKEY_LOCAL_MACHINE\\Software\\Microsoft\\Windows\\CurrentVersion\\Run", "    Good    REG_SZ    C:\\Apps\\good.exe", ""].join("\n"),
+    "schtasks /query": ['"TaskName","Status","Task To Run"', '"\\Backup","Ready","C:\\Apps\\backup.exe"'].join("\n"),
+  };
+  const lookup = (cmd: string) => { for (const k of Object.keys(out)) if (cmd.includes(k)) return out[k]; return ""; };
+  const events: any[] = [];
+  const asked: string[] = [];
+  let inFlight = 0, maxInFlight = 0;
+  const p = createPersist({
+    platform: "win32", now: () => Date.now(), log: () => {}, emit: (ev: any) => events.push(ev), evalProcess: () => [],
+    readFileSync: () => { throw new Error("ENOENT"); }, readdirSync: () => { throw new Error("ENOTDIR"); }, existsSync: () => false,
+    execAsync: (cmd: string) => new Promise((r) => { asked.push(cmd); inFlight++; maxInFlight = Math.max(maxInFlight, inFlight); setTimeout(() => { inFlight--; r(lookup(cmd)); }, 30); }),
+  });
+  const twin = makePersist({ platform: "win32", dirs: {}, exec: out });   // same outputs, synchronous poll()
+  let ticks = 0;
+  const timer = setInterval(() => { ticks++; }, 5);
+  await p.pollAsync();
+  clearInterval(timer);
+  assertEq(p.baselineSize(), twin.p.enumerate().length, "async: the baseline holds exactly what the synchronous enumeration finds");
+  assert(p.baselineSize() >= 2, `async: run key and task are both in it (${p.baselineSize()})`);
+  assert(ticks >= 3, `async: the event loop kept turning while the commands ran (${ticks} ticks)`);
+  assert(asked.length > 0 && new Set(asked).size === asked.length, `async: each command ran once per cycle (${asked.length})`);
+  twin.p.poll();                                   // the synchronous twin's baseline
+  out['CurrentVersion\\Run"'] += "    Evil    REG_SZ    C:\\Temp\\evil.exe\n";
+  await Promise.all([p.pollAsync(), p.pollAsync()]);
+  twin.p.poll();
+  const added = events.filter((e) => e.metadata?.changeType === "added");
+  const twinAdded = byType(twin, "added");
+  assert(added.length >= 1 && added.every((e) => /evil\.exe/.test(e.metadata.command)), `async: the new Run value is reported (${added.map((e) => `${e.metadata.id}`).join(", ")})`);
+  assertEq(added.map((e) => e.metadata.id).sort().join("|"), twinAdded.map((e: any) => e.metadata.id).sort().join("|"), "async: exactly the changes the synchronous poll() reports, once each — the overlapping second call did nothing");
+  assert(maxInFlight === 1, `async: commands run one at a time and cycles never overlap (${maxInFlight})`);
+}
+
 // ── macOS enumeration ─────────────────────────────────────────────────────────
 section("macOS enumeration: LaunchAgents / LaunchDaemons");
 {

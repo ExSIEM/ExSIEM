@@ -2516,7 +2516,7 @@ function syncPersist() {
 // One enumeration + diff cycle. Never throws into the interval.
 async function persistTick() {
   if (shuttingDown || !config.enablePersistence) return;
-  try { persist.poll(); } catch (err) { stats.lastError = `persist: ${err.message}`; }
+  try { await persist.pollAsync(); } catch (err) { stats.lastError = `persist: ${err.message}`; }
 }
 
 // ── Identity / account & logon-activity monitoring (MITRE T1136/T1098/T1078/ ──
