@@ -36,7 +36,7 @@
  */
 import { spawn, spawnSync } from "node:child_process";
 import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync, appendFileSync } from "node:fs";
-import { connect } from "node:net";
+import { connect, createServer as createNetServer } from "node:net";
 import { hostname, tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -138,7 +138,13 @@ const show = (rows: any[]) => rows.slice(0, 2).map((r) => `[${r.source}/${r.cate
 const work = mkdtempSync(join(tmpdir(), "exsiem-win-e2e-"));
 const FIM_DIR = IS_WIN ? `C:\\ProgramData\\exsiem-e2e-fim-${RUN}` : join(work, "fim");
 const CANARY = IS_WIN ? `C:\\ProgramData\\exsiem-e2e-canary-${RUN}\\passwords.txt` : join(work, "canary", "passwords.txt");
-const DECOY_PORT = 2323;
+// A port the OS says is free, so this lane can run beside another copy of the
+// suite (tests/tests-bind-ephemeral-ports.test.ts).
+const DECOY_PORT: number = await new Promise((resolve, reject) => {
+  const probe = createNetServer();
+  probe.once("error", reject);
+  probe.listen(0, "127.0.0.1", () => { const p = (probe.address() as any).port; probe.close(() => resolve(p)); });
+});
 const RUN_KEY = "HKLM\\Software\\Microsoft\\Windows\\CurrentVersion\\Run";
 const RUN_VALUE = `ExsiemE2E${RUN}`;
 const INSTALL_DIR = join(process.env.ProgramFiles || "C:\\Program Files", "ExSIEM Agent");
