@@ -69,13 +69,20 @@ try {
     const s = net.createConnection({ host: "127.0.0.1", port }, () => s.end(lines.join("\n") + "\n", () => res()));
     s.once("error", () => res());
   });
+  const sentAt = Date.now();
 
   const count = async () => (await pool.query(`SELECT message, count(*)::int AS n FROM security_logs WHERE message LIKE $1 GROUP BY message`, [`%mlheld-${run}-u%`])).rows as Array<{ message: string; n: number }>;
   const per = (rows: Array<{ message: string; n: number }>) => Array.from({ length: N }, (_, i) => rows.filter((r) => r.message.includes(`mlheld-${run}-u${i} `)).reduce((a, r) => a + r.n, 0));
-  // 3 s in: the last line is still held — longer than three retry intervals.
+  // At least 3 s in (longer than three retry intervals) and still inside the
+  // 6 s hold: every line but the last is stored and the last is still held.
+  // The first eleven are waited for, not sampled once at exactly 3 s — on a
+  // loaded CI runner their first write has landed later than that (run
+  // 52713748417: [0,…,0] at 3 s, all stored once shortly after).
   await sleep(3000);
-  const mid = per(await count());
-  ok(mid.slice(0, N - 1).every((n) => n === 1) && mid[N - 1] === 0, `3 s in, every line but the last is stored and the last is still held  [${mid.join(",")}]`);
+  let mid = per(await count());
+  while (Date.now() - sentAt < 5500 && !mid.slice(0, N - 1).every((n) => n === 1)) { await sleep(200); mid = per(await count()); }
+  const midAt = Date.now() - sentAt;
+  ok(mid.slice(0, N - 1).every((n) => n === 1) && mid[N - 1] === 0 && midAt < 6000, `3 s in, every line but the last is stored and the last is still held  [${mid.join(",")} at ${(midAt / 1000).toFixed(1)} s]`);
   ok(sys.syslogDropStats.journalReplayed === 0, `the journal's retry has run and has not taken the held line  [${sys.syslogDropStats.journalReplayed} replayed]`);
   // Past the flush, and several retries after it.
   const t0 = Date.now();
