@@ -263,6 +263,7 @@ export function evaluateIpAccessRules(
 }
 import { Readable } from 'stream';
 import { encryptField, decryptField, isEncrypted, withKeysDerived } from "./security";
+import { jsonArrayLength, windowsPatchColumns, windowsPatchFacts } from "./windowsPatchFacts";
 
 // AI-model apiKey at-rest crypto. The key is a bearer credential to a paid
 // third-party API; storing it plaintext meant any DB read/replica/backup leaked it.
@@ -3287,7 +3288,6 @@ export class DatabaseStorage implements IStorage {
     const wanted = [...new Set(hostnames.filter((h) => typeof h === "string" && h.trim()))];
     if (wanted.length === 0) return [];
     const na = networkAssets;
-    const arr = (path: ReturnType<typeof sql>) => sql<number>`CASE WHEN jsonb_typeof(${path}) = 'array' THEN jsonb_array_length(${path}) ELSE 0 END`;
     const out: import("./agentHubStatus").HostInventorySummary[] = [];
     const seen = new Set<string>();
     for (let i = 0; i < wanted.length; i += 500) {
@@ -3295,11 +3295,11 @@ export class DatabaseStorage implements IStorage {
         hostname: na.hostname,
         assetId: na.id,
         collectedAt: sql<string | null>`${na.metadata}->>'collectedAt'`,
-        packages: arr(sql`${na.metadata}->'packages'`),
-        dependencies: arr(sql`${na.metadata}->'dependencies'`),
-        pendingUpdates: arr(sql`${na.metadata}->'patches'->'pending'`),
+        packages: jsonArrayLength(sql`${na.metadata}->'packages'`),
+        dependencies: jsonArrayLength(sql`${na.metadata}->'dependencies'`),
+        pendingUpdates: jsonArrayLength(sql`${na.metadata}->'patches'->'pending'`),
         pendingAvailable: sql<boolean | null>`CASE ${na.metadata}->'patches'->>'pendingAvailable' WHEN 'true' THEN true WHEN 'false' THEN false ELSE NULL END`,
-        packagesComplete: sql<boolean | null>`CASE ${na.metadata}->>'packagesComplete' WHEN 'true' THEN true WHEN 'false' THEN false ELSE NULL END`, createdAt: na.createdAt,
+        packagesComplete: sql<boolean | null>`CASE ${na.metadata}->>'packagesComplete' WHEN 'true' THEN true WHEN 'false' THEN false ELSE NULL END`, createdAt: na.createdAt, ...windowsPatchColumns(na.metadata),
       }).from(na)
         .where(and(eq(na.tenantId, tenantId), inArray(na.hostname, wanted.slice(i, i + 500))))
         .orderBy(desc(na.createdAt))
@@ -3316,7 +3316,7 @@ export class DatabaseStorage implements IStorage {
           packages: Number(r.packages) || 0,
           dependencies: Number(r.dependencies) || 0,
           pendingUpdates: Number(r.pendingUpdates) || 0,
-          pendingAvailable: typeof r.pendingAvailable === "boolean" ? r.pendingAvailable : null, packagesComplete: typeof r.packagesComplete === "boolean" ? r.packagesComplete : null,
+          pendingAvailable: typeof r.pendingAvailable === "boolean" ? r.pendingAvailable : null, packagesComplete: typeof r.packagesComplete === "boolean" ? r.packagesComplete : null, windows: windowsPatchFacts(r),
         });
       }
     }

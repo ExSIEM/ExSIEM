@@ -247,6 +247,16 @@ optional fields — `ppid`, `parentName`, `exe`, `cwd` — alongside the existin
 Detections ride the durable spool (offline-capable), exactly like every other
 pre-detection verdict.
 
+**Rate limit.** Execs are shipped at up to 50 a second sustained, with a
+burst allowance of 20 seconds of that (1,000 at once), counted by when each
+process started. So a patch install or logon storm that starts several hundred
+processes in a second arrives whole, and only a flood that lasts is held back.
+A held-back exec is counted in a `rate limit exceeded` summary, and it is
+**still checked by on-host detection**: a malicious process inside a burst
+still raises its detection. The agent's own helpers (the PowerShell, `reg`,
+`wevtutil` it starts to collect) are detected the same way but not shipped one
+by one, so a busy collection cycle cannot crowd out the host's own processes.
+
 **Exec source, best-first per OS** (the chosen source is shown on the startup
 banner and via the `process-exec` capability):
 

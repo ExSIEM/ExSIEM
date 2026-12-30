@@ -26,6 +26,8 @@
  */
 import { agentConnectionState, type AgentConnLevel } from "@shared/agentConnection";
 import { osvCoverage } from "./vulnScanner";
+import type { WindowsPatchFacts } from "./windowsPatchFacts";
+export type { WindowsPatchFacts } from "./windowsPatchFacts";
 
 export interface HubAgentInput {
   id: string;
@@ -52,7 +54,10 @@ export interface HostInventorySummary {
   pendingAvailable: boolean | null;
   /** The agent's packagesComplete as the route recorded it (null: an older agent or snapshot). */
   packagesComplete?: boolean | null;
+  /** A Windows host's patch facts as its agent reported them (absent: not Windows, or an older agent). */
+  windows?: WindowsPatchFacts | null;
 }
+
 
 /** The scanner's active findings for one hostname, rolled up by storage. */
 export interface HostFindingSummary {
@@ -104,6 +109,8 @@ export interface AgentVulnerabilityRow {
     pendingAvailable: boolean | null;
     /** false: the package list was partial (a listing cut off, over the cap) and resolved nothing. */
     packagesComplete: boolean | null;
+    /** A Windows host's build, update source, and why its update search failed, if it did. */
+    windows: WindowsPatchFacts | null;
   } | null;
   assessment: AssessmentState;
   /** Why the OS-package path cannot assess this host, when that is the reason. */
@@ -284,6 +291,7 @@ export function assembleAgentVulnerabilityStatus(input: {
         pendingUpdates: n(inv.pendingUpdates),
         pendingAvailable: inv.pendingAvailable ?? null,
         packagesComplete: typeof inv.packagesComplete === "boolean" ? inv.packagesComplete : null,
+        windows: inv.windows ?? null,
       } : null,
       assessment,
       assessmentReason,

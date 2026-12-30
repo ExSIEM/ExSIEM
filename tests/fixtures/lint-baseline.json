@@ -1,9 +1,9 @@
 {
-  "total": 3311,
+  "total": 3310,
   "byRule": {
     "@typescript-eslint/no-floating-promises": 386,
     "@typescript-eslint/no-misused-promises": 1929,
-    "@typescript-eslint/no-unused-vars": 824,
+    "@typescript-eslint/no-unused-vars": 823,
     "eqeqeq": 3,
     "no-async-promise-executor": 1,
     "no-case-declarations": 2,
@@ -235,7 +235,7 @@
     "server/otlpExporter.ts": 1,
     "server/otlpGrpc.ts": 2,
     "server/outOfBoxAgentRules.ts": 1,
-    "server/outOfBoxPlaybooks.ts": 2,
+    "server/outOfBoxPlaybooks.ts": 1,
     "server/parquetColdReader.ts": 1,
     "server/parsers/pack01-cef.ts": 6,
     "server/parsers/pack02-sonicwall.ts": 3,

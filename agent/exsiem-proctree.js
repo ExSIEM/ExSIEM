@@ -71,6 +71,10 @@ const MAX_CMDLINE_LEN = 4096;
 
 // Rate limiting: a fork-bomb / build server must not flood the SIEM.
 const DEFAULT_MAX_EVENTS_PER_SEC = 50;
+// How many seconds of the sustained rate a burst may spend at once. A host
+// that starts a few hundred processes in one second (a patch install, a logon
+// storm, a build) is shipped whole; only a burst that LASTS is held to the rate.
+const DEFAULT_BURST_SECONDS = 20;
 // Windows: events per wevtutil read, and reads per poll when each comes back full.
 const WIN_BATCH = 200;
 const WIN_MAX_BATCHES = 10;
@@ -289,6 +293,13 @@ function createProcTree(options = {}) {
   // (it was a fixed 30 s): each read starts wevtutil, so not faster than that.
   const winPollMs = () => Math.min(30, Math.max(10, Number(options.pollSecs) || 30)) * 1000;
   const maxEventsPerSec = options.maxEventsPerSec > 0 ? options.maxEventsPerSec : DEFAULT_MAX_EVENTS_PER_SEC;
+  const maxBurst = options.maxBurst > 0 ? options.maxBurst : maxEventsPerSec * DEFAULT_BURST_SECONDS;
+  // The agent's own helpers (PowerShell, reg, wevtutil, schtasks it starts to
+  // collect) are its own work, not the host's: they are checked by
+  // pre-detection like any process, but not shipped one by one or counted
+  // against the cap — a busy collection cycle crowded out the host's own
+  // process starts.
+  const selfPid = options.selfPid === undefined ? process.pid : options.selfPid;
   const tailIntervalMs = options.tailIntervalMs > 0 ? options.tailIntervalMs : 2000;
   const now = options.now || (() => Date.now());
   const log = options.log || ((m) => console.warn("[process-exec] " + m));
@@ -327,10 +338,11 @@ function createProcTree(options = {}) {
   let passwdCacheAt = 0;
   const winCursors = new Map(); // per channel+query → newest SystemTime processed
 
-  // Rate-limit state
-  let rateWindowStart = now();
-  let rateCount = 0;
+  // Rate-limit state: a token bucket on event time (rateAllows).
+  let tokens = maxBurst;
+  let tokensAt = null;
   let dropped = 0;
+  let selfSkipped = 0;
   let lastDropSummaryAt = 0;
 
   const warned = new Set();
@@ -378,14 +390,20 @@ function createProcTree(options = {}) {
   // against the clock of the poll they all fell in one second and everything
   // past the first maxEventsPerSec was dropped — on a busy Windows host, most
   // of them. Counted by their own time, only a real burst is capped.
+  //
+  // A token bucket: maxEventsPerSec refill it, up to maxBurst. A second with a
+  // few hundred execs (patching, a logon storm) is shipped whole; a flood that
+  // lasts is held to the rate. Execs a poll hands over out of order do not
+  // refill it.
   function rateAllows(atMs) {
     const t = Number.isFinite(atMs) ? atMs : now();
-    if (Math.abs(t - rateWindowStart) >= 1000) {
-      rateWindowStart = t;
-      rateCount = 0;
+    if (tokensAt === null) tokensAt = t;
+    if (t > tokensAt) {
+      tokens = Math.min(maxBurst, tokens + ((t - tokensAt) * maxEventsPerSec) / 1000);
+      tokensAt = t;
     }
-    if (rateCount >= maxEventsPerSec) return false;
-    rateCount++;
+    if (tokens < 1) return false;
+    tokens -= 1;
     return true;
   }
 
@@ -397,21 +415,48 @@ function createProcTree(options = {}) {
       lastDropSummaryAt = t;
       try {
         emitRaw({
-          message: `process-exec: rate limit exceeded — dropped ${n} exec event${n === 1 ? "" : "s"} (cap ${maxEventsPerSec}/s)`,
+          message: `process-exec: rate limit exceeded — dropped ${n} exec event${n === 1 ? "" : "s"} (cap ${maxEventsPerSec}/s, bursts of ${maxBurst}; each was still checked by on-host detection)`,
           source: "process-exec",
           level: "warn",
           category: "process",
-          metadata: { droppedCount: n, capPerSec: maxEventsPerSec },
+          metadata: { droppedCount: n, capPerSec: maxEventsPerSec, burst: maxBurst },
         });
       } catch (e) { warnOnce("drop-summary", e); }
+    }
+  }
+
+  // Pre-detection for one exec: always, whether or not the exec itself is
+  // shipped. A process the cap held back used to skip detection entirely, so a
+  // malicious start inside a burst was never even looked at.
+  function detect(rec) {
+    let detections;
+    try {
+      detections = evalProcess({
+        pid: rec.pid,
+        cmd: rec.cmdline || rec.exe || rec.comm || "",
+        user: rec.user || undefined,
+        ppid: rec.ppid,
+        parentName: rec.parentName || undefined,
+        exe: rec.exe || undefined,
+        cwd: rec.cwd || undefined,
+      }) || [];
+    } catch (e) { warnOnce("predetect", e); return; }
+    for (const ev of detections) {
+      try { emitRaw(ev); } catch (e) { warnOnce("emit-detection", e); }
     }
   }
 
   function emitExec(rec, atMs) {
     try {
       if (!rec) return;
+      if (selfPid && rec.ppid === selfPid) {
+        selfSkipped++;
+        detect(rec);
+        return;
+      }
       if (!rateAllows(atMs)) {
         dropped++;
+        detect(rec);
         maybeEmitDropSummary();
         return;
       }
@@ -440,21 +485,7 @@ function createProcTree(options = {}) {
       });
       // Feed the richer exec record through pre-detection so process + lineage
       // rules fire; detections ride the durable spool (offline-capable).
-      let detections = [];
-      try {
-        detections = evalProcess({
-          pid: rec.pid,
-          cmd: rec.cmdline || rec.exe || rec.comm || "",
-          user: rec.user || undefined,
-          ppid: rec.ppid,
-          parentName: rec.parentName || undefined,
-          exe: rec.exe || undefined,
-          cwd: rec.cwd || undefined,
-        }) || [];
-      } catch (e) { warnOnce("predetect", e); detections = []; }
-      for (const ev of detections) {
-        try { emitRaw(ev); } catch (e) { warnOnce("emit-detection", e); }
-      }
+      detect(rec);
     } catch (e) {
       warnOnce("emit-exec", e);
     }
@@ -893,6 +924,8 @@ function createProcTree(options = {}) {
     isPollDriven,
     getSource: () => source,
     ruleInstalled: () => ourRule,
+    /** Execs held back by the cap, and the agent's own helpers not shipped (both still detected). */
+    stats: () => ({ dropped, selfSkipped, tokens: Math.floor(tokens), maxBurst }),
     // Test / simulation hooks (also used internally)
     ingestLine,
     handleWindowsEvent,
@@ -911,6 +944,7 @@ module.exports = {
   AUDIT_KEY,
   AUID_UNSET,
   DEFAULT_MAX_EVENTS_PER_SEC,
+  DEFAULT_BURST_SECONDS,
   // Pure helpers exported for unit tests
   reconstructCmdline,
   parseProcStat,

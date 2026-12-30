@@ -49,7 +49,7 @@ interface HubRow {
   connection: AgentConnLevel;
   lastHeartbeatAt: string | null;
   inventoryEnabled: boolean;
-  inventory: { assetId: string; collectedAt: string | null; packages: number; dependencies: number; pendingUpdates: number; pendingAvailable: boolean | null; packagesComplete: boolean | null } | null;
+  inventory: { assetId: string; collectedAt: string | null; packages: number; dependencies: number; pendingUpdates: number; pendingAvailable: boolean | null; packagesComplete: boolean | null; windows?: WindowsPatchFacts | null } | null;
   assessment: Assessment;
   assessmentReason: string | null;
   findings: {
@@ -404,9 +404,10 @@ function AgentHubPage() {
                               <div>{r.inventory.packages} packages{r.inventory.packagesComplete === false && <span className="text-amber-600 dark:text-amber-400" title="The package listing was cut off on the agent (or exceeded the server's cap): what it shows is recorded, and nothing is marked fixed from it"> (partial)</span>} · {r.inventory.dependencies} deps</div>
                               <div className="text-muted-foreground">
                                 collected {relTime(r.inventory.collectedAt, nowMs)}
-                                {r.inventory.pendingAvailable === true && ` · ${r.inventory.pendingUpdates} pending update(s)`}
+                                {r.inventory.pendingAvailable === true && !r.inventory.windows && ` · ${r.inventory.pendingUpdates} pending update(s)`}
                                 {!r.inventoryEnabled && " · capability now off"}
                               </div>
+                              {r.inventory.windows && <WindowsPatchLine w={r.inventory.windows} pendingAvailable={r.inventory.pendingAvailable} pendingUpdates={r.inventory.pendingUpdates} />}
                             </div>
                           ) : (
                             <span className={cn("text-xs", a.tone)} title={a.hint}>{r.inventoryEnabled ? "Enabled, not reported yet" : "Off"}</span>
@@ -597,6 +598,37 @@ function QueryPacksCard() {
 }
 
 /** `embedded` — rendered as a tab of a combined screen (components/layout/TabbedScreen.tsx): no page header of its own. */
+/** A Windows host's patch facts as its agent reported them (server/windowsPatchFacts.ts). */
+interface WindowsPatchFacts {
+  build: string | null; productName: string | null; installationType: string | null;
+  updateService: string | null; wsusServer: string | null; searchError: string | null;
+  rebootRequired: boolean | null; lastInstalled: string | null; installedKbs: number;
+}
+
+const UPDATE_SERVICE_LABEL: Record<string, string> = { wsus: "WSUS", "microsoft-update": "Microsoft Update", "windows-update": "Windows Update" };
+
+/**
+ * One line under a Windows host's inventory: its build and edition, where its
+ * updates come from, and whether Windows Update could be searched at all. A
+ * search that failed is said in amber with its reason — the host is then
+ * assessed from its build alone (WIN-OS-BEHIND), not from a pending list.
+ */
+function WindowsPatchLine({ w, pendingAvailable, pendingUpdates }: { w: WindowsPatchFacts; pendingAvailable: boolean | null; pendingUpdates: number }) {
+  const service = w.updateService ? UPDATE_SERVICE_LABEL[w.updateService] ?? w.updateService : null;
+  return (
+    <div className="text-muted-foreground" data-testid="windows-patch-line">
+      {w.build ? <span title={[w.productName, w.installationType].filter(Boolean).join(" · ") || undefined}>build {w.build}</span> : "build unknown"}
+      {w.installationType && /server/i.test(w.installationType) && " · server"}
+      {` · ${w.installedKbs} KB(s) installed`}
+      {pendingAvailable === true
+        ? <> · {pendingUpdates} pending{service && <span title={w.wsusServer ?? undefined}> via {service}</span>}</>
+        : <span className="text-amber-600 dark:text-amber-400" title={`${w.searchError ?? "The search did not complete"}. The host is assessed from its build instead.`}> · Windows Update not searched</span>}
+      {w.rebootRequired === true && <span className="text-amber-600 dark:text-amber-400"> · reboot pending</span>}
+      {w.lastInstalled && ` · last installed ${w.lastInstalled.slice(0, 10)}`}
+    </div>
+  );
+}
+
 export default function AgentHub({ embedded = false }: { embedded?: boolean } = {}) {
   void embedded; // this screen draws no shared page header, so there is nothing to leave out
   return (

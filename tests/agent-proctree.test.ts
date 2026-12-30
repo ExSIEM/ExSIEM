@@ -23,6 +23,7 @@
  * Same standalone style as tests/agent-whodata.test.ts.
  */
 
+import { readFileSync } from "fs";
 import { createRequire } from "module";
 
 const requireCjs = createRequire(import.meta.url);
@@ -30,6 +31,7 @@ const {
   createProcTree,
   AUDIT_KEY,
   DEFAULT_MAX_EVENTS_PER_SEC,
+  DEFAULT_BURST_SECONDS,
   reconstructCmdline,
   parseProcStat,
   parseProcStatusUid,
@@ -80,6 +82,8 @@ function makeProcTree(opts: {
   execThrows?: Record<string, string>; // cmd prefix -> error
   evalProcess?: (rec: any) => any[];
   maxEventsPerSec?: number;
+  maxBurst?: number;
+  selfPid?: number;
   startAt?: number;
 } = {}): Harness {
   const events: any[] = [];
@@ -93,6 +97,8 @@ function makeProcTree(opts: {
     platform: opts.platform || "linux",
     now: () => clock.t,
     maxEventsPerSec: opts.maxEventsPerSec,
+    maxBurst: opts.maxBurst,
+    selfPid: opts.selfPid,
     log: (m: string) => logs.push(m),
     emit: (ev: any) => events.push(ev),
     evalProcess: opts.evalProcess || (() => []),
@@ -380,9 +386,9 @@ section("macOS ps-diff fallback");
 // ── Rate limiting / drop-count ────────────────────────────────────────────────
 section("Rate limiting");
 {
-  const h = makeProcTree({ platform: "win32", maxEventsPerSec: 2 });
+  const h = makeProcTree({ platform: "win32", maxEventsPerSec: 2, maxBurst: 2 });
   const block = (pid: number) => `Event ID: 4688\n  New Process Name: C:\\p${pid}.exe\n  New Process ID: 0x${pid.toString(16)}\n  Creator Process Name: C:\\x.exe\n  Creator Process ID: 0x1\n  Account Name: a`;
-  // Five execs in the same clock second: only the first 2 pass the cap.
+  // Five execs in the same clock second, with no burst allowance: only 2 pass.
   for (let i = 1; i <= 5; i++) h.pt.handleWindowsEvent(block(i));
   assert(execEvents(h).length === 2, "rate: cap of 2/s enforced (2 exec events)");
   const sums = dropSummaries(h);
@@ -396,7 +402,7 @@ section("Rate limiting");
   assert(execEvents(h).length === 3, "rate: window resets next second");
 }
 {
-  assert(DEFAULT_MAX_EVENTS_PER_SEC === 50, "rate: sane default cap");
+  assert(DEFAULT_MAX_EVENTS_PER_SEC === 50 && DEFAULT_BURST_SECONDS === 20, "rate: sane default cap (50/s, bursts of 20 s of it)");
 }
 
 // ── A busy Windows host: its backlog drains, and only a real burst is capped ──
@@ -446,12 +452,52 @@ section("Windows: a busy host is not left behind");
   assert(execs.some((e) => e.metadata.comm === "p1449.exe"), "win busy: the newest exec is reported on the poll it happened before");
   assert(reads >= 3, `win busy: a full batch is followed by another read in the same poll (${reads} reads)`);
 
-  // A real burst — 120 execs inside one second of event time — is still capped.
-  const burst = Array.from({ length: 120 }, (_, i) => ({ at: t0 + 60_000 + i * 5, pid: 5000 + i }));
+  // A short burst — 600 execs inside one second (patching, a logon storm; run
+  // 52705537678 dropped 627 of them, the lane's own process among them) — is
+  // shipped whole.
+  const burst = Array.from({ length: 600 }, (_, i) => ({ at: t0 + 60_000 + i, pid: 5000 + i }));
   all.push(...burst);
-  clock.t = t0 + 75_000; poll();
-  const burstSeen = events.filter((e) => e.source === "process-exec" && /p5\d{3}\.exe/.test(e.metadata?.comm || "")).length;
-  assert(burstSeen === DEFAULT_MAX_EVENTS_PER_SEC, `win burst: a real 120-in-one-second burst is capped at ${DEFAULT_MAX_EVENTS_PER_SEC} (${burstSeen})`);
+  for (let t = 46_000; t <= 75_000; t += 15_000) { clock.t = t0 + t; poll(); }
+  const burstSeen = events.filter((e) => e.source === "process-exec" && /^p5\d{3}\.exe$/.test(e.metadata?.comm || "")).length;
+  assertEq(burstSeen, 600, "win burst: a 600-in-one-second burst is shipped whole");
+  assert(!events.some((e) => /rate limit exceeded/.test(e.message || "")), "win burst: …with nothing dropped");
+}
+// A flood that LASTS is still held to the rate: 300 execs a second for 20 s
+// (6,000) ships the burst allowance plus the rate, and says how many it held back.
+{
+  const h = makeProcTree({ platform: "win32" });
+  let detected = 0;
+  const h2 = makeProcTree({ platform: "win32", evalProcess: () => { detected++; return []; } });
+  for (const hh of [h, h2]) {
+    for (let i = 0; i < 6000; i++) {
+      const pid = 20000 + i;
+      hh.pt.handleWindowsEvent(`Event ID: 4688\n  New Process Name: C:\\f${pid}.exe\n  New Process ID: 0x${pid.toString(16)}\n  Creator Process Name: C:\\x.exe\n  Creator Process ID: 0x1\n  Account Name: a`, hh.clock.t + Math.floor(i / 300) * 1000);
+    }
+  }
+  const shipped = execEvents(h).length;
+  const expected = DEFAULT_MAX_EVENTS_PER_SEC * DEFAULT_BURST_SECONDS + DEFAULT_MAX_EVENTS_PER_SEC * 19;
+  assert(Math.abs(shipped - expected) <= DEFAULT_MAX_EVENTS_PER_SEC, `flood: 6,000 over 20 s ships the burst plus the rate (${shipped}, about ${expected})`);
+  const held = (h.pt as any).stats().dropped + dropSummaries(h).reduce((n, s) => n + s.metadata.droppedCount, 0);
+  assertEq(held, 6000 - shipped, "flood: every exec held back is counted");
+  assert(dropSummaries(h).length >= 1 && /still checked by on-host detection/.test(dropSummaries(h)[0].message), "flood: the drop summary says the held-back execs were still checked");
+  assertEq(detected, 6000, "flood: on-host detection saw all 6,000, including every one the cap held back");
+}
+{
+  const doc = readFileSync(new URL("../agent/README.md", import.meta.url), "utf8").replace(/\s+/g, " ");
+  assert(/burst allowance of 20 seconds/.test(doc) && /still checked by on-host detection/.test(doc), "docs: agent/README.md states the burst allowance and that held-back execs are still detected");
+}
+// The agent's own helpers are its own work: detected, never shipped or counted.
+{
+  const detected: string[] = [];
+  const h = makeProcTree({ platform: "win32", selfPid: 0x1092, maxEventsPerSec: 2, maxBurst: 2, evalProcess: (r: any) => { detected.push(r.cmd); return []; } });
+  const ev = (pid: number, parent: number, name: string) => `Event ID: 4688\n  New Process Name: C:\\Windows\\${name}\n  New Process ID: 0x${pid.toString(16)}\n  Creator Process Name: C:\\Program Files\\ExSIEM\\ExSIEMAgent.exe\n  Creator Process ID: 0x${parent.toString(16)}\n  Account Name: SYSTEM`;
+  for (let i = 0; i < 10; i++) h.pt.handleWindowsEvent(ev(300 + i, 0x1092, "System32\\WindowsPowerShell\\v1.0\\powershell.exe"));
+  h.pt.handleWindowsEvent(ev(400, 0x1, "evil.exe"));
+  h.pt.handleWindowsEvent(ev(401, 0x1, "evil2.exe"));
+  const shipped = execEvents(h).map((e: any) => e.metadata.comm);
+  assertEq(shipped.join(","), "evil.exe,evil2.exe", "self: the agent's own 10 PowerShell runs are not shipped, and do not use up the cap");
+  assertEq((h.pt as any).stats().selfSkipped, 10, "self: they are counted");
+  assertEq(detected.length, 12, "self: on-host detection still checks the agent's own children");
 }
 
 // Where Sysmon is not installed, a poll never asks its channel: each such read

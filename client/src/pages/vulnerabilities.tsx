@@ -85,6 +85,7 @@ const SOURCE_FACETS: Array<{ value: string; label: string; source?: string }> = 
   { value: "os-package", label: "OS Packages", source: "osv" },
   { value: "app-dependency", label: "App Dependencies", source: "osv-dep" },
   { value: "windows-update", label: "Missing Windows Updates", source: "windows-update" },
+  { value: "installed-software", label: "Installed Software (NVD)", source: "nvd" },
 ];
 
 function severityBadgeClass(severity: string): string {

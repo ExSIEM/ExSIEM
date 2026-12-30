@@ -583,6 +583,9 @@ jobs:
         name: Agent Hub (one AGENT HUB sidebar section with every agent page beneath the hub, the live per-agent posture endpoint assembled honestly and analyst-gated, the hub page does not repeat the section)
         run: npx tsx tests/agent-hub.test.ts
       - if: *j3s3
+        name: 'Agent Hub shows each Windows host''s build, KBs, update source, and when Windows Update could not be searched'
+        run: npx tsx tests/the-agent-hub-shows-each-windows-hosts-patch-level.test.ts
+      - if: *j3s3
         name: Vulnerabilities section (its own sidebar section led by the overview, the aggregate endpoint analyst-gated and aggregated in SQL, coverage stated beside every count, one axis on the trend)
         run: npx tsx tests/vulnerability-section.test.ts
       - if: *j3s3
