@@ -215,6 +215,19 @@ export const CPE_MAP: Record<string, CpeProduct> = Object.fromEntries(([
   ["openssl", "openssl", "openssl", "OpenSSL"],
   ["curl", "haxx", "curl", "curl"],
   ["splunk universal forwarder", "splunk", "universal_forwarder", "Splunk Universal Forwarder"],
+  // Windows servers: what an administrator installs beside the OS. Their own
+  // Uninstall display names, as normalizeProductName leaves them.
+  ["powershell", "microsoft", "powershell", "PowerShell 7"],                  // "PowerShell 7-x64" (Windows PowerShell 5.1 is part of the OS, not listed)
+  ["microsoft asp.net core", "microsoft", "asp.net_core", "ASP.NET Core"],     // "… Hosting Bundle", "… Runtime"
+  ["microsoft asp.net core-shared framework", "microsoft", "asp.net_core", "ASP.NET Core"], // "Microsoft ASP.NET Core 8.0.4 - Shared Framework (x64)"
+  ["microsoft windows desktop runtime", "microsoft", ".net", "Microsoft .NET"], // its CVEs are filed under .NET
+  ["openssl light", "openssl", "openssl", "OpenSSL"],                         // Shining Light's "OpenSSL 3.2.1 Light (64-bit)"
+  ["win64 openssl", "openssl", "openssl", "OpenSSL"],                         // "Win64 OpenSSL v3.2.1"
+  ["win64 openssl light", "openssl", "openssl", "OpenSSL"],
+  ["win32 openssl", "openssl", "openssl", "OpenSSL"],
+  ["win32 openssl light", "openssl", "openssl", "OpenSSL"],
+  ["vmware tools", "vmware", "tools", "VMware Tools"],                        // on every VMware guest
+  ["apache http server", "apache", "http_server", "Apache HTTP Server"],
   // macOS applications
   ["safari", "apple", "safari", "Safari"],
   ["xcode", "apple", "xcode", "Xcode"],

@@ -2217,7 +2217,7 @@ produces noise. Three rules keep it honest:
 | `NVD_API_BASE_URL` | `https://services.nvd.nist.gov/rest/json/cves/2.0` | Point at an internal mirror on a network that cannot reach NVD. |
 | `NVD_STORE_ENABLED` | `true` | Keep a persistent local copy of NVD's CVEs for the products in the curated map (table `nvd_product_cache`; see [The local NVD store](#the-local-nvd-store)). `false` goes back to the in-memory cache alone: every restart re-reads NVD, and an offline manager matches nothing. |
 | `NVD_STORE_TTL_HOURS` | `24` | How long a stored product counts as fresh, 1 to 720. A fresh copy is used without asking NVD; an older one is re-read, and served — labelled stale — only when NVD cannot be asked. A value outside the range is clamped to it; one that is not a number falls back to 24. |
-| `NVD_STORE_REFRESH_MAX_PRODUCTS` | `40` | The most products one background refresh run reads, 1 to 200. The store holds about seventy products (the curated map's, the other CPEs they are filed under, and macOS), so a manager with an empty store fills it in two runs; at the public rate (no key) each request costs six seconds. Clamped like the setting above. |
+| `NVD_STORE_REFRESH_MAX_PRODUCTS` | `40` | The most products one background refresh run reads, 1 to 200. The store holds about eighty products (the curated map's, the other CPEs they are filed under, and macOS), so a manager with an empty store fills it in two runs; at the public rate (no key) each request costs six seconds. Clamped like the setting above. |
 
 `EXSIEM_OFFLINE=true` never contacts NVD. Matching still runs, from the local
 store below, and a manager that holds nothing for a product reports the host as
@@ -2404,7 +2404,7 @@ The background refresher re-reads the products whose row is past the TTL, or
 missing, oldest first, at NVD's published request rate and at most
 `NVD_STORE_REFRESH_MAX_PRODUCTS` per run. It runs on the cluster leader, the first
 time five minutes after the manager starts — so a fresh install fills the store
-(about seventy products, two runs) before the first Windows or macOS software scan
+(about eighty products, two runs) before the first Windows or macOS software scan
 has to ask — and then every hour, when most runs find nothing due. It stops early
 when three products in a row fail, and it never runs when `EXSIEM_OFFLINE=true` or
 `NVD_MATCHING_ENABLED=false`. An NVD API key (`NVD_API_KEY`) raises NVD's request

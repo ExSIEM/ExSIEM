@@ -1524,6 +1524,9 @@ jobs:
       - if: *j4s3
         name: NVD software matching (curated CPE map, version ranges, no guessing, incomplete scans resolve nothing)
         run: npx tsx tests/nvd-software-matching.test.ts
+      - if: *j4s3
+        name: 'Windows server software (PowerShell 7, ASP.NET Core, Desktop Runtime, OpenSSL builds, VMware Tools, Apache) is matched against NVD'
+        run: npx tsx tests/windows-server-software-is-matched-against-nvd.test.ts
       # The local OSV mirror, the parts that need no database: the bounded ZIP reader
       # (CRC, inflate ceiling, zip64, refusals), which advisories a prefix keeps, and the
       # status card that tells an analyst how old the data behind a scan is.
