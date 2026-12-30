@@ -1358,6 +1358,8 @@ export interface WindowsUpdateScanInput {
 }
 
 const WINDOWS_UPDATE_SOURCE = "windows-update";
+/** The finding for a Windows build behind on fixes no pending update carries. */
+export const OS_BEHIND_ID = "WIN-OS-BEHIND";
 const SEVERITY_RANK: Record<VulnMatch["severity"], number> = { critical: 0, high: 1, medium: 2, low: 3, unknown: 4 };
 const higherScore = (a: number | null, b: number | null): number | null => (a === null ? b : b === null ? a : Math.max(a, b));
 
@@ -1373,10 +1375,17 @@ const higherScore = (a: number | null, b: number | null): number | null => (a ==
  * vulnerability report treats a Windows host like any other.
  *
  * Honest guardrails:
- *   - Only runs for Windows hosts whose agent actually completed a WUA scan
- *     (patches.pendingAvailable === true). If the scan couldn't run, we touch
- *     nothing — no findings created, none resolved (a failed scan is not a
- *     clean bill of health).
+ *   - Pending-update findings come only from a WUA search that completed
+ *     (patches.pendingAvailable === true). If it couldn't run, no KB finding
+ *     is created or resolved (a failed search is not a clean bill of health).
+ *   - The host's build is evidence on its own. A server on WSUS whose newer
+ *     updates are not approved is offered nothing, and a host whose search
+ *     failed reports nothing pending; either can be months behind. With the
+ *     build and MSRC, a host lacking fixes that no pending update carries gets
+ *     one WIN-OS-BEHIND finding: every CVE of the window fixed in a newer
+ *     build, the newest cumulative update as its fix. It is resolved only by a
+ *     scan that read every month and found the host current, or when a
+ *     pending cumulative update carries those CVEs instead.
  *   - Severity comes from the update's MsrcSeverity label; when the agent
  *     did not supply one, from MSRC's rating for the CVEs it fixes; else from
  *     the CVSS score; else "unknown". No CVSS is fabricated: a KB the feed
@@ -1414,12 +1423,16 @@ async function runWindowsUpdateScanUnlocked(
   // match — Windows missing-update scans never ran for any real agent.
   const isWindows = /\bwin(?:dows|32|64)/i.test(os);
   const patches = input.patches ?? {};
-  if (!isWindows || patches.pendingAvailable !== true) {
-    // No trustworthy scan — leave existing findings untouched.
+  // Whether Windows Update's own search completed. Without it the pending-
+  // update findings are left as they are; the build can still be assessed.
+  const searched = patches.pendingAvailable === true;
+  const host = windowsHostOf(patches.windowsBuild);
+  if (!isWindows || (!searched && !host)) {
+    // No trustworthy evidence — leave existing findings untouched.
     return 0;
   }
 
-  const pending = Array.isArray(patches.pending) ? patches.pending : [];
+  const pending = searched && Array.isArray(patches.pending) ? patches.pending : [];
   const slug = (s: string) => s.toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-+|-+$/g, "").slice(0, 60);
 
   interface MissingUpdate { vulnId: string; title: string; severity: VulnMatch["severity"]; classification: string | null; }
@@ -1453,8 +1466,7 @@ async function runWindowsUpdateScanUnlocked(
   // host's. It hangs off the pending update with the newest such build — the
   // cumulative update, which fixes them — and stops at that update's build: a
   // fix in a newer build than the one offered is not what this update fixes.
-  const host = windowsHostOf(patches.windowsBuild);
-  const hostFixes = host && kbIds.length ? await lookupHostFixes(host, opts.msrcFetch, opts.now ?? new Date()) : null;
+  const hostFixes = host ? await lookupHostFixes(host, opts.msrcFetch, opts.now ?? new Date()) : null;
   // Only a scan that read the host's build and every month recomputes a
   // finding's CVE list; any other (no build, offline, a month that failed)
   // only adds to what an earlier scan attached.
@@ -1561,10 +1573,68 @@ async function runWindowsUpdateScanUnlocked(
     }
   }
 
-  for (const f of existing) {
-    if (!matchedKeys.has(f.vulnId)) {
-      await storage.updateVulnerabilityFinding(f.id, { status: "resolved", lastSeen: now });
+  // The build behind with no pending update carrying its fixes (WSUS without
+  // the approvals, a failed or empty search): one finding for the build.
+  const behindPrior = existingByKey.get(OS_BEHIND_ID);
+  let behindActive = false;
+  const uncarried = carrier ? [] : (hostFixes?.fixes ?? []);
+  if (host && uncarried.length) {
+    behindActive = true;
+    let newest: { kb: string; build: [number, number, number, number]; text: string } | null = null;
+    const cveSet = new Set<string>();
+    let maxCvss: number | null = null;
+    let worst: VulnMatch["severity"] = "unknown";
+    for (const f of uncarried) {
+      const b = parseWindowsBuild(f.fixedBuild);
+      if (!b) continue;
+      if (!newest || windowsBuildIsNewer(b, newest.build) === true) newest = { kb: f.kb, build: b, text: f.fixedBuild };
+      cveSet.add(f.cve);
+      if (f.cvss !== null && (maxCvss === null || f.cvss > maxCvss)) maxCvss = f.cvss;
+      if (SEVERITY_RANK[f.severity] < SEVERITY_RANK[worst]) worst = f.severity;
     }
+    const cveIds = [...cveSet];
+    if (!exact && behindPrior && Array.isArray(behindPrior.cveIds)) {
+      for (const c of behindPrior.cveIds) if (!cveSet.has(c)) cveIds.push(c);
+      maxCvss = higherScore(maxCvss, behindPrior.cvssScore ?? null);
+    }
+    const severity: VulnMatch["severity"] = worst !== "unknown" ? worst
+      : maxCvss !== null ? severityFromScore(maxCvss) : (behindPrior?.severity ?? "unknown");
+    const why = !searched ? "Windows Update could not be searched on this host"
+      : pending.length ? "no update Windows Update offers carries these fixes"
+      : "Windows Update offered no updates — on WSUS, the newer updates may not be approved";
+    const shown = cveIds.slice(0, 5).join(", ");
+    const summary = `Windows is at build ${host.buildText}; ${cveIds.length} CVE(s) are fixed in newer builds, up to ${newest?.text ?? "?"}` +
+      `${newest ? ` (${newest.kb})` : ""}: ${shown}${cveIds.length > 5 ? ` and ${cveIds.length - 5} more` : ""} (${why})`;
+    const fields = { severity, cveIds, cvssScore: maxCvss, summary, fixedIn: newest?.kb ?? null, packageVersion: host.buildText };
+    matchedKeys.add(OS_BEHIND_ID);
+    if (behindPrior) {
+      await storage.updateVulnerabilityFinding(behindPrior.id, {
+        ...fields, lastSeen: now,
+        assetId: input.assetId ?? behindPrior.assetId, agentId: input.agentId ?? behindPrior.agentId,
+      });
+    } else {
+      await storage.createVulnerabilityFinding({
+        tenantId: input.tenantId, assetId: input.assetId ?? null, hostname: input.hostname, agentId: input.agentId ?? null,
+        source: WINDOWS_UPDATE_SOURCE, vulnId: OS_BEHIND_ID, packageName: PKG, packageEcosystem: WINDOWS_UPDATE_SOURCE,
+        status: "active", ...fields,
+      });
+      created.push({ vulnId: OS_BEHIND_ID, severity, cveIds, cvssScore: maxCvss, packageName: PKG,
+        fixedIn: fields.fixedIn, source: WINDOWS_UPDATE_SOURCE, summary });
+    }
+  }
+
+  for (const f of existing) {
+    if (matchedKeys.has(f.vulnId)) continue;
+    if (f.vulnId === OS_BEHIND_ID) {
+      // Fixed only when a pending cumulative update now carries those CVEs, or
+      // a scan that read every month found nothing newer than the host's build.
+      if (!behindActive && (carrier || (exact && host))) {
+        await storage.updateVulnerabilityFinding(f.id, { status: "resolved", lastSeen: now });
+      }
+      continue;
+    }
+    // A pending update is fixed only by a search that completed without it.
+    if (searched) await storage.updateVulnerabilityFinding(f.id, { status: "resolved", lastSeen: now });
   }
 
   await raiseVulnerabilityAlerts(storage as any, {
@@ -1573,6 +1643,7 @@ async function runWindowsUpdateScanUnlocked(
 
   const behind = !host ? "; the host's full build is unknown, so each update carries its own month's CVEs"
     : carrier ? `; at build ${host.buildText}, ${carrier.kb} also carries ${carried.cves.size} CVE(s) fixed since then${exact ? "" : " (not every MSRC month answered: nothing removed)"}`
+    : behindActive ? `; at build ${host.buildText}, behind by ${uncarried.length} fix(es) no pending update carries (${OS_BEHIND_ID})`
     : `; at build ${host.buildText}, no pending update is a cumulative update MSRC lists for this host's product`;
   vulnLog.info(`Missing-update scan for ${input.hostname}: ${matchedKeys.size} pending update finding(s), ${msrc.size} mapped to CVEs via MSRC${behind}`);
   return matchedKeys.size;

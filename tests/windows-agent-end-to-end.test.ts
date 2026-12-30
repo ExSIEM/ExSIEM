@@ -450,6 +450,25 @@ try {
     ok(!/192\.0\.2\.77/.test(rule2.out), "…and the rule is gone");
   } else skip("block_ip / unblock_ip through Windows Firewall (Windows only)");
 
+  // ── 10b. patch posture ──────────────────────────────────────────────────────
+  // The agent's inventory runs at start; on Windows it waits for the Windows
+  // Update search (up to 10 minutes on a first online scan, asynchronously).
+  // Whether the runner's search succeeds is the runner's business: either a
+  // result or the reason it failed must arrive, never silence.
+  console.log("\n10b. inventory and Windows patch posture");
+  const asset = await waitFor(async () => (await db.query(
+    `SELECT metadata FROM network_assets WHERE tenant_id = $1 AND lower(hostname) = lower($2) AND metadata ? 'patches'`, [tenantId, HOST],
+  )).rows[0]?.metadata ?? null, IS_WIN ? 12 * 60000 : 120000, 5000);
+  ok(!!asset && Array.isArray(asset.packages) && asset.packages.length > 0, `the agent's inventory arrived (${asset ? `${asset.packages?.length ?? 0} programs` : "none"})`);
+  if (IS_WIN) {
+    const p = asset?.patches ?? {};
+    ok(/^10\.0\.\d+\.\d+$/.test(p.windowsBuild?.build ?? "") && !!p.windowsBuild?.installationType,
+      `it reports the full Windows build from the registry (${p.windowsBuild?.build ?? "none"}, ${p.windowsBuild?.installationType ?? "?"}, ${p.windowsBuild?.productName ?? "?"})`);
+    ok(Array.isArray(p.installedKbs), `…the installed updates (${Array.isArray(p.installedKbs) ? p.installedKbs.length : "none"} KBs)`);
+    ok(p.pendingAvailable === true || (typeof p.searchError === "string" && p.searchError.length > 0),
+      `…and the Windows Update search's result or why it failed (${p.pendingAvailable === true ? `searched via ${p.updateService ?? "?"}: ${(p.pending ?? []).length} pending` : `not searched: ${p.searchError ?? "no reason"}`})`);
+  } else skip("Windows build, installed KBs and the Windows Update search (Windows only)");
+
   // ── 11. uninstall ───────────────────────────────────────────────────────────
   console.log("\n11. --restart, then --uninstall removes everything it installed");
   if (IS_WIN) {

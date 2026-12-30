@@ -2788,7 +2788,7 @@ scan that read the build and every month of the window
 | Variable | Default | Description |
 |---|---|---|
 | `MSRC_LOOKBACK_MONTHS` | `6` | How many monthly release documents to index, newest first (1–24). Each is fetched once a day and cached; a month MSRC has not published yet (the current one before Patch Tuesday) is skipped. A KB older than the window keeps its Microsoft severity label but no CVE ids or CVSS score. It is also how far back a host behind on updates is matched: every month of the window is read for it, and a CVE fixed before the window is not attached. |
-| `MSRC_CVRF_BASE_URL` | `https://api.msrc.microsoft.com/cvrf/v3.0` | Where the documents come from (`<base>/cvrf/<YYYY-Mon>`). Point it at an internal mirror on a network that cannot reach Microsoft. `EXSIEM_OFFLINE=true` skips the lookup entirely. |
+| `MSRC_CVRF_BASE_URL` | `https://api.msrc.microsoft.com/cvrf/v3.0` | Where the documents come from (`<base>/cvrf/<YYYY-Mon>`). Point it at an internal mirror on a network that cannot reach Microsoft. `EXSIEM_OFFLINE=true` skips the lookup unless this names a mirror: a configured mirror is still read, so an air-gapped fleet's Windows updates keep their CVEs. |
 
 The report's *Coverage and method* section states the window in force.
 

@@ -22,7 +22,8 @@
  * lacks, not only the ones that month's update lists (lookupHostFixes).
  *
  * Never throws; never blocks a scan on the network: any failure yields an empty
- * mapping, and EXSIEM_OFFLINE=true skips the fetch entirely (air-gapped).
+ * mapping, and EXSIEM_OFFLINE=true skips the fetch unless MSRC_CVRF_BASE_URL
+ * names an internal mirror (air-gapped).
  *
  * #StumpIndustriesLLC;)
  */
@@ -64,7 +65,9 @@ export function msrcLookbackMonths(): number {
   return Math.min(Math.max(Number.isFinite(n) ? n : 6, 1), 24);
 }
 export function msrcOffline(): boolean {
-  return process.env.EXSIEM_OFFLINE === "true";
+  // An internal mirror (MSRC_CVRF_BASE_URL) is the air-gapped way to keep
+  // Windows updates mapped to CVEs: EXSIEM_OFFLINE stops only Microsoft's own.
+  return process.env.EXSIEM_OFFLINE === "true" && !process.env.MSRC_CVRF_BASE_URL;
 }
 
 /** "2024-Jan" for the month containing `d`, counting back `back` months. */
@@ -367,7 +370,7 @@ export async function lookupKbs(kbs: string[], fetchFn: MsrcFetchLike = defaultF
   const found = new Map<string, MsrcKbInfo>();
   if (wanted.size === 0) return found;
   if (msrcOffline()) {
-    if (!offlineLogged) { log.info("EXSIEM_OFFLINE=true — Windows missing updates are not mapped to CVEs (MSRC is not fetched)"); offlineLogged = true; }
+    if (!offlineLogged) { log.info("EXSIEM_OFFLINE=true and no MSRC_CVRF_BASE_URL mirror — Windows missing updates are not mapped to CVEs (MSRC is not fetched)"); offlineLogged = true; }
     return found;
   }
   try {

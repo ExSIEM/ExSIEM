@@ -1345,6 +1345,26 @@ against OSV. What IS matched, server-side:
   updates it: the list is recomputed only by a scan that read the build and
   every month of the window (it shrinks when the host installs an older update),
   and any other scan only adds to it.
+- **A host Windows Update cannot help** — a server on **WSUS** whose newer
+  updates are not approved is offered nothing, and a search that failed
+  (WSUS unreachable, no internet, its time limit) reports nothing. Either can
+  be months behind, so the build is evidence on its own: a host lacking fixes
+  that no pending update carries gets one `WIN-OS-BEHIND` finding (source
+  `windows-update`) with every CVE of the window fixed in a newer build for its
+  product, the newest cumulative update as its fix, and a summary saying why
+  nothing was offered. It is resolved only when a scan that read every MSRC
+  month finds the host current, or when a pending cumulative update carries
+  those CVEs instead. A failed search never resolves a pending-update finding.
+- **How the agent searches** — PowerShell directly (never behind `cmd.exe`, so
+  its time limit stops the search itself), without blocking the agent (up to
+  10 minutes for a first online scan), with UTF-8 output. It asks **Microsoft
+  Update** when that service is registered, so SQL Server, Office (MSI) and
+  Exchange updates are offered too, and reports the WSUS server when policy
+  names one. Software updates only: drivers are not vulnerabilities, and
+  Defender's definition updates (several a day) are left out. It also reports
+  a pending reboot and the last successful install; a failed search reports
+  its HRESULT (`0x8024401C` WSUS timeout, `0x80072EE2` no network) and the
+  inventory event says "Windows Update not searched" rather than "0 pending".
 - **Installed software on Windows and macOS** (`Get-Package`,
   `system_profiler`) against NVD by CPE through a curated name → CPE map
   (`NVD_MATCHING_ENABLED`, `NVD_API_KEY`); software not in the map is counted

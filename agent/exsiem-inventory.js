@@ -16,7 +16,7 @@
 const fs = require("fs");
 const os = require("os");
 const zlib = require("zlib");
-const { execSync, execFileSync } = require("child_process");
+const { execSync, execFileSync, execFile } = require("child_process");
 const deps = require("./exsiem-deps");
 
 const PLATFORM = process.platform;
@@ -49,6 +49,19 @@ function runCollector(cmd, timeout = 5000) {
     // they produced before treating this as a hard failure.
     return { out: (e && typeof e.stdout === "string") ? e.stdout : "", complete: !wasCut(e) };
   }
+}
+
+/** runProgram without blocking: the agent keeps sending while a slow search runs. */
+function runProgramAsync(file, args, timeout) {
+  return new Promise((resolve) => {
+    try {
+      execFile(file, args, { encoding: "utf8", timeout, maxBuffer: EXEC_MAX_BUFFER, windowsHide: true }, (e, stdout) => {
+        resolve({ out: typeof stdout === "string" ? stdout : "", complete: !wasCut(e) });
+      });
+    } catch {
+      resolve({ out: "", complete: true });
+    }
+  });
 }
 
 /** runCollector without a shell: the timeout kills the program itself, not a cmd.exe in front of it. */
@@ -1213,39 +1226,17 @@ function collectWindowsPatchStatus(opts = {}) {
   );
   const windowsBuild = buildRun.complete ? parseWindowsBuildReport(buildRun.out) : null;
 
-  // Pending/missing updates via the Windows Update Agent COM API. This kicks
-  // off an online scan that is slow and may be unavailable (WSUS policy, no
-  // network, hardened builds). On ANY failure we report pendingAvailable:false
-  // and the server emits no missing-update findings — we never fabricate a
-  // clean bill of health from a scan that didn't actually run.
-  let pending = [];
-  let pendingAvailable = false;
-  const psPending = [
-    "$ErrorActionPreference='Stop';",
-    "try{",
-    "$s=New-Object -ComObject Microsoft.Update.Session;",
-    "$r=$s.CreateUpdateSearcher().Search('IsInstalled=0 and IsHidden=0');",
-    "$o=@();",
-    "foreach($u in $r.Updates){$o+=[pscustomobject]@{kb=($u.KBArticleIDs -join ',');title=$u.Title;severity=$u.MsrcSeverity;classification=(($u.Categories|ForEach-Object{$_.Name}) -join '; ')}};",
-    "@{available=$true;updates=@($o)}|ConvertTo-Json -Depth 4 -Compress",
-    "}catch{@{available=$false}|ConvertTo-Json -Compress}",
-  ].join("");
-  const pendOut = safeExec(`powershell -NoProfile -Command "${psPending}"`, 90000);
-  try {
-    const parsed = JSON.parse(pendOut.trim());
-    if (parsed && parsed.available) {
-      pendingAvailable = true;
-      const list = Array.isArray(parsed.updates) ? parsed.updates : (parsed.updates ? [parsed.updates] : []);
-      pending = list.map((u) => ({
-        kb: normalizeKb(u && u.kb),
-        title: u && u.title ? String(u.title).slice(0, 300) : null,
-        severity: u && u.severity ? String(u.severity) : null,
-        classification: u && u.classification ? String(u.classification) : null,
-      })).filter((u) => u.title || u.kb);
-    }
-  } catch {
-    pendingAvailable = false;
-  }
+  // Pending/missing updates via the Windows Update Agent (WINDOWS_UPDATE_SEARCH_SCRIPT).
+  // On ANY failure pendingAvailable is false and the server creates or resolves
+  // no pending-update finding from it — a search that did not run is not a
+  // clean bill of health. The agent's own loop uses the asynchronous twin.
+  const search = parseWindowsUpdateSearch(runProgram(
+    "powershell.exe",
+    ["-NoProfile", "-NonInteractive", "-EncodedCommand", encodePowerShell(WINDOWS_UPDATE_SEARCH_SCRIPT)],
+    opts.searchTimeoutMs > 0 ? opts.searchTimeoutMs : 90000,
+  ));
+  const pending = search.pending;
+  const pendingAvailable = search.pendingAvailable;
 
   return {
     packageManager: "windows-update",
@@ -1256,6 +1247,126 @@ function collectWindowsPatchStatus(opts = {}) {
     recentlyInstalled: installedKbs.slice(0, 50),
     osBuild,
     windowsBuild,
+    ...searchFacts(search),
+  };
+}
+
+// The Windows Update Agent search, as an administrator's own tools run it:
+// - Microsoft Update when it is registered (so SQL Server, Office MSI and
+//   Exchange updates are offered too), the host's WSUS when policy names one
+//   (reported, so a server on WSUS is recognisable), else Windows Update.
+// - Software updates only: drivers are not vulnerabilities, and Defender's
+//   definition updates (classification e0789628-…, matched by id because
+//   category names are localised) arrive several times a day.
+// - Output is UTF-8, so a localised update title arrives whole.
+// - Reboot pending and the last successful install are reported alongside.
+// - A failure prints {available:false, error:"0x… message"}: the HRESULT says
+//   why (0x8024401C WSUS timeout, 0x80072EE2 no network, …).
+// Windows PowerShell 5.1 syntax only.
+const WINDOWS_UPDATE_SEARCH_SCRIPT = [
+  "$ErrorActionPreference = 'Stop'",
+  "[Console]::OutputEncoding = New-Object System.Text.UTF8Encoding $false",
+  "$out = [ordered]@{ available = $false }",
+  "try {",
+  "  $wsus = $null",
+  "  try {",
+  "    $pol = Get-ItemProperty -Path 'HKLM:\\SOFTWARE\\Policies\\Microsoft\\Windows\\WindowsUpdate'",
+  "    $au = Get-ItemProperty -Path 'HKLM:\\SOFTWARE\\Policies\\Microsoft\\Windows\\WindowsUpdate\\AU'",
+  "    if ($au.UseWUServer -eq 1 -and $pol.WUServer) { $wsus = [string]$pol.WUServer }",
+  "  } catch { $wsus = $null }",
+  "  $out.wsus = $wsus",
+  "  try { $out.rebootRequired = [bool](New-Object -ComObject Microsoft.Update.SystemInfo).RebootRequired } catch { }",
+  "  try {",
+  "    $d = (New-Object -ComObject Microsoft.Update.AutoUpdate).Results.LastInstallationSuccessDate",
+  "    if ($d) { $out.lastInstalled = ([datetime]$d).ToUniversalTime().ToString('o') }",
+  "  } catch { }",
+  "  $session = New-Object -ComObject Microsoft.Update.Session",
+  "  $session.ClientApplicationID = 'ExSIEM Agent'",
+  "  $searcher = $session.CreateUpdateSearcher()",
+  "  $service = 'windows-update'",
+  "  if ($wsus) { $service = 'wsus' } else {",
+  "    try {",
+  "      $mu = @((New-Object -ComObject Microsoft.Update.ServiceManager).Services | Where-Object { $_.ServiceID -eq '7971f918-a847-4430-9279-4a52d1efe18d' })",
+  "      if ($mu.Count -gt 0) { $searcher.ServerSelection = 3; $searcher.ServiceID = '7971f918-a847-4430-9279-4a52d1efe18d'; $service = 'microsoft-update' }",
+  "    } catch { $service = 'windows-update' }",
+  "  }",
+  "  $out.service = $service",
+  "  $result = $searcher.Search(\"IsInstalled=0 and IsHidden=0 and Type='Software'\")",
+  "  $list = New-Object System.Collections.ArrayList",
+  "  foreach ($u in $result.Updates) {",
+  "    $cats = @($u.Categories)",
+  "    if (@($cats | Where-Object { [string]$_.CategoryID -eq 'e0789628-ce08-4437-be74-2495b842f43b' }).Count -gt 0) { continue }",
+  "    $released = $null",
+  "    try { if ($u.LastDeploymentChangeTime) { $released = ([datetime]$u.LastDeploymentChangeTime).ToString('yyyy-MM-dd') } } catch { }",
+  "    $null = $list.Add([pscustomobject]@{ kb = (@($u.KBArticleIDs) -join ','); title = [string]$u.Title; severity = [string]$u.MsrcSeverity; classification = ((@($cats | ForEach-Object { [string]$_.Name })) -join '; '); released = $released })",
+  "  }",
+  "  $out.updates = @($list)",
+  "  $out.available = $true",
+  "} catch {",
+  "  $out.available = $false",
+  "  $out.error = ('0x{0:X8} {1}' -f $_.Exception.HResult, [string]$_.Exception.Message).Trim()",
+  "}",
+  "$out | ConvertTo-Json -Depth 4 -Compress",
+].join("\n");
+
+/**
+ * The search script's run ({out, complete}) → { pendingAvailable, pending,
+ * service, wsus, rebootRequired, lastInstalled, searchError }. A run cut off
+ * at its limit, or output that does not parse, is not a search that completed.
+ * Pure.
+ */
+function parseWindowsUpdateSearch(run) {
+  const none = (error) => ({ pendingAvailable: false, pending: [], service: null, wsus: null, rebootRequired: null, lastInstalled: null, searchError: error });
+  if (!run || run.complete === false) return none("the search did not finish within its time limit");
+  let o;
+  try { o = JSON.parse(String(run.out || "").replace(/^\uFEFF/, "").trim()); } catch { return none("the search printed no result"); }
+  if (!o || typeof o !== "object") return none("the search printed no result");
+  const str = (v, n = 300) => (typeof v === "string" && v.trim() ? v.trim().slice(0, n) : null);
+  const facts = {
+    service: ["wsus", "microsoft-update", "windows-update"].includes(o.service) ? o.service : null,
+    wsus: str(o.wsus, 200),
+    rebootRequired: typeof o.rebootRequired === "boolean" ? o.rebootRequired : null,
+    lastInstalled: str(o.lastInstalled, 40),
+  };
+  if (o.available !== true) return { ...none(str(o.error) || "Windows Update could not be searched"), ...facts };
+  const list = Array.isArray(o.updates) ? o.updates : (o.updates ? [o.updates] : []);
+  const pending = list.map((u) => ({
+    kb: normalizeKb(u && u.kb),
+    title: str(u && u.title),
+    severity: str(u && u.severity, 40),
+    classification: str(u && u.classification),
+    released: str(u && u.released, 10),
+  })).filter((u) => u.title || u.kb);
+  return { pendingAvailable: true, pending, ...facts, searchError: null };
+}
+
+/** The search's facts the patch status carries besides the pending list. */
+function searchFacts(search) {
+  return { updateService: search.service, wsusServer: search.wsus, rebootRequired: search.rebootRequired, lastInstalled: search.lastInstalled, searchError: search.searchError };
+}
+
+/**
+ * collectWindowsPatchStatus without blocking the agent: each PowerShell run is
+ * asynchronous, and the search may take as long as a first online scan does
+ * (opts.searchTimeoutMs, default 10 minutes).
+ */
+async function collectWindowsPatchStatusAsync(opts = {}) {
+  const ps = (script, ms) => runProgramAsync("powershell.exe", ["-NoProfile", "-NonInteractive", "-EncodedCommand", encodePowerShell(script)], ms);
+  const hot = await ps("Get-HotFix | Select-Object -ExpandProperty HotFixID", 30000);
+  const installedKbs = hot.out.trim().split(/\r?\n/).map((l) => l.trim()).filter((l) => /^KB/i.test(l));
+  const buildRun = await ps(WINDOWS_BUILD_SCRIPT, opts.buildTimeoutMs > 0 ? opts.buildTimeoutMs : 15000);
+  const windowsBuild = buildRun.complete ? parseWindowsBuildReport(buildRun.out) : null;
+  const search = parseWindowsUpdateSearch(await ps(WINDOWS_UPDATE_SEARCH_SCRIPT, opts.searchTimeoutMs > 0 ? opts.searchTimeoutMs : 600000));
+  return {
+    packageManager: "windows-update",
+    upgradable: search.pending.map((u) => u.kb || u.title).filter(Boolean),
+    pending: search.pending,
+    pendingAvailable: search.pendingAvailable,
+    installedKbs,
+    recentlyInstalled: installedKbs.slice(0, 50),
+    osBuild: windowsBuild ? windowsBuild.build : null,
+    windowsBuild,
+    ...searchFacts(search),
   };
 }
 
@@ -1353,6 +1464,17 @@ function describeMacOs(_productName, productVersion, buildVersion, kernelRelease
 }
 
 function collectInventory() {
+  return { ...inventoryWithoutPatches(), patches: collectPatchStatus() };
+}
+
+/** collectInventory, with the Windows Update search run without blocking the agent. */
+async function collectInventoryAsync(opts = {}) {
+  const base = inventoryWithoutPatches();
+  base.patches = PLATFORM === "win32" ? await collectWindowsPatchStatusAsync(opts) : collectPatchStatus();
+  return base;
+}
+
+function inventoryWithoutPatches() {
   const pk = collectPackagesDetailed();
   return {
     hostname: os.hostname(),
@@ -1363,13 +1485,16 @@ function collectInventory() {
     packagesComplete: pk.complete,
     ports: collectListeningPorts(),
     users: collectUsers(),
-    patches: collectPatchStatus(),
     firewall: collectFirewallStatus(),
   };
 }
 
 module.exports = {
   collectInventory,
+  collectInventoryAsync,
+  collectWindowsPatchStatusAsync,
+  WINDOWS_UPDATE_SEARCH_SCRIPT,
+  parseWindowsUpdateSearch,
   collectPackages,
   collectPackagesDetailed,
   runCollector,

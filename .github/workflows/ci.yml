@@ -2040,6 +2040,9 @@ jobs:
         name: 'A Windows host behind on updates carries every CVE it lacks: the agent reads the full build (UBR) from the registry'
         run: npx tsx tests/a-windows-host-behind-on-updates-carries-every-cve-it-lacks.test.ts
       - if: *j4s4
+        name: 'A Windows server on WSUS, or whose update search failed, is assessed from its build (WIN-OS-BEHIND); the search runs without blocking'
+        run: npx tsx tests/a-windows-server-on-wsus-is-assessed-from-its-build.test.ts
+      - if: *j4s4
         name: Windows event channels (cursor per channel, whitelisted specs, ship once, resume after restart, no Sysmon double-ship)
         run: npx tsx tests/agent-winlog-channels.test.ts
       - if: *j4s4

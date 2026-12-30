@@ -4388,7 +4388,9 @@ async function scanInventory() {
   if (!config.enableInventory) return false;
 
   try {
-    const data = inventory.collectInventory();
+    // The Windows Update search can take minutes on a first online scan; it
+    // runs asynchronously so heartbeats and telemetry keep flowing meanwhile.
+    const data = await inventory.collectInventoryAsync();
 
     // Application-dependency (SCA) scan — only when enabled. Walks deployed
     // code roots for lockfiles and Java archives (no code execution, no
@@ -4414,7 +4416,9 @@ async function scanInventory() {
         `${data.users.length} local users` +
         (data.users.some((u) => typeof u.canLogin === "boolean")
           ? ` (${data.users.filter((u) => u.canLogin !== false).length} able to log in)` : "") +
-        `, ${data.patches.upgradable?.length ?? 0} pending updates, ` +
+        (PLATFORM === "win32" && data.patches.pendingAvailable !== true
+          ? `, Windows Update not searched (${data.patches.searchError || "unknown reason"}), `
+          : `, ${data.patches.upgradable?.length ?? 0} pending updates, `) +
         `firewall ${data.firewall.active === null ? "unknown" : data.firewall.active ? "active" : "inactive"}` +
         (config.enableDepScan ? `, ${depResult.dependencies.length} app dependencies` : ""),
       source: "asset-inventory",
@@ -4426,6 +4430,13 @@ async function scanInventory() {
         portCount: data.ports.length,
         userCount: data.users.length,
         pendingUpdates: data.patches.upgradable?.length ?? 0,
+        ...(PLATFORM === "win32" ? {
+          updatesSearched: data.patches.pendingAvailable === true,
+          updateService: data.patches.updateService || null,
+          updateSearchError: data.patches.searchError || null,
+          windowsBuild: data.patches.windowsBuild ? data.patches.windowsBuild.build : null,
+          rebootRequired: data.patches.rebootRequired ?? null,
+        } : {}),
         firewallActive: data.firewall.active,
         firewallBackend: data.firewall.backend,
         ...(config.enableDepScan ? {

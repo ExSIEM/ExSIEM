@@ -123,6 +123,8 @@ jobs:
         run: npx tsx tests/the-server-starts-where-node-refuses-reuseport.test.ts
       - name: 'Windows agent window and confirmation: status.json from the real agent, the GUI-subsystem icon copy, the window scripts parse under Windows PowerShell'
         run: npx tsx tests/the-windows-agent-has-a-window-and-confirms-its-install.test.ts
+      - name: 'Windows patch assessment: the Windows Update search script parses under Windows PowerShell; a server on WSUS is assessed from its build'
+        run: npx tsx tests/a-windows-server-on-wsus-is-assessed-from-its-build.test.ts
       - name: 'Windows executable: built from the runner''s own node.exe (signature stripped), run, installed as a SYSTEM scheduled task, config DACL read back with icacls, uninstalled'
         run: npx tsx tests/agent-exe-build.test.ts
       - name: 'Installer generators: the PowerShell installers parse under Windows PowerShell 5.1; the shell installers pass bash -n'
