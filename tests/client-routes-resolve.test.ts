@@ -104,6 +104,15 @@ function normalize(raw: string): string {
 
 const unresolved = new Map<string, string[]>();
 let refCount = 0;
+// The agent console (agent/exsiem-console.js) is a server of its own, on the
+// endpoint's loopback address: its page and its CLI call ITS routes, not
+// ExSIEM's. Exempt exactly the routes its router serves (p === "/api/..."),
+// in that file only, so a path it calls but does not serve still fails here.
+const CONSOLE_FILE = join("agent", "exsiem-console.js");
+const consoleSrc = read(CONSOLE_FILE);
+const consoleRoutes = new Set([...consoleSrc.matchAll(/\bp === "(\/api\/[a-z-]+)"/g)].map((m) => m[1]));
+const consoleActionPrefix = /p\.startsWith\("\/api\/action\/"\)|\/\^\\\/api\\\/action\\\//.test(consoleSrc);
+ok(consoleRoutes.size >= 4 && consoleActionPrefix, `the agent console's own routes are read from its router (${[...consoleRoutes].join(", ")}${consoleActionPrefix ? ", /api/action/:id" : ""})`);
 for (const f of [...walk("client/src", [".ts", ".tsx"]), ...walk("agent", [".js", ".ts"])]) {
   const lines = read(f).split("\n");
   lines.forEach((line, i) => {
@@ -118,6 +127,7 @@ for (const f of [...walk("client/src", [".ts", ".tsx"]), ...walk("agent", [".js"
       refCount++;
       const norm = normalize(raw);
       if (PRECISELY_CHECKED.has(norm)) continue;
+      if (f === CONSOLE_FILE && (consoleRoutes.has(norm) || (consoleActionPrefix && (norm === "/api/action" || norm === "/api/action/:p")))) continue;
       if (resolves(norm)) continue;
       // default queryFn joins extra queryKey elements into path segments
       if (/queryKey:\s*\[/.test(trimmed) && (resolves(norm + "/:p") || resolves(norm + "/:p/:p"))) continue;
