@@ -11,12 +11,22 @@
  * The agent's own queue functions are run here, cut from agent/exsiem-agent.js
  * by name (so this tests the shipped code, not a copy), with delivery stubbed.
  *
+ * flushQueue also writes detailed delivery logging when the local console
+ * switches it on (exsiem-console.js createDebugSwitch). The harness had no
+ * such switch, so the first delivered batch threw inside flushQueue's own
+ * try, was handled as a failed delivery and stopped the drain: this test went
+ * red on main when the console landed. The harness now carries the real
+ * switch, and part 4 runs the drain with it on.
+ *
  * Run: npx tsx tests/a-trap-alert-does-not-wait-behind-bulk-telemetry.test.ts
  */
 import { readFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import vm from "node:vm";
+import { createRequire } from "node:module";
+
+const { createDebugSwitch } = createRequire(import.meta.url)("../agent/exsiem-console.js");
 
 const ROOT = join(dirname(fileURLToPath(import.meta.url)), "..");
 const src = readFileSync(join(ROOT, "agent/exsiem-agent.js"), "utf8");
@@ -38,9 +48,13 @@ function cut(name: string): string {
   return src.slice(m.index, i + 1);
 }
 
-function harness(opts: { failFirstSend?: boolean; spool?: boolean; maxMem?: number } = {}) {
+function harness(opts: { failFirstSend?: boolean; spool?: boolean; maxMem?: number; debug?: boolean } = {}) {
   const sent: any[][] = [];
   const spooled: any[][] = [];
+  const debugLines: string[] = [];
+  // The shipped switch, off unless a test turns it on, as in a running agent.
+  const debugSwitch = createDebugSwitch();
+  if (opts.debug) debugSwitch.set(true);
   let sends = 0;
   const ctx: any = {
     logQueue: [], urgentHead: 0, urgentFlushScheduled: false, flushInProgress: false,
@@ -52,6 +66,8 @@ function harness(opts: { failFirstSend?: boolean; spool?: boolean; maxMem?: numb
     spoolFailedBatch: (b: any[]) => { spooled.push(b); return true; },
     reportEventLoss: () => {},
     drainSpool: async () => {},
+    debugSwitch,
+    console: { log: (m: string) => { debugLines.push(String(m)); } },
     flushCalls: 0,
     sendWithRetry: async (_u: string, _m: string, batch: any[]) => {
       sends++;
@@ -62,13 +78,13 @@ function harness(opts: { failFirstSend?: boolean; spool?: boolean; maxMem?: numb
     immediates: [] as Array<() => void>,
   };
   vm.createContext(ctx);
-  vm.runInContext(`${cut("isUrgentEvent")}\n${cut("pushToQueue")}\n${cut("flushQueue")}\n` +
+  vm.runInContext(`${cut("isUrgentEvent")}\n${cut("pushToQueue")}\n${cut("flushQueue")}\n${cut("dbg")}\n${cut("summariseSources")}\n` +
     "this.isUrgentEvent = isUrgentEvent; this.pushToQueue = pushToQueue; this.flushQueue = flushQueue;", ctx);
   // The real flushQueue, but count the immediate flushes the urgent path asks for.
   const realFlush = ctx.flushQueue;
   ctx.flushQueue = async () => { ctx.flushCalls++; return realFlush(); };
   vm.runInContext("flushQueue = this.flushQueue;", ctx);
-  return { ctx, sent, spooled };
+  return { ctx, sent, spooled, debugLines };
 }
 const bulk = (i: number) => ({ message: `exec: p${i}.exe`, source: "process-exec", level: "info", category: "process" });
 const trap = (n: string) => ({ message: `Canary file ${n} was modified`, source: "decoy", level: "error", category: "deception" });
@@ -111,6 +127,24 @@ console.log("\n3. memory overflow spills bulk to the disk spool, never the urgen
   for (let i = 0; i < 200; i++) ctx.pushToQueue(bulk(i));
   ok(spooled.length >= 1 && spooled.every((b) => b.every((e: any) => e.category !== "deception")), `${spooled.length} spilled batch(es), none holding the trap hit`);
   ok(ctx.logQueue[0].message.includes("c.txt") && ctx.urgentHead === 1, "the trap hit is still first in memory");
+}
+
+console.log("\n4. detailed delivery logging, switched on from the console, changes nothing about delivery");
+{
+  const quiet = harness();
+  const loud = harness({ debug: true });
+  for (const h of [quiet, loud]) {
+    for (let i = 0; i < 250; i++) h.ctx.pushToQueue(bulk(i));
+    h.ctx.pushToQueue(trap("d.txt"));
+    h.ctx.immediates.length = 0;
+    await h.ctx.flushQueue();
+  }
+  ok(quiet.debugLines.length === 0, "off (as an agent starts): nothing is written");
+  ok(loud.ctx.logQueue.length === 0 && loud.ctx.urgentHead === 0 && loud.ctx.stats.totalSent === 251 && loud.ctx.stats.lastError === null,
+    `on: the queue still drains, nothing is counted as a failed delivery (${loud.ctx.logQueue.length} left, ${loud.ctx.stats.totalSent} sent, error ${loud.ctx.stats.lastError})`);
+  ok(JSON.stringify(loud.sent) === JSON.stringify(quiet.sent), `…in the same batches, in the same order (${loud.sent.length} batches)`);
+  ok(loud.debugLines.length === loud.sent.length && /^\[debug\] delivered 100 event\(s\) in \d+ ms \(151 still queued; sources: process-exec 99, decoy 1\)$/.test(loud.debugLines[0]),
+    `…and each batch is logged with its size, timing and sources (${loud.debugLines[0]})`);
 }
 
 console.log(`\n${failed ? "✗" : "✓"} a-trap-alert-does-not-wait-behind-bulk-telemetry: ${passed} passed, ${failed} failed`);
