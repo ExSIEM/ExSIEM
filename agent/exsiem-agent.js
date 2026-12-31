@@ -78,7 +78,7 @@ const dns = require("dns");
 // ── Version ───────────────────────────────────────────────────────────────────
 // MUST match server/agentInstaller.ts AGENT_VERSION — the signed self-upgrade
 // version endpoint advertises the server's and this value is semver-compared.
-const AGENT_VERSION = "1.29.7";
+const AGENT_VERSION = "1.29.8";
 const PLATFORM = process.platform; // "linux" | "win32" | "darwin" | "aix"
 
 // The agent's recent log lines, for the local console (exsiem-console.js).

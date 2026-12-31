@@ -15,7 +15,7 @@
 # per-agent copies with the URL and key baked in from the Agents page).
 #
 #   bash tools/fetch-agent-msi.sh                    # from the release for VERSION
-#   bash tools/fetch-agent-msi.sh --from ./ExSIEMAgent-1.29.7.msi   # a file you already have
+#   bash tools/fetch-agent-msi.sh --from ./ExSIEMAgent-1.29.8.msi   # a file you already have
 #   EXSIEM_AGENT_DIST_DIR=/srv/exsiem/agent-dist bash tools/fetch-agent-msi.sh
 #
 # The public release repository needs no credential, and none is sent to it.

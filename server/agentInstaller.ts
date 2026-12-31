@@ -26,7 +26,7 @@ import { buildMacPkg, PKG_CONTENT_TYPE, PKG_DOWNLOAD_FILENAME } from "./agentPkg
 // The canonical agent runtime version. MUST match AGENT_VERSION in
 // agent/exsiem-agent.js — the signed self-upgrade version endpoint
 // (GET /api/agents/version) advertises this and agents semver-compare it.
-export const AGENT_VERSION = "1.29.7";
+export const AGENT_VERSION = "1.29.8";
 // Every local module the agent entry point can reach, transitively.
 //
 // THIS LIST IS NOT DOCUMENTATION — it is the shipping manifest. Every generated
