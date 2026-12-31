@@ -11,6 +11,7 @@ import {
 import { parseAzureADSignIn } from "./pack02-sonicwall";
 import { cefDeviceTime, leefDevTime } from "./cefLeefTime";
 import { defenderNetworkEnds } from "./defenderNetworkEnds";
+import { panTrafficMessageParts } from "./panTrafficMessage";
 import { parseAzureBlobJson, parseAzureNSGFlowJson } from "./pack12-batch-80-json-parsers";
 import { parseWindowsCredentialAccess, parseWindowsPowerShellEvent } from "./pack13-juniper-fortinac-varonis-proofpoint-tap-mime";
 import { parseAzureFirewallJson, parseGoogleCloudIDSJson } from "./pack14-more-endpoint-email-security";
@@ -2757,12 +2758,7 @@ export function parsePaloAlto(line: string): NormalizedLog | null {
   const panSevRaw = fields[34]?.trim().toLowerCase() || "";
   const panSev = /^(?:critical|high|medium|low|informational)$/.test(panSevRaw) ? panSevRaw : "";
 
-  const panTrafficBits = logType === "TRAFFIC" && fields.length >= 34 ? [
-    /^\d{1,5}$/.test(fields[25]?.trim() ?? "") ? `dport=${fields[25].trim()}` : "",
-    /^[a-z0-9][a-z0-9._-]{0,63}$/i.test(fields[14]?.trim() ?? "") ? `app=${fields[14].trim()}` : "",
-    /^\d+$/.test(fields[32]?.trim() ?? "") ? `bytes_sent=${fields[32].trim()}` : "",
-    /^\d+$/.test(fields[33]?.trim() ?? "") ? `bytes_received=${fields[33].trim()}` : "",
-  ].filter(Boolean) : [];
+  const panTrafficBits = panTrafficMessageParts(logType, fields);
 
   const base = {
     timestamp,
@@ -2778,14 +2774,7 @@ export function parsePaloAlto(line: string): NormalizedLog | null {
               panMisc ? `uri=${panMisc}` : "",
               fields[30]?.trim() ? `action=${fields[30].trim()}` : "",
               fields[7]?.trim() && fields[8]?.trim() ? `${fields[7].trim()} → ${fields[8].trim()}` : "",
-              // A TRAFFIC record's substance is WHAT left and HOW MUCH: the
-              // destination port, the App-ID and the byte counters. They were
-              // read into `fields` below and never reached the message, and
-              // detection rules read the message — so a 6 GB upload to an
-              // unknown host and a Tor session on 9001 rendered identically to
-              // a page load, and "Large Outbound Data Transfer" and "Tor Exit
-              // Node Communication" could never fire on a Palo Alto firewall.
-              // Each value is validated as the `fields` reads below are.
+              // A TRAFFIC record's port, App-ID and bytes (panTrafficMessage.ts).
               ...panTrafficBits,
               // Fall back to the old behaviour only when nothing above matched,
               // so a record in a layout this does not recognise is no worse off.

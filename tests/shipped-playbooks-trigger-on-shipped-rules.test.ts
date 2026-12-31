@@ -119,10 +119,11 @@ ok(unreachable.length === KNOWN_UNREACHABLE.length,
   `…and the known two still are — if one became reachable, take it off the list (${unreachable.length})`);
 
 console.log("\n5. the engine uses this matcher, with what it needs");
-const engine = read("server/soarEngine.ts"), pipeline = read("server/realtimePipeline.ts");
+const engine = read("server/soarEngine.ts"), pipeline = read("server/realtimePipeline.ts"), handoff = read("server/alertSoarContext.ts");
 ok(/if \(!playbookTriggerMatches\(playbook\.triggerConditions, entity\)\) continue;/.test(engine),
   "checkPlaybookTriggers decides with playbookTriggerMatches");
-ok(/canonicalCategory: \(alert as any\)\.category,/.test(pipeline) && /ruleName: rule\.name,/.test(pipeline) && /ruleAlertTitle: rule\.alertTitle \?\? null,/.test(pipeline),
+ok(/const soarContext = alertSoarContext\(alert, rule, triggerLog\)/.test(pipeline)
+  && /canonicalCategory: \(alert as any\)\.category,/.test(handoff) && /ruleName: rule\.name,/.test(handoff) && /ruleAlertTitle: rule\.alertTitle \?\? null,/.test(handoff),
   "the correlation alert hands it the canonical category, the rule's name and its declared title");
 ok(/alertTitle: rule\.alertTitle \? internText\(rule\.alertTitle\) : null,/.test(pipeline),
   "the rule cache keeps each rule's declared title");

@@ -40,6 +40,7 @@ import { LiteralPrefilter, extractRequiredSet } from "./lib/literalPrefilter";
 import { wsManager } from "./websocket";
 import { isOtlpExportActive, exportAlert } from "./otlpExporter";
 import { checkPlaybookTriggers } from "./soarEngine";
+import { alertSoarContext } from "./alertSoarContext";
 import { db, pool } from "./db";
 import { recordRuleVersion } from "./ruleVersioning";
 import { correlationRules, alerts, offenses, iocEntries, aiInsights as aiInsightsTable, securityAuditEvents } from "@shared/schema";
@@ -4940,30 +4941,8 @@ async function createAlertFromRule(rule: CompiledRule, triggerLog: BatchLogEntry
       plog.warn(`WebSocket alert broadcast failed: ${err?.message ?? String(err)}`, { stack: err?.stack });
     }
 
-    // Check SOAR playbook triggers — enrich alert with trigger log fields for variable resolution
-    const soarContext = {
-      ...alert,
-      // The alert row's category is the synthetic "other" (hard-coded in the
-      // INSERT above), so category-based playbook triggers (alertCategory /
-      // alertCategories, e.g. the out-of-box "Brute Force" / "C2 Communication"
-      // packs) matched NOTHING on correlation detections — the primary
-      // auto-containment path silently never ran. Surface the rule's DETECTION
-      // category (output_category, whose values are exactly those playbook
-      // strings) so those triggers fire. Mirrors the suppression path, which was
-      // already fixed to read the real category rather than "other".
-      category: rule.outputCategory || (alert as any).category,
-      // …and the alert's own category (malware, intrusion, dos …), which most
-      // shipped bindings are written in, plus the rule's name and declared
-      // title, which ruleNames bindings name. See playbookTriggerMatches.
-      canonicalCategory: (alert as any).category,
-      ruleName: rule.name,
-      ruleAlertTitle: rule.alertTitle ?? null,
-      sourceIp: triggerLog.sourceIp || triggerLog.source,
-      hostname: triggerLog.source,
-      user: (triggerLog as any).user,
-      source_ip: triggerLog.sourceIp || triggerLog.source,
-      network_destination: triggerLog.destinationIp,
-    };
+    // Check SOAR playbook triggers: the alert, plus what triggers and steps read (alertSoarContext).
+    const soarContext = alertSoarContext(alert, rule, triggerLog);
     // A simulated (purple-team drill) alert must not trigger real SOAR response
     // actions (block_ip / isolate_host) or page the SOC — it still persists,
     // tagged "simulated", as the drill record and feeds the coverage scorer.

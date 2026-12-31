@@ -8341,7 +8341,7 @@ function goCaseWords(src: string, probe: string): string[] {
   // for category-based playbook triggers to match — otherwise alertCategory
   // triggers (the out-of-box "Brute Force"/"C2 Communication" packs) compare
   // against "other" and the primary auto-containment path never fires.
-  ok(/category: rule\.outputCategory \|\| \(alert as any\)\.category/.test(rp),
+  ok(/category: rule\.outputCategory \|\| \(alert as any\)\.category/.test(read("server/alertSoarContext.ts")) && /const soarContext = alertSoarContext\(alert, rule, triggerLog\)/.test(rp),
     "realtimePipeline: soarContext.category = rule.outputCategory (detection category), not the synthetic 'other' — so category-based playbook triggers fire");
   // The compiled rule must carry outputCategory from the DB for the above to work.
   ok(/outputCategory\?: string \| null;/.test(rp) && /outputCategory: rule\.outputCategory \?\? null/.test(rp),
@@ -20070,7 +20070,7 @@ function goCaseWords(src: string, probe: string): string[] {
   ok(titles.length > 1000, `868: the shipped alert titles were actually read  [${titles.length}]`);
   // The engine's own matcher, quoted rather than paraphrased.
   const engine = read("server/soarEngine.ts");
-  ok(/const names = \[entity\.title, entity\.ruleName, entity\.ruleAlertTitle\]/.test(engine) && /ruleAlertTitle: rule\.alertTitle/.test(read("server/realtimePipeline.ts")),
+  ok(/const names = \[entity\.title, entity\.ruleName, entity\.ruleAlertTitle\]/.test(engine) && /ruleAlertTitle: rule\.alertTitle/.test(read("server/alertSoarContext.ts")),
     "868: …and the engine matches ruleNames against the rule's declared title, which is what this gate assumes");
   const wordStart = (t: string, n: string) => { for (let i = t.indexOf(n); i >= 0; i = t.indexOf(n, i + 1)) if (i === 0 || !/[a-z0-9]/.test(t[i - 1]) || !/[a-z0-9]/.test(n[0])) return true; return false; };
 
