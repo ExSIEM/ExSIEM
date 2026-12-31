@@ -43,6 +43,7 @@ import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import pg from "pg";
+import { freePort } from "./_free-port";
 
 const [BASE, EMAIL, PASSWORD] = process.argv.slice(2).filter((a) => !a.startsWith("--"));
 if (!BASE || !EMAIL || !PASSWORD || !process.env.DATABASE_URL) { console.log("usage: DATABASE_URL=… npx tsx tests/linux-agent-features-end-to-end.test.ts <base-url> <email> <password>"); process.exit(2); }
@@ -123,9 +124,12 @@ const CRON = `/etc/cron.d/exsiem-lane-${RUN}`;
 const UNIT = `/etc/systemd/system/exsiem-lane-${RUN}.service`;
 const USER = `exl${RUN.slice(-6)}`;
 const FW_ADDR = "203.0.113.77";      // RFC 5737 documentation addresses
-const FW_PORT = 30000 + Math.floor(Math.random() * 9000);
+// Ports the kernel says are unused, so the lane can run beside another copy of
+// itself (tests/tests-bind-ephemeral-ports.test.ts). FW_PORT is only named in a
+// firewall rule; DECOY_PORT is where the agent listens.
+const FW_PORT = await freePort();
 const BLOCK_ADDR = "198.51.100.200";
-const DECOY_PORT = 40000 + Math.floor(Math.random() * 9000);
+const DECOY_PORT = await freePort();
 const MINER = `/tmp/xmrig-${RUN}`;
 let agentProc: ChildProcess | null = null;
 let hadSystemd = false;
