@@ -4042,6 +4042,7 @@ const SELFPROTECT_RUNTIME_FILES = [
   "exsiem-persist-remove.js",
   "exsiem-decoy.js",
   "exsiem-statusfile.js",
+  "exsiem-console.js",
   "exsiem-aiclient.js",
   "sca-policies/linux-baseline.json",
 ];

@@ -18,7 +18,7 @@
  *   sudo exsiem-console run <action> pull-config | flush | inventory | sca | rootcheck
  *   sudo exsiem-console debug on|off detailed delivery logging, for 30 minutes
  *
- * (On Windows: ExSIEMAgent.exe --console, or "Agent console" in the icon's
+ * (On Windows: ExSIEMAgent.exe --agent-console, or "Agent console" in the icon's
  * menu; both ask for Administrator.)
  *
  * WHO CAN USE IT. Only someone who can read console.json, which the agent
@@ -320,7 +320,7 @@ const PAGE_HTML = `<!DOCTYPE html>
 <header><h1>ExSIEM agent console</h1><span id="host"></span><span id="conn" class="pill">…</span></header>
 <nav><button data-tab="overview" class="on">Overview</button><button data-tab="modules">Modules</button><button data-tab="settings">Settings</button><button data-tab="logs">Log</button><button data-tab="tools">Debug tools</button></nav>
 <main>
-<section id="nokey" hidden><h2>This page needs its key</h2><p>Open the address that <code>sudo exsiem-console</code> prints on this machine (on Windows: <code>ExSIEMAgent.exe --console</code>, or <em>Agent console</em> in the icon's menu). The key changes every time the agent starts.</p></section>
+<section id="nokey" hidden><h2 id="nokeyhead">This page needs its key</h2><p>Open the address that <code>sudo exsiem-console</code> prints on this machine (on Windows: <code>ExSIEMAgent.exe --agent-console</code>, or <em>Agent console</em> in the icon's menu). The key changes every time the agent starts.</p></section>
 <section id="overview" class="tab"><div id="facts" class="grid"></div></section>
 <section id="modules" class="tab" hidden><input id="modfilter" placeholder="Filter modules"><table><thead><tr><th>Module</th><th>State</th></tr></thead><tbody id="modrows"></tbody></table></section>
 <section id="settings" class="tab" hidden><p class="note">Settings are read-only here. <b>central</b> ones are changed in ExSIEM (Agents → Configure) and arrive signed; <b>local</b> ones come from agent-config.json or the service's environment. Secrets show only as (set).</p><input id="setfilter" placeholder="Filter settings"><table><thead><tr><th>Setting</th><th>Value</th><th>From</th></tr></thead><tbody id="setrows"></tbody></table></section>
@@ -357,9 +357,17 @@ const PAGE_JS = `"use strict";
   function el(tag, cls, text) { var e = document.createElement(tag); if (cls) e.className = cls; if (text !== undefined) e.textContent = text; return e; }
   function api(method, p, body) {
     return fetch(p, { method: method, headers: { "Authorization": "Bearer " + key, "Content-Type": "application/json" }, body: body ? JSON.stringify(body) : undefined, cache: "no-store" })
-      .then(function (r) { return r.json().then(function (j) { if (!r.ok) throw new Error(j.error || ("HTTP " + r.status)); return j; }); });
+      .then(function (r) { return r.json().catch(function () { return {}; }).then(function (j) { if (!r.ok) { var e = new Error(j.error || ("HTTP " + r.status)); e.status = r.status; throw e; } return j; }); },
+        function () { var e = new Error("The agent is not answering: it is stopped, or restarting"); e.status = 0; throw e; });
   }
-  if (!key) { $("nokey").hidden = false; document.querySelectorAll(".tab").forEach(function (s) { s.hidden = true; }); return; }
+  // A new address pasted into this tab changes only the #fragment, which
+  // reloads nothing: read the new key.
+  window.addEventListener("hashchange", function () { if (/[#&]t=[0-9a-f]{64}/i.test(location.hash)) location.reload(); });
+  function needKey(heading) {
+    if (heading) $("nokeyhead").textContent = heading;
+    $("nokey").hidden = false; document.querySelectorAll(".tab").forEach(function (s) { s.hidden = true; });
+  }
+  if (!key) { needKey(); return; }
   var tab = "overview";
   document.querySelectorAll("nav button").forEach(function (b) {
     b.onclick = function () { tab = b.dataset.tab; document.querySelectorAll("nav button").forEach(function (x) { x.classList.toggle("on", x === b); });
@@ -429,14 +437,26 @@ const PAGE_JS = `"use strict";
   $("dbgoff").onclick = function () { api("POST", "/api/debug", { on: false }).then(function (r) { renderDebug(r.debug); }); };
   ["modfilter"].forEach(function (id) { $(id).oninput = renderModules; });
   $("setfilter").oninput = renderSettings; $("logfilter").oninput = renderLogs; $("lvl").onchange = renderLogs;
-  function fail(e) { var c = $("conn"); c.textContent = e.message; c.className = "pill bad"; }
+  var timer = null, stopped = false;
+  function fail(e) {
+    var c = $("conn"); c.textContent = e.message; c.className = "pill bad";
+    // A refused key stays refused (the agent restarted, so the key changed):
+    // say so and stop asking: retrying it would count towards the lockout
+    // that also shuts out whoever holds the new key.
+    if (e.status === 401 || e.status === 429) {
+      stopped = true; if (timer) clearInterval(timer);
+      try { sessionStorage.removeItem("exsiem-console-key"); } catch (x) {}
+      c.textContent = e.status === 401 ? "Key refused" : "Locked for a minute";
+      needKey(e.status === 401 ? "This key is no longer valid: the agent has restarted since it was printed" : "Too many wrong keys: the console is locked for a minute");
+    }
+  }
   function refresh() {
     var p = overview();
     if (tab === "settings") p = p.then(settings);
     if (tab === "logs") p = p.then(logs);
     p.catch(fail);
   }
-  refresh(); setInterval(function () { if (!document.hidden) refresh(); }, 5000);
+  refresh(); timer = setInterval(function () { if (!document.hidden && !stopped) refresh(); }, 5000);
 })();
 `;
 

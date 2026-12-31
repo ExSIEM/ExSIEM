@@ -363,7 +363,10 @@ try {
   const rebind = sh(`curl -s -o /dev/null -w '%{http_code}' -H 'Host: attacker.example' -H 'Authorization: Bearer ${st.token}' http://127.0.0.1:${st.port}/api/overview`);
   ok(page.out === "200" && noKey.out === "401" && rebind.out === "421", `the page loads (${page.out}); the API refuses no key (${noKey.out}) and a foreign Host (${rebind.out})`);
   const lsn = sh(`ss -ltnH 'sport = :${st.port}'`);
-  ok(/127\.0\.0\.1:/.test(lsn.out) && !/0\.0\.0\.0:|\*:|\[::\]:/.test(lsn.out), `it listens on 127.0.0.1 only (${lsn.out.split(/\s+/)[3] ?? "?"})`);
+  // ss -ltnH: State Recv-Q Send-Q Local:Port Peer:Port — only the local column
+  // counts (the peer column of a listener reads 0.0.0.0:*).
+  const locals = lsn.out.split("\n").filter(Boolean).map((l) => l.trim().split(/\s+/)[3] ?? "");
+  ok(locals.length > 0 && locals.every((a) => a.startsWith("127.0.0.1:")), `it listens on 127.0.0.1 only (${locals.join(", ") || "not listed"})`);
 } catch (e: any) {
   ok(false, `the lane stopped: ${e?.message ?? e}`);
 } finally {

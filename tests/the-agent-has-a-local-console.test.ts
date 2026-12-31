@@ -83,7 +83,9 @@ async function main() {
 
     // only on the loopback address
     const lsof = spawnSync("ss", ["-ltnH", `sport = :${port}`], { encoding: "utf8" });
-    if (lsof.status === 0 && lsof.stdout.trim()) ok(/127\.0\.0\.1:/.test(lsof.stdout) && !/0\.0\.0\.0:|\*:/.test(lsof.stdout), `it listens on 127.0.0.1 only (${lsof.stdout.trim().split(/\s+/)[3]})`);
+    // Only the local column counts: a listener's peer column reads 0.0.0.0:*.
+    const locals = (lsof.stdout || "").split("\n").filter(Boolean).map((l) => l.trim().split(/\s+/)[3] ?? "");
+    if (lsof.status === 0 && locals.length) ok(locals.every((a) => a.startsWith("127.0.0.1:")), `it listens on 127.0.0.1 only (${locals.join(", ")})`);
     else ok(true, "(ss not available — the bind address is checked in the source below)");
     ok(/listen\([^)]*"127\.0\.0\.1"/.test(readFileSync(join(ROOT, "agent/exsiem-console.js"), "utf8")), "…the source binds 127.0.0.1, nothing wider");
 
@@ -150,6 +152,11 @@ async function main() {
     const fetches = [...con.PAGE_JS.matchAll(/(?:api|fetch)\("(?:GET|POST)?"?,?\s*"([^"]+)"/g)].map((m: RegExpMatchArray) => m[1]);
     ok(fetches.length > 0 && fetches.every((u: string) => u.startsWith("/api/")), `…and calls only this console's /api/ (${[...new Set(fetches)].join(", ")})`);
     ok(/history\.replaceState/.test(con.PAGE_JS) && /sessionStorage/.test(con.PAGE_JS) && !/localStorage/.test(con.PAGE_JS), "the key is taken out of the address bar and kept for this tab only");
+    ok(/addEventListener\("hashchange"[^\n]*t=\[0-9a-f\]\{64\}[^\n]*location\.reload\(\)/.test(con.PAGE_JS), "a new address pasted into an open tab (only the #fragment changes) is read: the page reloads");
+    ok(/e\.status === 401 \|\| e\.status === 429\) \{\s*stopped = true; if \(timer\) clearInterval\(timer\)/.test(con.PAGE_JS) && /no longer valid: the agent has restarted/.test(con.PAGE_JS),
+      "a refused key (the agent restarted) is explained and the page stops asking — retrying would count towards the lockout that shuts out the new key too");
+    ok(/The agent is not answering: it is stopped, or restarting/.test(con.PAGE_JS), "with the agent stopped, the page says so in words, not 'Failed to fetch'");
+    ok(/ExSIEMAgent\.exe --agent-console/.test(con.PAGE_HTML) && !/ExSIEMAgent\.exe --console/.test(con.PAGE_HTML), "the page names the Windows command that opens it (--console is the text installer)");
     ok(!/https?:\/\//.test(con.PAGE_HTML.replace(/http:\/\/www\.w3\.org[^"]*/g, "")), "the page loads nothing from the internet");
   }
 
@@ -248,6 +255,8 @@ async function main() {
   {
     const { RUNTIME_JS, generateInstaller } = await import("../server/agentInstaller");
     ok(RUNTIME_JS.includes("exsiem-console.js"), "exsiem-console.js is in RUNTIME_JS (every installer and the exe carry it)");
+    const agentText = readFileSync(join(ROOT, "agent/exsiem-agent.js"), "utf8");
+    ok(agentText.slice(agentText.indexOf("SELFPROTECT_RUNTIME_FILES"), agentText.indexOf("const selfProtect")).includes('"exsiem-console.js"'), "…and in self-protection's file list (a tampered console module is noticed)");
     for (const os of ["linux", "macos"] as const) {
       const sh = generateInstaller(os, { agentName: "gate", apiKey: "k".repeat(40), baseUrl: "https://siem.example", serverTrust: { mode: "none" } as never }, []).body.toString("utf8");
       ok(/cat > \/usr\/local\/bin\/exsiem-console <<EOF\n#!\/bin\/sh\n[^\n]*\nexec "\$NODE_BIN" "\$INSTALL_DIR\/exsiem-console\.js" "\\\$@"\nEOF\nchmod 755 \/usr\/local\/bin\/exsiem-console/.test(sh), `the ${os} installer writes the exsiem-console command, passing its arguments through`);
