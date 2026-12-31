@@ -397,6 +397,13 @@ function diffFirewall(prev, curr) {
     }
   }
 
+  // Two backends' rule lists are two vocabularies (ufw switched on or off
+  // moves the monitor between ufw and iptables): the profile change is the
+  // event; diffing the lists would call every rule of one "added" or
+  // "removed" in the other.
+  if (p.backend && c.backend && p.backend !== c.backend) {
+    return { disabled, enabled, rulesAdded: [], rulesRemoved: [], flushed: false };
+  }
   const pKeys = new Map();
   for (const r of pRules) if (r && r.key) pKeys.set(r.key, r);
   const cKeys = new Map();
@@ -514,15 +521,22 @@ function createFwMon(options = {}) {
     // 1. ufw — the explicit posture surface (preferred when it reports a status).
     const ufwText = safeExec("ufw status verbose", "ufw");
     const ufw = parseUfwStatus(ufwText);
-    if (ufw.enabled !== null) {
-      return { backend: "ufw", profiles: { ufw: ufw.enabled }, rules: ufw.rules };
+    if (ufw.enabled === true) {
+      return { backend: "ufw", profiles: { ufw: true }, rules: ufw.rules };
     }
-    // 2. iptables — INPUT policy + explicit inbound ACCEPT --dport rules.
+    // 2. iptables — INPUT policy + explicit inbound ACCEPT --dport rules. Also
+    // when ufw is installed but INACTIVE (Ubuntu's default): iptables is then
+    // the firewall in force, and stopping at "ufw: off" left an allow rule
+    // added with iptables or nft unreported. The ufw profile is kept, so ufw
+    // switched off is still reported as such.
     let iptText = safeExec("iptables-save", "iptables-save");
     if (!iptText.trim()) iptText = safeExec("iptables -S", "iptables-s");
     if (iptText.trim()) {
       const ipt = parseIptablesSave(iptText);
-      return { backend: "iptables", profiles: { iptables: ipt.enabled }, rules: ipt.rules };
+      return { backend: "iptables", profiles: { ...(ufw.enabled === false ? { ufw: false } : {}), iptables: ipt.enabled }, rules: ipt.rules };
+    }
+    if (ufw.enabled === false) {
+      return { backend: "ufw", profiles: { ufw: false }, rules: ufw.rules };
     }
     // 3. firewalld — posture only (running == enabled); rules not enumerated.
     const fwState = safeExec("firewall-cmd --state", "firewall-cmd");

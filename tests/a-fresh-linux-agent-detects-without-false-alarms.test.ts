@@ -35,6 +35,17 @@
  *    its local mirror could not answer. Now, offline with no mirror answer,
  *    it asks nothing and reports the scan as not run.
  *
+ * Found on GitHub's Ubuntu runner (the agent as a systemd service), not here:
+ * 5. Process telemetry chose auditd whenever `auditctl -s` answered — which it
+ *    does, with "pid 0", when the tools are installed and no daemon runs — and
+ *    then tailed an audit.log nobody writes: no process reported, no warning.
+ *    auditd is chosen now only when its daemon runs; otherwise /proc is polled.
+ * 6. With ufw installed but inactive (stock Ubuntu) the firewall monitor stopped
+ *    at "ufw: off" and never read iptables, the firewall actually in force, so
+ *    an inbound allow rule added there went unreported. It reads iptables now,
+ *    keeping the ufw profile, and a move between ufw and iptables reports the
+ *    profile change without calling every rule of one list added or removed.
+ *
  * Run: npx tsx tests/a-fresh-linux-agent-detects-without-false-alarms.test.ts
  */
 if (!process.env.DATABASE_URL) process.env.DATABASE_URL = "postgresql://test:test@localhost:5432/test";
@@ -202,11 +213,58 @@ console.log("\n4. an offline manager does not ask api.osv.dev");
   ok(/\| `EXSIEM_OFFLINE` \|[^\n]*OSV/.test(conf), "docs/CONFIGURATION.md's EXSIEM_OFFLINE entry says package scans then use only the local OSV mirror");
 }
 
-console.log("\n5. docs and CI");
+// ───────────────────────── 5. auditd only when its daemon runs
+console.log("\n5. process telemetry uses auditd only when the audit daemon runs");
+{
+  const { createProcTree } = require("../agent/exsiem-proctree.js");
+  const sourceWith = (status: string) => {
+    const pt = createProcTree({ platform: "linux", log: () => {}, emit: () => {}, tailIntervalMs: 3_600_000,
+      exec: (cmd: string) => (cmd.startsWith("auditctl -s") ? status : ""), readdir: () => [], readFile: () => { throw new Error("ENOENT"); } });
+    const src = pt.start(); pt.stop(); return src;
+  };
+  ok(sourceWith("enabled 1\nfailure 1\npid 0\nrate_limit 0\nbacklog_limit 8192\n") === "proc-poll", `audit tools installed, no daemon ("pid 0") → /proc is polled (${sourceWith("enabled 1\npid 0\n")})`);
+  ok(sourceWith("enabled 1\nfailure 1\npid 812\nrate_limit 0\n") === "auditd", `the daemon runs ("pid 812") → auditd (${sourceWith("enabled 1\npid 812\n")})`);
+  ok(sourceWith("AUDIT_STATUS: enabled=1 flag=1 pid=0 rate_limit=0") === "proc-poll" && sourceWith("AUDIT_STATUS: enabled=1 flag=1 pid=77 rate_limit=0") === "auditd", "…and the older \"pid=N\" form reads the same way");
+  ok(sourceWith("") === "proc-poll", "no auditctl → /proc is polled");
+}
+
+// ───────────────────────── 6. ufw inactive: iptables is read
+console.log("\n6. with ufw installed but inactive, iptables is the firewall watched");
+{
+  const { createFwMon } = require("../agent/exsiem-fwmon.js");
+  const events: any[] = [];
+  const out: Record<string, string> = {
+    "ufw status": "Status: inactive\n",
+    "iptables-save": "*filter\n:INPUT ACCEPT [0:0]\n-A INPUT -j DOCKER-USER\n-A INPUT -p tcp -m tcp --dport 22 -j ACCEPT\nCOMMIT\n",
+  };
+  const fw = createFwMon({
+    platform: "linux", now: () => 1_800_000_000_000, log: () => {}, emit: (e: any) => events.push(e),
+    exec: (cmd: string) => { for (const k of Object.keys(out)) if (cmd.includes(k)) return out[k]; return ""; },
+    readFileSync: (p: string) => { throw new Error("ENOENT " + p); }, existsSync: () => false,
+  });
+  fw.start(); fw.poll();
+  out["iptables-save"] = out["iptables-save"].replace("COMMIT", "-A INPUT -s 203.0.113.77/32 -p tcp -m tcp --dport 31337 -j ACCEPT\nCOMMIT");
+  fw.poll();
+  const added = events.filter((e) => e.metadata?.changeType === "rule-added");
+  ok(added.length === 1 && /tcp\/31337/.test(added[0].message) && added[0].metadata.techniqueId === "T1562.004", `an allow rule added with iptables is reported (${added.map((e) => e.message).join(" | ") || "nothing"})`);
+  events.length = 0;
+  out["ufw status"] = "Status: active\n\nTo                         Action      From\n--                         ------      ----\n22/tcp                     ALLOW       Anywhere\n";
+  fw.poll();
+  out["ufw status"] = "Status: inactive\n";
+  fw.poll();
+  const flips = events.map((e) => e.metadata?.changeType);
+  ok(flips.includes("enabled") && flips.includes("disabled") && !flips.includes("rule-added") && !flips.includes("rule-removed"),
+    `ufw switched on and off: the two profile changes, no rule churn between the two lists (${flips.join(", ")})`);
+  ok(events.find((e) => e.metadata?.changeType === "disabled")?.metadata.profile === "ufw", "…and switching ufw off is reported as ufw disabled");
+}
+
+console.log("\n7. docs and CI");
 {
   const readme = readFileSync(join(ROOT, "agent/README.md"), "utf8").replace(/\s+/g, " ");
   ok(/built-in rules/i.test(readme) && /EICAR/.test(readme) && /webshell/i.test(readme), "agent/README.md says threat scanning carries built-in rules and names them");
   ok(/SUID walk/i.test(readme) && /did not finish/.test(readme), "…and that a SUID walk that did not finish compares nothing");
+  ok(/audit \*\*daemon\*\* runs/.test(readme) && /pid` above 0/.test(readme), "…that process telemetry uses auditd only when its daemon runs");
+  ok(/installed but inactive \(stock Ubuntu\) the monitor reads iptables/.test(readme), "…and that with ufw inactive the firewall monitor reads iptables");
   const ci = readFileSync(join(ROOT, ".github/workflows/ci.yml"), "utf8");
   ok(ci.includes("tests/a-fresh-linux-agent-detects-without-false-alarms.test.ts"), "this gate runs in CI");
   ok(ci.includes("tests/linux-agent-features-end-to-end.test.ts") || readFileSync(join(ROOT, ".github/workflows/linux-agent-e2e.yml"), "utf8").includes("tests/linux-agent-features-end-to-end.test.ts"), "…and the full Linux lane runs in a workflow");

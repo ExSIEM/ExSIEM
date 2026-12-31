@@ -571,9 +571,17 @@ function createProcTree(options = {}) {
   }
 
   // ── auditd availability + rule bookkeeping ──
+  // auditd is the exec source only when its DAEMON runs. `auditctl -s` answers
+  // whenever the tools are installed — "pid 0" when no daemon is there to
+  // write audit.log — and an agent that tailed that missing log reported no
+  // process at all, without a word. The pid field reads "pid 123" (audit
+  // 3.x) or "pid=123" (2.x); output with no pid field keeps the old reading.
   function auditctlAvailable() {
     try {
-      return String(deps.exec("auditctl -s")).trim().length > 0;
+      const out = String(deps.exec("auditctl -s")).trim();
+      if (!out) return false;
+      const m = /\bpid[=\s]+(\d+)/.exec(out);
+      return m ? parseInt(m[1], 10) > 0 : true;
     } catch {
       return false;
     }
