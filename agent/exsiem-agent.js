@@ -36,7 +36,7 @@ const { createRootcheck } = require("./exsiem-rootcheck");
 const { createWhodata } = require("./exsiem-whodata");
 const { createRegistryFim, DEFAULT_REGISTRY_PATHS } = require("./exsiem-regfim");
 const { createActions, verifyActionEd25519, verifyConfigEd25519, createCommandLedger } = require("./exsiem-actions");
-const { createThreatScan } = require("./exsiem-threatscan");
+const { createThreatScan, withBuiltinRules, BUILTIN_THREAT_RULES } = require("./exsiem-threatscan");
 const { createPreDetect } = require("./exsiem-predetect");
 const { createNetMon } = require("./exsiem-netmon");
 const { createContainerMonitor } = require("./exsiem-container");
@@ -3365,7 +3365,10 @@ function reloadThreatScan() {
   const summary = threatScan.load({
     threatScanMaxBytes: config.threatScanMaxBytes,
     threatHashes: [...(serverThreatRules.hashes || []), ...(Array.isArray(config.threatHashes) ? config.threatHashes : [])],
-    threatYaraRules: [...(serverThreatRules.yaraRules || []), ...(Array.isArray(config.threatYaraRules) ? config.threatYaraRules : [])],
+    // The built-in rules (EICAR, PHP webshell, reverse shell, XMRig config)
+    // load after the tenant's and local rules, so a fresh install scans for
+    // something; a tenant rule with a built-in's id replaces it.
+    threatYaraRules: withBuiltinRules([...(serverThreatRules.yaraRules || []), ...(Array.isArray(config.threatYaraRules) ? config.threatYaraRules : [])]),
   });
   return summary;
 }
@@ -3382,7 +3385,7 @@ async function pullThreatRules() {
       yaraRules: Array.isArray(parsed.yaraRules) ? parsed.yaraRules : [],
     };
     const summary = reloadThreatScan();
-    console.log(`[threat-scan] Loaded ${summary.hashCount} hash IOC(s) and ${summary.ruleCount} YARA-subset rule(s)` +
+    console.log(`[threat-scan] Loaded ${summary.hashCount} hash IOC(s) and ${summary.ruleCount} YARA-subset rule(s), ${BUILTIN_THREAT_RULES.length} of them built in` +
       (summary.warnings.length ? ` (${summary.warnings.length} skipped)` : ""));
   } catch (err) {
     stats.lastError = `threat-rules pull failed: ${err.message}`;
@@ -4532,7 +4535,8 @@ async function scanRootcheck() {
         `suid-new ${result.counts["suid-new"]}, world-writable ${result.counts["world-writable"]}, ` +
         `ld-preload ${result.counts["ld-preload"] ?? 0}, fileless ${result.counts["fileless"] ?? 0}, ptrace ${result.counts["ptrace"] ?? 0}, ` +
         `unowned ${result.counts["unowned"]}) in ${result.durationMs}ms` +
-        (result.firstRun ? " — SUID baseline established" : ""),
+        (result.firstRun ? " — SUID baseline established" : "") +
+        (result.suidCut ? " — the SUID walk did not finish in time, so no SUID binary was compared and the baseline is unchanged (the next scan, usually on a warm disk cache, tries again)" : ""),
       source: "rootcheck",
       level: "info",
       category: "rootcheck",
@@ -4541,6 +4545,7 @@ async function scanRootcheck() {
         counts: result.counts,
         suidTotal: result.suidTotal,
         firstRun: result.firstRun,
+        suidCut: !!result.suidCut,
         truncated: result.truncated,
         collectorErrors: result.errors,
         durationMs: result.durationMs,

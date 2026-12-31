@@ -1710,6 +1710,9 @@ jobs:
         name: Agent threat scanning (known-bad hash + YARA-subset engine, FIM piggyback)
         run: npx tsx tests/agent-threatscan.test.ts
       - if: *j4s3
+        name: 'A fresh Linux agent: built-in threat rules, a cut SUID walk is no baseline, a firewall switched on raises no alert'
+        run: npx tsx tests/a-fresh-linux-agent-detects-without-false-alarms.test.ts
+      - if: *j4s3
         name: Agent YARA regex ReDoS guard is in lockstep with logpipe (a server-pushed rule can't freeze the root agent)
         run: npx tsx tests/agent-threatscan-redos-parity.test.ts
       - if: *j4s3

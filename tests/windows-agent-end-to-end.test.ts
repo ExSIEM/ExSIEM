@@ -451,14 +451,15 @@ try {
   } else skip("block_ip / unblock_ip through Windows Firewall (Windows only)");
 
   // ── 10b. patch posture ──────────────────────────────────────────────────────
-  // The agent's inventory runs at start; on Windows it waits for the Windows
-  // Update search (up to 10 minutes on a first online scan, asynchronously).
+  // A new agent's first inventory starts a random 1–5 minutes after boot
+  // (exsiem-schedule.js); on Windows it then waits for the Windows Update
+  // search (up to 10 minutes on a first online scan, asynchronously).
   // Whether the runner's search succeeds is the runner's business: either a
   // result or the reason it failed must arrive, never silence.
   console.log("\n10b. inventory and Windows patch posture");
   const asset = await waitFor(async () => (await db.query(
     `SELECT metadata FROM network_assets WHERE tenant_id = $1 AND lower(hostname) = lower($2) AND metadata ? 'patches'`, [tenantId, HOST],
-  )).rows[0]?.metadata ?? null, IS_WIN ? 12 * 60000 : 120000, 5000);
+  )).rows[0]?.metadata ?? null, IS_WIN ? 16 * 60000 : 7 * 60000, 5000);
   ok(!!asset && Array.isArray(asset.packages) && asset.packages.length > 0, `the agent's inventory arrived (${asset ? `${asset.packages?.length ?? 0} programs` : "none"})`);
   if (IS_WIN) {
     const p = asset?.patches ?? {};

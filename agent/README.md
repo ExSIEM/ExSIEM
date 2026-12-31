@@ -1432,7 +1432,12 @@ What each check does — and honestly, what it can't do:
   baseline). The first scan establishes the baseline silently; later scans
   report only NEW binaries — level `error` when they appear in `/tmp`,
   `/var/tmp`, `/dev/shm`, or under a user home, `warn` elsewhere. Binaries
-  that disappear are pruned from the baseline. This only sees the
+  that disappear are pruned from the baseline. A SUID walk that did not
+  finish within its 30-second cap (a first scan on a cold disk cache can
+  take longer) compares nothing and leaves the baseline as it is — its
+  partial list used to become the baseline, and the next scan then called
+  every stock SUID binary it had missed "new". The scan summary says when
+  the walk was cut, and the next scan tries again. This only sees the
   configured paths — a SUID file elsewhere on disk is out of scope.
 - **world-writable** (Linux) — flags directories in `rootcheckPaths` that
   are world-writable without the sticky bit (a `chmod 777` waiting to be
@@ -1492,6 +1497,16 @@ enable per-agent with `enableThreatScan`. Rules are managed centrally on the
 SIEM's **Threat-Scan Rules** page and pulled by the agent
 (`GET /api/agents/threat-rules`, merged with any inline `threatHashes` /
 `threatYaraRules` in local config).
+
+A fresh install has no tenant rules, so the agent also carries four built-in
+rules, which load after the tenant's (a tenant rule with the same id replaces
+one): the **EICAR** anti-malware test file (`builtin-eicar`, the harmless way to
+check scanning works end to end), a **PHP webshell** that passes request input
+to `eval` or a shell (`builtin-php-webshell`, critical), an interactive
+**reverse shell** redirected to `/dev/tcp` (`builtin-reverse-shell`, critical)
+and an **XMRig** miner `config.json` (`builtin-xmrig-config`). Each matches a
+thing rather than a topic; the agent's own files and ExSIEM's documentation are
+checked against them in CI and do not match.
 
 1. **Known-bad hash lists.** FIM already computes a SHA-256 of every watched
    file, so a SHA-256 match is a free O(1) set lookup that runs regardless of

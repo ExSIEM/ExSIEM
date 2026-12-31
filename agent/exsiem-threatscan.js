@@ -585,7 +585,50 @@ function createThreatScan(deps = {}) {
   return { load, beginCycle, scan, isActive, summary };
 }
 
+// ── Built-in rules ───────────────────────────────────────────────────────────
+// A fresh install has no tenant rules (the server serves only what an
+// administrator added), so with nothing built in "threat scanning" did nothing
+// at all, not even for the EICAR test file. These few always load, after the
+// tenant's rules; a tenant rule with the same id replaces the built-in.
+// Chosen to be near-certain: each matches a thing, not a topic. The agent's
+// own files and ExSIEM's documentation are scanned against them in
+// tests/linux-agent-features-end-to-end.test.ts and must not match; what does
+// match in the repository is attack-simulation content that really contains a
+// reverse shell or webshell (art-runner, the purple-team engine, detection
+// fixtures), none of it on a default FIM watch list. Text is written as hex so
+// this file never carries the strings it looks for.
+const BUILTIN_THREAT_RULES = [
+  // The anti-malware test file: harmless, and the way to check scanning works.
+  { id: "builtin-eicar", name: "EICAR anti-malware test file", severity: "high", meta: { ref: "https://www.eicar.org/download-anti-malware-testfile/" },
+    strings: [{ id: "$a", hex: "58 35 4F 21 50 25 40 41 50 5B 34 5C 50 5A 58 35 34 28 50 5E 29 37 43 43 29 37 7D 24 45 49 43 41 52 2D 53 54 41 4E 44 41 52 44 2D 41 4E 54 49 56 49 52 55 53 2D 54 45 53 54 2D 46 49 4C 45 21 24 48 2B 48 2A" }], condition: "any" },
+  // A PHP webshell: code that hands request input straight to eval or a shell.
+  { id: "builtin-php-webshell", name: "PHP webshell (request input passed to eval or a shell)", severity: "critical", meta: { mitre: "T1505.003" },
+    strings: [{ id: "$a", regex: "\\b(eval|assert|system|passthru|shell_exec|popen|proc_open)\\s*\\(\\s*(base64_decode|gzinflate|str_rot13)?\\s*\\(?\\s*\\$_(POST|GET|REQUEST|COOKIE|SERVER)\\s*\\[", nocase: true }],
+    condition: "any" },
+  // An interactive shell wired to a TCP socket: the classic reverse shell.
+  { id: "builtin-reverse-shell", name: "Reverse shell (interactive shell redirected to /dev/tcp)", severity: "critical", meta: { mitre: "T1059.004" },
+    strings: [{ id: "$a", regex: "\\b(ba|z|k)?sh\\s+-i\\b[^\\n;|]{0,40}?[<>]&?\\s*/dev/(tcp|udp)/[0-9A-Za-z.:\\-]+/[0-9]{1,5}" }],
+    condition: "any" },
+  // An XMRig config.json: a pool list with a host:port URL and a donate level.
+  { id: "builtin-xmrig-config", name: "XMRig cryptominer configuration", severity: "high", meta: { mitre: "T1496" },
+    strings: [
+      { id: "$pools", regex: "\"pools\"\\s*:\\s*\\[" },
+      { id: "$url", regex: "\"url\"\\s*:\\s*\"(stratum\\+(tcp|ssl|tls)://)?[0-9A-Za-z.\\-]+:[0-9]{2,5}\"" },
+      { id: "$donate", regex: "\"donate-level\"\\s*:\\s*[0-9]" },
+    ],
+    condition: "all" },
+];
+
+/** The tenant's rules first, then each built-in whose id they do not already use. */
+function withBuiltinRules(rules) {
+  const list = Array.isArray(rules) ? rules : [];
+  const taken = new Set(list.map((r) => r && r.id));
+  return [...list, ...BUILTIN_THREAT_RULES.filter((r) => !taken.has(r.id))];
+}
+
 module.exports = {
+  BUILTIN_THREAT_RULES,
+  withBuiltinRules,
   createThreatScan,
   // Pure helpers exported for unit tests and server-side reuse.
   validateYaraRule,

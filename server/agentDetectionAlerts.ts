@@ -260,6 +260,11 @@ export function classifyAgentDetection(
   // Gate 2: promote only on an actionable signal — an error/warn level OR a
   // present MITRE technique id. Info/debug with no technique → not promotable.
   if (!isErr && !isWarn && !hasMitre) return null;
+  // The firewall monitor's info events are a firewall switched back on or one
+  // allow rule removed: the firewall got stronger. Agents before this release
+  // tagged them with T1562.004 too, which promoted them to an "Impair
+  // Defenses" alert; what weakens a firewall is reported at warn or error.
+  if (foldLogCategory(category) === foldLogCategory("firewall") && !isErr && !isWarn) return null;
 
   // Base severity from level. If neither error nor warn (but a technique is
   // present), start at "medium" as a sane floor before escalation.

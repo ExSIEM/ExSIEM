@@ -730,7 +730,15 @@ export interface PackageScanOutcome {
   mirrorAsOf?: Date;
   /** The mirror answered from an archive past its freshness window because the manager is offline. */
   mirrorStale?: boolean;
+  /** EXSIEM_OFFLINE and no mirror answer: api.osv.dev was not asked, nothing was assessed. */
+  offline?: boolean;
 }
+
+/** EXSIEM_OFFLINE: the manager never asks api.osv.dev; only its own mirror answers. */
+function osvOffline(): boolean {
+  return String(process.env.EXSIEM_OFFLINE ?? "").trim().toLowerCase() === "true";
+}
+let osvOfflineLogged = false;
 
 /**
  * Match a package list against OSV for the given ecosystem. Uses the batch
@@ -777,6 +785,17 @@ export async function scanPackagesDetailed(
     const uncached: Array<{ name: string; version: string }> = [];
     const details = new Map<string, any>();
     const mirror = await lookupMirrorIfAvailable(ecosystem, candidates, release);
+    // Offline, with no mirror answer, there is nothing to ask: api.osv.dev is
+    // the network. It used to be asked anyway, so every Linux inventory on an
+    // air-gapped manager waited out failing requests before reporting the
+    // scan incomplete — which is what it now reports at once, and says why.
+    if (!mirror && osvOffline()) {
+      if (!osvOfflineLogged) {
+        osvOfflineLogged = true;
+        vulnLog.info(`OSV: EXSIEM_OFFLINE is set and the local OSV mirror has no ${ecosystem} archive to answer from — package vulnerability scans are not run (import an archive into the mirror to assess them offline)`);
+      }
+      return { matches: [], complete: false, assessed: 0, offline: true };
+    }
     if (mirror) {
       candidates.forEach((pkg, idx) => hitsByPackage.set(keyOf(pkg), mirror.hits[idx] ?? []));
       for (const [id, vuln] of mirror.details) details.set(id, vuln);
@@ -991,7 +1010,9 @@ async function runAssetScanUnlocked(
   // Nothing assessable (empty or unversioned inventory): leave existing
   // findings untouched rather than resolving them off a non-scan.
   if (outcome.assessed === 0) {
-    vulnLog.info(`Vuln scan for ${input.hostname} (${ecosystem}): no versioned packages in the inventory — existing findings left untouched`);
+    vulnLog.info(outcome.offline
+      ? `Vuln scan for ${input.hostname} (${ecosystem}): not run — EXSIEM_OFFLINE and no local OSV mirror archive; existing findings left untouched`
+      : `Vuln scan for ${input.hostname} (${ecosystem}): no versioned packages in the inventory — existing findings left untouched`);
     return 0;
   }
   // An incomplete scan (an OSV request shed, the detail cap) still RECORDS

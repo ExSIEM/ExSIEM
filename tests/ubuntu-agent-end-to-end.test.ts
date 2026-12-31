@@ -147,6 +147,10 @@ try {
   await queryDone(run3.json?.batchId);
   const ev3 = await waitEvents((m) => m.some((x) => /gone processes/.test(x)));
   ok(ev3.some((m) => /gone processes on .*: cmd=.*exv/.test(m)), `run 3 reported it gone: "${ev3.find((m) => /gone processes/.test(m))?.slice(0, 120) ?? "(no event)"}"`);
+  // The pack targets every agent and runs every minute: left behind, it sends
+  // each later agent in this tenant a stream of new/gone process events.
+  const del = await api(`/api/agent-query-packs/${pk.json.id}`, { method: "DELETE" });
+  ok(del.status < 300, `the pack is deleted once its runs are checked (${del.status})`);
 
   console.log("\n4. the AI investigator asks the host over MCP and the agent answers");
   // manage:config is what a live query needs on a scoped key (AC-02,

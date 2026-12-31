@@ -1,0 +1,92 @@
+name: Linux agent end to end
+
+# The Linux agent against a real ExSIEM server on a real Ubuntu machine with
+# systemd, in two lanes:
+#   - tests/linux-agent-features-end-to-end.test.ts: the agent installed by the
+#     server's own Linux installer (systemd service), every Linux feature
+#     switched on from the console and made to fire on the runner — process
+#     telemetry, cron and systemd persistence, a new local account, an iptables
+#     change, a cryptominer, failed SSH passwords in a tailed log (stored,
+#     detected, alerted), the decoy port and canary file, the built-in threat
+#     rules, block_ip/unblock_ip, rootcheck, SCA and the package inventory;
+#   - tests/ubuntu-agent-end-to-end.test.ts: query packs, a SOAR kill, the AI
+#     investigator over MCP, and host isolation with real iptables rules.
+#
+# The runner is ephemeral; each lane also removes what it adds (the account,
+# the cron entry and unit file, the iptables rules, /opt/exsiem-agent).
+on:
+  workflow_dispatch:
+  pull_request:
+    paths:
+      - agent/**
+      - server/agentInstaller.ts
+      - server/agentDetectionAlerts.ts
+      - server/deceptionEngine.ts
+      - tests/linux-agent-features-end-to-end.test.ts
+      - tests/ubuntu-agent-end-to-end.test.ts
+      - .github/workflows/linux-agent-e2e.yml
+  push:
+    branches: [main]
+    paths:
+      - agent/**
+      - server/agentInstaller.ts
+      - server/agentDetectionAlerts.ts
+      - server/deceptionEngine.ts
+      - tests/linux-agent-features-end-to-end.test.ts
+      - tests/ubuntu-agent-end-to-end.test.ts
+      - .github/workflows/linux-agent-e2e.yml
+
+permissions:
+  contents: read
+
+concurrency:
+  group: linux-agent-e2e-${{ github.ref }}-${{ github.ref == 'refs/heads/main' && github.sha || 'shared' }}
+  cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
+
+jobs:
+  linux-agent-e2e:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    env:
+      DATABASE_URL: postgresql://exsiem_le:exsiem_le_pw@localhost:5432/exsiem_le
+      SESSION_SECRET: ci-session-secret-for-linux-agent-lane-only
+      FIELD_ENCRYPTION_KEY: ci-field-encryption-key-for-linux-agent-lane-000000
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: 22
+          cache: npm
+      - name: Start the runner's PostgreSQL and create a fresh database
+        run: |
+          if ! command -v psql >/dev/null; then
+            sudo apt-get update -qq && sudo apt-get install -y postgresql -qq
+          fi
+          sudo systemctl start postgresql || sudo pg_ctlcluster "$(ls /etc/postgresql | head -1)" main start
+          for i in $(seq 1 15); do sudo -u postgres pg_isready -q && break; sleep 2; done
+          sudo -u postgres psql -v ON_ERROR_STOP=1 \
+            -c "CREATE ROLE exsiem_le LOGIN PASSWORD 'exsiem_le_pw';" \
+            -c "GRANT pg_read_all_stats TO exsiem_le;" \
+            -c "CREATE DATABASE exsiem_le OWNER exsiem_le;"
+          sudo -u postgres psql -v ON_ERROR_STOP=1 -d exsiem_le -c "CREATE EXTENSION IF NOT EXISTS pg_trgm;"
+      - run: npm ci
+      - run: npm run build
+      - name: Install the Playwright browser first-run-journey launches (pinned to the repo's playwright-core)
+        run: |
+          set -e
+          PW_VER="$(node -p "require('playwright-core/package.json').version")"
+          npx --yes "playwright@$PW_VER" install --with-deps chromium
+      - name: Boot the server (MCP side effects on) and register the first admin
+        run: |
+          npx drizzle-kit push --force
+          NODE_ENV=production EXSIEM_MCP_SIDE_EFFECTS=on COOKIE_SECURE=false EXSIEM_OFFLINE=true CLUSTER_WORKERS=1 WEB_CONCURRENCY=1 PORT=5217 PUBLIC_BASE_URL=http://127.0.0.1:5217 nohup node dist/index.js > linux-lane-server.log 2>&1 &
+          for i in $(seq 1 90); do curl -sf -o /dev/null http://127.0.0.1:5217/api/health && break; sleep 2; done
+          node tests/first-run-journey.mjs http://127.0.0.1:5217 linux-lane-server.log || true
+      - name: Every Linux feature, installed by the server's installer, fired on this host
+        run: sudo env "PATH=$PATH" "DATABASE_URL=$DATABASE_URL" npx tsx tests/linux-agent-features-end-to-end.test.ts http://127.0.0.1:5217 firstuser@local.test 'FirstUser1234!'
+      - name: Query packs, SOAR kill, the AI investigator over MCP, host isolation
+        if: ${{ !cancelled() }}
+        run: sudo env "PATH=$PATH" "DATABASE_URL=$DATABASE_URL" npx tsx tests/ubuntu-agent-end-to-end.test.ts http://127.0.0.1:5217 firstuser@local.test 'FirstUser1234!'
+      - name: Server log on failure
+        if: failure()
+        run: tail -150 linux-lane-server.log

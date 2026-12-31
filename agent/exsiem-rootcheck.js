@@ -342,6 +342,9 @@ function boundedReadSync(p, maxBytes) {
  *   platform?: string,          // override process.platform
  *   baselinePath?: string,      // SUID baseline JSON file (state dir)
  *   exec?: (cmd: string, timeoutMs: number) => string, // "" on failure
+ *   execWalk?: (cmd: string, timeoutMs: number) => { out: string, complete: boolean },
+ *                               // a filesystem walk; complete=false when it was
+ *                               // killed at its timeout or overran the buffer
  *   readFile?: (p: string) => string,
  *   writeFile?: (p: string, data: string) => void,
  *   readdir?: (p: string) => string[],
@@ -381,6 +384,23 @@ function createRootcheck(options = {}) {
         return (e && typeof e.stdout === "string") ? e.stdout : "";
       }
     }),
+    // A walk whose listing is compared with a baseline must know whether it
+    // FINISHED. find exits non-zero on an unreadable directory and its list is
+    // still whole; killed at its timeout (a cold disk cache on a first scan
+    // easily takes longer than 30 s) or past maxBuffer, the list is cut, and a
+    // cut list is neither a baseline nor something to compare one against.
+    execWalk: options.execWalk || (options.exec
+      ? ((cmd, timeoutMs) => ({ out: String(options.exec(cmd, timeoutMs) || ""), complete: true }))
+      : ((cmd, timeoutMs) => {
+        try {
+          return { out: execSync(cmd, { encoding: "utf8", timeout: timeoutMs, maxBuffer: 8 * 1024 * 1024, stdio: ["ignore", "pipe", "ignore"] }), complete: true };
+        } catch (e) {
+          const out = (e && typeof e.stdout === "string") ? e.stdout : "";
+          const cut = !!e && (e.code === "ETIMEDOUT" || e.code === "ENOBUFS" || e.signal === "SIGTERM" || e.signal === "SIGKILL"
+            || /maxBuffer/i.test(String(e.message || "")));
+          return { out, complete: !cut && typeof e.status === "number" };
+        }
+      })),
     readFile: options.readFile || ((p) => fs.readFileSync(p, "utf8")),
     // An injected readFile (tests) serves the bounded reads too, sliced; the
     // default is the hardened bounded reader above.
@@ -602,7 +622,7 @@ function createRootcheck(options = {}) {
 
   // ── SUID/SGID audit with persisted baseline (Linux + macOS) ─────────────
   function checkSuid(paths) {
-    const result = { findings: [], total: 0, firstRun: false, skipped: false };
+    const result = { findings: [], total: 0, firstRun: false, skipped: false, cut: false };
     const dirs = [];
     for (const p of paths) {
       try { if (deps.statSync(p).isDirectory()) dirs.push(p); } catch {} // missing dir — skip
@@ -615,9 +635,19 @@ function createRootcheck(options = {}) {
     // on one filesystem; /proc and /sys are pruned in case a configured path
     // ever reaches them. Runtime is capped by findTimeoutMs.
     const cmd = `find ${quoted} -xdev \\( -path /proc -o -path /sys \\) -prune -o -type f \\( -perm -4000 -o -perm -2000 \\) -print 2>/dev/null`;
-    const out = deps.exec(cmd, findTimeoutMs);
+    const walk = deps.execWalk(cmd, findTimeoutMs);
+    if (!walk.complete) {
+      // A cut walk lists only part of the SUID files. As a first baseline it
+      // makes every file it missed "new" on the next scan; compared with a
+      // baseline it prunes what it missed, which then comes back as "new".
+      // Compare nothing and keep the baseline as it is.
+      warnOnce("suid-cut", new Error(`the SUID walk did not finish within ${Math.round(findTimeoutMs / 1000)} s — nothing compared, baseline unchanged`));
+      result.skipped = true;
+      result.cut = true;
+      return result;
+    }
     const current = new Set(
-      String(out || "").split("\n").map((l) => l.trim()).filter((l) => l.startsWith("/")),
+      String(walk.out || "").split("\n").map((l) => l.trim()).filter((l) => l.startsWith("/")),
     );
 
     const baseline = loadBaseline();
@@ -990,6 +1020,7 @@ function createRootcheck(options = {}) {
     let errors = 0;
     let suidTotal = 0;
     let firstRun = false;
+    let suidCut = false;
     let procScan = { scanned: 0, capped: 0, unreadable: 0 };
 
     const add = (list) => {
@@ -1008,7 +1039,7 @@ function createRootcheck(options = {}) {
       add(run("hidden-process", checkHiddenProcessesLinux));
       add(run("hidden-port", checkHiddenPorts));
       const suid = run("suid", () => checkSuid(paths));
-      if (suid) { add(suid.findings); suidTotal = suid.total; firstRun = suid.firstRun; }
+      if (suid) { add(suid.findings); suidTotal = suid.total; firstRun = suid.firstRun; suidCut = suid.cut; }
       add(run("world-writable", () => checkWorldWritable(paths)));
       add(run("unowned", checkUnowned));
       const inj = run("injection", () => checkInjection(ptraceAllow));
@@ -1017,7 +1048,7 @@ function createRootcheck(options = {}) {
       // macOS: cross-view /proc-style checks don't exist (no procfs), and a
       // ps-vs-sysctl diff isn't worth the noise — only the SUID audit runs.
       const suid = run("suid", () => checkSuid(paths));
-      if (suid) { add(suid.findings); suidTotal = suid.total; firstRun = suid.firstRun; }
+      if (suid) { add(suid.findings); suidTotal = suid.total; firstRun = suid.firstRun; suidCut = suid.cut; }
     } else if (platform === "win32") {
       // Windows: hidden-process cross-view only (see module header for why
       // the other checks are intentionally not faked here).
@@ -1029,6 +1060,7 @@ function createRootcheck(options = {}) {
       counts,
       suidTotal,
       firstRun,
+      suidCut,
       truncated,
       errors,
       procScan,

@@ -88,6 +88,15 @@ const TECHNIQUES = {
 // The default technique attributed to every firewall change this module emits.
 const DEFAULT_TECHNIQUE_ID = "T1562.004";
 
+/** The MITRE fields an event carries when the change IS the technique. */
+function techniqueFields() {
+  return {
+    techniqueId: DEFAULT_TECHNIQUE_ID,
+    techniqueName: TECHNIQUES[DEFAULT_TECHNIQUE_ID],
+    mitre: { techniqueId: DEFAULT_TECHNIQUE_ID, techniqueName: TECHNIQUES[DEFAULT_TECHNIQUE_ID] },
+  };
+}
+
 /** Technique family from a (sub-)technique id ("T1562.004" → "T1562"). */
 function techniqueFamily(id) {
   const s = String(id || "");
@@ -586,17 +595,19 @@ function createFwMon(options = {}) {
     const level = disabled ? "error" : "info";
     const verb = disabled ? "DISABLED" : "re-enabled";
     const label = rec.profile ? `${rec.profile} (${rec.backend})` : String(rec.backend || "firewall");
+    // Only a firewall switched OFF is the technique. One switched on is not an
+    // attack, and the server promotes any event carrying a technique to an
+    // alert — so a re-enable carrying T1562.004 read as "Impair Defenses" on
+    // the console. It stays an info event, with no technique.
     const metadata = {
       backend: rec.backend,
       profile: rec.profile,
       changeType: rec.changeType,
-      techniqueId: DEFAULT_TECHNIQUE_ID,
-      techniqueName: TECHNIQUES[DEFAULT_TECHNIQUE_ID],
-      mitre: { techniqueId: DEFAULT_TECHNIQUE_ID, techniqueName: TECHNIQUES[DEFAULT_TECHNIQUE_ID] },
+      ...(disabled ? techniqueFields() : {}),
     };
     try {
       emitRaw({
-        message: `Host firewall ${verb} [${DEFAULT_TECHNIQUE_ID} ${TECHNIQUES[DEFAULT_TECHNIQUE_ID]}]: ${label}`,
+        message: `Host firewall ${verb}${disabled ? ` [${DEFAULT_TECHNIQUE_ID} ${TECHNIQUES[DEFAULT_TECHNIQUE_ID]}]` : ""}: ${label}`,
         source: "firewall",
         level,
         category: "firewall",
@@ -628,14 +639,14 @@ function createFwMon(options = {}) {
       dest: rec.dest || null,
       key: rec.key,
       changeType: rec.changeType,
-      techniqueId: DEFAULT_TECHNIQUE_ID,
-      techniqueName: TECHNIQUES[DEFAULT_TECHNIQUE_ID],
-      mitre: { techniqueId: DEFAULT_TECHNIQUE_ID, techniqueName: TECHNIQUES[DEFAULT_TECHNIQUE_ID] },
+      // An added allow rule or a flushed ruleset weakens the firewall; one
+      // allow rule removed tightens it, and carries no technique.
+      ...(added || flushed ? techniqueFields() : {}),
     };
     if (rec.name) metadata.name = rec.name;
     try {
       emitRaw({
-        message: `Host firewall inbound allow rule ${verb} [${DEFAULT_TECHNIQUE_ID} ${TECHNIQUES[DEFAULT_TECHNIQUE_ID]}]: ${portLabel}${note}`,
+        message: `Host firewall inbound allow rule ${verb}${added || flushed ? ` [${DEFAULT_TECHNIQUE_ID} ${TECHNIQUES[DEFAULT_TECHNIQUE_ID]}]` : ""}: ${portLabel}${note}`,
         source: "firewall",
         level,
         category: "firewall",
