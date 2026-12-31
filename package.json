@@ -169,7 +169,7 @@
     "helmet": "^8.1.0",
     "input-otp": "1.4.2",
     "ipaddr.js": "^2.5.0",
-    "js-yaml": "^4.3.2",
+    "js-yaml": "^4.3.3",
     "kafkajs": "^2.2.4",
     "ldapjs": "^3.0.7",
     "lucide-react": "^0.453.0",
@@ -209,7 +209,7 @@
     "winston-daily-rotate-file": "^5.0.0",
     "winston-transport": "^4.9.0",
     "wouter": "^3.3.5",
-    "ws": "^8.23.0",
+    "ws": "^8.23.4",
     "zod": "^4.6.7"
   },
   "devDependencies": {
@@ -296,6 +296,7 @@
     "postcss-selector-parser": "^6.1.6",
     "cross-spawn": "^7.1.2",
     "semver@6": "^6.3.2",
-    "semver@7": "^7.8.6"
+    "semver@7": "^7.8.6",
+    "thrift": "0.24.0"
   }
 }

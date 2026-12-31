@@ -500,7 +500,7 @@
     {
       "rule": "exsiem-shell-exec-non-literal",
       "path": "agent/exsiem-rootcheck.js",
-      "code": "return execSync(cmd, { encoding: \"utf8\", timeout: timeoutMs, maxBuffer: 8 * 1024 * 1024, stdio: [\"ignore\", \"pipe\", \"ignore\"], });",
+      "code": "out: execSync(cmd, { encoding: \"utf8\", timeout: timeoutMs, maxBuffer: 8 * 1024 * 1024, stdio: [\"ignore\", \"pipe\", \"ignore\"], }),",
       "count": 1,
       "disposition": "safe-by-construction",
       "why": "The injected exec wrapper itself: it runs whatever command string its call sites build. Every call site in this module passes a literal or interpolates only module constants / validated values — see docs/SEMGREP_TRIAGE.md (detect-child-process) for each call site."

@@ -287,3 +287,9 @@ overrides:
   # within its own. 6.3.2 and 7.8.6 (both 2026-11-02).
   "semver@<6.3.2": ^6.3.2
   "semver@>=7.0.0 <7.8.6": ^7.8.6
+  # GHSA-8cj2-994r-9fpq: thrift < 0.24.0 (Node.js bindings) allocates without
+  # limit on crafted input. @dsnp/parquetjs pins thrift 0.23.0 exactly; 0.24.0
+  # (2026-07-11) is the fix, and it moves thrift to ws ^8.21.0, which also drops
+  # the ws 5.2.8 copy (GHSA-rx28-c24h-x234, GHSA-w7p6-25gg-jppr). The same pin
+  # sits in package.json "overrides" for npm.
+  thrift: 0.24.0
