@@ -370,37 +370,38 @@ function createRootcheck(options = {}) {
   const findTimeoutMs = options.findTimeoutMs > 0 ? options.findTimeoutMs : 30_000;
   const log = options.log || ((msg) => console.warn(msg));
 
-  const deps = {
-    exec: options.exec || ((cmd, timeoutMs) => {
-      try {
-        return execSync(cmd, {
+  // The one place this module runs a command. Returns stdout and whether the
+  // command FINISHED: find exits non-zero on an unreadable directory and its
+  // list is still whole; killed at its timeout (a cold disk cache on a first
+  // scan easily takes longer than 30 s) or past maxBuffer, the list is cut.
+  function runCommand(cmd, timeoutMs) {
+    try {
+      return {
+        out: execSync(cmd, {
           encoding: "utf8",
           timeout: timeoutMs,
           maxBuffer: 8 * 1024 * 1024,
           stdio: ["ignore", "pipe", "ignore"],
-        });
-      } catch (e) {
-        // find/netstat exit non-zero on partial results — keep their stdout.
-        return (e && typeof e.stdout === "string") ? e.stdout : "";
-      }
-    }),
+        }),
+        complete: true,
+      };
+    } catch (e) {
+      // find/netstat exit non-zero on partial results — keep their stdout.
+      const out = (e && typeof e.stdout === "string") ? e.stdout : "";
+      const cut = !!e && (e.code === "ETIMEDOUT" || e.code === "ENOBUFS" || e.signal === "SIGTERM" || e.signal === "SIGKILL"
+        || /maxBuffer/i.test(String(e.message || "")));
+      return { out, complete: !cut && !!e && typeof e.status === "number" };
+    }
+  }
+
+  const deps = {
+    exec: options.exec || ((cmd, timeoutMs) => runCommand(cmd, timeoutMs).out),
     // A walk whose listing is compared with a baseline must know whether it
-    // FINISHED. find exits non-zero on an unreadable directory and its list is
-    // still whole; killed at its timeout (a cold disk cache on a first scan
-    // easily takes longer than 30 s) or past maxBuffer, the list is cut, and a
-    // cut list is neither a baseline nor something to compare one against.
+    // finished: a cut list is neither a baseline nor something to compare one
+    // against.
     execWalk: options.execWalk || (options.exec
       ? ((cmd, timeoutMs) => ({ out: String(options.exec(cmd, timeoutMs) || ""), complete: true }))
-      : ((cmd, timeoutMs) => {
-        try {
-          return { out: execSync(cmd, { encoding: "utf8", timeout: timeoutMs, maxBuffer: 8 * 1024 * 1024, stdio: ["ignore", "pipe", "ignore"] }), complete: true };
-        } catch (e) {
-          const out = (e && typeof e.stdout === "string") ? e.stdout : "";
-          const cut = !!e && (e.code === "ETIMEDOUT" || e.code === "ENOBUFS" || e.signal === "SIGTERM" || e.signal === "SIGKILL"
-            || /maxBuffer/i.test(String(e.message || "")));
-          return { out, complete: !cut && typeof e.status === "number" };
-        }
-      })),
+      : runCommand),
     readFile: options.readFile || ((p) => fs.readFileSync(p, "utf8")),
     // An injected readFile (tests) serves the bounded reads too, sliced; the
     // default is the hardened bounded reader above.

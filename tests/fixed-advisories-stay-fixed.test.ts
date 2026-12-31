@@ -129,6 +129,20 @@ const FIXED: Fixed[] = [
     via: "PRODUCTION: @sendgrid/client, @slack/web-api",
     fixedBy: "override to ^1.22.0 (1.22.0, 2026-12-02, is the newest fixed release outside the release-age window)",
     override: { npm: ["axios"], pnpm: "axios", target: "^1.22.0" } },
+  // Reported by the live production gate on 2026-12-31.
+  { id: "GHSA-2xrw-5p2q-h55j", package: "js-yaml", severity: "high", vulnerable: ">=4.0.0 <4.3.3",
+    via: "PRODUCTION: direct dependency", fixedBy: "js-yaml ^4.3.2 → ^4.3.3 (2026-12-06)", direct: { name: "js-yaml" } },
+  ...["GHSA-rx28-c24h-x234", "GHSA-w7p6-25gg-jppr"].map((id) => ({
+    id, package: "ws", severity: "high", vulnerable: ">=8.0.0 <8.23.2",
+    via: "PRODUCTION: direct dependency", fixedBy: "ws ^8.23.0 → ^8.23.4 (2026-12-18)", direct: { name: "ws" } })),
+  ...["GHSA-rx28-c24h-x234", "GHSA-w7p6-25gg-jppr"].map((id) => ({
+    id, package: "ws", severity: "high", vulnerable: "<5.2.9",
+    via: "PRODUCTION: @dsnp/parquetjs > thrift 0.23.0 (ws ^5.2.3)",
+    // Carried by the thrift entry's override; the lockfile check above is what holds it.
+    fixedBy: "the thrift override below: thrift 0.24.0 asks for ws ^8.21.0, so no ws 5 is installed" })),
+  { id: "GHSA-8cj2-994r-9fpq", package: "thrift", severity: "high", vulnerable: "<0.24.0",
+    via: "PRODUCTION: @dsnp/parquetjs (exact 0.23.0)", fixedBy: "override to 0.24.0 (2026-07-11)",
+    override: { npm: ["thrift"], pnpm: "thrift", target: "0.24.0" } },
 ];
 
 // No patched version exists. Recorded, not hidden: the gate fails if this stops
