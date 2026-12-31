@@ -393,7 +393,11 @@ try {
   // security_logs.level tops out at "error"; the severity that matters is the alert's, checked below.
   ok(!!dEv && dEv.some((r) => r.level === "error" && r.source === "decoy"), `the decoy hit is a deception event at the highest log level: ${show(dEv ?? [])}`);
   if (!dEv) await diagnosePipeline("the decoy hit");
-  const hp = await waitFor(async () => (await db.query(`SELECT name, honeypot_type, trigger_count FROM honeypots WHERE tenant_id = $1 AND lower(path) = lower($2)`, [tenantId, `agent://${HOST}/${DECOY_PORT}`])).rows[0] ?? null, 60000);
+  // The server creates the row on the first hit, then writes the alert and the
+  // deception event, and only then counts the hit: wait for the count, not just
+  // the row (read between the two, it showed "0 hit(s)" once on the runner).
+  const readHp = async () => (await db.query(`SELECT name, honeypot_type, trigger_count FROM honeypots WHERE tenant_id = $1 AND lower(path) = lower($2)`, [tenantId, `agent://${HOST}/${DECOY_PORT}`])).rows[0] ?? null;
+  const hp = (await waitFor(async () => { const r = await readHp(); return r && r.trigger_count >= 1 ? r : null; }, 60000)) ?? await readHp();
   ok(!!hp && hp.trigger_count >= 1, `…the trap registered itself as an endpoint honeypot (${hp ? `${hp.name}, ${hp.honeypot_type}, ${hp.trigger_count} hit(s)` : "no honeypot row"})`);
   const decoyAlert = await waitFor(async () => {
     const al = await api(`/api/siem/alerts?limit=100`);
