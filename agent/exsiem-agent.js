@@ -65,12 +65,13 @@ const { createUsbMon } = require("./exsiem-usbmon");
 const { createAiClientCollector } = require("./exsiem-aiclient");
 const { createFwMon } = require("./exsiem-fwmon");
 const { createDecoy } = require("./exsiem-decoy");
-const { createStatusFile } = require("./exsiem-statusfile");
+const { createStatusFile, contactVerdict } = require("./exsiem-statusfile");
 const { createKmod } = require("./exsiem-kmod");
 const { createDnsMon } = require("./exsiem-dnsmon");
 const { createCryptoMine } = require("./exsiem-cryptomine");
 const { createKTelemetry } = require("./exsiem-ktelemetry");
 const { createOtlpReceiver } = require("./exsiem-otlp");
+const { createLocalConsole, createLogRing, createDebugSwitch, SECRET_KEY: CONSOLE_SECRET_KEY } = require("./exsiem-console");
 const dns = require("dns");
 
 // ── Version ───────────────────────────────────────────────────────────────────
@@ -79,7 +80,23 @@ const dns = require("dns");
 const AGENT_VERSION = "1.29.7";
 const PLATFORM = process.platform; // "linux" | "win32" | "darwin" | "aix"
 
+// The agent's recent log lines, for the local console (exsiem-console.js).
+// Hooked before anything is logged, so the startup banner is kept too; every
+// secret value in the configuration is scrubbed from a line before it is kept.
+const consoleLogRing = createLogRing(1000, () => configSecretValues());
+consoleLogRing.hook(console);
+function configSecretValues() {
+  try {
+    if (typeof config === "undefined" || !config) return [];
+    return Object.keys(config).filter((k) => CONSOLE_SECRET_KEY.test(k) && typeof config[k] === "string").map((k) => config[k]);
+  } catch { return []; }
+}
+
 // ── Config ────────────────────────────────────────────────────────────────────
+// Where each setting's value came from, for the local console's Settings view:
+// "environment", "agent-config.json" or "default" here, and "ExSIEM" once a
+// central push or its persisted overlay sets it (CENTRAL_KEYS below).
+const CONFIG_SOURCES = Object.create(null);
 function loadConfig() {
   let fileConfig = {};
   const configPath = path.join(process.cwd(), "agent-config.json");
@@ -95,8 +112,9 @@ function loadConfig() {
   }
 
   const get = (envKey, fileKey, defaultVal) => {
-    if (process.env[envKey] !== undefined) return process.env[envKey];
-    if (fileConfig[fileKey] !== undefined) return fileConfig[fileKey];
+    if (process.env[envKey] !== undefined) { CONFIG_SOURCES[fileKey] = "environment"; return process.env[envKey]; }
+    if (fileConfig[fileKey] !== undefined) { CONFIG_SOURCES[fileKey] = "agent-config.json"; return fileConfig[fileKey]; }
+    if (!(fileKey in CONFIG_SOURCES)) CONFIG_SOURCES[fileKey] = "default";
     return defaultVal;
   };
 
@@ -383,6 +401,12 @@ function loadConfig() {
     // connection, so — like the USB / firewall / kernel / DNS monitors — it does NOT
     // feed pre-detection. Read-only, poll-driven. OFF BY DEFAULT — opt-in.
     // cryptoMonPollSecs floors at 30s so a config can't hot-spin it.
+    // The local agent console (exsiem-console.js): a page on 127.0.0.1, at a
+    // port the kernel chooses unless localConsolePort names one, usable only
+    // with the key in the root-only console.json. Local-only (never pushed): it
+    // is about this machine's own listeners.
+    enableLocalConsole: getBool("ENABLE_LOCAL_CONSOLE", "enableLocalConsole", true),
+    localConsolePort: Math.min(65535, Math.max(0, parseInt(get("LOCAL_CONSOLE_PORT", "localConsolePort", "0"), 10) || 0)),
     enableCryptominerMonitor: getBool("ENABLE_CRYPTOMINER_MONITOR", "enableCryptominerMonitor", false),
     cryptoMonPollSecs: Math.max(30, parseInt(get("CRYPTO_MON_POLL_SECS", "cryptoMonPollSecs", "60"), 10) || 60),
     cryptoCpuThreshold: Math.min(100, Math.max(1, parseInt(get("CRYPTO_CPU_THRESHOLD", "cryptoCpuThreshold", "85"), 10) || 85)),
@@ -765,6 +789,9 @@ const REMOTE_CONFIG_KEYS = [
 // a push never clobbers what an operator hand-edited.
 const RUNTIME_CONFIG_PATH = path.join(process.cwd(), "agent-runtime-config.json");
 let lastConfigUpdatedAt = null;
+// Settings whose value in force came from ExSIEM (the persisted overlay or a
+// push): the console shows them as central.
+const CENTRAL_KEYS = new Set();
 
 // List-valued config keys, derived from what loadConfig() actually produced
 // rather than spelled out: every pushable key whose operator/default value is
@@ -792,7 +819,7 @@ function loadRuntimeConfigOverlay() {
     if (!fs.existsSync(RUNTIME_CONFIG_PATH)) return;
     const overlay = JSON.parse(fs.readFileSync(RUNTIME_CONFIG_PATH, "utf8").replace(/^\uFEFF/, ""));
     for (const key of REMOTE_CONFIG_KEYS) {
-      if (overlay.config && overlay.config[key] !== undefined) config[key] = overlay.config[key];
+      if (overlay.config && overlay.config[key] !== undefined) { config[key] = overlay.config[key]; CENTRAL_KEYS.add(key); }
     }
     coerceListConfig();
     lastConfigUpdatedAt = overlay.configUpdatedAt || null;
@@ -1594,6 +1621,7 @@ async function drainSpool() {
       }
       next.ack();
       stats.totalSent += next.events.length;
+      if (debugSwitch.on()) dbg(`replayed ${next.events.length} spooled event(s)`);
     }
   }
   // A segment the disk would not read, or would not delete, is kept and
@@ -1672,8 +1700,10 @@ async function flushQueue() {
         const took = Date.now() - sentAt;
         delivery.n++; delivery.sumMs += took; delivery.maxMs = Math.max(delivery.maxMs, took);
         stats.totalSent += batch.length;
+        if (debugSwitch.on()) dbg(`delivered ${batch.length} event(s) in ${took} ms (${logQueue.length} still queued; sources: ${summariseSources(batch)})`);
       } catch (err) {
         stats.lastError = err.message;
+        if (debugSwitch.on()) dbg(`delivery of ${batch.length} event(s) FAILED: ${err.message}`);
         // Journal the failed batch to disk; fall back to the old in-memory
         // requeue when spooling is disabled (queueMaxDiskMb=0) or broken.
         if (!logSpool.enabled() || !spoolFailedBatch(batch)) {
@@ -1701,6 +1731,17 @@ async function flushQueue() {
   } finally {
     flushInProgress = false;
   }
+}
+
+// Detailed delivery logging, switched on from the local console for a while
+// (exsiem-console.js createDebugSwitch): each delivered batch, heartbeat and
+// configuration pull is logged with its timing.
+const debugSwitch = createDebugSwitch();
+function dbg(message) { console.log(`[debug] ${message}`); }
+function summariseSources(batch) {
+  const n = new Map();
+  for (const e of batch) { const k = (e && (e.source || e.category)) || "?"; n.set(k, (n.get(k) || 0) + 1); }
+  return [...n.entries()].sort((a, b) => b[1] - a[1]).slice(0, 6).map(([k, c]) => `${k} ${c}`).join(", ");
 }
 
 // ── Stats ─────────────────────────────────────────────────────────────────────
@@ -3785,7 +3826,13 @@ const statusFile = STATUS_FILE_PATH ? createStatusFile({
   serverUrl: config.url,
   installDir: INSTALL_DIR,
 }) : null;
+// The same two facts, kept in memory on every platform for the local console
+// (status.json is written only where something reads it).
+let lastContactAtForConsole = null;
+let lastFailureForConsole = null;
 function noteContact(kind, ok, detail) {
+  if (ok) { lastContactAtForConsole = new Date().toISOString(); lastFailureForConsole = null; }
+  else lastFailureForConsole = `${kind}: ${String(detail || "unknown error").replace(/\s+/g, " ").slice(0, 300)}`;
   if (!statusFile) return;
   try {
     statusFile.counters({ sent: stats.totalSent, queued: logQueue.length, dropped: stats.totalDropped, ...deliverySummary() });
@@ -4709,6 +4756,7 @@ function removeSelfFromEndpoint() {
       const plist = "/Library/LaunchDaemons/com.exsiem.agent.plist";
       steps.push(run("launchctl", ["unload", plist]) ? "launchd daemon unloaded" : "launchd daemon was not loaded");
       try { fs.rmSync(plist, { force: true }); steps.push("launchd plist removed"); } catch {}
+      try { fs.rmSync("/usr/local/bin/exsiem-console", { force: true }); } catch {}
       const { spawn } = require("child_process");
       spawn("/bin/sh", ["-c", `sleep 5; rm -rf '${dir.replace(/'/g, "'\\''")}'`],
         { detached: true, stdio: "ignore" }).unref();
@@ -4721,6 +4769,7 @@ function removeSelfFromEndpoint() {
         "sleep 5; " +
         "systemctl disable --now exsiem-agent 2>/dev/null; " +
         "rm -f /etc/systemd/system/exsiem-agent.service 2>/dev/null; " +
+        "rm -f /usr/local/bin/exsiem-console 2>/dev/null; " +
         "systemctl daemon-reload 2>/dev/null; " +
         `rm -rf '${dir.replace(/'/g, "'\\''")}'`,
       ], { detached: true, stdio: "ignore" }).unref();
@@ -5242,9 +5291,11 @@ async function sendHeartbeat() {
     // through at boot still learns its id and pins the key on the first heartbeat.
     try { adoptServerIdentity(JSON.parse(res.body || "{}")); } catch { /* an empty or non-JSON answer changes nothing */ }
     noteContact("heartbeat", true);
+    if (debugSwitch.on()) dbg("heartbeat answered");
   } catch (err) {
     // Non-fatal — but kept, so the icon and --status can say why.
     noteContact("heartbeat", false, err && err.message);
+    if (debugSwitch.on()) dbg(`heartbeat FAILED: ${err && err.message}`);
   }
 }
 
@@ -5270,6 +5321,7 @@ async function pullRemoteConfig() {
     const disabledSecurity = [];
     for (const key of REMOTE_CONFIG_KEYS) {
       if (remote[key] === undefined) continue;
+      CENTRAL_KEYS.add(key);
       if (JSON.stringify(config[key]) !== JSON.stringify(remote[key])) {
         if (SECURITY_ENABLE_KEYS.has(key) && config[key] === true && remote[key] === false) disabledSecurity.push(key);
         changedKeys.push(key);
@@ -5619,6 +5671,7 @@ async function shutdown(signal) {
   if (shuttingDown) return;
   shuttingDown = true;
   console.log(`\n[agent] ${signal} received — flushing and shutting down...`);
+  try { if (localConsole) localConsole.stop(); } catch {}
 
   // Record the stop BEFORE flushing so a deliberate kill is captured and rides
   // the durable spool to the next successful delivery even if the process is
@@ -5913,6 +5966,146 @@ function persistEnrolledKey(apiKey, agentId, agentName) {
   }
 }
 
+// ── Local agent console (exsiem-console.js) ──────────────────────────────────
+let localConsole = null;
+function consoleOverview() {
+  const st = statusFile ? statusFile.snapshot() : null;
+  const verdict = contactVerdict(st || { lastContactAt: lastContactAtForConsole, lastFailure: lastFailureForConsole }, Date.now(), Math.max(3, Math.ceil((config.intervalSecs * 3) / 60)) * 60_000);
+  let mem = null;
+  try { mem = Math.round(process.memoryUsage().rss / 1048576); } catch {}
+  return {
+    status: {
+      agentVersion: AGENT_VERSION, hostname: config.hostname, platform: PLATFORM, nodeVersion: process.version,
+      serverUrl: (() => { try { const u = new URL(config.url); return `${u.protocol}//${u.host}`; } catch { return ""; } })(),
+      agentId: serverAgentId || null,
+      connected: verdict.connected, connectionDetail: verdict.reason,
+      lastContactAt: (st && st.lastContactAt) || lastContactAtForConsole, lastFailure: (st && st.lastFailure) || lastFailureForConsole,
+      startedAt: stats.startedAt.toISOString(),
+      eventsSent: stats.totalSent, eventsQueued: logQueue.length, eventsDropped: stats.totalDropped,
+      spoolKb: Math.round(logSpool.sizeBytes() / 1024),
+      ...deliverySummary(),
+      lastError: stats.lastError, rssMb: mem, installDir: INSTALL_DIR,
+      configUpdatedAt: lastConfigUpdatedAt,
+    },
+    modules: describeModules().map(({ name, state }) => ({ name, state })),
+  };
+}
+function consoleSettings() {
+  return Object.keys(config).sort().map((key) => ({
+    key,
+    value: config[key],
+    source: CENTRAL_KEYS.has(key) ? "ExSIEM" : (CONFIG_SOURCES[key] || "agent"),
+  }));
+}
+// Contact ExSIEM once, now, without the retries a heartbeat makes, and say
+// exactly what happened — the first thing anyone debugging an agent asks.
+async function consoleTestConnection() {
+  const t0 = Date.now();
+  let origin = config.url;
+  try { const u = new URL(config.url); origin = `${u.protocol}//${u.host}`; } catch {}
+  try {
+    const res = await doRequest(`${config.url}/api/agents/heartbeat`, "POST", {
+      hostname: config.hostname, version: AGENT_VERSION, queueDepth: logQueue.length, totalSent: stats.totalSent, uptime: Math.round(process.uptime()),
+    }, 15000);
+    try { adoptServerIdentity(JSON.parse(res.body || "{}")); } catch {}
+    noteContact("heartbeat", true);
+    return { ok: true, detail: `ExSIEM at ${origin} answered the heartbeat in ${Date.now() - t0} ms (agent id ${serverAgentId || "not yet assigned"}). Egress: ${describeProxy(config.url, proxyEnv(), config.proxyUrl)}` };
+  } catch (err) {
+    noteContact("heartbeat", false, err && err.message);
+    return { ok: false, detail: `No answer from ExSIEM at ${origin} after ${Date.now() - t0} ms: ${err && err.message}. Egress: ${describeProxy(config.url, proxyEnv(), config.proxyUrl)}` };
+  }
+}
+async function startLocalConsole() {
+  if (!config.enableLocalConsole || localConsole) return;
+  const run = (fn, what) => async () => {
+    const r = await fn();
+    if (r === false) return { ok: false, detail: `${what} did not complete — see the log` };
+    return { ok: true, detail: typeof r === "string" ? r : `${what} done` };
+  };
+  const actions = {
+    "test-connection": { label: "Contact ExSIEM now", run: consoleTestConnection },
+    "pull-config": { label: "Pull the central configuration", run: async () => {
+      const before = lastConfigUpdatedAt;
+      const r = await pullRemoteConfig();
+      if (r === false) return { ok: false, detail: "the configuration could not be fetched — see the log" };
+      return { ok: true, detail: before === lastConfigUpdatedAt ? `unchanged (version ${lastConfigUpdatedAt || "none"})` : `applied version ${lastConfigUpdatedAt}` };
+    } },
+    "flush": { label: "Deliver the queue now", run: async () => {
+      const q = logQueue.length;
+      await flushQueue();
+      return { ok: logQueue.length === 0, detail: `${q} queued before, ${logQueue.length} after; spool ${Math.round(logSpool.sizeBytes() / 1024)} KB${stats.lastError ? `; last error: ${stats.lastError}` : ""}` };
+    } },
+  };
+  if (config.enableInventory) actions.inventory = { label: "Run the inventory now", run: run(inventoryTick, "Inventory") };
+  if (config.enableSca) actions.sca = { label: "Run the configuration assessment now", run: run(scaTick, "Configuration assessment") };
+  if (config.enableRootcheck) actions.rootcheck = { label: "Run rootcheck now", run: run(async () => { await rootcheckTick(); return true; }, "Rootcheck") };
+  const c = createLocalConsole({
+    // Beside agent-config.json: the working directory every service manager
+    // gives the agent is its install directory (root / Administrators only).
+    dir: process.cwd(),
+    port: config.localConsolePort,
+    version: AGENT_VERSION,
+    log: (m) => console.log(m),
+    overview: consoleOverview,
+    settings: consoleSettings,
+    logs: consoleLogRing,
+    actions,
+    debug: debugSwitch,
+  });
+  const port = await c.start();
+  if (port) localConsole = c;
+}
+
+// What each module is doing, as the startup banner prints it and the local
+// console's Modules view shows it: one list, so the two cannot disagree.
+function describeModules() {
+  const rows = [];
+  const add = (label, state) => rows.push({ label, name: label.replace(/\s*:\s*$/, ""), state: String(state) });
+  add("Platform : ", `${PLATFORM}`);
+  add("Hostname : ", `${config.hostname}`);
+  add("Server   : ", `${config.url}`);
+  add("Interval : ", `${config.intervalSecs}s`);
+  add("Syslog   : ", `${config.enableSyslog ? `enabled (UDP :${config.syslogPort})` : "disabled"}`);
+  add("OTLP     : ", `${config.enableOtlp ? `enabled (HTTP ${config.otlpBind}:${config.otlpPort})` : "disabled"}`);
+  add("Log files: ", `${config.logSources.length > 0 ? config.logSources.join(", ") : "none"}`);
+  if (PLATFORM === "win32") {
+    add("Windows channels: ", `${config.enableWinEventLog ? winLog.channels().join(", ") : "disabled"}`);
+    add("Budget: ", `CPU target ${budget.cpuPercent()}%, memory cap ${budget.memMb() || "none"}${budget.memMb() ? "MB" : ""}`);
+  } else {
+    add("Budget: ", `CPU target ${budget.cpuPercent()}%, memory cap ${budget.memMb() || "none"}${budget.memMb() ? "MB" : ""}`);
+    add("OS log: ", `${!config.enableOsLog ? "disabled" : osLog.isAvailable() ? (PLATFORM === "darwin" ? "unified log" : `journald (priority <= ${config.osLogPriority}, ${osLog.units().length} unit(s))`) : "unavailable on this host"}`);
+  }
+  add("FIM      : ", `${config.enableFim && config.fimPaths.length > 0 ? `enabled (${config.fimPaths.length} paths, every ${config.fimIntervalSecs}s)` : "disabled"}`);
+  add("Whodata  : ", `${PLATFORM === "linux" && config.enableFim && config.enableWhodata ? "enabled (auditd attribution, key exsiem_fim)" : "disabled"}`);
+  add("ProcExec : ", `${config.enableProcessExec ? `enabled (exec telemetry + lineage, source: ${procExecStarted ? procTree.getSource() : "pending"}${procTree.isPollDriven() ? `, poll every ${Math.round(procExecPollMs() / 1000)}s` : ""})` : "disabled"}`);
+  add("CredGuard: ", `${config.enableCredentialGuard ? `enabled (T1003 credential-dumping detection, source: ${credGuardStarted ? credGuard.getSource() : "pending"}, ${credGuard.signatureCount()} signatures${credGuard.isPollDriven() ? `, cmdline poll every ${Math.round(credGuardPollMs() / 1000)}s` : ""})` : "disabled"}`);
+  add("RegFIM   : ", `${PLATFORM === "win32" && config.enableFim && config.registryPaths.length > 0 ? `enabled (${config.registryPaths.length} keys, on the FIM interval)` : "disabled"}`);
+  add("SCA      : ", `${config.enableSca && config.scaPolicies.length > 0 ? `enabled (${config.scaPolicies.length} policies, every ${config.scaIntervalSecs}s)` : "disabled"}`);
+  add("Inventory: ", `${config.enableInventory ? `enabled (every ${config.inventoryIntervalSecs}s)` : "disabled"}`);
+  add("DepScan  : ", `${config.enableDepScan ? `enabled (lockfiles + installed packages + Java archives${config.depScanPaths.length ? `, ${config.depScanPaths.length} roots` : ", default roots"})` : "disabled"}`);
+  add("Rootcheck: ", `${config.enableRootcheck ? `enabled (every ${Math.round(rootcheckIntervalMs() / 1000)}s)` : "disabled"}`);
+  add("ActiveRsp: ", `${config.enableActiveResponse ? `ENABLED (poll every ${Math.round(actionPollMs() / 1000)}s — privileged commands)` : "disabled"}`);
+  add("Watchdog : ", `${config.enableWatchdog ? `ENABLED (re-registers the service if it is removed, every ${Math.round(watchdogIntervalMs() / 1000)}s)` : "disabled"}${config.uninstallToken ? " · local uninstall requires a token" : ""}`);
+  add("Egress   : ", `${describeProxy(config.url, proxyEnv(), config.proxyUrl)}`);
+  add("RemoteUpg: ", `${config.enableRemoteUpgrade ? `ENABLED (an admin can update this ${IS_SEA ? "executable" : "agent"} from the console)` : "disabled"}`);
+  add("ThreatScn: ", `${config.enableThreatScan ? `enabled (FIM-flagged files; hash + YARA-subset, ${Math.round(config.threatScanMaxBytes / 1024 / 1024)} MB cap)` : "disabled"}`);
+  add("PreDetect: ", `${config.enableLocalDetection ? `enabled (local detection engine; ${preDetect.summary().ruleCount} rules, ${preDetect.summary().processRuleCount} process / ${preDetect.summary().logRuleCount} log / ${preDetect.summary().connectionRuleCount} connection / ${preDetect.summary().containerRuleCount} container)` : "disabled"}`);
+  add("LogPipe  : ", `${config.enableLogPipeline ? `enabled (edge drop/sample/redact/enrich, ${logPipeline.ruleCount()} rules; agent-own events bypass)` : "disabled (passthrough)"}`);
+  add("NetMon   : ", `${config.enableNetworkMonitor ? `enabled (connection monitor + C2 beaconing, every ${Math.round(netMonIntervalMs() / 1000)}s${config.netMonitorIncludeInternal ? ", incl. internal" : ""})` : "disabled"}`);
+  add("Container: ", `${config.enableContainerMonitor ? `enabled (docker/podman/nerdctl risky-config + lifecycle, every ${Math.round(containerMonIntervalMs() / 1000)}s)` : "disabled"}`);
+  add("LiveQry  : ", `${config.enableLiveQuery ? `enabled (on-demand READ-ONLY queries, poll every ${Math.round(queryPollIntervalMs() / 1000)}s)` : "disabled"}`);
+  add("AIClient : ", `${config.enableAiClientMonitor ? `enabled (local AI desktop/CLI client telemetry, poll every ${Math.round(aiClientPollMs() / 1000)}s, ${config.aiClientCaptureToolInput === true ? "tool input captured" : "metadata only"})` : "disabled"}`);
+  add("AutoUpgr : ", `${config.enableAutoUpgrade ? `ENABLED (signed self-upgrade, check every ${Math.round(upgradeCheckMs() / 1000)}s${config.updateVerifyToken ? ", signature-verified" : config.allowUnsignedUpgrade ? ", UNSIGNED (allowUnsignedUpgrade=true)" : ", NO VERIFY TOKEN — upgrades will be refused"})` : "disabled"}`);
+  add("SelfProt : ", `${config.enableSelfProtection ? `enabled (runtime+config tamper detection + stop/kill recording, every ${Math.round(selfProtectIntervalMs() / 1000)}s)` : "disabled"}`);
+  add("Signing  : ", `${config.serverSigningKey ? (isEd25519PublicKey(config.serverSigningKey) ? `server key pinned (${pinnedSigningKeyId()}) — manifests, actions, live queries and the config document verified locally` : "serverSigningKey in agent-config.json is NOT a valid Ed25519 public key — every manifest, action, live query and config document will be refused until it is fixed") : "no server key pinned yet — the key the server offers on first contact will be pinned (trust-on-first-use)"}`);
+  add("mTLS     : ", `${config.enableMtls ? (mtls && mtls.isReady() ? `enabled (client cert pinned, fingerprint ${mtls.getFingerprint().slice(0, 16)}…)` : `enabled but cert NOT ready (${(mtls && mtls.getReason && mtls.getReason()) || "unavailable"}) — Bearer-only`) : "disabled"}`);
+  add("CloudMeta: ", `${config.enableCloudMetadata ? `enabled (IMDS detect + enrich, ${cloudMeta.describe()}; refresh every ${Math.round(cloudMetaRefreshMs() / 1000)}s)` : "disabled"}`);
+  add("KTelem   : ", `${config.enableKernelTelemetry ? `enabled (kernel-telemetry sidecar consumer, source: ${kTelemetryStarted ? kTelemetry.getSource() : "pending"})` : "disabled"}`);
+  add("Console  : ", `${!config.enableLocalConsole ? "disabled (enableLocalConsole)" : localConsole && localConsole.port() ? `127.0.0.1:${localConsole.port()} — open it with: ${PLATFORM === "win32" ? "ExSIEMAgent.exe --console" : "sudo exsiem-console"}` : "starting"}`);
+  add("Spool    : ", `${config.queueMaxDiskMb > 0 ? `enabled (cap ${config.queueMaxDiskMb} MB on disk)` : "disabled"}`);
+  return rows;
+}
+
 async function main() {
   // Exchange the fleet enrollment token for this host's own key BEFORE anything
   // that needs to authenticate. Everything downstream — the banner, register(),
@@ -5990,48 +6183,10 @@ async function main() {
   syncCryptoMine();
   syncKTelemetry();
 
+  // The local console first, so it can answer even while ExSIEM cannot be reached.
+  await startLocalConsole();
   console.log(`ExSIEM Endpoint Agent v${AGENT_VERSION}`);
-  console.log(`  Platform : ${PLATFORM}`);
-  console.log(`  Hostname : ${config.hostname}`);
-  console.log(`  Server   : ${config.url}`);
-  console.log(`  Interval : ${config.intervalSecs}s`);
-  console.log(`  Syslog   : ${config.enableSyslog ? `enabled (UDP :${config.syslogPort})` : "disabled"}`);
-  console.log(`  OTLP     : ${config.enableOtlp ? `enabled (HTTP ${config.otlpBind}:${config.otlpPort})` : "disabled"}`);
-  console.log(`  Log files: ${config.logSources.length > 0 ? config.logSources.join(", ") : "none"}`);
-  if (PLATFORM === "win32") {
-    console.log(`  Windows channels: ${config.enableWinEventLog ? winLog.channels().join(", ") : "disabled"}`);
-    console.log(`  Budget: CPU target ${budget.cpuPercent()}%, memory cap ${budget.memMb() || "none"}${budget.memMb() ? "MB" : ""}`);
-  } else {
-    console.log(`  Budget: CPU target ${budget.cpuPercent()}%, memory cap ${budget.memMb() || "none"}${budget.memMb() ? "MB" : ""}`);
-    console.log(`  OS log: ${!config.enableOsLog ? "disabled" : osLog.isAvailable() ? (PLATFORM === "darwin" ? "unified log" : `journald (priority <= ${config.osLogPriority}, ${osLog.units().length} unit(s))`) : "unavailable on this host"}`);
-  }
-  console.log(`  FIM      : ${config.enableFim && config.fimPaths.length > 0 ? `enabled (${config.fimPaths.length} paths, every ${config.fimIntervalSecs}s)` : "disabled"}`);
-  console.log(`  Whodata  : ${PLATFORM === "linux" && config.enableFim && config.enableWhodata ? "enabled (auditd attribution, key exsiem_fim)" : "disabled"}`);
-  console.log(`  ProcExec : ${config.enableProcessExec ? `enabled (exec telemetry + lineage, source: ${procExecStarted ? procTree.getSource() : "pending"}${procTree.isPollDriven() ? `, poll every ${Math.round(procExecPollMs() / 1000)}s` : ""})` : "disabled"}`);
-  console.log(`  CredGuard: ${config.enableCredentialGuard ? `enabled (T1003 credential-dumping detection, source: ${credGuardStarted ? credGuard.getSource() : "pending"}, ${credGuard.signatureCount()} signatures${credGuard.isPollDriven() ? `, cmdline poll every ${Math.round(credGuardPollMs() / 1000)}s` : ""})` : "disabled"}`);
-  console.log(`  RegFIM   : ${PLATFORM === "win32" && config.enableFim && config.registryPaths.length > 0 ? `enabled (${config.registryPaths.length} keys, on the FIM interval)` : "disabled"}`);
-  console.log(`  SCA      : ${config.enableSca && config.scaPolicies.length > 0 ? `enabled (${config.scaPolicies.length} policies, every ${config.scaIntervalSecs}s)` : "disabled"}`);
-  console.log(`  Inventory: ${config.enableInventory ? `enabled (every ${config.inventoryIntervalSecs}s)` : "disabled"}`);
-  console.log(`  DepScan  : ${config.enableDepScan ? `enabled (lockfiles + installed packages + Java archives${config.depScanPaths.length ? `, ${config.depScanPaths.length} roots` : ", default roots"})` : "disabled"}`);
-  console.log(`  Rootcheck: ${config.enableRootcheck ? `enabled (every ${Math.round(rootcheckIntervalMs() / 1000)}s)` : "disabled"}`);
-  console.log(`  ActiveRsp: ${config.enableActiveResponse ? `ENABLED (poll every ${Math.round(actionPollMs() / 1000)}s — privileged commands)` : "disabled"}`);
-  console.log(`  Watchdog : ${config.enableWatchdog ? `ENABLED (re-registers the service if it is removed, every ${Math.round(watchdogIntervalMs() / 1000)}s)` : "disabled"}${config.uninstallToken ? " · local uninstall requires a token" : ""}`);
-  console.log(`  Egress   : ${describeProxy(config.url, proxyEnv(), config.proxyUrl)}`);
-  console.log(`  RemoteUpg: ${config.enableRemoteUpgrade ? `ENABLED (an admin can update this ${IS_SEA ? "executable" : "agent"} from the console)` : "disabled"}`);
-  console.log(`  ThreatScn: ${config.enableThreatScan ? `enabled (FIM-flagged files; hash + YARA-subset, ${Math.round(config.threatScanMaxBytes / 1024 / 1024)} MB cap)` : "disabled"}`);
-  console.log(`  PreDetect: ${config.enableLocalDetection ? `enabled (local detection engine; ${preDetect.summary().ruleCount} rules, ${preDetect.summary().processRuleCount} process / ${preDetect.summary().logRuleCount} log / ${preDetect.summary().connectionRuleCount} connection / ${preDetect.summary().containerRuleCount} container)` : "disabled"}`);
-  console.log(`  LogPipe  : ${config.enableLogPipeline ? `enabled (edge drop/sample/redact/enrich, ${logPipeline.ruleCount()} rules; agent-own events bypass)` : "disabled (passthrough)"}`);
-  console.log(`  NetMon   : ${config.enableNetworkMonitor ? `enabled (connection monitor + C2 beaconing, every ${Math.round(netMonIntervalMs() / 1000)}s${config.netMonitorIncludeInternal ? ", incl. internal" : ""})` : "disabled"}`);
-  console.log(`  Container: ${config.enableContainerMonitor ? `enabled (docker/podman/nerdctl risky-config + lifecycle, every ${Math.round(containerMonIntervalMs() / 1000)}s)` : "disabled"}`);
-  console.log(`  LiveQry  : ${config.enableLiveQuery ? `enabled (on-demand READ-ONLY queries, poll every ${Math.round(queryPollIntervalMs() / 1000)}s)` : "disabled"}`);
-  console.log(`  AIClient : ${config.enableAiClientMonitor ? `enabled (local AI desktop/CLI client telemetry, poll every ${Math.round(aiClientPollMs() / 1000)}s, ${config.aiClientCaptureToolInput === true ? "tool input captured" : "metadata only"})` : "disabled"}`);
-  console.log(`  AutoUpgr : ${config.enableAutoUpgrade ? `ENABLED (signed self-upgrade, check every ${Math.round(upgradeCheckMs() / 1000)}s${config.updateVerifyToken ? ", signature-verified" : config.allowUnsignedUpgrade ? ", UNSIGNED (allowUnsignedUpgrade=true)" : ", NO VERIFY TOKEN — upgrades will be refused"})` : "disabled"}`);
-  console.log(`  SelfProt : ${config.enableSelfProtection ? `enabled (runtime+config tamper detection + stop/kill recording, every ${Math.round(selfProtectIntervalMs() / 1000)}s)` : "disabled"}`);
-  console.log(`  Signing  : ${config.serverSigningKey ? (isEd25519PublicKey(config.serverSigningKey) ? `server key pinned (${pinnedSigningKeyId()}) — manifests, actions, live queries and the config document verified locally` : "serverSigningKey in agent-config.json is NOT a valid Ed25519 public key — every manifest, action, live query and config document will be refused until it is fixed") : "no server key pinned yet — the key the server offers on first contact will be pinned (trust-on-first-use)"}`);
-  console.log(`  mTLS     : ${config.enableMtls ? (mtls && mtls.isReady() ? `enabled (client cert pinned, fingerprint ${mtls.getFingerprint().slice(0, 16)}…)` : `enabled but cert NOT ready (${(mtls && mtls.getReason && mtls.getReason()) || "unavailable"}) — Bearer-only`) : "disabled"}`);
-  console.log(`  CloudMeta: ${config.enableCloudMetadata ? `enabled (IMDS detect + enrich, ${cloudMeta.describe()}; refresh every ${Math.round(cloudMetaRefreshMs() / 1000)}s)` : "disabled"}`);
-  console.log(`  KTelem   : ${config.enableKernelTelemetry ? `enabled (kernel-telemetry sidecar consumer, source: ${kTelemetryStarted ? kTelemetry.getSource() : "pending"})` : "disabled"}`);
-  console.log(`  Spool    : ${config.queueMaxDiskMb > 0 ? `enabled (cap ${config.queueMaxDiskMb} MB on disk)` : "disabled"}`);
+  for (const row of describeModules()) console.log(`  ${row.label}${row.state}`);
   console.log("");
 
   // Leftover spool segments from a previous run (crash or offline shutdown)

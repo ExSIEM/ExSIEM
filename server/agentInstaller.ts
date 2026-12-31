@@ -45,7 +45,7 @@ export const AGENT_VERSION = "1.29.7";
 // tests/agent-runtime-closure.test.ts now parses the real require()/import()
 // graph from agent/exsiem-agent.js and fails if it is not exactly this set, so
 // adding a collector without shipping it can no longer reach a release.
-export const RUNTIME_JS = ["exsiem-agent.js", "exsiem-sca.js", "exsiem-inventory.js", "exsiem-deps.js", "exsiem-schedule.js", "exsiem-spool.js", "exsiem-rootcheck.js", "exsiem-whodata.js", "exsiem-regfim.js", "exsiem-actions.js", "exsiem-threatscan.js", "exsiem-predetect.js", "exsiem-netmon.js", "exsiem-container.js", "exsiem-selfupdate.js", "exsiem-selfprotect.js", "exsiem-livequery.js", "exsiem-mtls.js", "exsiem-logpipe.js", "exsiem-cloudmeta.js", "exsiem-proctree.js", "exsiem-credguard.js", "exsiem-persist.js", "exsiem-identity.js", "exsiem-winlog.js", "exsiem-oslog.js", "exsiem-budget.js", "exsiem-fimwatch.js", "exsiem-usbmon.js", "exsiem-decoy.js", "exsiem-statusfile.js", "exsiem-fwmon.js", "exsiem-kmod.js", "exsiem-dnsmon.js", "exsiem-cryptomine.js", "exsiem-ktelemetry.js", "exsiem-ktelfetch.js", "exsiem-aiclient.js", "exsiem-multiline.js", "exsiem-otlp.js", "exsiem-proxy.js", "exsiem-watchdog.js", "exsiem-files.js", "exsiem-persist-remove.js", "exsiem-agent-collect.js", "exsiem-keypin.js", "exsiem-winsys.js"];
+export const RUNTIME_JS = ["exsiem-agent.js", "exsiem-sca.js", "exsiem-inventory.js", "exsiem-deps.js", "exsiem-schedule.js", "exsiem-spool.js", "exsiem-rootcheck.js", "exsiem-whodata.js", "exsiem-regfim.js", "exsiem-actions.js", "exsiem-threatscan.js", "exsiem-predetect.js", "exsiem-netmon.js", "exsiem-container.js", "exsiem-selfupdate.js", "exsiem-selfprotect.js", "exsiem-livequery.js", "exsiem-mtls.js", "exsiem-logpipe.js", "exsiem-cloudmeta.js", "exsiem-proctree.js", "exsiem-credguard.js", "exsiem-persist.js", "exsiem-identity.js", "exsiem-winlog.js", "exsiem-oslog.js", "exsiem-budget.js", "exsiem-fimwatch.js", "exsiem-usbmon.js", "exsiem-decoy.js", "exsiem-statusfile.js", "exsiem-fwmon.js", "exsiem-kmod.js", "exsiem-dnsmon.js", "exsiem-cryptomine.js", "exsiem-ktelemetry.js", "exsiem-ktelfetch.js", "exsiem-aiclient.js", "exsiem-multiline.js", "exsiem-otlp.js", "exsiem-proxy.js", "exsiem-watchdog.js", "exsiem-files.js", "exsiem-persist-remove.js", "exsiem-agent-collect.js", "exsiem-keypin.js", "exsiem-winsys.js", "exsiem-console.js"];
 
 /**
  * The stable bootstrap the service manager runs (agent/exsiem-boot.js). It
@@ -620,6 +620,23 @@ function psDq(v: string): string {
 // existed. The key is a validated canonical base64 string (A-Z a-z 0-9 + / =):
 // nothing in it expands in an unquoted heredoc, a PowerShell double-quoted
 // string or a YAML double-quoted scalar.
+/**
+ * The `exsiem-console` command (agent/exsiem-console.js): the agent console's
+ * address, or the same overview in the terminal. Written by the Linux and
+ * macOS install scripts; the .deb ships it as /usr/bin/exsiem-console.
+ */
+export const CONSOLE_COMMAND = "/usr/local/bin/exsiem-console";
+function shConsoleCommand(): string {
+  return `mkdir -p /usr/local/bin
+cat > ${CONSOLE_COMMAND} <<EOF
+#!/bin/sh
+# ExSIEM agent console — see $INSTALL_DIR/exsiem-console.js. Run it with sudo.
+exec "$NODE_BIN" "$INSTALL_DIR/exsiem-console.js" "\\$@"
+EOF
+chmod 755 ${CONSOLE_COMMAND}
+note "wrote ${CONSOLE_COMMAND} — run 'sudo exsiem-console' for the agent console (status, modules, settings, log, debug tools)"`;
+}
+
 function signingKeyJsonLine(): string {
   const key = installerSigningKey();
   return key ? `,\n  "serverSigningKey": "${key}"` : "";
@@ -914,6 +931,7 @@ EOF
 chmod 600 "$INSTALL_DIR/agent-config.json"
 note "wrote $INSTALL_DIR/agent-config.json (${opts.bootstrap ? "$CRED_KIND" : cred.kind}; TLS verification $TLS_VERIFY) — readable by root only"
 [ "$EXSIEM_TRUST" = anchor ] && note "wrote $INSTALL_DIR/server-ca.pem — the agent verifies the server against it"
+${shConsoleCommand()}
 
 cat > /etc/systemd/system/exsiem-agent.service <<EOF
 [Unit]
@@ -1112,6 +1130,7 @@ EOF
 chmod 600 "$INSTALL_DIR/agent-config.json"
 note "wrote $INSTALL_DIR/agent-config.json (${cred.kind}; TLS verification $TLS_VERIFY) — readable by root only"
 [ "$EXSIEM_TRUST" = anchor ] && note "wrote $INSTALL_DIR/server-ca.pem — the agent verifies the server against it"
+${shConsoleCommand()}
 
 cat > "$PLIST" <<EOF
 <?xml version="1.0" encoding="UTF-8"?>
@@ -1828,6 +1847,9 @@ exit 0
     { name: "./opt/exsiem-agent/", mode: 0o755, dir: true },
     { name: "./opt/exsiem-agent/sca-policies/", mode: 0o755, dir: true },
     { name: "./opt/exsiem-agent/agent-config.json", content: Buffer.from(configJson, "utf8"), mode: 0o600 },
+    { name: "./usr/", mode: 0o755, dir: true },
+    { name: "./usr/bin/", mode: 0o755, dir: true },
+    { name: "./usr/bin/exsiem-console", content: Buffer.from('#!/bin/sh\n# ExSIEM agent console — see /opt/exsiem-agent/exsiem-console.js. Run it with sudo.\nexec /usr/bin/node /opt/exsiem-agent/exsiem-console.js "$@"\n', "utf8"), mode: 0o755 },
     ...(trust.mode === "anchor"
       ? [{ name: `.${caFile}`, content: Buffer.from(trust.caPem + tlsRootCertificates.join("\n") + "\n", "utf8"), mode: 0o644 }]
       : []),

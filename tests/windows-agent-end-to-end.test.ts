@@ -291,6 +291,22 @@ try {
     // --status reports the agent's own link, not only this command's.
     const stOut = run(EXE, ["--status"]).out;
     ok(/agent link\s+CONNECTED/.test(stOut), `--status reports the running agent's link to ExSIEM: ${(/agent link[^\n]*/.exec(stOut) ?? ["(none)"])[0].trim()}`);
+
+    // The agent console: console.json is Administrators-only, --agent-console
+    // prints its address, and the page's API answers with the key.
+    const cjson = join(INSTALL_DIR, "console.json");
+    const cAcl = existsSync(cjson) ? run("icacls", [cjson]).out : "";
+    ok(existsSync(cjson) && !/BUILTIN\\Users|Everyone|Authenticated Users/i.test(cAcl), `console.json is in the install directory and signed-in users cannot read it (${cAcl.split("\n").slice(0, 3).join(" | ").replace(/\s+/g, " ").slice(0, 200)})`);
+    const acOut = run(EXE, ["--agent-console"]).out;
+    const link = /http:\/\/127\.0\.0\.1:(\d+)\/#t=([0-9a-f]{64})/.exec(acOut);
+    ok(!!link, `ExSIEMAgent.exe --agent-console prints the console's address with its key: ${acOut.replace(/#t=[0-9a-f]{64}/, "#t=…").replace(/\s+/g, " ").slice(0, 200)}`);
+    if (link) {
+      const ov = await fetch(`http://127.0.0.1:${link[1]}/api/overview`, { headers: { Authorization: `Bearer ${link[2]}` } }).then(async (r) => ({ code: r.status, j: await r.json().catch(() => null) as any })).catch((e) => ({ code: 0, j: { error: String(e) } }));
+      ok(ov.code === 200 && ov.j?.status?.connected === true && ov.j?.status?.platform === "win32" && (ov.j?.modules ?? []).some((m: any) => m.name === "Windows channels"),
+        `the console's overview: ${ov.code}, connected ${ov.j?.status?.connected}, ${(ov.j?.modules ?? []).length} modules`);
+      const noKey = await fetch(`http://127.0.0.1:${link[1]}/api/overview`).then((r) => r.status).catch(() => 0);
+      ok(noKey === 401, `…and without the key it answers 401 (${noKey})`);
+    }
   } else {
     // The harness on Linux: the same agent code, run directly with the key the
     // console returned when it created the agent.

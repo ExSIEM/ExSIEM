@@ -101,6 +101,8 @@ Configuration is read from **environment variables** first, then from `agent-con
 | `ACTION_POLL_SECS` | No | `30` | Seconds between polls for pending actions (minimum 10) |
 | `ENABLE_LIVE_QUERY` | No | `false` | Set `true` to answer on-demand READ-ONLY analyst queries (processes, connections, a file + its sha256, an installed package, …) via an allowlist of collectors — no arbitrary command execution |
 | `QUERY_POLL_SECS` | No | `30` | Seconds between polls for pending live queries (minimum 10) |
+| `ENABLE_LOCAL_CONSOLE` | No | `true` | Set `false` to turn off the agent console (a page on `127.0.0.1` for debugging this agent — see [Agent console](#agent-console)). Local only: never set from ExSIEM |
+| `LOCAL_CONSOLE_PORT` | No | `0` | The console's port on `127.0.0.1`; `0` lets the kernel choose one (it is written to `console.json`) |
 | `ENABLE_THREAT_SCAN` | No | `false` | Set `true` to scan FIM-flagged files against known-bad hashes + YARA-subset rules |
 | `THREAT_SCAN_MAX_BYTES` | No | `10485760` | Max file size (bytes) content-scanned for MD5/SHA-1/YARA (minimum 4096; SHA-256 hash lookups run regardless of size) |
 | `ENABLE_LOCAL_DETECTION` | No | `true` | Set `false` to disable the on-endpoint pre-detection engine (built-in + server + inline rules over new processes and log lines) |
@@ -2711,7 +2713,78 @@ Remove-Item -Recurse -Force "C:\ExSIEM-Agent"
 
 ---
 
+## Agent console
+
+Every agent serves a small page for the person debugging it, on its own
+loopback address — and the same overview in a terminal, for a server with no
+browser.
+
+| Where | Open it |
+|---|---|
+| Linux, macOS | `sudo exsiem-console` prints the page's address (with its key). From a workstation: `ssh -L 8765:127.0.0.1:<port> you@host`, then open `http://127.0.0.1:8765/#t=<key>`. |
+| Windows | `ExSIEMAgent.exe --agent-console` (asks for Administrator), or **Agent console** in the notification-area icon's menu. It opens your browser and puts the address on the clipboard. |
+| Anywhere, as root / Administrator | `node <install dir>/exsiem-console.js` — the command the two above run (`EXSIEM_INSTALL_DIR` points it at another install). |
+
+What the page shows, refreshed every five seconds:
+
+- **Overview** — connected to ExSIEM or not, and why (the last answer, the last
+  failure), the agent id, events sent, waiting, spooled to disk and dropped,
+  delivery time, the last error, memory, the version of the central configuration
+  in force.
+- **Modules** — every module and what it is doing, with the source it runs
+  from (auditd or `/proc`, iptables or ufw, …): the same lines as the startup banner.
+- **Settings** — every setting in force and where it came from: **ExSIEM**
+  (the signed central configuration), **agent-config.json**, **environment** or
+  **default**. Read-only: a central setting is changed in ExSIEM (Agents →
+  Configure), a local one in `agent-config.json`. A setting whose name says it
+  is a secret (key, token, secret, password, certificate) shows only as `(set)`.
+- **Log** — the agent's last 1,000 log lines, filterable, scrubbed of every
+  secret value before they are kept.
+- **Debug tools** — contact ExSIEM now (one heartbeat, no retries, with the
+  time it took or the exact error and the egress path), pull the central
+  configuration, deliver the queue now, run the inventory, configuration
+  assessment or rootcheck now (when that module is on), and **detailed delivery
+  logging**: every batch, heartbeat and replay logged with its timing, turning
+  itself off after 30 minutes. Each tool is written to the agent's log.
+
+The same from a terminal:
+
+```
+sudo exsiem-console status          connection, counters, every module (exit 1 when not connected)
+sudo exsiem-console settings        each setting, its source and value
+sudo exsiem-console logs 200        the last 200 log lines
+sudo exsiem-console test            contact ExSIEM now
+sudo exsiem-console run pull-config | flush | inventory | sca | rootcheck
+sudo exsiem-console debug on        detailed delivery logging for 30 minutes
+```
+
+**Who can open it.** The agent writes `console.json` beside `agent-config.json`
+on every start: the port and a fresh 256-bit key, mode `0600` (root only) on
+Linux and macOS, and on Windows in the install directory only SYSTEM and
+Administrators can read. Every API call carries the key in an `Authorization`
+header — never a cookie, so another web page cannot make your browser send it —
+and the page takes it from the address's `#fragment`, which a browser sends
+nowhere, then removes it from the address bar. Twenty wrong keys in a minute
+lock the console for a minute. The file is removed when the agent stops.
+
+**Where it listens.** `127.0.0.1` only, on a port the kernel chooses
+(`localConsolePort` / `LOCAL_CONSOLE_PORT` names one instead). It answers only
+requests whose `Host` is a loopback name (`127.0.0.1`, `localhost`, `[::1]`, any
+port), so a web page that points its own domain at `127.0.0.1` is refused; a
+request from another origin is refused; the page is served with a strict
+Content-Security-Policy and loads nothing from the internet.
+
+**What it cannot do.** Change a setting, run a command you type, or show a
+secret. On by default; `enableLocalConsole: false` in `agent-config.json` (or
+`ENABLE_LOCAL_CONSOLE=false`) turns it off. It is local-only: ExSIEM can never
+turn it on or move it.
+
 ## Troubleshooting
+
+**First: the agent console.** `sudo exsiem-console status` (Windows:
+`ExSIEMAgent.exe --agent-console`) says whether the agent is talking to ExSIEM
+and why not, and `sudo exsiem-console test` tries once, now, and prints the
+exact error. See [Agent console](#agent-console).
 
 **Agent won't start**
 - Check Node.js version: `node --version` (must be 18+)

@@ -40,6 +40,7 @@ const os = require("os");
 const { execFileSync, spawn } = require("child_process");
 const winui = require("./exsiem-winui.js");
 const { contactVerdict } = require("./exsiem-statusfile.js");
+const agentConsole = require("./exsiem-console.js");
 
 // Replaced at build time by esbuild --define. The fallback keeps the file
 // runnable (and testable) when it has not been through the builder.
@@ -1297,6 +1298,32 @@ function describeTrust(cfg) {
  * "did that work?" had no answer at all. This is the answer — and it is useful
  * whether or not the install that ran was this build.
  */
+/**
+ * The agent console (exsiem-console.js) of the agent installed here: its
+ * address carries a key only Administrators can read (console.json, in the
+ * SYSTEM+Administrators-only install directory), so this runs elevated — the
+ * icon's "Agent console" item asks for it. The browser is started through
+ * explorer.exe, which hands the address to the signed-in user's own (not
+ * elevated) browser; the address is also printed and put on the clipboard,
+ * for when no browser opens.
+ */
+function openAgentConsole() {
+  const dir = process.env.EXSIEM_INSTALL_DIR || defaultInstallDir();
+  let st;
+  try { st = agentConsole.readState(dir); } catch (e) {
+    warn(`Agent console: ${String(e.message).replace(/run this with sudo/, "run it as Administrator").replace(/systemctl status exsiem-agent/, `${EXE_NAME} --status`)}`);
+    return 1;
+  }
+  const link = `http://127.0.0.1:${st.port}/#t=${st.token}`;
+  say(`Agent console of the ExSIEM agent on this computer (the key changes when the agent restarts):`);
+  say(`  ${link}`);
+  if (process.platform === "win32") {
+    try { execFileSync("clip.exe", [], { input: link, windowsHide: true, timeout: 5000 }); say("The address is on the clipboard."); } catch { /* no clipboard: it is printed above */ }
+    try { spawn("explorer.exe", [link], { detached: true, stdio: "ignore", windowsHide: true }).unref(); say("Opening it in your browser ..."); } catch (e) { warn(`No browser could be started (${e.message}); paste the address into one on this computer.`); }
+  }
+  return 0;
+}
+
 async function status() {
   const dir = process.env.EXSIEM_INSTALL_DIR || defaultInstallDir();
   const exe = path.join(dir, EXE_NAME);
@@ -2103,6 +2130,9 @@ const HELP = `ExSIEM Agent installer
   ${EXE_NAME} --no-tray      install without it (the default when unattended)
   ${EXE_NAME} --status       is it installed, running, and heard by ExSIEM?
   ${EXE_NAME} --restart      restart the agent and wait for ExSIEM to answer it
+  ${EXE_NAME} --agent-console
+                             open the agent console in the browser: status,
+                             modules, settings, the agent's log, debug tools
   ${EXE_NAME} --tray         show the notification-area status icon
   ${EXE_NAME} --uninstall    remove everything: the task, the agent, the icon,
                              the Settings → Apps entry and the install folder
@@ -2242,6 +2272,7 @@ async function main() {
       say(`scheduled task "${TASK_NAME}" re-registered (state ${state})`);
     }
     else if (has("--status")) code = (await status()) ? 0 : 1;
+    else if (has("--agent-console")) code = openAgentConsole();
     else if (has("--restart")) await restartAgent();
     else {
       const tray = has("--with-tray") ? true : has("--no-tray") ? false : null;
@@ -2304,3 +2335,5 @@ module.exports = {
   windowsBypassMatches, systemProxyCandidates, quoteWindowsArg, elevationPlan, argValue, validProxyUrl,
   teeToAgentLog, agentLogTail, describeTrust, PS_READ_PROXY, PS_EXPORT_ROOTS, PS_ELEVATE, AGENT_LOG,
 };
+
+// fingerprint probe

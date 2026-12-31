@@ -32,6 +32,8 @@
  *   Open ExSIEM                      the server's address, in the browser
  *   Run diagnostics (Administrator)  ExSIEMAgent.exe --status, elevated
  *   Restart the agent (Administrator) ExSIEMAgent.exe --restart, elevated
+ *   Agent console (Administrator)    ExSIEMAgent.exe --agent-console, elevated:
+ *                                    the local console page (exsiem-console.js)
  *   Don't show this icon when I sign in   a per-user choice (HKCU)
  *   Close
  * It never holds a credential and cannot change the agent without the
@@ -231,6 +233,7 @@ $miStatus = $menu.Items.Add('Show status...')
 $miOpen = $menu.Items.Add('Open ExSIEM')
 $miDiag = $menu.Items.Add('Run diagnostics (Administrator)...')
 $miRestart = $menu.Items.Add('Restart the agent (Administrator)...')
+$miConsole = $menu.Items.Add('Agent console: settings, log, debug tools (Administrator)...')
 [void]$menu.Items.Add('-')
 $miHide = $menu.Items.Add("Don't show this icon when I sign in")
 $miClose = $menu.Items.Add('Close')
@@ -316,6 +319,7 @@ $notify.Add_DoubleClick({ Show-StatusWindow })
 $miOpen.Add_Click({ $u = Get-ServerUrl $script:last; if ($u) { Start-Process $u } })
 $miDiag.Add_Click({ Start-Elevated '--status' })
 $miRestart.Add_Click({ Start-Elevated '--restart' })
+$miConsole.Add_Click({ Start-Elevated '--agent-console' })
 $miHide.Add_Click({
   New-Item -Path $prefKey -Force | Out-Null
   Set-ItemProperty -LiteralPath $prefKey -Name TrayHidden -Value 1 -Type DWord

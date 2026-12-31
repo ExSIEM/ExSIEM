@@ -27,17 +27,21 @@
  *  12. rootcheck: a scan completes and a first run reports no SUID binary as
  *      "new" (a cut-off walk is said to be one, and compares nothing);
  *  13. SCA: the shipped Linux baseline is evaluated and its results arrive;
- *  14. inventory: the package list arrives whole and the server stores it.
+ *  14. inventory: the package list arrives whole and the server stores it;
+ *  15. the agent console: the installed exsiem-console command reports the
+ *      agent connected, contacts ExSIEM, hides the credential; the page answers
+ *      on 127.0.0.1 only, and refuses no key and a foreign Host.
  *
  * Needs root, iptables and useradd. Everything it adds to the host — the cron
- * entry, the unit file, the account, the iptables rules, the install folder —
+ * entry, the unit file, the account, the iptables rules, the install folder,
+ * the exsiem-console command —
  * is removed on exit whatever happens.
  *
  * usage: DATABASE_URL=… npx tsx tests/linux-agent-features-end-to-end.test.ts <base-url> <email> <password>
  *        against a running dist/index.js.
  */
 import { spawn, spawnSync, type ChildProcess } from "node:child_process";
-import { appendFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { appendFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import net from "node:net";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
@@ -137,7 +141,7 @@ let savedRules = "";
 function cleanup() {
   try { agentProc?.kill("SIGTERM"); } catch { /* gone */ }
   if (hadSystemd) sh("systemctl stop exsiem-agent; systemctl disable exsiem-agent; rm -f /etc/systemd/system/exsiem-agent.service; systemctl daemon-reload");
-  sh(`pkill -f '${MINER}' ; pkill -f 'exsp${RUN}' ; pkill -f '${INSTALL_DIR}/exsiem-boot.js' ; userdel ${USER} 2>/dev/null; rm -f '${CRON}' '${UNIT}' '${MINER}'; true`);
+  sh(`pkill -f '${MINER}' ; pkill -f 'exsp${RUN}' ; pkill -f '${INSTALL_DIR}/exsiem-boot.js' ; userdel ${USER} 2>/dev/null; rm -f '${CRON}' '${UNIT}' '${MINER}' /usr/local/bin/exsiem-console; true`);
   if (savedRules) spawnSync("iptables-restore", { input: savedRules, encoding: "utf8" });
   rmSync(INSTALL_DIR, { recursive: true, force: true });
   rmSync(work, { recursive: true, force: true });
@@ -336,6 +340,30 @@ try {
   )).rows[0]?.metadata ?? null, 8 * 60000, 5000);
   ok(!!asset && asset.packages.length > 20, `the server stored ${asset?.packages?.length ?? 0} packages for ${HOST}`);
   ok(asset?.packagesComplete !== false, `…as a complete list (packagesComplete ${asset?.packagesComplete})`);
+
+  // ── 15. the agent console ────────────────────────────────────────────────
+  console.log("\n15. the agent console: the installed command, the page, the tools");
+  const CON = "/usr/local/bin/exsiem-console";
+  ok(existsSync(CON) && (statSync(CON).mode & 0o777) === 0o755, `the installer wrote ${CON}`);
+  const cjson = join(INSTALL_DIR, "console.json");
+  ok(existsSync(cjson) && (statSync(cjson).mode & 0o777) === 0o600, `console.json is beside agent-config.json, root only (${existsSync(cjson) ? (statSync(cjson).mode & 0o777).toString(8) : "absent"})`);
+  const cst = sh(`${CON} status`);
+  ok(cst.code === 0 && /CONNECTED/.test(cst.out) && /ProcExec\s+enabled/.test(cst.out) && /Firewall|Rootcheck/.test(cst.out), `\`exsiem-console status\`: ${cst.out.split("\n").slice(0, 2).join(" / ").slice(0, 200)}`);
+  const ctest = sh(`${CON} test`);
+  ok(ctest.code === 0 && /^OK/.test(ctest.out) && /answered the heartbeat/.test(ctest.out), `\`exsiem-console test\`: ${ctest.out.replace(/\s+/g, " ").slice(0, 200)}`);
+  const cset = sh(`${CON} settings`);
+  ok(/enableProcessExec\s+ExSIEM\s+true/.test(cset.out) && /(apiKey|enrollToken)\s+\S+\s+\(set\)/.test(cset.out), "`exsiem-console settings`: the pushed settings say ExSIEM, the credential shows only as (set)");
+  const cfgText = readFileSync(join(INSTALL_DIR, "agent-config.json"), "utf8");
+  const cred = String((JSON.parse(cfgText).apiKey ?? JSON.parse(cfgText).enrollToken) || "");
+  const clog = sh(`${CON} logs 1000`);
+  ok(/Registered with ExSIEM/.test(clog.out) && cred.length > 8 && !clog.out.includes(cred) && !cset.out.includes(cred), "`exsiem-console logs` holds the agent's log, never its credential");
+  const st = JSON.parse(readFileSync(cjson, "utf8"));
+  const page = sh(`curl -s -o /dev/null -w '%{http_code}' http://127.0.0.1:${st.port}/`);
+  const noKey = sh(`curl -s -o /dev/null -w '%{http_code}' http://127.0.0.1:${st.port}/api/overview`);
+  const rebind = sh(`curl -s -o /dev/null -w '%{http_code}' -H 'Host: attacker.example' -H 'Authorization: Bearer ${st.token}' http://127.0.0.1:${st.port}/api/overview`);
+  ok(page.out === "200" && noKey.out === "401" && rebind.out === "421", `the page loads (${page.out}); the API refuses no key (${noKey.out}) and a foreign Host (${rebind.out})`);
+  const lsn = sh(`ss -ltnH 'sport = :${st.port}'`);
+  ok(/127\.0\.0\.1:/.test(lsn.out) && !/0\.0\.0\.0:|\*:|\[::\]:/.test(lsn.out), `it listens on 127.0.0.1 only (${lsn.out.split(/\s+/)[3] ?? "?"})`);
 } catch (e: any) {
   ok(false, `the lane stopped: ${e?.message ?? e}`);
 } finally {
