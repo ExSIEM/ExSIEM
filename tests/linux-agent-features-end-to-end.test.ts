@@ -98,6 +98,16 @@ async function diagnose(what: string) {
   } catch (e: any) { note(`event count failed: ${e.message}`); }
   note(`auditctl -s: ${sh("auditctl -s 2>&1 | tr '\\n' ' '").out.slice(0, 200) || "(no output)"}; audit.log ${existsSync("/var/log/audit/audit.log") ? "exists" : "absent"}; ufw: ${sh("ufw status 2>&1 | head -1").out || "(none)"}`);
   if (hadSystemd) note(`agent journal: ${sh("journalctl -u exsiem-agent -n 60 --no-pager -o cat 2>&1").out.replace(/\s+/g, " ").slice(-2500)}`);
+  try {
+    for (const src of ["process-exec", "cryptominer"]) {
+      const r = await db.query(`SELECT to_char(timestamp, 'HH24:MI:SS') AS t, left(message, 160) AS m FROM security_logs WHERE tenant_id = $1 AND source_agent_id = $2 AND source = $3 AND timestamp >= $4 ORDER BY timestamp DESC LIMIT 8`, [tenantId, agentId, src, new Date(STARTED - 60_000)]);
+      note(`${src} events (newest first): ${r.rows.map((x: any) => `${x.t} ${x.m}`).join(" | ") || "none"}`);
+    }
+  } catch (e: any) { note(`event read failed: ${e.message}`); }
+  note(`journal, those modules: ${sh("journalctl -u exsiem-agent --no-pager -o cat 2>&1 | grep -a -i -E 'process-exec|cryptominer|proctree|sync failed|baseline' | tail -15").out.replace(/\s+/g, " ").slice(0, 2500) || "(nothing)"}`);
+  note(`the lane's processes now: ${sh("ps -eo pid,ppid,etimes,args | grep -E 'exsp|xmrig' | grep -v grep").out.replace(/\s+/g, " ").slice(0, 400) || "(none running)"}`);
+  const g = await api(`/api/agents/${agentId}`).catch(() => null);
+  note(`agent record: status ${g?.json?.status}, capabilities ${JSON.stringify(g?.json?.capabilities ?? g?.json?.cloudMetadata?.capabilities ?? null)?.slice(0, 300)}`);
 }
 const okd = async (c: unknown, m: string) => { ok(c, m); if (!c) await diagnose(m); };
 const alertWith = (re: RegExp, ms: number) => waitFor(async () => (await db.query(
