@@ -59,6 +59,8 @@ import { findOrCreateOffenseByTitle } from "./offenseTitleStitch";
 import { isActionAllowed, parseStoredPolicy, refusalReason, surfaceOf, type ExecutionPolicy } from "./soarExecutionSurface";
 import { creditAnalystAction } from "./socGamificationRoutes";
 import { claimPlaybookForEvent, releasePlaybookForEvent } from "./lib/playbookEventDedup";
+import { isIP } from "node:net";
+import { nonPublicReason } from "./ipScope";
 // The AI steps live in server/soarAiSteps.ts and are imported where they run:
 // that module reaches the investigator, which reaches back into this engine for
 // run_playbook, and a static import here would close that cycle.
@@ -415,6 +417,34 @@ function resolvedTarget(v: any): string | undefined {
   if (v == null) return undefined;
   const s = String(v);
   return s.length > 0 && !s.startsWith("{{") ? s : undefined;
+}
+
+// The organisation's own address space: RFC 1918 / ULA, loopback, link-local,
+// CGNAT, and what is no host's address at all. The documentation ranges are NOT
+// in it — nonPublicReason calls them "reserved", but they stand for the internet
+// in examples and in generated estates.
+const ORG_OWN_ADDRESS = new Set(["private", "loopback", "link-local", "cgnat", "unspecified", "broadcast", "multicast", "unparseable", "ipv4-mapped-nonpublic"]);
+
+/**
+ * The address an IP watchlist step with no `ioc` of its own records: the
+ * alert's party outside the organisation — its source when that is outside,
+ * else its destination.
+ *
+ * The step took `sourceIp` whatever it was. On a beacon, a phishing click or an
+ * indicator hit the source is the organisation's own workstation, so the
+ * workstation became a threat indicator: every ordinary line it wrote then
+ * raised "IOC Match", and the unattended Threat Hunt sweep — which watchlists
+ * on those alerts — could record it again. The pipeline also falls back to the
+ * HOSTNAME for `sourceIp` when a line has no address, which was stored as an IP
+ * indicator. None is undefined: the step then records nothing.
+ */
+export function watchlistAddressOf(td: Record<string, any> | null | undefined): string | undefined {
+  if (!td) return undefined;
+  for (const k of ["sourceIp", "source_ip", "destinationIp", "destination_ip", "network_destination"]) {
+    const v = typeof td[k] === "string" ? td[k].trim() : "";
+    if (v && isIP(v) && !ORG_OWN_ADDRESS.has(nonPublicReason(v) ?? "")) return v;
+  }
+  return undefined;
 }
 
 // Reserved execution-context keys + prototype-pollution guards. Any playbook-authored key
@@ -1724,7 +1754,7 @@ async function executeStep(
       }
 
       case "add_to_watchlist": {
-        const ioc = resolvedTarget(config.ioc) || context.triggerData?.sourceIp;
+        const explicit = resolvedTarget(config.ioc);
         // ioc_entries.type is a mixed-case enum (IP/Domain/URL/Hash/Email/…) and the
         // hot-path matcher (refreshIocCache) filters type IN ('IP','Domain'), so a
         // lowercase "ip" would never match even once stored. Normalise to canonical
@@ -1736,6 +1766,18 @@ async function executeStep(
         };
         const rawType = config.iocType || "ip";
         const iocType = IOC_TYPE_MAP[String(rawType).toLowerCase()] || rawType;
+        // The author's own ioc wins. Without one, an IP watchlist records the
+        // alert's party outside the organisation (watchlistAddressOf), never one
+        // of its own hosts; other types have nothing in the alert to default to
+        // (a "credential" watchlist used to record the source IP).
+        const ioc = explicit ?? (iocType === "IP" ? watchlistAddressOf(context.triggerData) : undefined);
+        if (!ioc && !explicit && iocType === "IP") {
+          output = {
+            action: "watchlist_skipped", persisted: false, iocType,
+            reason: "the alert names no address outside the organisation; its own hosts are assets to investigate, not indicators",
+          };
+          break;
+        }
         if (!ioc) throw new Error("No IOC specified for add_to_watchlist");
         // Normalise Domain values the same way the manual/bulk/MISP IOC-ingest paths do
         // (strip a leading `*.` wildcard and a trailing `.` FQDN root). The live matcher

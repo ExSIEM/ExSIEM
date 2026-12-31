@@ -8835,7 +8835,7 @@ function goCaseWords(src: string, probe: string): string[] {
     "soarEngine.ts: resolvedTarget must treat an unresolved {{token}} literal as absent");
   for (const site of [
     /const username = resolvedTarget\(config\.username\)/,          // disable_user
-    /const ioc = resolvedTarget\(config\.ioc\) \|\| context\.triggerData\?\.sourceIp/, // add_to_watchlist
+    /const explicit = resolvedTarget\(config\.ioc\)/,                // add_to_watchlist (else watchlistAddressOf)
     /const target = resolvedTarget\(config\.target\)/,              // collect_evidence
     /const ioc = resolvedTarget\(config\.ioc\) \|\| fieldTarget/,   // enrichment
     /const entityId = resolvedTarget\(config\.entityId\)/,          // tag_entity

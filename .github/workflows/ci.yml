@@ -3952,6 +3952,14 @@ jobs:
       - if: *j5s6
         name: Generated devices are real log sources — one per device, each credited exactly its own traffic
         run: npx tsx tests/generated-devices-are-real-log-sources.test.ts
+      # Found by streaming the generated estate into a live server: a watchlist
+      # step with no ioc recorded the alert's sourceIp — the company's own
+      # workstation on a beacon or phishing alert — so its every line raised
+      # "IOC Match"; and update.microsoft.com was "SolarWinds-style beaconing".
+      # The step runs through executePlaybook against the database.
+      - if: *j5s6
+        name: A playbook never watchlists the organisation's own host; Windows Update is not beaconing
+        run: npx tsx tests/a-playbook-never-watchlists-the-organisations-own-host.test.ts
       # LDAP and SCIM set on the Single sign-on page instead of .env + restart
       # (server/directorySettings.ts): the page's Sync runs against the saved
       # directory (it 400'd on every click), the saved bind password is stored

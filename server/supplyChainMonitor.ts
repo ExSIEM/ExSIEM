@@ -269,6 +269,31 @@ const BEACONING_TLD_PATTERNS = [
   /analytics\d*\./,
 ];
 
+/**
+ * Registered domains whose every host is the vendor's own service. A Windows
+ * fleet asks update.microsoft.com for updates all day; it matched the `update.`
+ * pattern, five calls were the bar, and any network with Windows on it raised a
+ * critical "[Supply Chain] beaconing" alert within minutes. SolarWinds' C2
+ * (avsvmcloud.com) was the attacker's own domain, never the vendor's. Only
+ * namespaces a customer cannot host content in are listed: not cloudfront.net,
+ * azureedge.net, blob.core.windows.net or the like, where anyone can — and of
+ * googleapis.com (storage.googleapis.com holds anyone's bucket) only Chrome's
+ * update service.
+ */
+const VENDOR_SERVICE_DOMAINS = [
+  "microsoft.com", "windowsupdate.com", "windows.com", "office.com", "office365.com", "msftncsi.com",
+  "apple.com", "google.com", "gstatic.com", "update.googleapis.com", "mozilla.org", "mozilla.net", "adobe.com",
+  "ubuntu.com", "canonical.com", "debian.org",
+];
+
+/** Whether calls to `hostname` count toward the beaconing detection. */
+export function isBeaconCandidateHost(hostname: string, customAllowlist: ReadonlySet<string> = new Set()): boolean {
+  const h = hostname.toLowerCase().replace(/\.$/, "");
+  if (!BEACONING_TLD_PATTERNS.some((p) => p.test(h))) return false;
+  if (SAFE_REGISTRIES.has(h) || customAllowlist.has(h)) return false;
+  return !VENDOR_SERVICE_DOMAINS.some((d) => h === d || h.endsWith(`.${d}`));
+}
+
 // ── Levenshtein Distance (for typosquat detection) ────────────────────────────
 
 function levenshtein(a: string, b: string): number {
@@ -706,9 +731,7 @@ async function detectRisksInLogs(
     if (!httpMatch) continue;
     const hostname = httpMatch[1].toLowerCase();
 
-    const isCdnLike = BEACONING_TLD_PATTERNS.some(p => p.test(hostname));
-    if (!isCdnLike) continue;
-    if (SAFE_REGISTRIES.has(hostname) || customAllowlist.has(hostname)) continue;
+    if (!isBeaconCandidateHost(hostname, customAllowlist)) continue;
 
     const key = hostname;
     const existing: BeaconEntry = beaconCandidates.get(key) ?? { count: 0, logIds: [] as string[], process: logEntry.source };

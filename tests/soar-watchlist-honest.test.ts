@@ -32,7 +32,10 @@ function ok(cond: boolean, msg: string) {
 
 const eng = read("server/soarEngine.ts");
 const start = eng.indexOf('case "add_to_watchlist":');
-const block = eng.slice(start, start + 4000);
+// The executor's own text: up to the next case (a fixed-size window cut it short
+// as the step grew).
+const next = eng.indexOf('\n      case "', start + 1);
+const block = eng.slice(start, next > start ? next : start + 8000);
 
 console.log("\n=== add_to_watchlist reports persistence honestly ===");
 {
