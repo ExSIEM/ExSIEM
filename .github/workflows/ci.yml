@@ -4541,6 +4541,16 @@ jobs:
         name: "Shipped playbooks trigger on shipped rules — and none by accident"
         run: npx tsx tests/shipped-playbooks-trigger-on-shipped-rules.test.ts
 
+      # The simulated company behind generate_seclogs and the Log Simulator
+      # writes each product's own format (PAN-OS, FortiOS, NXLog, Okta, M365 …)
+      # read by that vendor's parser; its background fires nothing in ten
+      # minutes; each campaign fires the rules and playbooks its README row
+      # names, through the real syslog gate. Pins the PAN-OS TRAFFIC message
+      # and the service-account logon rule the campaigns depend on.
+      - if: *j10s5
+        name: "Generated estate speaks each vendor's format and fires the rules and playbooks it claims"
+        run: npx tsx tests/generated-estate-speaks-each-vendors-format.test.ts
+
       - if: *j10s5
         name: Retired rules and withdrawn parser names stay out
         run: npx tsx tests/retired-content-stays-retired.test.ts

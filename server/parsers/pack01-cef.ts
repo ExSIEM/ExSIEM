@@ -2757,6 +2757,13 @@ export function parsePaloAlto(line: string): NormalizedLog | null {
   const panSevRaw = fields[34]?.trim().toLowerCase() || "";
   const panSev = /^(?:critical|high|medium|low|informational)$/.test(panSevRaw) ? panSevRaw : "";
 
+  const panTrafficBits = logType === "TRAFFIC" && fields.length >= 34 ? [
+    /^\d{1,5}$/.test(fields[25]?.trim() ?? "") ? `dport=${fields[25].trim()}` : "",
+    /^[a-z0-9][a-z0-9._-]{0,63}$/i.test(fields[14]?.trim() ?? "") ? `app=${fields[14].trim()}` : "",
+    /^\d+$/.test(fields[32]?.trim() ?? "") ? `bytes_sent=${fields[32].trim()}` : "",
+    /^\d+$/.test(fields[33]?.trim() ?? "") ? `bytes_received=${fields[33].trim()}` : "",
+  ].filter(Boolean) : [];
+
   const base = {
     timestamp,
     source: "paloalto",
@@ -2771,9 +2778,18 @@ export function parsePaloAlto(line: string): NormalizedLog | null {
               panMisc ? `uri=${panMisc}` : "",
               fields[30]?.trim() ? `action=${fields[30].trim()}` : "",
               fields[7]?.trim() && fields[8]?.trim() ? `${fields[7].trim()} → ${fields[8].trim()}` : "",
+              // A TRAFFIC record's substance is WHAT left and HOW MUCH: the
+              // destination port, the App-ID and the byte counters. They were
+              // read into `fields` below and never reached the message, and
+              // detection rules read the message — so a 6 GB upload to an
+              // unknown host and a Tor session on 9001 rendered identically to
+              // a page load, and "Large Outbound Data Transfer" and "Tor Exit
+              // Node Communication" could never fire on a Palo Alto firewall.
+              // Each value is validated as the `fields` reads below are.
+              ...panTrafficBits,
               // Fall back to the old behaviour only when nothing above matched,
               // so a record in a layout this does not recognise is no worse off.
-              (panThreat || panSev || panMisc) ? "" : (fields[fields.length - 1] || "")]
+              (panThreat || panSev || panMisc || panTrafficBits.length) ? "" : (fields[fields.length - 1] || "")]
              .filter(Boolean).join(" "),
     // fields[2] is the SERIAL NUMBER, and it was going into `hostname` — so a
     // search for the firewall by the name it is known by (`pa-fw1`, right there

@@ -23,7 +23,7 @@
  * may start a run, so a tenant admin cannot write into another tenant's data.
  *
  * Log sources: a SIEM tells sources apart by the address a line arrives from,
- * so each simulated device (fw-edge-01, dc-01, web-02, …) connects from an
+ * so each simulated device (pa-edge-01, dc-01, okta, …) connects from an
  * address of its own (tools/lib/seclog-events.mjs DEVICES, 127.77.0.0/24 on
  * loopback) and is registered as a Log Sources row under its name before the
  * run starts. Log Sources then lists every device with the traffic that
@@ -122,7 +122,7 @@ export interface SimRun {
    * rows registered for them. `perDevice` false means the system would not bind
    * the device addresses, so every device arrived through one connection.
    */
-  sources: { perDevice: boolean; devices: number; created: number; renamed: number; existing: number; reason: string | null } | null;
+  sources: { perDevice: boolean; devices: number; created: number; renamed: number; updated: number; existing: number; reason: string | null } | null;
   /** rows filed from this run's hosts since it started, as last counted */
   landed: number | null;
   landedAt: string | null;
@@ -301,20 +301,27 @@ class DeviceSenders {
  * on the address the device sends from — what an admin does when onboarding
  * real devices. A device with a row for its address keeps it; one the
  * listener auto-discovered ("Auto-discovered syslog (<address>)") is renamed
- * to the device. Nothing is created twice across runs.
+ * to the device, and so is one an earlier Log Simulator or generate_seclogs
+ * registered for whichever device held that address then — the device list
+ * grows between releases, and a row named for the old device would credit the
+ * new one's traffic to a product that no longer sends it. Nothing is created
+ * twice across runs.
  */
-async function registerSimulatedDevices(tenantId: string): Promise<{ created: number; renamed: number; existing: number }> {
-  const out = { created: 0, renamed: 0, existing: 0 };
+/** A row the Log Simulator or generate_seclogs registered: its description says so. */
+const SIMULATED_ROW = /^Simulated .+ from (?:generate_seclogs|the Log Simulator)\. Its lines arrive from 127\.77\.0\.\d+ /;
+
+async function registerSimulatedDevices(tenantId: string): Promise<{ created: number; renamed: number; updated: number; existing: number }> {
+  const out = { created: 0, renamed: 0, updated: 0, existing: 0 };
   const addresses = DEVICES.map((d) => deviceAddress(d.name)!);
-  const rows = await db.select({ id: logIngestionSources.id, name: logIngestionSources.name, sourceIp: logIngestionSources.sourceIp })
+  const rows = await db.select({ id: logIngestionSources.id, name: logIngestionSources.name, description: logIngestionSources.description, sourceIp: logIngestionSources.sourceIp })
     .from(logIngestionSources)
     .where(and(eq(logIngestionSources.tenantId, tenantId), inArray(logIngestionSources.sourceIp, addresses)));
-  type Row = { id: string; name: string; sourceIp: string | null };
+  type Row = { id: string; name: string; description: string | null; sourceIp: string | null };
   const byAddress = new Map<string | null, Row>((rows as Row[]).map((r) => [r.sourceIp, r]));
   for (const d of DEVICES) {
     const address = deviceAddress(d.name)!;
     const name = deviceSourceName(d.name);
-    const description = `Simulated ${d.kind.toLowerCase()} from the Log Simulator. Its lines arrive from ${address} over the syslog listener, like a real device's.`;
+    const description = `Simulated ${d.kind} from the Log Simulator. Its lines arrive from ${address} over the syslog listener, like a real device's.`;
     const row = byAddress.get(address);
     if (!row) {
       await db.insert(logIngestionSources).values({
@@ -327,6 +334,10 @@ async function registerSimulatedDevices(tenantId: string): Promise<{ created: nu
       await db.update(logIngestionSources).set({ name, description, updatedAt: new Date() } as any)
         .where(and(eq(logIngestionSources.id, row.id), eq(logIngestionSources.tenantId, tenantId)));
       out.renamed++;
+    } else if (row.name !== name && SIMULATED_ROW.test(row.description ?? "")) {
+      await db.update(logIngestionSources).set({ name, description, parserConfig: { simulated: true, device: d.name }, updatedAt: new Date() } as any)
+        .where(and(eq(logIngestionSources.id, row.id), eq(logIngestionSources.tenantId, tenantId)));
+      out.updated++;
     } else {
       out.existing++;
     }
@@ -457,7 +468,7 @@ export async function startSimulation(config: SimConfig, opts: { tenantId: strin
   // Each device as its own log source: a row under its name, and a
   // connection from its own address. Best effort and bounded — a run without
   // them still streams, and ExSIEM then lists what it can tell apart.
-  let registered = { created: 0, renamed: 0, existing: 0 };
+  let registered = { created: 0, renamed: 0, updated: 0, existing: 0 };
   let regReason: string | null = null;
   try { registered = await withTimeout(registerSimulatedDevices(opts.tenantId), 10_000, "registering the devices as Log Sources"); }
   catch (e: any) {

@@ -37,7 +37,7 @@ interface SimRun {
   iocSalted: number;
   iocsSeeded: { created: number; existing: number; failed: number } | null;
   /** Each simulated device as its own Log Sources row (server/logSimulator.ts). */
-  sources?: { perDevice: boolean; devices: number; created: number; renamed: number; existing: number; reason: string | null } | null;
+  sources?: { perDevice: boolean; devices: number; created: number; renamed: number; updated?: number; existing: number; reason: string | null } | null;
   landed: number | null;
   landedAt: string | null;
 }
@@ -121,8 +121,10 @@ function LogSimulatorPage({ embedded }: { embedded: boolean }) {
         <div>
           {!embedded && <h1 className="text-xl font-bold text-foreground">Log Simulator</h1>}
           <p className="text-sm text-muted-foreground">
-            Send realistic synthetic security logs through this server's own syslog listener — the same parsers,
-            rules and offenses a real device's logs go through.
+            Send a simulated company's security logs through this server's own syslog listener: Palo Alto, FortiGate,
+            Cisco and Check Point firewalls, CrowdStrike and Defender, Windows, Okta, Entra ID, Microsoft 365,
+            Proofpoint, AWS and more, each in its product's own format. They go through the same parsers, rules,
+            offenses and SOAR playbooks a real device's logs go through.
           </p>
         </div>
       </div>
@@ -291,7 +293,7 @@ function RunCard({ run, running }: { run: SimRun; running: boolean }) {
           <p className="text-sm text-muted-foreground" data-testid="text-sim-sources">
             {run.sources.perDevice
               ? <>Each device sends from its own address, so <Link href="/log-sources" className="underline">Log Sources</Link> lists
-                  it with its own traffic ({run.sources.created} registered now, {run.sources.renamed} renamed from auto-discovered, {run.sources.existing} already there).</>
+                  it with its own traffic ({run.sources.created} registered now, {run.sources.renamed} renamed from auto-discovered, {run.sources.updated ? `${run.sources.updated} renamed to the current device list, ` : ""}{run.sources.existing} already there).</>
               : <>Every device arrived through one connection, so Log Sources shows a single sender.</>}
             {run.sources.reason ? ` ${run.sources.reason}.` : ""}
           </p>

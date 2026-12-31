@@ -9,13 +9,20 @@
  * What it does:
  *   - Streams realistic, randomly generated security logs at a controlled rate
  *     (default 20 EPS, capped at 100 unless --force-eps) over syslog UDP/TCP.
- *   - Mixes benign background noise with multi-stage attack campaigns (SSH
- *     brute force, password spray, web attack chains, port sweeps, C2 beacons,
- *     exfil) so correlation rules have something to correlate.
+ *   - Plays a mid-size company's estate — Palo Alto, FortiGate, Cisco ASA and
+ *     Check Point firewalls, Suricata, Zscaler, Cisco Umbrella, Cloudflare,
+ *     CrowdStrike Falcon, Defender for Endpoint, Windows and Sysmon via NXLog,
+ *     Okta, Entra ID, Duo, Microsoft 365, Proofpoint, AWS, SQL Server, vCenter,
+ *     Linux — each device writing its product's own log format.
+ *   - Mixes that background with multi-stage attack campaigns (phishing to
+ *     mailbox takeover, ransomware, password spray, VPN brute force, perimeter
+ *     exploitation, web attacks, Active Directory attacks, AWS takeover,
+ *     insider theft, DDoS, C2 over DNS) that fire the shipped detection rules
+ *     and, through them, the SOAR playbooks.
  *   - Optionally seeds the IOC store over the API (--iocs) and then salts the
  *     generated logs with those exact indicators, so IOC matching fires and
  *     raises offenses.
- *   - Sends each simulated device (fw-edge-01, dc-01, web-02, …) from an
+ *   - Sends each simulated device (pa-edge-01, dc-01, okta, …) from an
  *     address of its own when the SIEM is on this machine, so ExSIEM files
  *     every device as its own log source with its own traffic — and, given
  *     API credentials, registers each one under its name first.
@@ -407,15 +414,19 @@ async function seedIocs(cfg) {
 }
 
 // ── Log Sources rows for the devices ─────────────────────────────────────────
+/** A row this generator or the Log Simulator registered: its description says so. */
+const SIMULATED_ROW = /^Simulated .+ from (?:generate_seclogs|the Log Simulator)\. Its lines arrive from 127\.77\.0\.\d+ /;
 /**
  * Register each device as a Log Sources row under its name, keyed on the
  * address it sends from — what an admin does when onboarding real devices.
  * A device that already has a row for its address keeps it; one ExSIEM
  * auto-discovered ("Auto-discovered syslog (<address>)") is renamed to the
- * device. Nothing is created twice, however many times the generator runs.
+ * device, and so is one an earlier generator or Log Simulator registered for
+ * whichever device held that address then (the device list grows between
+ * releases). Nothing is created twice, however many times the generator runs.
  */
 async function registerDevices(cfg) {
-  const res = { created: 0, renamed: 0, kept: 0, failed: 0, ok: false, reason: "" };
+  const res = { created: 0, renamed: 0, updated: 0, kept: 0, failed: 0, ok: false, reason: "" };
   const { cookie, reason } = await apiLogin(cfg);
   if (!cookie) { res.reason = reason; return res; }
   const headers = { "content-type": "application/json", "x-requested-with": "XMLHttpRequest", cookie };
@@ -437,7 +448,7 @@ async function registerDevices(cfg) {
   for (const d of DEVICES) {
     const address = deviceAddress(d.name);
     const name = deviceSourceName(d.name);
-    const description = `Simulated ${d.kind.toLowerCase()} from generate_seclogs. Its lines arrive from ${address} over the syslog listener, like a real device's.`;
+    const description = `Simulated ${d.kind} from generate_seclogs. Its lines arrive from ${address} over the syslog listener, like a real device's.`;
     const row = byAddress.get(address);
     try {
       if (!row) {
@@ -452,6 +463,12 @@ async function registerDevices(cfg) {
           method: "PATCH", headers, body: JSON.stringify({ name, description }),
         });
         if (r.ok) res.renamed++;
+        else { res.failed++; if (!res.reason) res.reason = `HTTP ${r.status} ${(await r.text().catch(() => "")).slice(0, 160)}`; }
+      } else if (row.name !== name && SIMULATED_ROW.test(String(row.description ?? ""))) {
+        const r = await fetch(`${cfg.api}/api/siem/log-sources/${row.id}`, {
+          method: "PATCH", headers, body: JSON.stringify({ name, description }),
+        });
+        if (r.ok) res.updated++;
         else { res.failed++; if (!res.reason) res.reason = `HTTP ${r.status} ${(await r.text().catch(() => "")).slice(0, 160)}`; }
       } else {
         res.kept++;
@@ -520,6 +537,7 @@ async function main() {
     log(`  registering ${DEVICES.length} devices as Log Sources in ${cfg.api} ...`);
     const r = await registerDevices(cfg);
     log(`  sources     : ${r.created} created, ${r.renamed} renamed from auto-discovered, ${r.kept} already registered` +
+        (r.updated ? `, ${r.updated} renamed to the current device list` : "") +
         (r.failed ? `, ${r.failed} failed (${r.reason})` : ""));
   } else if (perDevice && cfg.registerSources) {
     log(`  sources     : not registered (no --email/--password) — ExSIEM auto-discovers each device by its address`);

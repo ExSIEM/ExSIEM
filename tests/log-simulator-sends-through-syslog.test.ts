@@ -98,6 +98,9 @@ async function waitDone(timeoutMs: number) {
   throw new Error("the run did not finish in time");
 }
 
+/** A line only an attack campaign writes (tools/lib/seclog-estate.mjs ESTATE_CAMPAIGNS). */
+const CAMPAIGN_MARK = /system\.push\.send_factor_verify_push|INVALID_CREDENTIALS|,GLOBALPROTECT,|ssl-login-fail|deny-inbound-default|sqlmap|"TicketEncryptionType":"0x17"|AttachUserPolicy|FileDownloaded|tcp_syn_flood|16 \(TXT\)|vssadmin|PSEXESVC/;
+
 try {
   console.log("\n── 1. limits ──");
   {
@@ -130,9 +133,14 @@ try {
     const days = new Set(times.map((t) => Math.floor(((t ?? 0) - lo) / 86400_000)));
     const older = times.filter((t) => (t ?? 0) < t0 - 2 * 86400_000).length;
     ok(days.size >= 3 && older > 100, `the times cover the window, not just now (${days.size} day buckets, ${older} older than two days)`);
-    ok(l.lines.some((x) => x.startsWith("<134>1 ") && x.includes(' exsiem-sim - - - {"')) && l.lines.some((x) => / exsiem-sim - - - \S+ - - \[/.test(x)),
-      "JSON records and web access lines are wrapped in an RFC 5424 header");
-    ok(run.campaigns === 6 && l.lines.filter((x) => /Failed password|EventID=4625|UFW BLOCK|PERMIT TCP/.test(x)).length > 20,
+    // Each product's own record, framed the way a collector relays it and
+    // naming its device — never the "exsiem-sim" placeholder.
+    ok(l.lines.some((x) => /^<134>1 \S+ okta okta-system-log - - - \{"uuid"/.test(x))
+       && l.lines.some((x) => /^<14>[A-Z][a-z]{2} [ \d]\d [\d:]{8} pa-edge-01 1,\d{4}\/\d\d\/\d\d [\d:]{8},\d+,TRAFFIC,/.test(x))
+       && l.lines.some((x) => / web-0\d nginx: \S+ - - \[/.test(x))
+       && !l.lines.some((x) => / exsiem-sim /.test(x)),
+      "vendor records arrive in their own format with a header naming their device (Okta JSON, PAN-OS CSV, nginx)");
+    ok(run.campaigns === 6 && l.lines.filter((x) => CAMPAIGN_MARK.test(x)).length > 20,
       `the campaigns are in the stream (${run.campaigns})`);
     // Each device as its own log source: its lines arrive from its own address.
     const hostOf = (x: string) => (/^<\d+>1 \S+ (\S+) /.exec(x) ?? /^<\d+>[A-Z][a-z]{2} [ \d]\d \d\d:\d\d:\d\d (\S+) /.exec(x))?.[1] ?? "?";
@@ -153,7 +161,7 @@ try {
     await waitDone(30_000);
     await sleep(300);
     l.close();
-    ok(l.lines.length === 200 && l.lines.every((x) => / named: client /.test(x)), `DNS only: ${l.lines.filter((x) => !/ named: /.test(x)).length} other lines`);
+    ok(l.lines.length === 200 && l.lines.every((x) => / umbrella umbrella-dns /.test(x)), `DNS (Cisco Umbrella) only: ${l.lines.filter((x) => !/ umbrella-dns /.test(x)).length} other lines`);
   }
 
   console.log("\n── 4. a live run ──");

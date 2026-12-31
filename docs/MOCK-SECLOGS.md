@@ -53,12 +53,12 @@ ExSIEM ships two generators. They answer different questions.
 | | `generate_seclogs` | `mock_seclogs` |
 |---|---|---|
 | Question | *"Do detections fire?"* | *"What breaks under volume or bad input?"* |
-| Shape | A coherent enterprise with multi-stage attack campaigns | An unapologetic firehose |
+| Shape | A coherent company — real products, each in its own log format — with multi-stage attack campaigns that fire rules and playbooks | An unapologetic firehose |
 | Rate | 20 EPS default, capped at 100 (`--force-eps` to override) | 100 EPS default, no ceiling |
 | Content | Hand-modelled campaigns; seeds IOCs through the API | 3,154 corpus vendor lines + 80 built-in templates |
 | Malformed input | none | 17 selectable corruption kinds at any rate |
 | Processes | 1 | 1 per 20k EPS (`--workers`) |
-| Log sources | One per simulated device (28), each from its own loopback address when run on the ExSIEM host; registered by name with API credentials | Whatever addresses it sends from (`--host`, `--workers`) |
+| Log sources | One per simulated device (34), each from its own loopback address when run on the ExSIEM host; registered by name with API credentials | Whatever addresses it sends from (`--host`, `--workers`) |
 
 Use `generate_seclogs` for a demo or a detection soak. Use `mock_seclogs` for
 capacity, backpressure, parser robustness and ingest-path chaos.

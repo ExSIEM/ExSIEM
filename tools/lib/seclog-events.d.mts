@@ -1,4 +1,6 @@
 // Types for seclog-events.mjs, which the server imports for the Log Simulator.
+// The estate itself (devices, formats, campaigns) is seclog-estate.mjs; the
+// clock, RNG and indicator pool are seclog-core.mjs.
 export function setClock(fn: (() => Date) | null): void;
 export function now(): Date;
 export function seedRng(seed: number | null | undefined): void;
@@ -16,13 +18,13 @@ export function backgroundEvent(useIoc: boolean, families?: readonly string[]): 
 export const CAMPAIGNS: ReadonlyArray<[string, () => string[]]>;
 export const CAMPAIGN_INFO: Record<string, { label: string; description: string }>;
 export function envelope(line: string, at: Date, fallbackHost?: string): string;
-/** A device the generator names, and what it is ("Firewall", "Domain controller", …). */
-export interface SeclogDevice { name: string; kind: string; }
+/** A device the generator names, the product it is ("Palo Alto Networks PA-3220 firewall (PAN-OS)") and its group ("network", "identity", …). */
+export interface SeclogDevice { name: string; kind: string; group: string; }
 export const DEVICES: SeclogDevice[];
 export const DEVICE_ADDRESS_BLOCK: string;
 /** The loopback address a device sends from (127.77.0.x), or null for an unknown name. */
 export function deviceAddress(name: string): string | null;
-/** "fw-edge-01 — Firewall" */
+/** "pa-edge-01 — Palo Alto Networks PA-3220 firewall (PAN-OS)" */
 export function deviceSourceName(name: string): string;
 /** The hostname in a framed line's syslog header (RFC 3164 or 5424), or null. */
 export function deviceOf(line: string): string | null;

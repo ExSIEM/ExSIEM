@@ -1765,7 +1765,14 @@ export const RULES_PACK01: SeedRule[] = [  // ── Gaps found by sweeping the 
       // that did not run. This IS that union, written out -- same pattern, same
       // highest-of severity, same unioned technique ids -- so behaviour is
       // unchanged and the rule is finally reviewable.
-      { field: "message", operator: "regex", value: "(?i)(?:(svc_|service.account|svc\\.|_svc)[^\\n]{0,80}(logon\\s*type\\s*[:=]?\\s*(2|10|11)\\b|interactive\\s+logon|console\\s+logon|rdp\\s+logon))|(?:(svc_|sa_|service.account)[^\\n]{0,80}(logon\\s*type\\s*[:=]?\\s*(2|10|11)\\b|interactive\\s+log(on|in)|console\\s+log(on|in)|rdp\\s+log(on|in)))" },
+      { field: "message", operator: "regex", value: "(?i)(?:(svc_|service.account|svc\\.|_svc)[^\\n]{0,80}(logon\\s*type\\s*[:=]?\\s*(2|10|11)\\b|interactive\\s+logon|console\\s+logon|rdp\\s+logon))|(?:(svc_|sa_|service.account)[^\\n]{0,80}(logon\\s*type\\s*[:=]?\\s*(2|10|11)\\b|interactive\\s+log(on|in)|console\\s+log(on|in)|rdp\\s+log(on|in)))|(?:(svc_|sa_|service.account)[^\\n]{0,80}logon\\s*type\\s*[:=]\\s*(?:remote|cached)?interactive\\b)" },
+      // The last branch is the Windows logon parsers' own rendering. They turn
+      // LogonType 2/10/11 into its name — "logonType=remoteInteractive(RDP)" —
+      // so on a parsed 4624, which is what every forwarder delivers, the number
+      // the first two branches look for is gone and an RDP logon by svc_backup
+      // matched nothing. Network (3), batch (4) and service (5) logons are the
+      // normal life of a service account and stay out: none renders as
+      // `…interactive`.
     ],
     ruleLogic: { threshold: 1 },
     timeWindowMinutes: 5,

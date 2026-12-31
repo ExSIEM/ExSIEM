@@ -2569,17 +2569,21 @@ stream live for up to seven days or send a number of events spread over the
 **past 1–7 days**, each with its own past timestamp, so dashboards, searches and
 reports have a week of history within minutes. It sends to the server's own
 syslog listener, so everything goes through the real parsers, rules and
-offenses. Each simulated device — the firewalls, domain controllers, web
-servers, workstations — connects from an address of its own and is registered
-under its name, so **Log Sources** lists every device with the traffic it sent
-(see [Log sources](#log-sources)). The logs are real rows that stay until retention removes them: use it
+offenses, and the SOAR playbooks those offenses trigger. Each simulated
+device — the Palo Alto and FortiGate firewalls, CrowdStrike, the domain
+controllers, Okta, Microsoft 365, AWS — writes its product's own log format,
+connects from an address of its own and is registered under its name, so
+**Log Sources** lists every device with the traffic it sent (see
+[Log sources](#log-sources) and [What it generates](#what-it-generates)). The logs are real rows that stay until retention removes them: use it
 on a test server or the Docker trial, not one whose data you report on.
 
-`./generate_seclogs` streams realistic, randomly generated security logs into a
+`./generate_seclogs` streams a simulated company's security logs into a
 running install over syslog (UDP or TCP) at a controlled rate, for minutes or
-for days. It exists for **long-run soak tests**: proving ingestion, correlation,
-alerting, and retention hold up over a full day of continuous traffic without
-wiring up real log sources first.
+for days — each device in its real product's format, with attack campaigns
+that fire the shipped rules and playbooks. It exists for **long-run soak tests**
+and demos: proving ingestion, correlation, alerting, response and retention
+hold up over a full day of continuous traffic without wiring up real log
+sources first.
 
 It also seeds the **IOC store** on request and then salts the generated logs
 with those exact indicators, so IOC matching fires and raises real offenses.
@@ -2633,14 +2637,17 @@ a soak, and a runaway rate competes for CPU with the very thing being measured.
 
 ExSIEM tells log sources apart by the address a line **arrives from**, never by
 the hostname written inside it (the sender writes that, and can forge it). So
-when the generator runs on the ExSIEM host, each of its 28 simulated devices
+when the generator runs on the ExSIEM host, each of its 34 simulated devices
 sends from its own loopback address in `127.77.0.0/24` — Linux routes all of
 `127.0.0.0/8` to the loopback interface, so nothing needs configuring — and
 **Log Sources** lists each device with its own event count, rate and last-seen
 time. With `--email`/`--password` each device is first registered under its
-name (`fw-edge-01 — Firewall`, `dc-01 — Domain controller`, …); without them
-ExSIEM auto-discovers each one as `Auto-discovered syslog (127.77.0.x)`, and a
-later run with credentials renames those rows rather than adding new ones.
+name (`pa-edge-01 — Palo Alto Networks PA-3220 firewall (PAN-OS)`,
+`okta — Okta Workforce Identity`, …); without them ExSIEM auto-discovers each
+one as `Auto-discovered syslog (127.77.0.x)`, and a later run with credentials
+renames those rows rather than adding new ones. A row an earlier version
+registered for whichever device held that address then is renamed to the
+current device too.
 Pointed at another machine, every device arrives from this machine's address,
 so the target lists one source; the same happens on a system that will not bind
 those addresses, and the generator says so.
@@ -2650,25 +2657,54 @@ sender, and only the matching row is credited.
 
 ### What it generates
 
-Background traffic models a mid-size enterprise — firewall (UFW and JSON), Linux
-`sshd`/`sudo`/`cron`, Windows security events (4624, 4625, 4672, 4688, 4720,
-4768, 5140), web access logs, DNS, EDR detections, VPN, and CloudTrail.
+A mid-size company, `corp.example`, running the products such a company runs.
+Each is a device with its own log source, and every line is in that product's
+own format, framed with a syslog header naming the device the way a collector
+relays it — so ExSIEM's vendor parsers, not its generic ones, read every line:
 
-On top of that noise, six **multi-stage attack campaigns** fire as coherent
-bursts so correlation and threshold rules have real patterns to match:
+| Group | Devices (log format) |
+|-------|----------------------|
+| Firewalls | Palo Alto PA-3220 (PAN-OS TRAFFIC / THREAT / GlobalProtect CSV), FortiGate 100F (FortiOS key=value), Cisco ASA 5516-X (`%ASA-` messages), Check Point Quantum (log exporter) |
+| Network security | Suricata (EVE JSON), Zscaler Internet Access (NSS web feed), Cisco Umbrella (DNS log), Cloudflare WAF (Logpush) |
+| Endpoint | CrowdStrike Falcon (streaming API detections), Microsoft Defender for Endpoint (alerts API) |
+| Windows | Two domain controllers, a file server, SQL Server and eight Sysmon workstations — Security, System and Sysmon events as NXLog JSON |
+| Linux | nginx web servers, an app server and a bastion (OpenSSH, sudo, cron, access logs) |
+| Identity | Okta (System Log), Microsoft Entra ID (sign-in logs), Duo (authentication log) |
+| Email | Microsoft 365 (Management Activity API: Exchange, SharePoint, Entra), Proofpoint TAP |
+| Cloud and infrastructure | AWS CloudTrail, AWS GuardDuty, VMware vCenter |
 
-| Campaign | Shape |
-|----------|-------|
-| SSH brute force | Repeated failures from one source → occasional success → `sudo` escalation → new user → `/etc/shadow` read |
-| Password spray | One source, many accounts, single attempt each → occasional 4624 → 4672 → Domain Admins enumeration |
-| Port sweep | Sequential blocked connections across 12–20 ports from one source |
-| Web attack chain | Scanner UA → traversal → SQLi → shellshock → web-shell upload |
-| C2 beacon | Repeated DNS lookups of a bad domain + small periodic egress → EDR detection |
-| Data exfil | Share access → large sustained outbound transfers |
+The background is the ordinary day — allowed sessions and denied probes,
+Kerberos logons, SaaS browsing, DNS, sign-ins, file access, cron and sudo — and
+fires next to nothing on its own. On top of it, eleven **attack campaigns** fire
+as coherent bursts, each built from these products' records and aimed at the
+shipped rules that name them, and through those rules at the SOAR playbooks:
+
+| Campaign | Shape | For example, fires |
+|----------|-------|--------------------|
+| Phishing to mailbox takeover | Proofpoint-delivered lure clicked → Okta MFA push bombing and Duo denials → approval → Entra risky sign-in → Exchange inbox rule and external forwarding → CEO-impostor wire request | MFA Fatigue Attack Detected, Business Email Compromise Detected, Email Forwarding Rule Created to External Domain → Phishing Email Response, MFA Bypass Attack Response |
+| Ransomware | Malicious attachment → encoded PowerShell and certutil (Sysmon) → Cobalt Strike C2 (PAN-OS, Suricata) → LSASS dump (Falcon) → PsExec to the file server → shadow copies deleted → files encrypted → log cleared | Shadow Copy Deletion, LSASS Memory Dump via Comsvcs.dll, Ransomware Indicator → Ransomware Rapid Response, Lateral Movement Containment |
+| Password spray | One address fails against 10–12 accounts in Okta, Entra ID and Microsoft 365 with a scripted client, then gets in | Password Spray - Failed Logins to Multiple Accounts → Compromised Credential Response |
+| VPN brute force | Failures against GlobalProtect, FortiGate SSL-VPN and AnyConnect from one address, ending in a session | VPN Brute Force → Brute Force Response |
+| Perimeter scan and exploitation | PAN-OS and ASA deny storm across 14–20 ports → Log4Shell (PAN-OS threat, Suricata, nginx) → FortiOS SSL-VPN exploit | Port Scan, Log4Shell / Log4j Exploit Attempt → Zero-Day Vulnerability Exploitation Response |
+| Web application attack | Cloudflare blocks sqlmap → one injection reaches nginx → web shell → reverse shell flagged by Defender | SQL Injection Attempt, Web Shell Upload or Access Detected → SQL Injection Attack Response |
+| Active Directory attack | Kerberoasting (RC4 tickets) → DCSync → new Domain Admin → a service account logging on over RDP | Kerberoasting Attack Detected, DCSync, Service Account Interactive Login → Privileged Access Abuse Investigation |
+| AWS account takeover | Root console login without MFA → admin user with keys → public S3 bucket → SSH opened to the world → CloudTrail stopped; GuardDuty findings | AWS S3 Bucket Made Public, AWS IAM Policy Privilege Escalation → Cloud Storage Exposure Response |
+| Insider data theft | 110–140 SharePoint downloads by one user → uploads to personal cloud storage (Zscaler) → a multi-gigabyte outbound session (PAN-OS) | High Volume File Download by One User, Large Outbound Data Transfer → Insider Threat Investigation, Data Exfiltration Response |
+| DDoS | SYN flood logged by the FortiGate DoS policy and PAN-OS zone protection, HTTP flood mitigated by Cloudflare | Large Number of Half-Open TCP Connections → DDoS Attack Mitigation |
+| C2 over DNS | Encoded TXT lookups to one zone (Umbrella) → beaconing and a Tor fallback (PAN-OS, Suricata) → Falcon detection | DNS Tunneling Indicator, Tor Exit Node Communication → Command & Control Beaconing Response |
+
+Together the campaigns reach 35 of the 40 alert-triggered built-in playbooks.
+The six that run unattended — Phishing Email Response, Compromised Credential
+Response, Privileged Access Abuse Investigation, Cloud Storage Exposure
+Response, DDoS Attack Mitigation and Threat Hunt — IOC Campaign Sweep — run
+their steps, notifications included; the rest hold containment steps (isolate,
+block, disable) for approval, as they do for real alerts. Use it on a test
+server.
 
 All external addresses come from the RFC 5737 documentation ranges
-(`203.0.113.0/24`, `198.51.100.0/24`, `192.0.2.0/24`), so synthetic traffic can
-never be confused with — or attributed to — a real host.
+(`203.0.113.0/24`, `198.51.100.0/24`, `192.0.2.0/24`), and the company's own
+domains are under `.example`, so synthetic traffic can never be confused with —
+or attributed to — a real host. The products are real; the records are made up.
 
 ### Watching it land — `watch_seclogs`
 
@@ -2700,9 +2736,9 @@ another:
     IOCs              24         offenses      42  (+15 in 5m)
 
   TOP SOURCES (5m)              TOP CATEGORIES (5m)
-    unknown           380          authentication       978
-    fw-edge-01        321          firewall             610
-    fw-core-01        289          application          201
+    pa-edge-01        380          authentication       978
+    umbrella          321          firewall             610
+    zscaler           289          proxy                201
 ```
 
 | Flag | Meaning |
