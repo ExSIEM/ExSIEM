@@ -57,7 +57,8 @@ function harness(opts: { failFirstSend?: boolean; spool?: boolean; maxMem?: numb
   if (opts.debug) debugSwitch.set(true);
   let sends = 0;
   const ctx: any = {
-    logQueue: [], urgentHead: 0, urgentFlushScheduled: false, flushInProgress: false,
+    logQueue: [], urgentHead: 0, urgentFlushScheduled: false, flushInProgress: false, inFlightBatch: null, shuttingDown: false,
+    LIVE_BATCHES_PER_SPOOL_REPLAY: 10,
     BATCH_SIZE: 100, QUEUE_MAX_MEM: opts.maxMem ?? 50_000,
     config: { url: "http://stand-in" },
     stats: { totalSent: 0, totalDropped: 0, lastError: null },

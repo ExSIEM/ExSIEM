@@ -2909,8 +2909,14 @@ specification (size, requirements, capability × MITRE matrix), and
 
 ### Deploying the Endpoint Agent
 
-Deploy an agent from the **Agents** page in three steps — **no prerequisites on
-the endpoint**:
+Deploy an agent from the **Agents** page in three steps. The Windows `.exe` /
+`.msi` and the macOS `.pkg` need **nothing installed on the endpoint**. The
+Linux and macOS install scripts need root and `curl` or `wget`; they use a
+root-owned Node.js 18+ if the machine has one and otherwise download a private
+copy, which needs a SHA-256 tool (`sha256sum`, `shasum` or `openssl`) to verify
+it. The `.deb` depends on the distribution's `nodejs` (18 or newer). On Linux
+the service is registered with systemd; without systemd the files are installed
+and the script says the agent was not started:
 
 1. **Download Agent** (one click) — creates the agent record + API key and opens
    the installer dialog. (Or **Register Agent** first if you want to name it or
@@ -3097,6 +3103,13 @@ full of entries nobody can explain:
   **reports the outcome before it removes itself**, so the console can tell
   "uninstalled cleanly" from "went offline". The record here disappears once the
   endpoint confirms.
+  On Linux the cleanup is started first, as a systemd unit of its own (a helper
+  inside the agent's service would be stopped along with it), and the agent
+  reports only once that has started; if it cannot be started the action is
+  reported **failed** and the record stays. An agent installed from the `.deb`
+  is removed through `dpkg --purge`, so the package manager agrees it is gone.
+  `apt remove exsiem-agent` works too: the package stops and disables the
+  service and removes its unit file (`purge` also removes `/opt/exsiem-agent`).
 - **Delete record** removes the entry from this console only, for a machine that
   is already gone: reimaged, scrapped, or a duplicate left by a re-enrolment.
   Until the old agent is revoked or removed, a reinstalled host cannot enrol

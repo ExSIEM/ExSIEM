@@ -286,7 +286,10 @@ async function main() {
     }
     ok(!!cmd && cmd.mode === 0o755 && /exec \/usr\/bin\/node \/opt\/exsiem-agent\/exsiem-console\.js "\$@"/.test(cmd.body), `the .deb ships /usr/bin/exsiem-console, mode 755 (dpkg removes it with the package): ${cmd ? cmd.body.split("\n").pop() || cmd.body.trim().split("\n").pop() : "not found"}`);
     const agentSrc = readFileSync(join(ROOT, "agent/exsiem-agent.js"), "utf8");
-    ok(/rm -f \/usr\/local\/bin\/exsiem-console/.test(agentSrc), "the agent's own uninstall removes the command");
+    // Linux: the cleanup script in exsiem-hostfiles.js (executed in
+    // removing-the-linux-agent-removes-it.test.ts); macOS: in the agent itself.
+    const hostfilesSrc = readFileSync(join(ROOT, "agent/exsiem-hostfiles.js"), "utf8");
+    ok(/CONSOLE_PATH = "\/usr\/local\/bin\/exsiem-console"/.test(hostfilesSrc) && /rm -f \$\{shq\(consolePath\)\}/.test(hostfilesSrc) && /fs\.rmSync\("\/usr\/local\/bin\/exsiem-console"/.test(agentSrc), "the agent's own uninstall removes the command");
     ok(/"enableLocalConsole", "enableLocalConsole"|getBool\("ENABLE_LOCAL_CONSOLE", "enableLocalConsole", true\)/.test(agentSrc), "on by default, off with enableLocalConsole / ENABLE_LOCAL_CONSOLE=false");
     const remoteKeys = agentSrc.slice(agentSrc.indexOf("const REMOTE_CONFIG_KEYS = ["), agentSrc.indexOf("];", agentSrc.indexOf("const REMOTE_CONFIG_KEYS = [")));
     ok(!/enableLocalConsole|localConsolePort/.test(remoteKeys), "…and never set from the server (it is about this machine's own listeners)");

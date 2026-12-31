@@ -48,6 +48,7 @@ const { applyProxy, describeProxy } = require("./exsiem-proxy");
 const { watchdogTick } = require("./exsiem-watchdog");
 const { collectFile, quarantineFile, restoreFile, quarantineDir } = require("./exsiem-files");
 const { removePersistence, restartHost } = require("./exsiem-persist-remove");
+const { scheduleLinuxRemoval, claimPrivateRuntime } = require("./exsiem-hostfiles");
 const { createSidecarProvisioner } = require("./exsiem-ktelfetch");
 const { createSelfProtect } = require("./exsiem-selfprotect");
 const { createMtls } = require("./exsiem-mtls");
@@ -1315,6 +1316,14 @@ function enforceFingerprintPin(req, pin) {
   });
 }
 
+// Requests on the wire right now, so shutdown can end them (abortActiveRequests).
+const activeRequests = new Set();
+function abortActiveRequests(reason) {
+  for (const req of [...activeRequests]) { try { req.destroy(new Error(reason)); } catch { /* already gone */ } }
+}
+// A send during shutdown gets this long, not the usual 10 s.
+const SHUTDOWN_SEND_TIMEOUT_MS = 3000;
+
 function doRequest(url, method, body, timeoutMs = 10000, extraHeaders = null) {
   return new Promise((resolve, reject) => {
     const parsed = new URL(url);
@@ -1383,6 +1392,8 @@ function doRequest(url, method, body, timeoutMs = 10000, extraHeaders = null) {
       });
     });
     enforceFingerprintPin(req, _serverPin);
+    activeRequests.add(req);
+    req.on("close", () => activeRequests.delete(req));
 
     req.on("timeout", () => {
       req.destroy();
@@ -1396,7 +1407,7 @@ function doRequest(url, method, body, timeoutMs = 10000, extraHeaders = null) {
 
 async function sendWithRetry(url, method, body, attempt = 1) {
   try {
-    return await doRequest(url, method, body);
+    return await doRequest(url, method, body, shuttingDown ? SHUTDOWN_SEND_TIMEOUT_MS : undefined);
   } catch (err) {
     // During shutdown, don't sit in exponential backoff (up to ~7s of retries):
     // throw immediately so the caller's catch can spool this in-flight batch to
@@ -1422,6 +1433,9 @@ let logQueue = [];
 // ~3,000 Security-log and process events and reached ExSIEM 90+ s late: a
 // trap's whole value is that someone hears about it now.
 let urgentHead = 0;
+// The batch flushQueue has taken out of logQueue and is sending: in neither the
+// queue nor the spool until the server answers. Shutdown reads it (see there).
+let inFlightBatch = null;
 const BATCH_SIZE = 100;
 // High-water mark for the in-memory live queue. A burst can enqueue faster than
 // a single flush drains, so past this many events we spill the OLDEST batch to
@@ -1444,6 +1458,11 @@ const logSpool = createSpool({
 // At most this many spooled batches are replayed per flush cycle so a large
 // backlog can't starve live traffic.
 const MAX_SPOOL_BATCHES_PER_FLUSH = 3;
+// …and live traffic cannot starve the backlog: replay used to wait for the
+// live queue to EMPTY, so a source that kept it non-empty kept older, spooled
+// events on disk for as long as it ran. After this many live batches in one
+// flush, one spooled batch is replayed before the next live one.
+const LIVE_BATCHES_PER_SPOOL_REPLAY = 10;
 // A leftover backlog from a previous run means we start out in spool mode,
 // so fully draining it still reports the "delivery restored" transition.
 let spoolMode = logSpool.hasData();
@@ -1608,20 +1627,32 @@ function spoolFailedBatch(batch) {
 // Replay spooled segments oldest-first, a bounded number of batches per
 // cycle. Each segment is deleted only after every event in it got a 2xx.
 let lastSpoolHealthError = null;
+// What the last replay attempt came to: null (none failed since the last
+// success) or the error. The console's "Deliver the queue now" reports it.
+let lastSpoolReplayError = null;
+/** Replay one spooled batch: "sent", "empty" (nothing to replay) or "failed". */
+async function replaySpoolBatch() {
+  const next = logSpool.nextBatch(BATCH_SIZE);
+  if (!next) return "empty";
+  try {
+    await sendWithRetry(`${config.url}/api/agents/logs`, "POST", next.events);
+  } catch (err) {
+    stats.lastError = err.message;
+    lastSpoolReplayError = err.message;
+    return "failed"; // still unreachable — retry on a later cycle
+  }
+  next.ack();
+  lastSpoolReplayError = null;
+  stats.totalSent += next.events.length;
+  if (debugSwitch.on()) dbg(`replayed ${next.events.length} spooled event(s)`);
+  return "sent";
+}
 async function drainSpool() {
   if (logSpool.hasData()) {
     for (let i = 0; i < MAX_SPOOL_BATCHES_PER_FLUSH && !shuttingDown; i++) {
-      const next = logSpool.nextBatch(BATCH_SIZE);
-      if (!next) break;
-      try {
-        await sendWithRetry(`${config.url}/api/agents/logs`, "POST", next.events);
-      } catch (err) {
-        stats.lastError = err.message;
-        return; // still unreachable — retry on a later cycle
-      }
-      next.ack();
-      stats.totalSent += next.events.length;
-      if (debugSwitch.on()) dbg(`replayed ${next.events.length} spooled event(s)`);
+      const r = await replaySpoolBatch();
+      if (r === "failed") return;
+      if (r === "empty") break;
     }
   }
   // A segment the disk would not read, or would not delete, is kept and
@@ -1687,9 +1718,19 @@ async function flushQueue() {
     // sparse capability ticks — so a one-batch-per-flush drain (~20-40 EPS) let
     // logQueue grow without bound on the HAPPY path (delivery healthy) until the
     // agent OOMed. Loop until the queue empties or a send fails.
+    let liveBatches = 0;
     while (logQueue.length > 0) {
+      // Older, spooled events get a turn however long the live queue stays
+      // busy (LIVE_BATCHES_PER_SPOOL_REPLAY) — but never ahead of an urgent one.
+      if (liveBatches >= LIVE_BATCHES_PER_SPOOL_REPLAY && urgentHead === 0 && !shuttingDown && logSpool.hasData()) {
+        liveBatches = 0;
+        if ((await replaySpoolBatch()) === "failed") return;
+        continue;
+      }
+      liveBatches++;
       const batch = logQueue.splice(0, BATCH_SIZE);
       urgentHead = Math.max(0, urgentHead - batch.length);
+      inFlightBatch = batch;
       try {
         const sentAt = Date.now();
         await sendWithRetry(
@@ -1697,11 +1738,15 @@ async function flushQueue() {
           "POST",
           batch,
         );
+        inFlightBatch = null;
         const took = Date.now() - sentAt;
         delivery.n++; delivery.sumMs += took; delivery.maxMs = Math.max(delivery.maxMs, took);
         stats.totalSent += batch.length;
         if (debugSwitch.on()) dbg(`delivered ${batch.length} event(s) in ${took} ms (${logQueue.length} still queued; sources: ${summariseSources(batch)})`);
       } catch (err) {
+        // Delivered, or taken by shutdown and already on disk: not ours to requeue.
+        if (inFlightBatch !== batch) return;
+        inFlightBatch = null;
         stats.lastError = err.message;
         if (debugSwitch.on()) dbg(`delivery of ${batch.length} event(s) FAILED: ${err.message}`);
         // Journal the failed batch to disk; fall back to the old in-memory
@@ -4040,6 +4085,7 @@ const SELFPROTECT_RUNTIME_FILES = [
   "exsiem-watchdog.js",
   "exsiem-files.js",
   "exsiem-persist-remove.js",
+  "exsiem-hostfiles.js",
   "exsiem-decoy.js",
   "exsiem-statusfile.js",
   "exsiem-console.js",
@@ -4723,9 +4769,12 @@ async function runRemoteUpgrade() {
  *
  * Returns a description of what it did; never throws.
  */
+// Linux: the cleanup the uninstall action started (held) before it reported.
+let pendingLinuxRemoval = null;
 function removeSelfFromEndpoint() {
   const dir = INSTALL_DIR;
   const steps = [];
+  let exitSelf = PLATFORM === "win32";
   const run = (cmd, args) => {
     try { execFileSync(cmd, args, { stdio: "ignore", timeout: 30000 }); return true; }
     catch { return false; }
@@ -4763,18 +4812,19 @@ function removeSelfFromEndpoint() {
         { detached: true, stdio: "ignore" }).unref();
       steps.push("install directory scheduled for deletion");
     } else {
-      // systemd: disable AND stop, so nothing brings it back. `disable --now`
-      // sends the stop, which kills this process — hence the detached cleanup.
-      const { spawn } = require("child_process");
-      spawn("/bin/sh", ["-c",
-        "sleep 5; " +
-        "systemctl disable --now exsiem-agent 2>/dev/null; " +
-        "rm -f /etc/systemd/system/exsiem-agent.service 2>/dev/null; " +
-        "rm -f /usr/local/bin/exsiem-console 2>/dev/null; " +
-        "systemctl daemon-reload 2>/dev/null; " +
-        `rm -rf '${dir.replace(/'/g, "'\\''")}'`,
-      ], { detached: true, stdio: "ignore" }).unref();
-      steps.push("systemd unit and install directory scheduled for removal");
+      // Started before the outcome was reported, outside this service's
+      // cgroup, and held until now (exsiem-hostfiles.js): a helper started
+      // from inside the service was stopped by its own `systemctl disable
+      // --now` before it had removed the unit file or the directory.
+      const pending = pendingLinuxRemoval || scheduleLinuxRemoval({ dir, execFileSync, spawn: require("child_process").spawn });
+      pendingLinuxRemoval = null;
+      if (pending.scheduled && pending.release()) {
+        steps.push(`systemd unit, package and install directory removal released — ${pending.detail}`);
+        // Not a systemd service: nothing will stop this process for us.
+        if (pending.how === "detached") exitSelf = true;
+      } else {
+        steps.push(`removal NOT started: ${pending.scheduled ? "the helper could not be released; it proceeds by itself within two minutes" : pending.detail}`);
+      }
     }
   } catch (e) {
     steps.push(`removal error: ${e.message}`);
@@ -4785,7 +4835,7 @@ function removeSelfFromEndpoint() {
   // `disable` does not change that for a running unit. So there the detached
   // helper STOPS the service, which is what ends this process, and we simply
   // stop working and wait for it.
-  return { detail: steps.join("; "), exitSelf: PLATFORM === "win32" };
+  return { detail: steps.join("; "), exitSelf };
 }
 
 /**
@@ -5021,12 +5071,27 @@ async function actionsTick() {
       } else if (isUninstall) {
         // Describe what WILL happen, report it, and only then do it. See
         // removeSelfFromEndpoint(): reporting after the fact is impossible.
-        outcome = { status: "completed", result: {
-          message: `removing this agent from ${INSTALL_DIR}`,
-          installKind: IS_SEA ? "executable" : "script",
-          stdout: "", stderr: "", exitCode: null, commands: [],
-        } };
-        uninstallRequested = true;
+        //
+        // On Linux the cleanup is STARTED first (held, outside this service):
+        // "completed" makes the server delete this agent's record, and it used
+        // to be sent before anything had been started — a cleanup that then
+        // could not run left a live agent the console no longer listed.
+        const scheduled = PLATFORM === "linux" ? scheduleLinuxRemoval({ dir: INSTALL_DIR, execFileSync, spawn: require("child_process").spawn }) : null;
+        if (scheduled && !scheduled.scheduled) {
+          outcome = { status: "failed", result: {
+            message: `this agent was NOT removed from ${INSTALL_DIR}: ${scheduled.detail}`,
+            installKind: IS_SEA ? "executable" : "script",
+            stdout: "", stderr: "", exitCode: null, commands: [],
+          } };
+        } else {
+          pendingLinuxRemoval = scheduled;
+          outcome = { status: "completed", result: {
+            message: `removing this agent from ${INSTALL_DIR}${scheduled ? ` — ${scheduled.detail}` : ""}`,
+            installKind: IS_SEA ? "executable" : "script",
+            stdout: "", stderr: "", exitCode: null, commands: [],
+          } };
+          uninstallRequested = true;
+        }
       } else {
       try {
         outcome = runner.execute(action);
@@ -5724,9 +5789,32 @@ async function shutdown(signal) {
   // batch via its catch quickly. Without this, flushQueue() below would no-op and
   // we'd spool only what's LEFT in logQueue, losing the in-flight batch while still
   // writing a clean-exit marker.
-  const flushDeadline = Date.now() + 4000;
-  while (flushInProgress && Date.now() < flushDeadline) {
-    await sleep(50);
+  //
+  // That wait alone lost the batch when the server had READ the request and was
+  // simply not answering: nothing fails for the request's 10 s timeout, the 4 s
+  // wait ran out, the process exited 0, and the batch was in neither the queue
+  // nor the spool. So: a short wait for an answer already on its way, then end
+  // the request ourselves — its catch spools the batch — and if the flush still
+  // has not let go, put the batch it holds on disk here. An event the server
+  // did store may then be sent again after restart; one it did not is not lost.
+  const waitForFlush = async (ms) => {
+    const until = Date.now() + ms;
+    while (flushInProgress && Date.now() < until) await sleep(50);
+  };
+  await waitForFlush(1500);
+  if (flushInProgress) {
+    abortActiveRequests("agent is shutting down");
+    await waitForFlush(2500);
+  }
+  if (flushInProgress && inFlightBatch) {
+    const held = inFlightBatch;
+    inFlightBatch = null; // the flush's own catch now leaves it alone
+    try {
+      if (logSpool.enabled() && logSpool.append(held).appended > 0) console.log(`[queue] Persisted ${held.length} event(s) of an unanswered send to the disk spool.`);
+      else logQueue = held.concat(logQueue);
+    } catch (e) {
+      console.warn("[queue] Failed to persist an unanswered send to the disk spool:", e.message);
+    }
   }
 
   // Flush remaining logs
@@ -6016,6 +6104,26 @@ async function consoleTestConnection() {
     return { ok: false, detail: `No answer from ExSIEM at ${origin} after ${Date.now() - t0} ms: ${err && err.message}. Egress: ${describeProxy(config.url, proxyEnv(), config.proxyUrl)}` };
   }
 }
+/**
+ * The console's "Deliver the queue now". Delivered means nothing is waiting
+ * ANYWHERE: this answered ok whenever the live queue was empty, so a spool the
+ * server had just refused (HTTP 503, 1 KB kept on disk) read as delivered, and
+ * so did a press that did nothing because a delivery was already running.
+ */
+async function consoleFlushAction() {
+  const q = logQueue.length;
+  const alreadyRunning = flushInProgress;
+  await flushQueue();
+  const spoolBytes = logSpool.sizeBytes();
+  const onDisk = logSpool.hasData();
+  const ok = !alreadyRunning && logQueue.length === 0 && !onDisk;
+  const parts = [`${q} queued before, ${logQueue.length} after`, `spool ${Math.ceil(spoolBytes / 1024)} KB${onDisk ? " still waiting on disk" : ""}`];
+  if (alreadyRunning) parts.push("a delivery was already running, so this one did not start — try again when it finishes");
+  if (onDisk && lastSpoolReplayError) parts.push(`replay failed: ${lastSpoolReplayError}`);
+  else if (!ok && stats.lastError) parts.push(`last error: ${stats.lastError}`);
+  return { ok, detail: parts.join("; ") };
+}
+
 async function startLocalConsole() {
   if (!config.enableLocalConsole || localConsole) return;
   const run = (fn, what) => async () => {
@@ -6031,11 +6139,7 @@ async function startLocalConsole() {
       if (r === false) return { ok: false, detail: "the configuration could not be fetched — see the log" };
       return { ok: true, detail: before === lastConfigUpdatedAt ? `unchanged (version ${lastConfigUpdatedAt || "none"})` : `applied version ${lastConfigUpdatedAt}` };
     } },
-    "flush": { label: "Deliver the queue now", run: async () => {
-      const q = logQueue.length;
-      await flushQueue();
-      return { ok: logQueue.length === 0, detail: `${q} queued before, ${logQueue.length} after; spool ${Math.round(logSpool.sizeBytes() / 1024)} KB${stats.lastError ? `; last error: ${stats.lastError}` : ""}` };
-    } },
+    "flush": { label: "Deliver the queue now", run: consoleFlushAction },
   };
   if (config.enableInventory) actions.inventory = { label: "Run the inventory now", run: run(inventoryTick, "Inventory") };
   if (config.enableSca) actions.sca = { label: "Run the configuration assessment now", run: run(scaTick, "Configuration assessment") };
@@ -6108,6 +6212,15 @@ function describeModules() {
 }
 
 async function main() {
+  // The private Node an older install script unpacked belongs to the tarball's
+  // uid, not root (exsiem-hostfiles.js): take it back before anything else.
+  if (PLATFORM !== "win32") {
+    try {
+      const claimed = claimPrivateRuntime(INSTALL_DIR);
+      if (claimed.changed) console.log(`[agent] ${claimed.changed} file(s) of the private Node runtime in ${path.join(INSTALL_DIR, "node")} did not belong to root — ownership corrected.`);
+      if (claimed.error) console.warn(`[agent] Could not correct the ownership of the private Node runtime: ${claimed.error}`);
+    } catch { /* never a reason not to start */ }
+  }
   // Exchange the fleet enrollment token for this host's own key BEFORE anything
   // that needs to authenticate. Everything downstream — the banner, register(),
   // the first config pull — assumes config.apiKey is set.

@@ -267,7 +267,7 @@ console.log("\n4. disable where disabling exists; back up where it does not");
   const cronD = "# header\nSHELL=/bin/sh\n*\t*\t*\t*\t*\troot\t/tmp/evil  --flag\n0 3 * * * root /usr/bin/legit\n";
   written.set("/etc/cron.d/x", cronD);
   const cron = mintCron({ "/etc/cron.d/x": cronD });
-  ok(cron.length === 2 && cron[0].command === "* * * * * /tmp/evil --flag" && !/root/.test(cron[0].command) && cron[0].id === "cron|/etc/cron.d/x|0",
+  ok(cron.length === 2 && cron[0].command === "* * * * * /tmp/evil --flag" && !/root/.test(cron[0].command) && /^cron\|\/etc\/cron\.d\/x\|[0-9a-f]{16}$/.test(cron[0].id),
     `the collector's record has NO user column and collapsed whitespace: ${JSON.stringify(cron[0]?.command)}`);
   const r4 = run(cron, { surface: "cron", id: cron[0].id });
   ok(r4.status === "completed", `THE DEFECT: a tab-separated /etc/cron.d line is removed from the record the collector minted — ${r4.result.message}`);

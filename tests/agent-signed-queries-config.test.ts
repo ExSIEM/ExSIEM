@@ -42,6 +42,8 @@
  * Run: npx tsx tests/agent-signed-queries-config.test.ts
  * Scenario 4 waits for two real 60 s heartbeats (the cadence is not a knob),
  * so the file takes about three minutes.
+ *
+ * @needs-seconds 300
  */
 
 process.env.FIELD_ENCRYPTION_KEY ||= "gate-master-key-0123456789abcdef0123456789abcdef";

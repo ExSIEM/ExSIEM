@@ -143,10 +143,12 @@ console.log("\n4. the agent reports the outcome BEFORE it removes itself");
   // Being restarted is the one thing that would undo the request.
   const remove = agentJs.slice(agentJs.indexOf("function removeSelfFromEndpoint()"));
   const removeBody = remove.slice(0, remove.indexOf("\nasync function actionsTick"));
-  ok(/exitSelf: PLATFORM === "win32"/.test(removeBody),
+  ok(/let exitSelf = PLATFORM === "win32"/.test(removeBody) && /return \{ detail: steps\.join\("; "\), exitSelf \}/.test(removeBody),
     "on Windows the agent exits itself — the task is already gone, so nothing restarts it");
-  ok(/systemctl disable --now exsiem-agent/.test(removeBody),
-    "under systemd the detached helper stops the unit, because a running unit with Restart=always would just restart an agent that exited");
+  // The helper is exsiem-hostfiles.js now (it runs outside the service's cgroup;
+  // executed in removing-the-linux-agent-removes-it.test.ts).
+  ok(/scheduleLinuxRemoval\(/.test(removeBody) && /systemctl disable --now exsiem-agent/.test(readFileSync(join(ROOT, "agent", "exsiem-hostfiles.js"), "utf8")),
+    "under systemd the removal helper stops the unit, because a running unit with Restart=always would just restart an agent that exited");
   ok(/process\.exit\(0\)/.test(tick) && !/process\.exit\(75\)/.test(tick),
     "and it exits 0, never the 75 an upgrade uses to ASK for a restart");
 

@@ -235,3 +235,22 @@ func TestDecodeSetresuidResult(t *testing.T) {
 		t.Fatal("unknown setuid-family syscall id must be dropped")
 	}
 }
+
+// --probe must not call a host supported when nothing attached: it used to
+// answer after loading programs and maps, before any tracepoint was tried.
+func TestProbeAnswersAfterAttachment(t *testing.T) {
+	if err := attachVerdict(nil, []string{"sched:sched_process_exec(permission denied)"}); err == nil {
+		t.Fatal("no tracepoint attached, yet the verdict is success")
+	} else if !strings.Contains(err.Error(), "permission denied") {
+		t.Fatalf("the verdict does not carry the attach error: %v", err)
+	}
+	if err := attachVerdict([]string{"sched:sched_process_exec"}, nil); err != nil {
+		t.Fatalf("one attached tracepoint is support: %v", err)
+	}
+	got := probeSummary([]string{"sched:sched_process_exec"}, []string{"syscalls:sys_enter_ptrace(no such file)"})
+	for _, want := range []string{"1 probe(s) attached", "sched:sched_process_exec", "not available on this host", "sys_enter_ptrace"} {
+		if !strings.Contains(got, want) {
+			t.Fatalf("probe summary lacks %q: %s", want, got)
+		}
+	}
+}

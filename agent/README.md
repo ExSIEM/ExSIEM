@@ -33,8 +33,8 @@ Lightweight Node.js agent (v1.29.7) for shipping logs, system metrics, and secur
 - **SIEM-Managed** — registers and checks in with the server (capabilities, OS, version) and pulls centrally-pushed config (FIM paths/intervals, etc.) on every heartbeat, no local file edits required to change settings
 - **Self-Registration** — POSTs agent metadata to `/api/agents/register` on startup
 - **Retry & Backoff** — Exponential backoff up to 3 retries
-- **Durable Disk Spool** — undeliverable log batches are journaled to disk (bounded, oldest-first eviction) and replayed once the server is reachable again, so an outage or crash doesn't drop queued events
-- **Graceful Shutdown** — Flushes queue on SIGTERM/SIGINT; anything still undelivered is persisted to the disk spool for the next start
+- **Durable Disk Spool** — undeliverable log batches are journaled to disk (bounded, oldest-first eviction) and replayed once the server is reachable again, so an outage or crash doesn't drop queued events. A write the disk cuts short is rolled back to the last whole event, and while live events keep arriving one spooled batch is still replayed after every ten live ones
+- **Graceful Shutdown** — Flushes queue on SIGTERM/SIGINT; anything still undelivered is persisted to the disk spool for the next start — including a batch the server has received but not yet answered (the request is ended and the batch spooled; the server may then see those events twice, never zero times)
 
 ---
 

@@ -164,12 +164,25 @@ const SYSTEMD_ON = join(work, "run-systemd-system"); mkdirSync(SYSTEMD_ON);
 const SYSTEMD_OFF = join(work, "no-systemd-here");
 const realId = execFileSync("sh", ["-c", "command -v id"], { encoding: "utf8" }).trim();
 writeFileSync(join(stubs, "id"), `#!/bin/sh\n[ "$1" = "-u" ] && { echo 0; exit 0; }\nexec ${realId} "$@"\n`); chmodSync(join(stubs, "id"), 0o755);
+// The installer makes root the owner of what it installs; whoever runs this is not root.
+writeFileSync(join(stubs, "chown"), "#!/bin/sh\nexit 0\n"); chmodSync(join(stubs, "chown"), 0o755);
 
 let n = 0;
+// The installer's own trust test for a Node it is about to run as root (the
+// file, every link to it and every directory above are root's alone) is
+// answered "yes" here: this fixture's Node is a link in a temporary directory,
+// which that test rightly refuses — and then downloads a replacement. The
+// test itself is executed in removing-the-linux-agent-removes-it.test.ts.
+// /usr/local/bin is relocated too: the launcher used to be written to the
+// REAL /usr/local/bin/exsiem-console of whoever ran this as root, and the
+// test failed for everyone else.
 function relocate(body: string, dir: string): string {
-  return body.replaceAll("/opt/exsiem-agent", dir)
+  const out = body.replaceAll("/opt/exsiem-agent", dir)
     .replaceAll("/Library/LaunchDaemons/com.exsiem.agent.plist", join(dir, "com.exsiem.agent.plist"))
-    .replaceAll("/etc/systemd/system/exsiem-agent.service", join(dir, "exsiem-agent.service"));
+    .replaceAll("/etc/systemd/system/exsiem-agent.service", join(dir, "exsiem-agent.service"))
+    .replaceAll("/usr/local/bin", join(dir, "usr-local-bin"));
+  if (!out.includes("\nensure_node\n")) throw new Error("the install script no longer calls ensure_node on a line of its own");
+  return out.replace("\nensure_node\n", "\nnode_is_trusted() { return 0; }\nensure_node\n");
 }
 const runProc = (cmd: string, args: string[], opts: { env?: Record<string, string>; cwd?: string; killWhen?: () => boolean; maxMs?: number } = {}) =>
   new Promise<{ out: string; code: number | null }>((resolve) => {
@@ -344,14 +357,14 @@ try {
         "sleep", "date", "sha256sum", "shasum", "openssl"]) {
         try { symlinkSync(execFileSync("sh", ["-c", `command -v ${t2}`], { encoding: "utf8" }).trim(), join(nocurl, t2)); } catch { /* not needed everywhere */ }
       }
-      for (const t2 of ["systemctl", "id"]) symlinkSync(join(stubs, t2), join(nocurl, t2));
+      for (const t2 of ["systemctl", "id", "chown"]) symlinkSync(join(stubs, t2), join(nocurl, t2));
       const dir = join(work, `installed-${++n}`);
       mkdirSync(join(dir, "node", "bin"), { recursive: true });
       symlinkSync(process.execPath, join(dir, "node", "bin", "node"));
       writeFileSync(join(work, "wget.sh"), relocate(gen("linux", siem.url, anchor), dir));
       const w = await runProc(join(nocurl, "bash"), [join(work, "wget.sh")], { env: { PATH: nocurl, EXSIEM_SYSTEMD_MARKER_DIR: SYSTEMD_ON } });
       const cfg = existsSync(join(dir, "agent-config.json")) ? JSON.parse(readFileSync(join(dir, "agent-config.json"), "utf8")) : null;
-      ok(w.code === 0 && cfg?.serverCaPath === join(dir, "server-ca.pem"), `with wget and no curl the install holds wget to the certificate too (exit ${w.code}: ${tail(w.out, 1)})`);
+      ok(w.code === 0 && cfg?.serverCaPath === join(dir, "server-ca.pem"), `with wget and no curl the install holds wget to the certificate too (exit ${w.code}: ${tail(w.out, 4)})`);
       const dir2 = join(work, `installed-${++n}`);
       mkdirSync(join(dir2, "node", "bin"), { recursive: true });
       symlinkSync(process.execPath, join(dir2, "node", "bin", "node"));

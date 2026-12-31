@@ -162,6 +162,44 @@ function createSpool(options = {}) {
     sizes.set(activeSegment, 0);
   }
 
+  // Append whole records to a segment, or leave it as it was.
+  //
+  // fs.appendFileSync can write PART of its data and then throw (a disk that
+  // fills mid-write). The partial line stayed in the active segment with no
+  // newline, so the NEXT append — reported accepted — continued that same line:
+  // one unparseable line holding half an old event and a whole new one, which
+  // replay skipped. An accepted event was lost, and the cached size no longer
+  // matched the file. Now a failed write is cut back to the last whole record;
+  // if even that fails the segment is sealed, so the damage is its own last
+  // line and never the next event's. Sizes are read back from the file.
+  function appendRecords(name, text) {
+    const segPath = path.join(dir, name);
+    const buf = Buffer.from(text, "utf8");
+    const fd = fs.openSync(segPath, "a", 0o600);
+    let start;
+    try {
+      // appendFile's mode applies only on creation; tighten an older segment.
+      try { fs.fchmodSync(fd, 0o600); } catch {}
+      start = fs.fstatSync(fd).size;
+      let off = 0;
+      while (off < buf.length) {
+        const n = fs.writeSync(fd, buf, off, buf.length - off);
+        if (!(n > 0)) throw Object.assign(new Error("the disk accepted no more of the record"), { code: "EIO" });
+        off += n;
+      }
+      sizes.set(name, start + buf.length);
+    } catch (e) {
+      let whole = false;
+      try { if (start !== undefined) { fs.ftruncateSync(fd, start); whole = true; } } catch {}
+      if (!whole && activeSegment === name) activeSegment = null; // sealed: later events start a new file
+      try { sizes.set(name, fs.fstatSync(fd).size); } catch {}
+      lastError = `append ${name}: ${errText(e)}`;
+      throw e;
+    } finally {
+      try { fs.closeSync(fd); } catch {}
+    }
+  }
+
   // Delete whole oldest segments until back under the disk cap. Returns how
   // many events were dropped in the process.
   function enforceBound() {
@@ -239,13 +277,7 @@ function createSpool(options = {}) {
           runBytes += lineBytes;
           i++;
         }
-        const segPath = path.join(dir, activeSegment);
-        const existedBefore = fs.existsSync(segPath);
-        fs.appendFileSync(segPath, run.join("\n") + "\n", { encoding: "utf8", mode: 0o600 });
-        // appendFileSync's mode only applies on creation; ensure perms on a segment
-        // created before this fix (or under a permissive umask) are tightened.
-        if (!existedBefore) { try { fs.chmodSync(segPath, 0o600); } catch {} }
-        sizes.set(activeSegment, (sizes.get(activeSegment) || 0) + runBytes);
+        appendRecords(activeSegment, run.join("\n") + "\n");
       }
       return { appended: lines.length, dropped: enforceBound() };
     },

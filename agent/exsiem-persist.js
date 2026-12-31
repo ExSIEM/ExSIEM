@@ -165,6 +165,25 @@ function clampCommand(s) {
 }
 
 /**
+ * Ids for one crontab's entries: `cron|<file>|<digest of the entry>`.
+ *
+ * They used to be `cron|<file>|<position>`. A position names whatever sits
+ * there NOW: an analyst who asked for entry 2 to be removed had a different
+ * job removed if a line above it had been deleted in between, and adding one
+ * line at the top reported every job below it as changed. Identical entries
+ * in one file get `~2`, `~3` so ids stay unique.
+ */
+function cronEntryIds(file, entryTexts) {
+  const seen = new Map();
+  return entryTexts.map((text) => {
+    const digest = require("crypto").createHash("sha256").update(String(text)).digest("hex").slice(0, 16);
+    const n = (seen.get(digest) || 0) + 1;
+    seen.set(digest, n);
+    return `cron|${file}|${digest}${n > 1 ? `~${n}` : ""}`;
+  });
+}
+
+/**
  * Build a normalized autorun record. Any missing field is nulled; the technique
  * name is resolved from the TECHNIQUES table (or the family label as a fallback).
  */
@@ -522,6 +541,18 @@ function diffAutoruns(prev, curr) {
   for (const [id, r] of prevMap) {
     if (!currMap.has(id)) removed.push({ ...r, changeType: "removed" });
   }
+  // A crontab entry's id is a digest of its text (cronEntryIds), so an edited
+  // entry arrives as one removed and one added. Where a file lost exactly one
+  // entry and gained exactly one, that IS an edit: say "changed", with the
+  // command it replaced, as before.
+  const cronIn = (list, file) => list.filter((r) => r.surface === "cron" && r.path === file);
+  for (const file of new Set(added.filter((r) => r.surface === "cron").map((r) => r.path))) {
+    const a = cronIn(added, file), gone = cronIn(removed, file);
+    if (a.length !== 1 || gone.length !== 1) continue;
+    added.splice(added.indexOf(a[0]), 1);
+    removed.splice(removed.indexOf(gone[0]), 1);
+    changed.push({ ...a[0], changeType: "changed", previousCommand: gone[0].command });
+  }
   return { added, changed, removed };
 }
 
@@ -653,8 +684,9 @@ function createPersist(options = {}) {
       const text = readText(path);
       if (text == null) continue;
       const entries = parseCrontab(text, { hasUser: true });
+      const ids = cronEntryIds(path, entries.map((e) => `${e.user}\n${e.schedule} ${e.command}`));
       entries.forEach((e, i) => {
-        out.push(makeRecord("cron", `cron|${path}|${i}`, path,
+        out.push(makeRecord("cron", ids[i], path,
           `${e.schedule} ${e.command}`, e.user, "T1053.003"));
       });
     }
@@ -665,8 +697,9 @@ function createPersist(options = {}) {
         const text = readText(path);
         if (text == null) continue;
         const entries = parseCrontab(text, { hasUser: false });
+        const ids = cronEntryIds(path, entries.map((e) => `${uname}\n${e.schedule} ${e.command}`));
         entries.forEach((e, i) => {
-          out.push(makeRecord("cron", `cron|${path}|${i}`, path,
+          out.push(makeRecord("cron", ids[i], path,
             `${e.schedule} ${e.command}`, uname, "T1053.003"));
         });
       }

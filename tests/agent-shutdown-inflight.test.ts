@@ -36,7 +36,12 @@ console.log("\n=== shutdown waits for the in-flight flush before spooling + mark
 const sd = src.slice(src.indexOf("async function shutdown"));
 // The bounded wait on flushInProgress must appear BEFORE the leftover-spool and the
 // clean-exit marker.
-const waitIdx = sd.indexOf("while (flushInProgress && Date.now() < flushDeadline)");
+// (The loss this did not prevent — a server that reads the batch and does not
+// answer — is executed against the real process in
+// the-agent-keeps-every-event-it-accepted.test.ts.)
+const waitIdx = sd.indexOf("await waitForFlush(1500);");
+const abortIdx = sd.indexOf("abortActiveRequests(");
+ok(abortIdx > waitIdx && sd.indexOf("logSpool.append(held)") > abortIdx, "…then ends the unanswered request, and spools the batch the flush still holds");
 const spoolIdx = sd.indexOf("logSpool.append(leftover)");
 const cleanIdx = sd.indexOf("markCleanExit");
 ok(waitIdx > 0, "shutdown waits for flushInProgress to clear (bounded)");

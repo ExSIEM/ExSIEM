@@ -89,7 +89,7 @@ Standalone (writes NDJSON to stdout):
 ```sh
 sudo ./exsiem-ktel-ebpf            # stream real kernel events
 ./exsiem-ktel-ebpf --synthetic     # emit sample events (pipeline self-test, no eBPF)
-./exsiem-ktel-ebpf --probe         # 0 = eBPF supported on this host
+./exsiem-ktel-ebpf --probe         # 0 = programs load AND at least one tracepoint attaches; prints which
 ./exsiem-ktel-ebpf --version
 ```
 

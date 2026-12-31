@@ -250,9 +250,10 @@ function removePersistence(params, deps) {
         const filePath = rec.path;
         const before = fs.readFileSync(filePath, "utf8");
         const lines = before.split(/\r?\n/);
-        // The id encodes the line index the collector saw (`cron|<path>|<i>`),
-        // but the file may have changed since. Trust the COMMAND text, and only
-        // when exactly one line still carries it.
+        // The id names the entry by a digest of its text (exsiem-persist.js
+        // cronEntryIds), never by position, so the record found for it IS the
+        // entry that was asked about. The line is then found by its COMMAND
+        // text, and only when exactly one line still carries it.
         //
         // The record's command is NOT the raw line: the monitor's parser
         // collapsed whitespace and, for a system crontab, dropped the user
@@ -280,6 +281,9 @@ function removePersistence(params, deps) {
         const backup = writeBackup(fs, path, installDir, `${rec.surface}-${safeName(filePath)}`, before);
         const [, idx] = hits[0];
         lines.splice(idx, 1);
+        // Nothing locks a crontab against `crontab -e` or a package script.
+        // If it changed while this ran, writing would undo that change: stop.
+        if (fs.readFileSync(filePath, "utf8") !== before) return fail(`${filePath} was changed by something else while this ran — nothing was changed; try again`, { backupPath: backup });
         fs.writeFileSync(filePath, lines.join("\n"), { mode: 0o600 });
         return done(`removed the ${rec.surface} entry from ${filePath}`, { backupPath: backup, removedLine: hits[0][0].slice(0, 500), reversible: "the whole file was backed up before the edit" });
       }

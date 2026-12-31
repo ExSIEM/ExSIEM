@@ -86,7 +86,24 @@ function bootGuard(opts = {}) {
   const writeMarker = (m) => {
     const tmp = `${markerPath}.tmp`;
     const fd = fs.openSync(tmp, "w", 0o600);
-    try { fs.writeSync(fd, JSON.stringify(m)); fs.fsyncSync(fd); } finally { fs.closeSync(fd); }
+    // ALL of it, or the old marker stays. writeSync may write less than it was
+    // given; the count was ignored, so 15 of 189 bytes were fsynced and renamed
+    // over a valid marker, and the rollback it described could not be read.
+    let whole = false;
+    try {
+      const buf = Buffer.from(JSON.stringify(m), "utf8");
+      let off = 0;
+      while (off < buf.length) {
+        const n = fs.writeSync(fd, buf, off, buf.length - off);
+        if (!(n > 0)) throw new Error(`short write (${off} of ${buf.length} bytes)`);
+        off += n;
+      }
+      fs.fsyncSync(fd);
+      whole = true;
+    } finally {
+      fs.closeSync(fd);
+      if (!whole) { try { fs.rmSync(tmp, { force: true }); } catch { /* best effort */ } }
+    }
     fs.renameSync(tmp, markerPath);
   };
 
@@ -140,7 +157,10 @@ function bootGuard(opts = {}) {
     loadRuntime();
     return { status: marker ? "loaded-pending-confirm" : "loaded", bootAttempts: marker ? marker.bootAttempts : 0 };
   } catch (err) {
-    const armed = readMarker();
+    // The marker on disk; or, when a marker file is there but cannot be read
+    // (damaged by an older bootstrap's short write), the one this boot read.
+    // A marker that is GONE means the upgrade was confirmed or already undone.
+    const armed = readMarker() || (marker && fs.existsSync(markerPath) ? marker : null);
     if (!armed) throw err;
     if (!restore(armed, `the runtime failed to load: ${err && err.message ? err.message : String(err)}`)) throw err;
     if (!reloadInProcess) return { status: "rolled-back-restart", failedVersion: armed.toVersion, restoredVersion: armed.fromVersion, error: err && err.message };

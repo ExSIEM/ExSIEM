@@ -360,11 +360,6 @@ func run() error {
 	}
 	defer coll.Close()
 
-	if *probe {
-		fmt.Fprintln(os.Stderr, "[exsiem-ktel] eBPF supported: programs+maps loaded OK")
-		return nil
-	}
-
 	// Best-effort per-probe attach: a host missing one tracepoint (e.g. a
 	// container that doesn't expose the syscalls group) must not disable the
 	// others. We attach what we can and require at least one to succeed.
@@ -423,8 +418,19 @@ func run() error {
 		attach("ktel_setuid", "syscalls", "sys_enter_setuid") // attempt-only fallback
 	}
 	attach("ktel_signal", "signal", "signal_generate") // T1562.001/T1489 kill
-	if len(attached) == 0 {
-		return fmt.Errorf("no tracepoints could be attached; last errors: %v", skipped)
+	if err := attachVerdict(attached, skipped); err != nil {
+		return err
+	}
+	// --probe answers AFTER attaching. It used to return as soon as the
+	// programs and maps had loaded, so a host where no tracepoint could be
+	// attached — the step that actually fails in a container without the
+	// syscalls group, or under a lockdown policy — was reported as supported.
+	if *probe {
+		for _, l := range links {
+			l.Close()
+		}
+		fmt.Fprintln(os.Stderr, probeSummary(attached, skipped))
+		return nil
 	}
 	if len(skipped) > 0 {
 		fmt.Fprintf(os.Stderr, "[exsiem-ktel] some probes unavailable on this host (continuing): %v\n", skipped)
@@ -473,4 +479,22 @@ func main() {
 		fmt.Fprintf(os.Stderr, "[exsiem-ktel] FATAL: %v\n", err)
 		os.Exit(1)
 	}
+}
+
+// attachVerdict is the rule both the stream and --probe apply once every
+// tracepoint has been tried: at least one must have attached.
+func attachVerdict(attached, skipped []string) error {
+	if len(attached) == 0 {
+		return fmt.Errorf("no tracepoints could be attached; last errors: %v", skipped)
+	}
+	return nil
+}
+
+// probeSummary is what --probe prints for a host that passed attachVerdict.
+func probeSummary(attached, skipped []string) string {
+	s := fmt.Sprintf("[exsiem-ktel] eBPF supported: programs+maps loaded, %d probe(s) attached %v", len(attached), attached)
+	if len(skipped) > 0 {
+		s += fmt.Sprintf("; not available on this host: %v", skipped)
+	}
+	return s
 }

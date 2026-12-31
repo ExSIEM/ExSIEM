@@ -45,7 +45,7 @@ export const AGENT_VERSION = "1.29.7";
 // tests/agent-runtime-closure.test.ts now parses the real require()/import()
 // graph from agent/exsiem-agent.js and fails if it is not exactly this set, so
 // adding a collector without shipping it can no longer reach a release.
-export const RUNTIME_JS = ["exsiem-agent.js", "exsiem-sca.js", "exsiem-inventory.js", "exsiem-deps.js", "exsiem-schedule.js", "exsiem-spool.js", "exsiem-rootcheck.js", "exsiem-whodata.js", "exsiem-regfim.js", "exsiem-actions.js", "exsiem-threatscan.js", "exsiem-predetect.js", "exsiem-netmon.js", "exsiem-container.js", "exsiem-selfupdate.js", "exsiem-selfprotect.js", "exsiem-livequery.js", "exsiem-mtls.js", "exsiem-logpipe.js", "exsiem-cloudmeta.js", "exsiem-proctree.js", "exsiem-credguard.js", "exsiem-persist.js", "exsiem-identity.js", "exsiem-winlog.js", "exsiem-oslog.js", "exsiem-budget.js", "exsiem-fimwatch.js", "exsiem-usbmon.js", "exsiem-decoy.js", "exsiem-statusfile.js", "exsiem-fwmon.js", "exsiem-kmod.js", "exsiem-dnsmon.js", "exsiem-cryptomine.js", "exsiem-ktelemetry.js", "exsiem-ktelfetch.js", "exsiem-aiclient.js", "exsiem-multiline.js", "exsiem-otlp.js", "exsiem-proxy.js", "exsiem-watchdog.js", "exsiem-files.js", "exsiem-persist-remove.js", "exsiem-agent-collect.js", "exsiem-keypin.js", "exsiem-winsys.js", "exsiem-console.js"];
+export const RUNTIME_JS = ["exsiem-agent.js", "exsiem-sca.js", "exsiem-inventory.js", "exsiem-deps.js", "exsiem-schedule.js", "exsiem-spool.js", "exsiem-rootcheck.js", "exsiem-whodata.js", "exsiem-regfim.js", "exsiem-actions.js", "exsiem-threatscan.js", "exsiem-predetect.js", "exsiem-netmon.js", "exsiem-container.js", "exsiem-selfupdate.js", "exsiem-selfprotect.js", "exsiem-livequery.js", "exsiem-mtls.js", "exsiem-logpipe.js", "exsiem-cloudmeta.js", "exsiem-proctree.js", "exsiem-credguard.js", "exsiem-persist.js", "exsiem-identity.js", "exsiem-winlog.js", "exsiem-oslog.js", "exsiem-budget.js", "exsiem-fimwatch.js", "exsiem-usbmon.js", "exsiem-decoy.js", "exsiem-statusfile.js", "exsiem-fwmon.js", "exsiem-kmod.js", "exsiem-dnsmon.js", "exsiem-cryptomine.js", "exsiem-ktelemetry.js", "exsiem-ktelfetch.js", "exsiem-aiclient.js", "exsiem-multiline.js", "exsiem-otlp.js", "exsiem-proxy.js", "exsiem-watchdog.js", "exsiem-files.js", "exsiem-persist-remove.js", "exsiem-hostfiles.js", "exsiem-agent-collect.js", "exsiem-keypin.js", "exsiem-winsys.js", "exsiem-console.js"];
 
 /**
  * The stable bootstrap the service manager runs (agent/exsiem-boot.js). It
@@ -698,6 +698,13 @@ case "$EXSIEM_URL" in
   *) echo "--url must start with http:// or https:// (got: $EXSIEM_URL)" >&2; exit 1 ;;
 esac
 
+# These two are written into agent-config.json between double quotes. A quote,
+# a backslash or a control character in one produced a file that was not JSON —
+# or was JSON with a setting of the caller's choosing added to it.
+case "$EXSIEM_URL" in
+  *[\\\\\\"[:cntrl:][:space:]]*) echo "--url contains a quote, a backslash, a space or a control character — refusing to write it into the agent's configuration." >&2; exit 1 ;;
+esac
+
 # Derived from the URL actually in force, never baked: a file generated over
 # http and re-pointed at https with --url must verify that certificate.
 case "$EXSIEM_URL" in
@@ -780,6 +787,16 @@ case "$EXSIEM_URL" in
   *) echo "--url must start with http:// or https:// (got: $EXSIEM_URL)" >&2; exit 1 ;;
 esac
 
+# These two are written into agent-config.json between double quotes. A quote,
+# a backslash or a control character in one produced a file that was not JSON —
+# or was JSON with a setting of the caller's choosing added to it.
+case "$EXSIEM_URL" in
+  *[\\\\\\"[:cntrl:][:space:]]*) echo "--url contains a quote, a backslash, a space or a control character — refusing to write it into the agent's configuration." >&2; exit 1 ;;
+esac
+case "$EXSIEM_CREDENTIAL" in
+  *[\\\\\\"[:cntrl:][:space:]]*) echo "The credential contains a quote, a backslash, a space or a control character — that is not an ExSIEM token; refusing to write it into the agent's configuration." >&2; exit 1 ;;
+esac
+
 # Derived from the URL actually in force, NOT baked at generation time. The
 # baked form was wrong in the dangerous direction: a bootstrap script generated
 # while the server was reached over http bakes tlsVerify=false, and an operator
@@ -800,7 +817,12 @@ fi
 ${shTrustBlock(opts.serverTrust, "linux")}
 
 # The install directory first, so install.log can hold everything said below.
+if [ -L "$INSTALL_DIR" ]; then
+  echo "$INSTALL_DIR is a symbolic link. The agent runs as root from that folder, so it is not installed through a link — remove it and re-run." >&2
+  exit 1
+fi
 mkdir -p "$INSTALL_DIR/sca-policies"
+chown 0:0 "$INSTALL_DIR" "$INSTALL_DIR/sca-policies" && chmod go-w "$INSTALL_DIR" "$INSTALL_DIR/sca-policies"
 INSTALL_LOG="$INSTALL_DIR/install.log"
 if printf '\\n==== %s  ExSIEM agent ${AGENT_VERSION} install ====\\n' "$(date '+%Y-%m-%d %H:%M:%S')" >> "$INSTALL_LOG" 2>/dev/null; then
   chmod 600 "$INSTALL_LOG" 2>/dev/null || true
@@ -851,7 +873,19 @@ ensure_node() {
       note "found $cand on PATH, but it (or a link or directory on the way to it) is not root's alone — not running it; installing a private copy for the service"
     fi
   fi
-  if [ -x "$INSTALL_DIR/node/bin/node" ]; then NODE_BIN="$INSTALL_DIR/node/bin/node"; note "using the private copy already at $NODE_BIN ($("$NODE_BIN" -v 2>/dev/null || echo '?'))"; return; fi
+  # A private copy already there gets the SAME test as a PATH node, before it is
+  # run: it used to be adopted on sight — whoever owned it, whatever version.
+  if [ -e "$INSTALL_DIR/node" ] || [ -L "$INSTALL_DIR/node" ]; then
+    cand="$INSTALL_DIR/node/bin/node"
+    if [ -x "$cand" ] && node_is_trusted "$cand"; then
+      major=$("$cand" -v 2>/dev/null | sed 's/v//' | cut -d. -f1)
+      if [ "\${major:-0}" -ge 18 ] 2>/dev/null; then NODE_BIN="$cand"; note "using the private copy already at $NODE_BIN ($("$NODE_BIN" -v)), root-owned"; return; fi
+      note "the private copy at $cand is not a working Node 18+ — replacing it"
+    else
+      note "the private copy at $INSTALL_DIR/node is not root's alone (or is incomplete) — not running it; replacing it"
+    fi
+    rm -rf "$INSTALL_DIR/node"
+  fi
   note "no usable Node.js on this machine — downloading a private copy for the agent (from the ExSIEM server if it has one, else nodejs.org)"
   local nv="${NODE_DIST_VERSION}" arch narch tarball base tmp want got
   arch=$(uname -m)
@@ -909,7 +943,12 @@ ensure_node() {
   note "checksum verified against SHASUMS256.txt"
   note "unpacking to $INSTALL_DIR/node"
   mkdir -p "$INSTALL_DIR/node"
-  tar -xzf "$tmp/$tarball" -C "$INSTALL_DIR/node" --strip-components=1
+  # The tarball's files belong to its builder's uid. Unpacked by root they kept
+  # it, so the binary this service runs as root belonged to whichever local
+  # account has that uid. Root owns them, and nobody else may write them.
+  tar -xzf "$tmp/$tarball" -C "$INSTALL_DIR/node" --strip-components=1 --no-same-owner
+  chown -R 0:0 "$INSTALL_DIR/node"
+  chmod -R go-w "$INSTALL_DIR/node"
   rm -rf "$tmp"
   NODE_BIN="$INSTALL_DIR/node/bin/node"
   note "Node ready: $("$NODE_BIN" -v) (private copy)"
@@ -921,6 +960,11 @@ finish_trust
 ${shDownloadRuntime()}
 
 step "Configuring and registering the service"
+# Created empty and root-only FIRST: it was written with the default mode and
+# only then chmod'ed, so the credential was world-readable in between. The rm
+# means a link someone left at that name is replaced, not written through.
+rm -f "$INSTALL_DIR/agent-config.json"
+( umask 077; : > "$INSTALL_DIR/agent-config.json" )
 cat > "$INSTALL_DIR/agent-config.json" <<EOF
 {
   "url": "$EXSIEM_URL",
@@ -1013,7 +1057,12 @@ fi
 ${shTrustBlock(opts.serverTrust, "macos")}
 
 # The install directory first, so install.log can hold everything said below.
+if [ -L "$INSTALL_DIR" ]; then
+  echo "$INSTALL_DIR is a symbolic link. The agent runs as root from that folder, so it is not installed through a link — remove it and re-run." >&2
+  exit 1
+fi
 mkdir -p "$INSTALL_DIR/sca-policies"
+chown 0:0 "$INSTALL_DIR" "$INSTALL_DIR/sca-policies" && chmod go-w "$INSTALL_DIR" "$INSTALL_DIR/sca-policies"
 INSTALL_LOG="$INSTALL_DIR/install.log"
 if printf '\\n==== %s  ExSIEM agent ${AGENT_VERSION} install ====\\n' "$(date '+%Y-%m-%d %H:%M:%S')" >> "$INSTALL_LOG" 2>/dev/null; then
   chmod 600 "$INSTALL_LOG" 2>/dev/null || true
@@ -1060,7 +1109,19 @@ ensure_node() {
       note "found $cand on PATH, but it (or a link or directory on the way to it) is not root's alone — not running it; installing a private copy for the service"
     fi
   fi
-  if [ -x "$INSTALL_DIR/node/bin/node" ]; then NODE_BIN="$INSTALL_DIR/node/bin/node"; note "using the private copy already at $NODE_BIN ($("$NODE_BIN" -v 2>/dev/null || echo '?'))"; return; fi
+  # A private copy already there gets the SAME test as a PATH node, before it is
+  # run: it used to be adopted on sight — whoever owned it, whatever version.
+  if [ -e "$INSTALL_DIR/node" ] || [ -L "$INSTALL_DIR/node" ]; then
+    cand="$INSTALL_DIR/node/bin/node"
+    if [ -x "$cand" ] && node_is_trusted "$cand"; then
+      major=$("$cand" -v 2>/dev/null | sed 's/v//' | cut -d. -f1)
+      if [ "\${major:-0}" -ge 18 ] 2>/dev/null; then NODE_BIN="$cand"; note "using the private copy already at $NODE_BIN ($("$NODE_BIN" -v)), root-owned"; return; fi
+      note "the private copy at $cand is not a working Node 18+ — replacing it"
+    else
+      note "the private copy at $INSTALL_DIR/node is not root's alone (or is incomplete) — not running it; replacing it"
+    fi
+    rm -rf "$INSTALL_DIR/node"
+  fi
   note "no usable Node.js on this machine — downloading a private copy for the agent (from the ExSIEM server if it has one, else nodejs.org)"
   local nv="${NODE_DIST_VERSION}" arch narch tarball base tmp want got
   arch=$(uname -m)
@@ -1108,7 +1169,12 @@ ensure_node() {
   note "checksum verified against SHASUMS256.txt"
   note "unpacking to $INSTALL_DIR/node"
   mkdir -p "$INSTALL_DIR/node"
-  tar -xzf "$tmp/$tarball" -C "$INSTALL_DIR/node" --strip-components=1
+  # The tarball's files belong to its builder's uid. Unpacked by root they kept
+  # it, so the binary this service runs as root belonged to whichever local
+  # account has that uid. Root owns them, and nobody else may write them.
+  tar -xzf "$tmp/$tarball" -C "$INSTALL_DIR/node" --strip-components=1 --no-same-owner
+  chown -R 0:0 "$INSTALL_DIR/node"
+  chmod -R go-w "$INSTALL_DIR/node"
   rm -rf "$tmp"
   NODE_BIN="$INSTALL_DIR/node/bin/node"
   note "Node ready: $("$NODE_BIN" -v) (private copy)"
@@ -1120,6 +1186,11 @@ finish_trust
 ${shDownloadRuntime()}
 
 step "Configuring and registering the launchd daemon"
+# Created empty and root-only FIRST: it was written with the default mode and
+# only then chmod'ed, so the credential was world-readable in between. The rm
+# means a link someone left at that name is replaced, not written through.
+rm -f "$INSTALL_DIR/agent-config.json"
+( umask 077; : > "$INSTALL_DIR/agent-config.json" )
 cat > "$INSTALL_DIR/agent-config.json" <<EOF
 {
   "url": "$EXSIEM_URL",
@@ -1836,10 +1907,39 @@ echo "ExSIEM agent installed and started. Check: systemctl status exsiem-agent"
 exit 0
 `;
 
+  // Removal. There was no prerm or postrm: `apt remove exsiem-agent` deleted
+  // the files under a service that kept running and stayed enabled, with its
+  // unit file (written by postinst, so not dpkg's to remove) left behind.
+  // An upgrade is not a removal — postinst restarts the service on the new files.
+  const prerm = `#!/bin/sh
+set -e
+case "$1" in remove|deconfigure) ;; *) exit 0 ;; esac
+SD_MARKER="\${EXSIEM_SYSTEMD_MARKER_DIR:-/run/systemd/system}"
+if command -v systemctl >/dev/null 2>&1 && [ -d "$SD_MARKER" ]; then
+  echo "ExSIEM agent: stopping and disabling the service..."
+  systemctl disable --now exsiem-agent || echo "ExSIEM agent: systemctl could not stop/disable exsiem-agent — check: systemctl status exsiem-agent" >&2
+fi
+exit 0
+`;
+  const postrm = `#!/bin/sh
+set -e
+case "$1" in
+  remove|purge)
+    rm -f /etc/systemd/system/exsiem-agent.service
+    if command -v systemctl >/dev/null 2>&1 && [ -d /run/systemd/system ]; then systemctl daemon-reload || true; fi
+    ;;
+esac
+# purge also takes what the agent wrote beside its files: state, spool, log.
+if [ "$1" = purge ]; then rm -rf /opt/exsiem-agent; fi
+exit 0
+`;
+
   const controlTar = buildTarGz([
     { name: "./control", content: Buffer.from(control, "utf8"), mode: 0o644 },
     { name: "./conffiles", content: Buffer.from(conffiles, "utf8"), mode: 0o644 },
     { name: "./postinst", content: Buffer.from(postinst, "utf8"), mode: 0o755 },
+    { name: "./prerm", content: Buffer.from(prerm, "utf8"), mode: 0o755 },
+    { name: "./postrm", content: Buffer.from(postrm, "utf8"), mode: 0o755 },
   ]);
 
   const dataEntries: TarEntry[] = [

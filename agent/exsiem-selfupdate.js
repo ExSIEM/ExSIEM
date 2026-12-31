@@ -58,15 +58,33 @@ const BOOTSTRAP_NAME = "exsiem-boot.js";
 // delivered it; adoptBootstrap() installs a downloaded bootstrap only when it
 // matches. tests/agents-installed-agents-adopt-the-bootstrap.test.ts recomputes
 // it from the source, so an edit to exsiem-boot.js that forgets the pin fails CI.
-const BOOTSTRAP_SHA256 = "4b7741d7e8770da143533cbc848acfc323b5b70d0574080f286b735737f43a46";
+const BOOTSTRAP_SHA256 = "f137df7d6f5dd8727edc60c6ce41bb746da9b81257c5194d6dd067c7d8ac1957";
 // A bootstrap already on disk from an earlier release is good enough to point
 // the unit at; it is never overwritten. (2.1403.0 shipped f13d…, 2.1404.0
-// shipped 4bd3…; 2.1405.0 renamed an unused catch binding.)
+// shipped 4bd3…; 2.1405.0 renamed an unused catch binding — 4b77…, shipped
+// until the bootstrap learned to write its marker whole.)
 const KNOWN_BOOTSTRAP_SHA256 = [
   BOOTSTRAP_SHA256,
+  "4b7741d7e8770da143533cbc848acfc323b5b70d0574080f286b735737f43a46",
   "4bd3e4e02e0d27f7cec6c0e0c40b6446e14e136f46d7553b16832e0581fb29c7",
   "f13d7080c71370a60fca2032d5d7f426bd45e1c86f34fe1fa5017f972e64c466",
 ];
+
+/**
+ * Write ALL of `text` to an open descriptor, or throw. fs.writeSync may write
+ * less than it was given; its count was ignored here, and the file was then
+ * renamed over a valid service unit or launchd plist. A throw leaves the
+ * caller's temporary file behind and the real one as it was.
+ */
+function writeWhole(fs, fd, text) {
+  const buf = Buffer.from(String(text), "utf8");
+  let off = 0;
+  while (off < buf.length) {
+    const n = fs.writeSync(fd, buf, off, buf.length - off);
+    if (!(n > 0)) throw new Error(`short write (${off} of ${buf.length} bytes)`);
+    off += n;
+  }
+}
 
 // ── Semver comparison (tiny, dependency-free) ─────────────────────────────────
 // Handles "1.8.0", "1.10.0", and prerelease-ish "1.8.0-rc1". A release outranks
@@ -1035,7 +1053,7 @@ async function adoptSystemd(ctx) {
   const writeUnit = (text) => {
     const tmp = path.join(path.dirname(unitPath), `.${UNIT_NAME}.adopt-${process.pid}`);
     const fd = fs.openSync(tmp, "w", 0o644);
-    try { fs.writeSync(fd, text); fs.fsyncSync(fd); } finally { fs.closeSync(fd); }
+    try { writeWhole(fs, fd, text); fs.fsyncSync(fd); } finally { fs.closeSync(fd); }
     fs.renameSync(tmp, unitPath);
   };
   const next = lines.slice();
@@ -1128,7 +1146,7 @@ async function adoptLaunchd(ctx) {
   const stage = (content) => {
     const tmp = path.join(path.dirname(plistPath), `.${LAUNCHD_PLIST}.adopt-${process.pid}`);
     const fd = fs.openSync(tmp, "w", st.mode & 0o777);
-    try { fs.writeSync(fd, content); fs.fsyncSync(fd); } finally { fs.closeSync(fd); }
+    try { writeWhole(fs, fd, content); fs.fsyncSync(fd); } finally { fs.closeSync(fd); }
     fs.chmodSync(tmp, st.mode & 0o777);
     fs.chownSync(tmp, st.uid, st.gid);
     return tmp;
@@ -1274,6 +1292,7 @@ function taskReverted(ctx, reason) {
 }
 
 module.exports = {
+  writeWhole,
   createSelfUpdate,
   adoptBootstrap,
   parseSystemdExecStart,

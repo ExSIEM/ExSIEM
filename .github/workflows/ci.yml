@@ -1614,6 +1614,12 @@ jobs:
         name: A trap alert does not wait behind bulk telemetry (the agent's queue puts decoy, canary and detection events first and sends them at once)
         run: npx tsx tests/a-trap-alert-does-not-wait-behind-bulk-telemetry.test.ts
       - if: *j4s3
+        name: The agent keeps every event it accepted (a stop while the server holds a batch unanswered, a disk that fills mid-write, a rollback marker cut short, a backlog behind busy live traffic, and a flush that says what is still waiting)
+        run: npx tsx tests/the-agent-keeps-every-event-it-accepted.test.ts
+      - if: *j4s3
+        name: Removing the Linux agent removes it (cleanup outside the service's cgroup and through dpkg, a package with prerm/postrm, an install script that runs no Node but root's and writes no caller text into JSON, cron ids that name the entry)
+        run: npx tsx tests/removing-the-linux-agent-removes-it.test.ts
+      - if: *j4s3
         name: The Windows agent's setup window and status icon (the real agent writes status.json, the confirmation the installer waits for; the window itself runs in windows-agent-e2e.yml)
         run: npx tsx tests/the-windows-agent-has-a-window-and-confirms-its-install.test.ts
       - if: *j4s3
