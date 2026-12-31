@@ -270,8 +270,15 @@ try {
     const dir = join(work, "opt-exsiem-agent");
     mkdirSync(join(dir, "node", "bin"), { recursive: true });
     symlinkSync(process.execPath, join(dir, "node", "bin", "node"));
-    const relocated = Buffer.from(command.toString("utf8").replaceAll("/opt/exsiem-agent", dir)
-      .replaceAll("/Library/LaunchDaemons/com.exsiem.agent.plist", join(dir, "com.exsiem.agent.plist")), "utf8");
+    // The script's trust test for a Node it will run as root is answered "yes":
+    // this fixture's Node is a link in a temporary directory, which that test
+    // rightly refuses (executed in removing-the-linux-agent-removes-it.test.ts).
+    // /usr/local/bin is relocated so the launcher is not written to the real one.
+    const relocatedText = command.toString("utf8").replaceAll("/opt/exsiem-agent", dir)
+      .replaceAll("/Library/LaunchDaemons/com.exsiem.agent.plist", join(dir, "com.exsiem.agent.plist"))
+      .replaceAll("/usr/local/bin", join(dir, "usr-local-bin"));
+    if (!relocatedText.includes("\nensure_node\n")) throw new Error("the install script no longer calls ensure_node on a line of its own");
+    const relocated = Buffer.from(relocatedText.replace("\nensure_node\n", "\nnode_is_trusted() { return 0; }\nensure_node\n"), "utf8");
     const scriptsDir = join(work, "scripts"); mkdirSync(scriptsDir);
     for (const s of readCpio(gunzipSync(readXar(buildMacPkg(relocated, AGENT_VERSION)).entries.find((e) => e.path === "ExSIEMAgent.pkg/Scripts")!.data!))) {
       if (s.name === ".") continue;
@@ -280,6 +287,8 @@ try {
     const stubs = join(work, "stubs"); mkdirSync(stubs);
     writeFileSync(join(stubs, "launchctl"), `#!/bin/sh\necho "launchctl $*" >> "${work}/launchctl.log"\n`); chmodSync(join(stubs, "launchctl"), 0o755);
     writeFileSync(join(stubs, "id"), `#!/bin/sh\n[ "$1" = "-u" ] && { echo 0; exit 0; }\nexec /usr/bin/id "$@"\n`); chmodSync(join(stubs, "id"), 0o755);
+    // The installer makes root the owner of what it installs; whoever runs this is not root.
+    writeFileSync(join(stubs, "chown"), "#!/bin/sh\nexit 0\n"); chmodSync(join(stubs, "chown"), 0o755);
     const env = { PATH: `${stubs}:/usr/bin:/bin:/usr/sbin:/sbin` };
     const r = await runProc(IS_MAC ? "/bin/bash" : "bash", [join(scriptsDir, "postinstall"), join(work, "ExSIEMAgent.pkg"), PKG_INSTALL_LOCATION, "/", "/"], { env });
     const cfg = existsSync(join(dir, "agent-config.json")) ? JSON.parse(readFileSync(join(dir, "agent-config.json"), "utf8")) : null;
