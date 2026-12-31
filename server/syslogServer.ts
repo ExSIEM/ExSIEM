@@ -1108,6 +1108,7 @@ async function processBatchInner(rawLinesIn: string[], sourceIp: string, ctl: Ba
       normalizedPayload: e.normalizedPayload,
     } as any));
 
+    stampSender(batch, sourceIp, srcCfg?.id);
     _dbgEnqueued += batch.length;
     writeRows(batch, entries.map((e) => e.line));
     return;
@@ -1148,6 +1149,7 @@ async function processBatchInner(rawLinesIn: string[], sourceIp: string, ctl: Ba
   const gated: { entry: number[]; reservation: Array<DedupReservation | undefined> } = { entry: [], reservation: [] };
   const batch = await gateSyslogEntries(entries, tenantId, gated);
   if (batch.length > 0) {
+    stampSender(batch, sourceIp, srcCfg?.id);
     _dbgEnqueued += batch.length;
     // The writer could neither queue nor spool some of it (no disk): those
     // lines stay journaled; the rest of the batch is finished.
@@ -1189,6 +1191,21 @@ setInterval(() => {
 // Token-bucket-ish per-tenant gate: at most TENANT_EPS_LIMIT events per
 // rolling 1-second window. Returns the number of events to KEEP (caller
 // drops the tail). 0 disables.
+/**
+ * Mark which device delivered these rows: the socket peer address and the Log
+ * Sources row that matched it. Internal fields the writer reads and never
+ * stores (BatchLogEntry._syslogSender / _logSourceId) — it credits that one
+ * source's counters, so a device's row shows what that device sent. The
+ * address is the socket peer, never the hostname inside the message, which
+ * the sender writes and can forge.
+ */
+export function stampSender(rows: any[], sourceIp: string, sourceId: string | undefined): void {
+  for (const r of rows) {
+    r._syslogSender = sourceIp;
+    if (sourceId) r._logSourceId = sourceId;
+  }
+}
+
 function admitTenantBatch(tenantId: string, batchSize: number): number {
   if (TENANT_EPS_LIMIT <= 0 || batchSize <= 0) return batchSize;
   const now = Date.now();

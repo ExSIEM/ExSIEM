@@ -201,6 +201,28 @@ const SOURCE_HEALTH_FLUSH_MS = Math.max(1000, parseInt(process.env.SOURCE_HEALTH
 // Bounded by tenants x ~8 agent types in practice; the cap is a runaway guard.
 const SOURCE_HEALTH_MAX_KEYS = Math.max(64, parseInt(process.env.SOURCE_HEALTH_MAX_KEYS ?? "5000", 10) || 5000);
 
+/**
+ * One coalesced source-health count. `sourceId` is the Log Sources row the
+ * events named (a matched syslog sender, or /log-sources/:id/ingest);
+ * `senderIp` is the address a syslog batch arrived from. Either one pins the
+ * count to one source.
+ */
+export interface SourceHealthCount {
+  tenantId: string;
+  agentType: string;
+  count: number;
+  sourceId?: string;
+  senderIp?: string;
+}
+
+/** The accumulator key: the bare (tenant, agentType) group, narrowed to one source when the entry named it. */
+export function sourceHealthKey(tenantId: string, agentType: string, sourceId?: string, senderIp?: string): string {
+  const base = `${tenantId}::${agentType}`;
+  if (sourceId) return `${base}::id:${sourceId}`;
+  if (senderIp) return `${base}::ip:${senderIp}`;
+  return base;
+}
+
 export type LogPriority = "critical" | "high" | "medium" | "low";
 
 export interface BatchLogEntry extends Omit<InsertSecurityLog, "id"> {
@@ -215,6 +237,14 @@ export interface BatchLogEntry extends Omit<InsertSecurityLog, "id"> {
    * the database (same contract as priority/_pgOnly above).
    */
   _liveScore?: number;
+  /**
+   * Internal, never persisted (same contract as _liveScore): the address a
+   * syslog batch arrived from, and the Log Sources row that matched it. The
+   * source-health drain credits exactly that source with the count, instead
+   * of every syslog source in the tenant.
+   */
+  _syslogSender?: string;
+  _logSourceId?: string;
 }
 
 interface PriorityLane {
@@ -1053,16 +1083,23 @@ class BatchLogWriter {
         direct_api:  ["webhook", "cloud_api", "agent"],
       };
 
-      // Group by (tenantId, sourceAgentType)
-      const agentCounts = new Map<string, { tenantId: string; agentType: string; count: number }>();
+      // Group by (tenantId, sourceAgentType, and the exact source when the
+      // entry says which one it came from). A syslog row carries the address
+      // that delivered it and the Log Sources row that matched that address
+      // (syslogServer.stampSender); a /log-sources/:id/ingest row carries its
+      // source id. With that, a count is credited to the device that sent it
+      // — not to every source of the type (see flushSourceHealth).
+      const agentCounts = new Map<string, SourceHealthCount>();
       for (const log of batch) {
         const agentType = (log as any).sourceAgentType ?? "unknown";
         const tid = (log as any).tenantId;
         if (!tid) continue;
-        const key = `${tid}::${agentType}`;
+        const sourceId: string | undefined = (log as any)._logSourceId ?? (log as any).sourceAgentId ?? undefined;
+        const senderIp: string | undefined = agentType === "syslog" ? ((log as any)._syslogSender ?? undefined) : undefined;
+        const key = sourceHealthKey(tid, agentType, sourceId, senderIp);
         const existing = agentCounts.get(key);
         if (existing) existing.count++;
-        else agentCounts.set(key, { tenantId: tid, agentType, count: 1 });
+        else agentCounts.set(key, { tenantId: tid, agentType, count: 1, ...(sourceId ? { sourceId } : {}), ...(senderIp ? { senderIp } : {}) });
       }
 
       // Accumulate; do NOT write per flush.
@@ -1086,10 +1123,13 @@ class BatchLogWriter {
       // that window of eventsReceived increments. A graceful shutdown drains it.
       if (!FAST_LANE) {
         for (const v of agentCounts.values()) {
-          const k = `${v.tenantId}::${v.agentType}`;
+          const k = sourceHealthKey(v.tenantId, v.agentType, v.sourceId, v.senderIp);
           const acc = this.sourceHealthPending.get(k);
           if (acc) acc.count += v.count;
-          else if (this.sourceHealthPending.size < SOURCE_HEALTH_MAX_KEYS) this.sourceHealthPending.set(k, { ...v });
+          // A count for a configured row is always kept: those keys are bounded
+          // by the rows themselves. The cap is for the per-sender keys, which a
+          // flood of spoofed UDP addresses could otherwise multiply.
+          else if (this.sourceHealthPending.size < SOURCE_HEALTH_MAX_KEYS || v.sourceId) this.sourceHealthPending.set(k, { ...v });
           else this.stats.sourceHealthKeysDropped++;
         }
         this.armSourceHealthFlush();
@@ -1157,7 +1197,7 @@ class BatchLogWriter {
   
   private onFlushCallback: ((batch: BatchLogEntry[], priority: LogPriority) => void) | null = null;
   /** Per-(tenant, agentType) counts awaiting a coalesced source-health write. */
-  private sourceHealthPending = new Map<string, { tenantId: string; agentType: string; count: number }>();
+  private sourceHealthPending = new Map<string, SourceHealthCount>();
   private sourceHealthTimer: NodeJS.Timeout | null = null;
 
   /** Called synchronously for each log immediately when enqueued — before any batching delay. */
@@ -1229,11 +1269,11 @@ class BatchLogWriter {
   /**
    * Write the accumulated source-health counters.
    *
-   * Runs on a timer rather than per flush. The UPDATEs and their guards are
-   * unchanged — including the self-counted / liveness-only split and the
-   * disabled-source guard — the only difference is that `count` here is the SUM
-   * over the window instead of one flush's worth, so the totals land identically
-   * with a fraction of the writes.
+   * Runs on a timer rather than per flush; `count` is the SUM over the window,
+   * so the totals land identically with a fraction of the writes. A count
+   * that names its source (a syslog sender or matched row, an /:id/ingest
+   * source) updates that source only; the self-counted / liveness-only split
+   * and the disabled/paused guards hold for the rest.
    */
   private async flushSourceHealth(): Promise<void> {
     if (this.sourceHealthTimer) { clearTimeout(this.sourceHealthTimer); this.sourceHealthTimer = null; }
@@ -1275,9 +1315,56 @@ class BatchLogWriter {
       // on a CLEAN shutdown (the comments elsewhere claim only an unclean crash
       // can do that). The .catch keeps failure behavior identical.
       await Promise.all(
-        Array.from(drained.values()).flatMap(({ tenantId, agentType, count }) => {
+        Array.from(drained.values()).flatMap(({ tenantId, agentType, count, sourceId, senderIp }) => {
           const sourceTypes = AGENT_TO_SOURCE_TYPES[agentType];
           if (!sourceTypes?.length) return [];
+          const at = new Date();
+          const enabledHere = and(
+            eq(logIngestionSources.tenantId, tenantId),
+            eq(logIngestionSources.isEnabled, true),
+            sql`${logIngestionSources.status} != 'paused'`,
+          );
+
+          // Syslog: the device that sent these events, and only it. Its batch
+          // named the Log Sources row that matched the sender (sourceId) or,
+          // with no row matching yet, the sender's address — the address an
+          // auto-discovered or registered syslog row carries. This used to
+          // add the count to EVERY enabled syslog source in the tenant and
+          // mark all of them active: five devices meant five rows each
+          // claiming the tenant's whole syslog volume, and a device that had
+          // gone silent kept reading "active" while its neighbours spoke.
+          // A count that names no source credits none.
+          if (agentType === "syslog") {
+            if (!sourceId && !senderIp) return [];
+            const target = sourceId
+              ? eq(logIngestionSources.id, sourceId)
+              : and(inArray(logIngestionSources.sourceType as any, sourceTypes), eq(logIngestionSources.sourceIp, senderIp!));
+            // The rolling hour the list's events-per-second is read from
+            // (GET /log-sources: eventsLastHour over the window's age), kept
+            // the way the HTTP ingest paths keep it.
+            const windowOpen = sql`${logIngestionSources.hourlyWindowStart} IS NOT NULL AND ${logIngestionSources.hourlyWindowStart} > ${new Date(at.getTime() - 3_600_000)}`;
+            return [db.update(logIngestionSources)
+              .set({
+                lastEventAt: at,
+                eventsReceived: sql`COALESCE(${logIngestionSources.eventsReceived}, 0) + ${count}`,
+                eventsLastHour: sql`CASE WHEN ${windowOpen} THEN COALESCE(${logIngestionSources.eventsLastHour}, 0) + ${count} ELSE ${count} END`,
+                hourlyWindowStart: sql`CASE WHEN ${windowOpen} THEN ${logIngestionSources.hourlyWindowStart} ELSE ${at} END`,
+                status: "active",
+                errorMessage: null,
+                updatedAt: at,
+              })
+              .where(and(enabledHere, target))];
+          }
+
+          // An entry that named its row (/log-sources/:id/ingest) was counted
+          // for that row at ingest; storing it confirms THAT row is alive —
+          // not its siblings of the same type.
+          if (sourceId && SELF_COUNTED_KEYS.has(agentType)) {
+            return [db.update(logIngestionSources)
+              .set({ lastEventAt: at, status: "active", errorMessage: null, updatedAt: at })
+              .where(and(enabledHere, eq(logIngestionSources.id, sourceId)))];
+          }
+
           const selfCounted = SELF_COUNTED_KEYS.has(agentType);
           const counted = selfCounted ? [] : sourceTypes.filter((t) => !ENDPOINT_COUNTED.has(t));
           const livenessOnly = selfCounted ? sourceTypes : sourceTypes.filter((t) => ENDPOINT_COUNTED.has(t));

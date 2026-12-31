@@ -35,8 +35,11 @@ import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import type { AddressInfo } from "node:net";
 
-// The module pulls in the server's storage layer; it needs these set, not reachable.
-process.env.DATABASE_URL ??= "postgresql://none:none@127.0.0.1:1/none";
+// The module pulls in the server's storage layer; it needs these set, not
+// reachable. Forced, not defaulted: a run starts by registering the simulated
+// devices as Log Sources rows, and against a real database that would leave
+// rows behind for every developer who runs this with DATABASE_URL exported.
+process.env.DATABASE_URL = "postgresql://none:none@127.0.0.1:1/none";
 process.env.SESSION_SECRET ??= "log-simulator-test-session-secret";
 const ROOT = join(dirname(fileURLToPath(import.meta.url)), "..");
 let passed = 0, failed = 0;
@@ -47,18 +50,21 @@ const ok = (c: unknown, m: string) => {
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 
 // A stand-in syslog listener: newline-framed TCP, like the real one.
-async function listener(): Promise<{ port: number; lines: string[]; close: () => void }> {
+// `from` records the address each line arrived from — what a SIEM tells log
+// sources apart by.
+async function listener(): Promise<{ port: number; lines: string[]; from: string[]; close: () => void }> {
   const lines: string[] = [];
+  const from: string[] = [];
   const srv = net.createServer((s) => {
     let buf = "";
     s.on("data", (d) => {
       buf += d;
       let i;
-      while ((i = buf.indexOf("\n")) >= 0) { lines.push(buf.slice(0, i)); buf = buf.slice(i + 1); }
+      while ((i = buf.indexOf("\n")) >= 0) { lines.push(buf.slice(0, i)); from.push(s.remoteAddress ?? ""); buf = buf.slice(i + 1); }
     });
   });
   await new Promise<void>((r) => srv.listen(0, "127.0.0.1", r));
-  return { port: (srv.address() as AddressInfo).port, lines, close: () => srv.close() };
+  return { port: (srv.address() as AddressInfo).port, lines, from, close: () => srv.close() };
 }
 
 const MONTHS = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
@@ -128,6 +134,14 @@ try {
       "JSON records and web access lines are wrapped in an RFC 5424 header");
     ok(run.campaigns === 6 && l.lines.filter((x) => /Failed password|EventID=4625|UFW BLOCK|PERMIT TCP/.test(x)).length > 20,
       `the campaigns are in the stream (${run.campaigns})`);
+    // Each device as its own log source: its lines arrive from its own address.
+    const hostOf = (x: string) => (/^<\d+>1 \S+ (\S+) /.exec(x) ?? /^<\d+>[A-Z][a-z]{2} [ \d]\d \d\d:\d\d:\d\d (\S+) /.exec(x))?.[1] ?? "?";
+    const devicesAt = new Map<string, Set<string>>();
+    l.lines.forEach((x, i) => { const set = devicesAt.get(l.from[i]) ?? new Set(); set.add(hostOf(x)); devicesAt.set(l.from[i], set); });
+    const shared = [...devicesAt.values()].filter((set) => set.size > 1).length;
+    ok(devicesAt.size >= 20 && shared === 0 && [...devicesAt.keys()].every((a) => /^127\.77\.0\.\d+$/.test(a)),
+      `each device's lines arrive from its own address (${devicesAt.size} addresses, ${shared} carrying more than one device)`);
+    ok(run.sources?.perDevice === true && run.sources.devices >= 20, `the run reports its devices as separate sources (${JSON.stringify(run.sources)})`);
   }
 
   console.log("\n── 3. the log-type filter ──");

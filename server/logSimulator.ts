@@ -22,6 +22,14 @@
  * tenant (or the first tenant). Only an admin of that tenant (or a superadmin)
  * may start a run, so a tenant admin cannot write into another tenant's data.
  *
+ * Log sources: a SIEM tells sources apart by the address a line arrives from,
+ * so each simulated device (fw-edge-01, dc-01, web-02, …) connects from an
+ * address of its own (tools/lib/seclog-events.mjs DEVICES, 127.77.0.0/24 on
+ * loopback) and is registered as a Log Sources row under its name before the
+ * run starts. Log Sources then lists every device with the traffic that
+ * device sent. A system that will not bind those addresses sends every
+ * device through one connection, and the run says so.
+ *
  * Indicators: with "seed indicators" on, a pool of known-bad addresses,
  * domains, hashes and URLs is added to that tenant's IOC store (source
  * "log-simulator", tagged "synthetic") and a share of events carries them, so
@@ -37,10 +45,13 @@ import { storage } from "./storage";
 import { createChildLogger } from "./logger";
 import { refreshIocCache } from "./realtimePipeline";
 import { invalidateIocList } from "./iocListCache";
-import { DEFAULT_TENANT_ID } from "@shared/schema";
+import { DEFAULT_TENANT_ID, logIngestionSources } from "@shared/schema";
+import { and, eq, inArray } from "drizzle-orm";
+import { refreshSourceConfigs } from "./sourceConfigCache";
 import {
   setClock, now, seedRng, rnd, ri, pick, chance, IOC_POOL, buildIocPool, backgroundEvent,
   CAMPAIGNS, CAMPAIGN_INFO, FAMILIES, FAMILY_KEYS, ALL_HOSTS, envelope,
+  DEVICES, deviceAddress, deviceSourceName, deviceOf,
 } from "../tools/lib/seclog-events.mjs";
 
 const log = createChildLogger("log-simulator");
@@ -106,6 +117,12 @@ export interface SimRun {
   campaigns: number;
   iocSalted: number;
   iocsSeeded: { created: number; existing: number; failed: number } | null;
+  /**
+   * The devices as Log Sources: how many send from their own address, and the
+   * rows registered for them. `perDevice` false means the system would not bind
+   * the device addresses, so every device arrived through one connection.
+   */
+  sources: { perDevice: boolean; devices: number; created: number; renamed: number; existing: number; reason: string | null } | null;
   /** rows filed from this run's hosts since it started, as last counted */
   landed: number | null;
   landedAt: string | null;
@@ -196,11 +213,11 @@ class TcpSender {
   private sock: net.Socket | null = null;
   errors = 0;
   bytes = 0;
-  constructor(private host: string, private port: number) {}
+  constructor(private host: string, private port: number, private localAddress?: string) {}
 
   connect(): Promise<void> {
     return new Promise((resolve, reject) => {
-      const s = net.createConnection({ host: this.host, port: this.port });
+      const s = net.createConnection({ host: this.host, port: this.port, ...(this.localAddress ? { localAddress: this.localAddress } : {}) });
       s.setNoDelay(true);
       const onErr = (e: Error) => { s.destroy(); reject(e); };
       s.once("error", onErr);
@@ -235,6 +252,92 @@ class TcpSender {
     s.destroy();
   }
 }
+
+/**
+ * One connection per device, each from the device's own address, plus the
+ * shared connection every line used before (and still uses for a device whose
+ * address the system will not bind). A line goes out through the connection
+ * of the device its header names.
+ */
+class DeviceSenders {
+  private devices = new Map<string, TcpSender>();
+  perDevice = false;
+  reason: string | null = null;
+  constructor(private shared: TcpSender, private host: string, private port: number) {}
+
+  /** Open every device's connection; any one the system refuses falls back to the shared connection. */
+  async open(): Promise<void> {
+    const results = await Promise.allSettled(DEVICES.map(async (d) => {
+      const addr = deviceAddress(d.name)!;
+      const s = new TcpSender(this.host, this.port, addr);
+      await s.connect();
+      this.devices.set(d.name, s);
+    }));
+    const refused = results.find((r) => r.status === "rejected") as PromiseRejectedResult | undefined;
+    this.perDevice = this.devices.size > 0;
+    if (refused) {
+      this.reason = `${DEVICES.length - this.devices.size} device address(es) refused: ${refused.reason?.code ?? refused.reason?.message ?? refused.reason}`;
+      log.warn(`log simulator: ${this.reason} — those devices send through the shared connection`);
+    }
+  }
+
+  get deviceCount(): number { return this.devices.size; }
+
+  send(line: string): Promise<void> {
+    const dev = deviceOf(line);
+    const own = dev ? this.devices.get(dev) : undefined;
+    return (own?.open ? own : this.shared).send(line);
+  }
+
+  get errors(): number { return this.shared.errors + [...this.devices.values()].reduce((n, s) => n + s.errors, 0); }
+
+  async close(): Promise<void> {
+    await Promise.allSettled([this.shared.close(), ...[...this.devices.values()].map((s) => s.close())]);
+  }
+}
+
+/**
+ * A Log Sources row for each device, in the tenant the run writes into, keyed
+ * on the address the device sends from — what an admin does when onboarding
+ * real devices. A device with a row for its address keeps it; one the
+ * listener auto-discovered ("Auto-discovered syslog (<address>)") is renamed
+ * to the device. Nothing is created twice across runs.
+ */
+async function registerSimulatedDevices(tenantId: string): Promise<{ created: number; renamed: number; existing: number }> {
+  const out = { created: 0, renamed: 0, existing: 0 };
+  const addresses = DEVICES.map((d) => deviceAddress(d.name)!);
+  const rows = await db.select({ id: logIngestionSources.id, name: logIngestionSources.name, sourceIp: logIngestionSources.sourceIp })
+    .from(logIngestionSources)
+    .where(and(eq(logIngestionSources.tenantId, tenantId), inArray(logIngestionSources.sourceIp, addresses)));
+  type Row = { id: string; name: string; sourceIp: string | null };
+  const byAddress = new Map<string | null, Row>((rows as Row[]).map((r) => [r.sourceIp, r]));
+  for (const d of DEVICES) {
+    const address = deviceAddress(d.name)!;
+    const name = deviceSourceName(d.name);
+    const description = `Simulated ${d.kind.toLowerCase()} from the Log Simulator. Its lines arrive from ${address} over the syslog listener, like a real device's.`;
+    const row = byAddress.get(address);
+    if (!row) {
+      await db.insert(logIngestionSources).values({
+        tenantId, name, description, sourceType: "syslog_tcp", sourceIp: address,
+        parserType: "auto", isEnabled: true, status: "configuring",
+        parserConfig: { simulated: true, device: d.name },
+      } as any);
+      out.created++;
+    } else if (/^Auto-discovered syslog \(/.test(row.name)) {
+      await db.update(logIngestionSources).set({ name, description, updatedAt: new Date() } as any)
+        .where(and(eq(logIngestionSources.id, row.id), eq(logIngestionSources.tenantId, tenantId)));
+      out.renamed++;
+    } else {
+      out.existing++;
+    }
+  }
+  // Route the devices to their rows now, not at the cache's next 30-second refresh.
+  await refreshSourceConfigs().catch(() => {});
+  return out;
+}
+
+const withTimeout = <T,>(p: Promise<T>, ms: number, what: string): Promise<T> =>
+  Promise.race([p, new Promise<T>((_, rej) => setTimeout(() => rej(new Error(`${what} timed out after ${ms / 1000}s`)), ms).unref())]);
 
 // ── State ─────────────────────────────────────────────────────────────────────
 let current: SimRun | null = null;
@@ -335,6 +438,7 @@ export async function startSimulation(config: SimConfig, opts: { tenantId: strin
     campaigns: 0,
     iocSalted: 0,
     iocsSeeded: null,
+    sources: null,
     landed: null,
     landedAt: null,
   };
@@ -342,13 +446,32 @@ export async function startSimulation(config: SimConfig, opts: { tenantId: strin
   stopRequested = false;
 
   const port = syslogTcpPort();
-  const sender = new TcpSender("127.0.0.1", port);
+  const shared = new TcpSender("127.0.0.1", port);
   try {
-    await sender.connect();
+    await shared.connect();
   } catch (e: any) {
     current = null;
     return { ok: false, status: 503, error: `Could not reach this server's syslog listener at 127.0.0.1:${port} over TCP (${e?.message ?? e}). Is the listener running on this node?` };
   }
+
+  // Each device as its own log source: a row under its name, and a
+  // connection from its own address. Best effort and bounded — a run without
+  // them still streams, and ExSIEM then lists what it can tell apart.
+  let registered = { created: 0, renamed: 0, existing: 0 };
+  let regReason: string | null = null;
+  try { registered = await withTimeout(registerSimulatedDevices(opts.tenantId), 10_000, "registering the devices as Log Sources"); }
+  catch (e: any) {
+    // The driver's own words, not drizzle's "Failed query: <the SQL>" wrapper.
+    const cause = e?.cause?.message ?? e?.message ?? String(e);
+    regReason = `the devices were not registered as Log Sources (${String(cause).split("\n")[0].slice(0, 160)})`;
+    log.warn(`log simulator: ${regReason}`);
+  }
+  const sender = new DeviceSenders(shared, "127.0.0.1", port);
+  await sender.open();
+  run.sources = {
+    perDevice: sender.perDevice, devices: sender.deviceCount, ...registered,
+    reason: [regReason, sender.reason].filter(Boolean).join("; ") || null,
+  };
 
   seedRng(config.seed);
   setClock(null);
@@ -376,7 +499,7 @@ export function stopSimulation(): boolean {
   return true;
 }
 
-async function finish(run: SimRun, sender: TcpSender, state: SimRun["state"], reason: string): Promise<void> {
+async function finish(run: SimRun, sender: DeviceSenders, state: SimRun["state"], reason: string): Promise<void> {
   await sender.close().catch(() => {});
   setClock(null);
   if (landedTimer) { clearInterval(landedTimer); landedTimer = null; }
@@ -398,7 +521,7 @@ function salted(run: SimRun): boolean {
 }
 
 /** A steady stream at the chosen rate, paced in 100 ms slices like the CLI. */
-async function runLive(run: SimRun, sender: TcpSender): Promise<string> {
+async function runLive(run: SimRun, sender: DeviceSenders): Promise<string> {
   const cfg = run.config;
   const endAt = Date.parse(run.windowEnd);
   const TICK = 100;
@@ -431,7 +554,7 @@ async function runLive(run: SimRun, sender: TcpSender): Promise<string> {
  * per step, dropping each campaign in at its own moment with its lines a few
  * seconds apart (so a threshold rule sees them inside its window).
  */
-async function runBackfill(run: SimRun, sender: TcpSender): Promise<string> {
+async function runBackfill(run: SimRun, sender: DeviceSenders): Promise<string> {
   const cfg = run.config;
   const start = Date.parse(run.windowStart);
   const span = Date.parse(run.windowEnd) - start;

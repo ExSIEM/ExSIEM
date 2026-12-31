@@ -3943,6 +3943,15 @@ jobs:
       - if: *j5s6
         name: Sign-in connectors — provider presets, their save and sign-in rules, the wizard's redirect URI
         run: npx tsx tests/sso-connectors.test.ts
+      # The generator's devices are real log sources: boots a server with syslog
+      # on, runs ./generate_seclogs (no credentials, then with) and a Log
+      # Simulator backfill, and requires one Log Sources row per device, each
+      # credited exactly what that device stored, the counts adding up to what
+      # was stored (the writer used to credit every syslog event to every
+      # syslog source), and a device that sent nothing left inactive.
+      - if: *j5s6
+        name: Generated devices are real log sources — one per device, each credited exactly its own traffic
+        run: npx tsx tests/generated-devices-are-real-log-sources.test.ts
       # LDAP and SCIM set on the Single sign-on page instead of .env + restart
       # (server/directorySettings.ts): the page's Sync runs against the saved
       # directory (it 400'd on every click), the saved bind password is stored

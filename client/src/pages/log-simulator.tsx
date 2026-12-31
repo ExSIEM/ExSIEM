@@ -36,6 +36,8 @@ interface SimRun {
   campaigns: number;
   iocSalted: number;
   iocsSeeded: { created: number; existing: number; failed: number } | null;
+  /** Each simulated device as its own Log Sources row (server/logSimulator.ts). */
+  sources?: { perDevice: boolean; devices: number; created: number; renamed: number; existing: number; reason: string | null } | null;
   landed: number | null;
   landedAt: string | null;
 }
@@ -277,13 +279,23 @@ function RunCard({ run, running }: { run: SimRun; running: boolean }) {
       </CardHeader>
       <CardContent className="space-y-3">
         <Progress value={Math.round(run.progress * 100)} />
-        <div className="grid gap-2 sm:grid-cols-5 text-sm">
+        <div className="grid gap-2 sm:grid-cols-3 lg:grid-cols-6 text-sm">
           <Stat label="Sent" value={n(run.sent)} />
           <Stat label="Filed so far" value={run.landed === null ? "—" : n(run.landed)} />
           <Stat label="Campaigns" value={n(run.campaigns)} />
           <Stat label="Events with an indicator" value={n(run.iocSalted)} />
           <Stat label="Indicators seeded" value={run.iocsSeeded ? `${run.iocsSeeded.created} new, ${run.iocsSeeded.existing} existing` : "off"} />
+          <Stat label="Log sources" value={!run.sources ? "—" : run.sources.perDevice ? `${run.sources.devices} devices` : "1 (shared)"} />
         </div>
+        {run.sources && (
+          <p className="text-sm text-muted-foreground" data-testid="text-sim-sources">
+            {run.sources.perDevice
+              ? <>Each device sends from its own address, so <Link href="/log-sources" className="underline">Log Sources</Link> lists
+                  it with its own traffic ({run.sources.created} registered now, {run.sources.renamed} renamed from auto-discovered, {run.sources.existing} already there).</>
+              : <>Every device arrived through one connection, so Log Sources shows a single sender.</>}
+            {run.sources.reason ? ` ${run.sources.reason}.` : ""}
+          </p>
+        )}
         {run.reason && <p className="text-sm text-muted-foreground">{run.reason}{run.finishedAt ? ` — ${formatDateTime(run.finishedAt)}` : ""}</p>}
         {/* Only once the server's after-the-end recount is in (8 s after it finished). */}
         {!running && run.landed !== null && run.landed < run.sent && run.landedAt && run.finishedAt
