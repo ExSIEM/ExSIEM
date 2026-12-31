@@ -92,6 +92,8 @@ export interface CompiledRule {
   // alertCategory must read THIS, not the synthetic alert category — otherwise
   // category-triggered auto-containment never fires on a correlation detection.
   outputCategory?: string | null;
+  /** The alert title the rule declares (correlation_rules.alert_title); shipped playbooks bind to it. */
+  alertTitle?: string | null;
   // The rule's MITRE ATT&CK techniques (correlation_rules.mitre_technique_ids).
   //
   // The column is populated across the shipped rule library and the alerts table
@@ -1817,6 +1819,8 @@ async function refreshCorrelationRulesBody(mode: "full" | "changed" = "full"): P
         groupByField: normalizeGroupByField(ruleLogic.groupBy),
         uniqueField: normalizeGroupByField(ruleLogic.uniqueField),
         outputCategory: rule.outputCategory ?? null,
+        // The title the rule declares: shipped playbooks are bound by it (ruleNames).
+        alertTitle: rule.alertTitle ? internText(rule.alertTitle) : null,
         mitreTechniqueIds: Array.isArray(rule.mitreTechniqueIds) ? internList(rule.mitreTechniqueIds) : null,
         enabled: true,
         childTenants: childTenantsOf(rule, plan),
@@ -4948,6 +4952,12 @@ async function createAlertFromRule(rule: CompiledRule, triggerLog: BatchLogEntry
       // strings) so those triggers fire. Mirrors the suppression path, which was
       // already fixed to read the real category rather than "other".
       category: rule.outputCategory || (alert as any).category,
+      // …and the alert's own category (malware, intrusion, dos …), which most
+      // shipped bindings are written in, plus the rule's name and declared
+      // title, which ruleNames bindings name. See playbookTriggerMatches.
+      canonicalCategory: (alert as any).category,
+      ruleName: rule.name,
+      ruleAlertTitle: rule.alertTitle ?? null,
       sourceIp: triggerLog.sourceIp || triggerLog.source,
       hostname: triggerLog.source,
       user: (triggerLog as any).user,

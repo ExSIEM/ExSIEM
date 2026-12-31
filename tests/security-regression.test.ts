@@ -20049,11 +20049,13 @@ function goCaseWords(src: string, probe: string): string[] {
   // the ledger; a dead binding leaves the rule firing normally while the
   // containment that is supposed to follow it silently never happens.
   //
-  // ASKED THE WAY THE ENGINE ASKS IT, and the first version of this check did
-  // not. It compared bindings against rule NAMES and reported 83 failures — but
-  // the engine reads titles, and a rule's name and its alertTitle are different
-  // strings. Compare the wrong field and you invent 24 defects that are not
-  // there. Substring, case-insensitive, against alertTitle: that is the test.
+  // ASKED THE WAY THE ENGINE ASKS IT. Until 2026-12-31 this check compared
+  // bindings with each rule's declared alertTitle while the engine compared
+  // them with the alert's title, "Correlation: <rule name>" — a different
+  // string — so it passed the bindings to declared titles ("DCSync Attack
+  // Detected", "Shadow Copies") that could never match, and 15 playbooks never
+  // ran. The engine now reads the rule's name AND its declared title, each at a
+  // word start (playbookTriggerMatches); the declared titles are what this reads.
   const files = ["server/outOfBoxRules.ts", "server/cloudDetectionRules.ts", "server/aiSecurityRules.ts",
     ...readdirSync(join(ROOT, "server", "rules")).filter((f) => /^pack\d+.*\.ts$/.test(f)).sort()
       .map((f) => "server/rules/" + f)];
@@ -20068,8 +20070,9 @@ function goCaseWords(src: string, probe: string): string[] {
   ok(titles.length > 1000, `868: the shipped alert titles were actually read  [${titles.length}]`);
   // The engine's own matcher, quoted rather than paraphrased.
   const engine = read("server/soarEngine.ts");
-  ok(/entityTitleLc\.includes\(nl\)/.test(engine),
-    "868: …and the engine still matches ruleNames against the alert title as a substring, which is what this gate assumes");
+  ok(/const names = \[entity\.title, entity\.ruleName, entity\.ruleAlertTitle\]/.test(engine) && /ruleAlertTitle: rule\.alertTitle/.test(read("server/realtimePipeline.ts")),
+    "868: …and the engine matches ruleNames against the rule's declared title, which is what this gate assumes");
+  const wordStart = (t: string, n: string) => { for (let i = t.indexOf(n); i >= 0; i = t.indexOf(n, i + 1)) if (i === 0 || !/[a-z0-9]/.test(t[i - 1]) || !/[a-z0-9]/.test(n[0])) return true; return false; };
 
   const pbSrc = read("server/outOfBoxPlaybooks.ts");
   const dead: string[] = [];
@@ -20084,7 +20087,7 @@ function goCaseWords(src: string, probe: string): string[] {
     const names = [...rn[1].matchAll(/"((?:[^"\\]|\\.)*)"/g)].map((x) => JSON.parse('"' + x[1] + '"') as string);
     if (!names.length) continue;
     bindings += names.length;
-    const live = names.filter((n) => titles.some((t) => t.includes(n.toLowerCase())));
+    const live = names.filter((n) => titles.some((t) => wordStart(t, n.toLowerCase())));
     for (const n of names) if (!live.includes(n)) dead.push(`${JSON.parse('"' + m[1] + '"')} → "${n}"`);
     if (live.length === 0) zero.push(JSON.parse('"' + m[1] + '"') as string);
   }

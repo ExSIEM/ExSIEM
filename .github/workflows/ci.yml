@@ -4533,6 +4533,14 @@ jobs:
         name: "Rewritten rules fire on the real event and not on its ordinary neighbour"
         run: npx tsx tests/rewritten-rules-fire-on-the-real-event.test.ts
 
+      # A shipped playbook is reachable from a shipped rule, and none by accident:
+      # category bindings read the alert's category as well as the rule's,
+      # names match a rule's name or declared title at a word start ("RCE" is
+      # not in "Brute Force").
+      - if: *j10s5
+        name: "Shipped playbooks trigger on shipped rules — and none by accident"
+        run: npx tsx tests/shipped-playbooks-trigger-on-shipped-rules.test.ts
+
       - if: *j10s5
         name: Retired rules and withdrawn parser names stay out
         run: npx tsx tests/retired-content-stays-retired.test.ts

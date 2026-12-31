@@ -2534,7 +2534,7 @@ const OUT_OF_BOX_PLAYBOOKS: SeedPlaybook[] = [
     triggerConditions: {
       alertCategories: ["intrusion"],
       alertSeverities: ["critical", "high"],
-      ruleNames: ["SQL Injection Attack Detected", "Web Shell Activity Detected", "Framework Activity Detected"],
+      ruleNames: ["SQL Injection Detected", "Web Shell Activity Detected", "Framework Activity Detected"],
     },
     priority: 8,
     requiresApproval: false,
@@ -4732,7 +4732,7 @@ const OUT_OF_BOX_PLAYBOOKS: SeedPlaybook[] = [
     category: "web_security",
     triggerType: "alert_based",
     triggerConditions: {
-      ruleNames: ["SQL Injection Attack Detected", "SQL Injection", "SQL Injection", "SQL Injection"],
+      ruleNames: ["SQL Injection Detected", "SQL Injection"],
       alertSeverities: ["critical", "high"],
     },
     priority: 8,

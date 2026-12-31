@@ -92,6 +92,86 @@ export function triggerValueMatches(actual: unknown, wanted: unknown): boolean {
   return String(wanted ?? "").toLowerCase() === a;
 }
 
+/**
+ * The alert a playbook trigger is weighed against. `category` is the rule's own
+ * detection category ("Brute Force", "Credential Access"); `canonicalCategory`
+ * is the alert's category column (malware, intrusion, dos, phishing …), which
+ * is what most shipped bindings were written in. `ruleName` / `ruleAlertTitle`
+ * are the rule's name and the title it declares.
+ */
+export interface PlaybookTriggerEntity {
+  severity?: string | null;
+  category?: string | null;
+  canonicalCategory?: string | null;
+  title?: string | null;
+  correlationRuleId?: string | null;
+  ruleName?: string | null;
+  ruleAlertTitle?: string | null;
+}
+
+/** "web_attack", "Web-Attack" and "Web Attack" are one category. */
+function triggerCategoryKey(v: unknown): string {
+  return String(v ?? "").trim().toLowerCase().replace(/[_-]+/g, " ").replace(/\s+/g, " ");
+}
+
+/**
+ * Is `name` in `text`, starting at a word? Case-insensitive. A plain substring
+ * test let the binding "RCE" match "Brute Fo-rce" and "Log Sou-rce", so every
+ * brute-force alert queued the isolate-host vulnerability playbook; a word start
+ * keeps "Password Spray" matching "Password Spraying" and "Ransomware
+ * Indicator" matching "LockBit Ransomware Indicators". Pure; exported for the gate.
+ */
+export function namedIn(text: unknown, name: unknown): boolean {
+  const t = String(text ?? "").toLowerCase();
+  const n = String(name ?? "").trim().toLowerCase();
+  if (!t || !n) return false;
+  for (let i = t.indexOf(n); i >= 0; i = t.indexOf(n, i + 1)) {
+    if (i === 0 || !/[a-z0-9]/.test(t[i - 1]) || !/[a-z0-9]/.test(n[0])) return true;
+  }
+  return false;
+}
+
+/**
+ * Does a playbook's trigger match this alert? Every condition present must
+ * hold. Pure; exported for the gate.
+ *
+ * Categories match the rule's detection category OR the alert's canonical
+ * category: the soarContext surfaced only the former, so the 40-odd bindings
+ * written as alertCategories ["malware"], ["intrusion"], ["dos"] … matched no
+ * shipped rule and those playbooks never ran. Names (ruleNames, alertTitle)
+ * match the alert title, the rule's name or the title the rule declares — the
+ * shipped bindings name the declared titles ("DCSync Attack Detected"), which
+ * the alert title ("Correlation: <rule name>") never contains.
+ */
+export function playbookTriggerMatches(conditions: any, entity: PlaybookTriggerEntity): boolean {
+  const c = conditions || {};
+  const severityRank: Record<string, number> = { low: 1, medium: 2, high: 3, critical: 4 };
+  const severity = String(entity.severity ?? "").toLowerCase();
+  const categories = [triggerCategoryKey(entity.category), triggerCategoryKey(entity.canonicalCategory)].filter(Boolean);
+  const isCategory = (want: unknown) => categories.includes(triggerCategoryKey(want));
+  const names = [entity.title, entity.ruleName, entity.ruleAlertTitle];
+  const isNamed = (want: unknown) => names.some((t) => namedIn(t, want));
+
+  // Severity (legacy field). A LIST here means "any of": the generator's own
+  // prompt taught `"severity": ["critical","high"]` (2026-10-09).
+  if (c.severity && !triggerValueMatches(severity, c.severity)) return false;
+  if (c.minSeverity && (severityRank[severity] ?? 0) < (severityRank[String(c.minSeverity).toLowerCase()] ?? 0)) return false;
+  if (Array.isArray(c.alertSeverities) && c.alertSeverities.length &&
+      !c.alertSeverities.some((s: unknown) => String(s ?? "").toLowerCase() === severity)) return false;
+  // Category (legacy field) — a string or a list, as above.
+  if (c.category && !(Array.isArray(c.category) ? c.category : [c.category]).some(isCategory)) return false;
+  if (c.alertCategory && !isCategory(c.alertCategory)) return false;
+  if (Array.isArray(c.alertCategories) && c.alertCategories.length && !c.alertCategories.some(isCategory)) return false;
+  if (c.alertTitle && !isNamed(c.alertTitle)) return false;
+  // ruleNames — a rule's name or declared title, or its id. The id arm was
+  // once missing, so a playbook bound by rule ids never auto-triggered.
+  if (Array.isArray(c.ruleNames) && c.ruleNames.length) {
+    const ruleId = String(entity.correlationRuleId ?? "").toLowerCase();
+    if (!c.ruleNames.some((n: unknown) => isNamed(n) || (ruleId !== "" && ruleId === String(n ?? "").toLowerCase()))) return false;
+  }
+  return true;
+}
+
 export function triggerProjection(td: any): Record<string, any> {
   if (!td || typeof td !== "object") return {};
   const out: Record<string, any> = {};
@@ -2748,12 +2828,6 @@ export async function checkPlaybookTriggers(
     // Execute higher-priority playbooks first
     playbooks.sort((a: any, b: any) => ((b.priority || 0) - (a.priority || 0)));
 
-    // Cache lowercased entity fields once outside the playbook loop. With N
-    // playbooks evaluating the same alert, the prior implementation called
-    // `entity.title?.toLowerCase()` and `entity.category?.toLowerCase()`
-    // dozens of times against the same constant string.
-    const entityTitleLc = entity.title?.toLowerCase() ?? "";
-    const entityCategoryLc = entity.category?.toLowerCase() ?? "";
 
     // The case this entity maps to (offense → its case; alert → its offense's
     // case), resolved once per sweep and stamped on any execution rows
@@ -2762,46 +2836,8 @@ export async function checkPlaybookTriggers(
     const entityCaseId = await resolveCaseIdForSoarTrigger(tenantId, entityType, entity.id);
 
     for (const playbook of playbooks) {
-      const conditions = (playbook.triggerConditions || {}) as any;
-      const severityRank: Record<string, number> = { low: 1, medium: 2, high: 3, critical: 4 };
-
-      // Severity match (legacy field). A LIST here means "any of": the
-      // generator's own prompt taught `"severity": ["critical","high"]` while
-      // this compared the array to a string with !==, so no AI-drafted
-      // playbook ever auto-fired (2026-10-09). triggerValueMatches reads both.
-      if (conditions.severity && !triggerValueMatches(entity.severity, conditions.severity)) continue;
-      // Minimum severity threshold
-      if (conditions.minSeverity) {
-        const required = severityRank[conditions.minSeverity] ?? 0;
-        const actual = severityRank[entity.severity] ?? 0;
-        if (actual < required) continue;
-      }
-      // Allowed severity list
-      if (conditions.alertSeverities?.length &&
-          !conditions.alertSeverities.includes(entity.severity)) continue;
-      // Category match (legacy field) — a string or a list, as above.
-      if (conditions.category && !triggerValueMatches(entity.category, conditions.category)) continue;
-      // Single alertCategory
-      if (conditions.alertCategory &&
-          entityCategoryLc !== conditions.alertCategory.toLowerCase()) continue;
-      // alertCategories list
-      if (conditions.alertCategories?.length &&
-          !conditions.alertCategories.some((c: string) =>
-            entityCategoryLc === c.toLowerCase())) continue;
-      // Alert title substring or exact match
-      if (conditions.alertTitle &&
-          !entityTitleLc.includes(conditions.alertTitle.toLowerCase())) continue;
-      // ruleNames list — match against correlationRuleId or title. The rule-ID
-      // arm was previously missing entirely (only the title was consulted), so
-      // a playbook whose ruleNames held rule IDs never auto-triggered.
-      if (conditions.ruleNames?.length) {
-        const entityRuleId = String((entity as any).correlationRuleId ?? "").toLowerCase();
-        const matched = conditions.ruleNames.some((n: string) => {
-          const nl = n.toLowerCase();
-          return entityTitleLc.includes(nl) || (entityRuleId !== "" && entityRuleId === nl);
-        });
-        if (!matched) continue;
-      }
+      // Severity, category and name conditions: see playbookTriggerMatches.
+      if (!playbookTriggerMatches(playbook.triggerConditions, entity)) continue;
 
       // This playbook matched. Once per event: another rule's alert on the same
       // event may already have run it — but only IT, never a different playbook.

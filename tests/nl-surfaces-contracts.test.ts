@@ -60,9 +60,14 @@ async function main(): Promise<void> {
     ok(!S.triggerValueMatches("low", ["critical", "high"]), "…and a value outside the list does not match");
     ok(!S.triggerValueMatches(undefined, ["critical"]), "an entity without the value does not match a list");
     const engine = read("server/soarEngine.ts");
-    ok(/conditions\.severity && !triggerValueMatches\(entity\.severity, conditions\.severity\)/.test(engine)
-      && /conditions\.category && !triggerValueMatches\(entity\.category, conditions\.category\)/.test(engine),
-      "the auto-trigger sweep reads severity and category through triggerValueMatches");
+    // Asked of the matcher the sweep calls (playbookTriggerMatches), not of
+    // its source text: a generated trigger's lists under the legacy keys fire.
+    const legacy = { severity: ["critical", "high"], category: ["Malware", "Brute Force"] };
+    ok(/if \(!playbookTriggerMatches\(playbook\.triggerConditions, entity\)\) continue;/.test(engine)
+      && S.playbookTriggerMatches(legacy, { severity: "high", category: "Brute Force" })
+      && !S.playbookTriggerMatches(legacy, { severity: "low", category: "Brute Force" })
+      && !S.playbookTriggerMatches(legacy, { severity: "high", category: "Phishing" }),
+      "the auto-trigger sweep reads the legacy severity and category keys as any-of lists");
 
     const G = await import("../server/soarPlaybookGenerator");
     const tc = G.normalizeTriggerConditions({ severity: ["Critical", "high"], category: ["malware", "ransomware"], alertTitle: "x" });
