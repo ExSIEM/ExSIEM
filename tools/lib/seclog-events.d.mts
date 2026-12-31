@@ -16,3 +16,15 @@ export function backgroundEvent(useIoc: boolean, families?: readonly string[]): 
 export const CAMPAIGNS: ReadonlyArray<[string, () => string[]]>;
 export const CAMPAIGN_INFO: Record<string, { label: string; description: string }>;
 export function envelope(line: string, at: Date, fallbackHost?: string): string;
+/** A device the generator names, and what it is ("Firewall", "Domain controller", …). */
+export interface SeclogDevice { name: string; kind: string; }
+export const DEVICES: SeclogDevice[];
+export const DEVICE_ADDRESS_BLOCK: string;
+/** The loopback address a device sends from (127.77.0.x), or null for an unknown name. */
+export function deviceAddress(name: string): string | null;
+/** "fw-edge-01 — Firewall" */
+export function deviceSourceName(name: string): string;
+/** The hostname in a framed line's syslog header (RFC 3164 or 5424), or null. */
+export function deviceOf(line: string): string | null;
+export function isLoopbackTarget(host: string): boolean;
+export function loopbackTarget(host: string): string;

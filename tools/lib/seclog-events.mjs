@@ -455,3 +455,75 @@ export function envelope(line, at, fallbackHost = "exsiem-sim") {
   }
   return `<134>1 ${at.toISOString()} ${host} exsiem-sim - - - ${line}`;
 }
+
+// ── Devices as log sources ────────────────────────────────────────────────────
+// Every hostname the generator writes is a device a real estate would have:
+// a firewall, a domain controller, a web server. A SIEM tells its log sources
+// apart by the address a line ARRIVES from — never by the hostname inside it,
+// which the sender writes and can forge (server/sourceAutoDiscovery.ts) — so
+// when every device's lines leave through one socket, ExSIEM sees one source.
+// Each device therefore has an address of its own: when the generator runs on
+// the SIEM's host it sends each device's lines from that address, and ExSIEM
+// files each device as its own source with its own traffic.
+
+/** What each kind of host is, as a Log Sources row names it. */
+const DEVICE_KIND = {
+  web: "Web server", db: "Database server", dc: "Domain controller", fw: "Firewall",
+  vpn: "VPN gateway", wks: "Workstation", srv: "Server",
+};
+
+/**
+ * Every device the generator names, in a fixed order, with what it is.
+ * envelope()'s fallback host ("exsiem-sim") is not one: no event family
+ * produces a line without a device, and a row registered for it would sit
+ * idle forever.
+ */
+export const DEVICES = [
+  ...Object.entries(HOSTS).flatMap(([kind, names]) => names.map((name) => ({ name, kind: DEVICE_KIND[kind] }))),
+  { name: "cloudtrail", kind: "AWS CloudTrail" },
+];
+
+/**
+ * The address block devices send from: 127.77.0.10 upwards. Linux delivers the
+ * whole of 127.0.0.0/8 to the loopback interface, so a socket can bind any of
+ * these with no configuration; other systems may only have 127.0.0.1, and the
+ * senders then fall back to one shared address.
+ */
+export const DEVICE_ADDRESS_BLOCK = "127.77.0.0/24";
+
+/** The address a device sends from, or null for a name that is not one of DEVICES. */
+export function deviceAddress(name) {
+  const i = DEVICES.findIndex((d) => d.name === name);
+  return i < 0 ? null : `127.77.0.${10 + i}`;
+}
+
+/** The name a device's Log Sources row carries: "fw-edge-01 — Firewall". */
+export function deviceSourceName(name) {
+  const d = DEVICES.find((x) => x.name === name);
+  return d ? `${d.name} — ${d.kind}` : name;
+}
+
+/**
+ * The device a framed line came from: the hostname in its syslog header
+ * (RFC 3164, as sysline writes it, or RFC 5424, as envelope writes it).
+ */
+export function deviceOf(line) {
+  const m = /^<\d{1,3}>1 \S+ (\S+) /.exec(line) ?? /^<\d{1,3}>[A-Z][a-z]{2} [ \d]\d \d\d:\d\d:\d\d (\S+) /.exec(line);
+  return m ? m[1] : null;
+}
+
+/**
+ * True for an IPv4 loopback target, where per-device addresses work. The
+ * device block is IPv4, so an IPv6 target (::1) cannot use it; "localhost"
+ * counts, and a sender should then aim at 127.0.0.1 rather than let it
+ * resolve to ::1 (see loopbackTarget).
+ */
+export function isLoopbackTarget(host) {
+  const h = String(host ?? "").trim().toLowerCase();
+  return h === "localhost" || /^127\.\d{1,3}\.\d{1,3}\.\d{1,3}$/.test(h);
+}
+
+/** The IPv4 address to send to for a loopback target: "localhost" may resolve to ::1, which an IPv4 device address cannot reach. */
+export function loopbackTarget(host) {
+  return String(host ?? "").trim().toLowerCase() === "localhost" ? "127.0.0.1" : host;
+}

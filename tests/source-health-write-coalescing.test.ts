@@ -136,13 +136,21 @@ async function main() {
       };
       ok(await read() === 0, "probe source starts at events_received = 0");
 
+      // A syslog count names the source that earned it (the matched row or the
+      // sender's address — syslogServer.stampSender); one that names none
+      // credits no row, rather than every syslog source in the tenant.
+      pending().clear();
+      pending().set(`${T}::syslog`, { tenantId: T, agentType: "syslog", count: 999 });
+      await drain();
+      ok(await read() === 0, "a syslog count that names no source credits none — not every syslog source in the tenant");
+
       pending().clear();
       const ROUNDS = 150, EACH = 13;
       for (let i = 0; i < ROUNDS; i++) {
-        const k = `${T}::syslog`;
+        const k = `${T}::syslog::id:${SID}`;
         const acc = pending().get(k);
         if (acc) acc.count += EACH;
-        else pending().set(k, { tenantId: T, agentType: "syslog", count: EACH });
+        else pending().set(k, { tenantId: T, agentType: "syslog", count: EACH, sourceId: SID });
       }
       await drain();
 

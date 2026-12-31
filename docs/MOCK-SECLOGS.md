@@ -58,6 +58,7 @@ ExSIEM ships two generators. They answer different questions.
 | Content | Hand-modelled campaigns; seeds IOCs through the API | 3,154 corpus vendor lines + 80 built-in templates |
 | Malformed input | none | 17 selectable corruption kinds at any rate |
 | Processes | 1 | 1 per 20k EPS (`--workers`) |
+| Log sources | One per simulated device (28), each from its own loopback address when run on the ExSIEM host; registered by name with API credentials | Whatever addresses it sends from (`--host`, `--workers`) |
 
 Use `generate_seclogs` for a demo or a detection soak. Use `mock_seclogs` for
 capacity, backpressure, parser robustness and ingest-path chaos.

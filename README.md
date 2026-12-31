@@ -2569,7 +2569,10 @@ stream live for up to seven days or send a number of events spread over the
 **past 1–7 days**, each with its own past timestamp, so dashboards, searches and
 reports have a week of history within minutes. It sends to the server's own
 syslog listener, so everything goes through the real parsers, rules and
-offenses. The logs are real rows that stay until retention removes them: use it
+offenses. Each simulated device — the firewalls, domain controllers, web
+servers, workstations — connects from an address of its own and is registered
+under its name, so **Log Sources** lists every device with the traffic it sent
+(see [Log sources](#log-sources)). The logs are real rows that stay until retention removes them: use it
 on a test server or the Docker trial, not one whose data you report on.
 
 `./generate_seclogs` streams realistic, randomly generated security logs into a
@@ -2609,12 +2612,14 @@ already has.
 | `--burst-rate <0..1>` | Per-second chance of starting an attack campaign (default `0.02`; `0` disables) |
 | `--host <ip>` / `--port <n>` | Syslog target (default `127.0.0.1:5514`) |
 | `--proto udp\|tcp` | Transport (default `udp`) |
+| `--single-source` | Send every device from one address (ExSIEM then lists one log source) |
+| `--no-register-sources` | Never create or rename Log Sources rows for the devices |
 | `--dry-run` | Print to stdout instead of sending |
 | `--iocs` | Seed indicators via the API, then salt logs with them |
 | `--ioc-count <n>` | Indicators to seed (default `24`) |
 | `--ioc-rate <0..1>` | Fraction of events carrying an indicator (default `0.04`) |
 | `--api <url>` | API base URL (default `http://127.0.0.1:5000`) |
-| `--email` / `--password` | API login for IOC seeding (or `$EXSIEM_EMAIL` / `$EXSIEM_PASSWORD`) |
+| `--email` / `--password` | API login for IOC seeding and for registering the devices as named Log Sources (or `$EXSIEM_EMAIL` / `$EXSIEM_PASSWORD`) |
 | `--require-iocs` | Abort if IOC seeding fails (default: warn and keep streaming) |
 | `--seed <n>` | Deterministic generation |
 | `--stats-interval <s>` | Throughput line cadence (default `15`, `0` = off) |
@@ -2623,6 +2628,25 @@ already has.
 The **100 EPS ceiling is deliberate**: the generator runs beside the SIEM during
 a soak, and a runaway rate competes for CPU with the very thing being measured.
 `--force-eps` is the explicit opt-out.
+
+### Log sources
+
+ExSIEM tells log sources apart by the address a line **arrives from**, never by
+the hostname written inside it (the sender writes that, and can forge it). So
+when the generator runs on the ExSIEM host, each of its 28 simulated devices
+sends from its own loopback address in `127.77.0.0/24` — Linux routes all of
+`127.0.0.0/8` to the loopback interface, so nothing needs configuring — and
+**Log Sources** lists each device with its own event count, rate and last-seen
+time. With `--email`/`--password` each device is first registered under its
+name (`fw-edge-01 — Firewall`, `dc-01 — Domain controller`, …); without them
+ExSIEM auto-discovers each one as `Auto-discovered syslog (127.77.0.x)`, and a
+later run with credentials renames those rows rather than adding new ones.
+Pointed at another machine, every device arrives from this machine's address,
+so the target lists one source; the same happens on a system that will not bind
+those addresses, and the generator says so.
+
+A source's counters are what that source sent: each syslog batch carries its
+sender, and only the matching row is credited.
 
 ### What it generates
 

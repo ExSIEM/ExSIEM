@@ -15,6 +15,10 @@
  *   - Optionally seeds the IOC store over the API (--iocs) and then salts the
  *     generated logs with those exact indicators, so IOC matching fires and
  *     raises offenses.
+ *   - Sends each simulated device (fw-edge-01, dc-01, web-02, …) from an
+ *     address of its own when the SIEM is on this machine, so ExSIEM files
+ *     every device as its own log source with its own traffic — and, given
+ *     API credentials, registers each one under its name first.
  *
  * Designed for multi-hour/multi-day soaks: constant memory, no unbounded
  * queues, periodic throughput stats, clean shutdown on SIGINT/SIGTERM.
@@ -27,7 +31,8 @@ import net from "node:net";
 import os from "node:os";
 import process from "node:process";
 import {
-  seedRng, ri, pick, chance, IOC_POOL, buildIocPool, backgroundEvent, CAMPAIGNS,
+  seedRng, ri, pick, chance, now as eventTime, IOC_POOL, buildIocPool, backgroundEvent, CAMPAIGNS, envelope,
+  DEVICES, DEVICE_ADDRESS_BLOCK, deviceAddress, deviceSourceName, deviceOf, isLoopbackTarget, loopbackTarget,
 } from "./lib/seclog-events.mjs";
 
 // ── Defaults ──────────────────────────────────────────────────────────────────
@@ -106,7 +111,18 @@ TARGET
   --host <ip>            syslog host          (default ${DEFAULTS.host})
   --port <n>             syslog port          (default ${DEFAULTS.port})
   --proto udp|tcp        transport            (default ${DEFAULTS.proto})
+  --single-source        send every device from one address (see LOG SOURCES)
   --dry-run              print to stdout instead of sending
+
+LOG SOURCES
+  ExSIEM tells log sources apart by the address a line arrives from. When the
+  target is this machine (127.x / localhost), each simulated device sends from
+  its own address in ${DEVICE_ADDRESS_BLOCK}, so Log Sources lists every device
+  (${DEVICES.length}) with its own traffic. With API credentials (--email/--password
+  or \$EXSIEM_EMAIL/\$EXSIEM_PASSWORD) each is registered first under its name,
+  e.g. "${deviceSourceName("fw-edge-01")}"; without them ExSIEM auto-discovers
+  each as "Auto-discovered syslog (<address>)". A remote target sees one sender.
+  --no-register-sources  never create or rename Log Sources rows
 
 IOC SEEDING  (drives IOC matching -> offenses)
   --iocs                 seed indicators via the API, then salt logs with them
@@ -137,7 +153,8 @@ EXAMPLES
 
 function parseArgs(argv) {
   const cfg = { ...DEFAULTS, dryRun: false, quiet: false, seedIocs: false,
-                requireIocs: false, forceEps: false, seed: null, durationSet: false };
+                requireIocs: false, forceEps: false, seed: null, durationSet: false,
+                singleSource: false, registerSources: true };
   for (let i = 0; i < argv.length; i++) {
     const a = argv[i];
     const next = () => {
@@ -167,6 +184,8 @@ function parseArgs(argv) {
       case "--port":           cfg.port = parseInt(next(), 10); break;
       case "--proto":          cfg.proto = next().toLowerCase(); break;
       case "--dry-run":        cfg.dryRun = true; break;
+      case "--single-source":  cfg.singleSource = true; break;
+      case "--no-register-sources": cfg.registerSources = false; break;
       case "--iocs":           cfg.seedIocs = true; break;
       case "--ioc-count":      cfg.iocCount = parseInt(next(), 10); break;
       case "--ioc-rate":       cfg.iocRate = parseFloat(next()); break;
@@ -209,6 +228,9 @@ function fail(msg) {
 // tools/lib/seclog-events.mjs, shared with the Log Simulator page.
 
 // ── Transport ─────────────────────────────────────────────────────────────────
+// One socket per device when the target is this machine (see LOG SOURCES in
+// --help); otherwise, or when the system will not bind a device's address,
+// every line leaves through one shared socket.
 class Sender {
   constructor(cfg) {
     this.cfg = cfg;
@@ -216,29 +238,87 @@ class Sender {
     this.bytes = 0;
     this.errors = 0;
     this.closed = false;
+    this.perDevice = !cfg.dryRun && !cfg.singleSource && isLoopbackTarget(cfg.host);
+    // An IPv4 device address cannot reach ::1, which "localhost" may resolve to.
+    this.target = this.perDevice ? loopbackTarget(cfg.host) : cfg.host;
+    this.perDeviceFailed = null;   // the reason per-device addresses were given up, once
+    this.devices = new Map();      // device name -> { sock, tcpReady }
+    this.devicesUsed = new Set();
     if (cfg.dryRun) return;
-    if (cfg.proto === "udp") {
-      this.sock = dgram.createSocket("udp4");
-      this.sock.on("error", () => { this.errors++; });
-      this.sock.unref();
+    this.shared = this._open(null);
+  }
+
+  /** A socket from `localAddress` (null: whatever the system picks). */
+  _open(localAddress) {
+    const ch = { sock: null, tcpReady: false, localAddress };
+    if (this.cfg.proto === "udp") {
+      ch.sock = dgram.createSocket("udp4");
+      ch.sock.on("error", (e) => this._fail(ch, e));
+      if (localAddress) ch.sock.bind({ address: localAddress, port: 0 });
+      ch.sock.unref();
     } else {
-      this._connectTcp();
+      this._connectTcp(ch);
+    }
+    return ch;
+  }
+
+  _connectTcp(ch) {
+    ch.tcpReady = false;
+    ch.sock = net.createConnection({ host: this.target, port: this.cfg.port, ...(ch.localAddress ? { localAddress: ch.localAddress } : {}) });
+    ch.sock.setNoDelay(true);
+    ch.sock.on("connect", () => { ch.tcpReady = true; });
+    ch.sock.on("error", (e) => { ch.tcpReady = false; this._fail(ch, e); });
+    ch.sock.on("close", () => {
+      ch.tcpReady = false;
+      // Reconnect with a short delay so a SIEM restart mid-soak doesn't end
+      // the run; the timer is unref'd so it can never hold the process open.
+      if (!this.closed && !ch.abandoned) setTimeout(() => this._connectTcp(ch), 2000).unref();
+    });
+    ch.sock.unref();
+  }
+
+  /** A device's address the system will not bind: give up per-device sending, once, and say so. */
+  _fail(ch, e) {
+    this.errors++;
+    if (ch.localAddress && (e?.code === "EADDRNOTAVAIL" || e?.code === "EINVAL" || e?.code === "EACCES")) {
+      ch.abandoned = true;
+      if (this.perDevice) {
+        this.perDevice = false;
+        this.perDeviceFailed = `${ch.localAddress}: ${e.code}`;
+        console.error(`[generate_seclogs] WARNING: this system will not send from ${ch.localAddress} (${e.code}); ` +
+          `every device now sends from one address, so ExSIEM will list ONE log source.`);
+      }
     }
   }
 
-  _connectTcp() {
-    this.tcpReady = false;
-    this.sock = net.createConnection({ host: this.cfg.host, port: this.cfg.port });
-    this.sock.setNoDelay(true);
-    this.sock.on("connect", () => { this.tcpReady = true; });
-    this.sock.on("error", () => { this.errors++; this.tcpReady = false; });
-    this.sock.on("close", () => {
-      this.tcpReady = false;
-      // Reconnect with a short delay so a SIEM restart mid-soak doesn't end
-      // the run; the timer is unref'd so it can never hold the process open.
-      if (!this.closed) setTimeout(() => this._connectTcp(), 2000).unref();
-    });
-    this.sock.unref();
+  /** The channel a line leaves through: its device's own, or the shared one. */
+  _channelFor(line) {
+    if (!this.perDevice) return this.shared;
+    const dev = deviceOf(line);
+    const addr = dev ? deviceAddress(dev) : null;
+    if (!addr) return this.shared;
+    let ch = this.devices.get(dev);
+    if (!ch) { ch = this._open(addr); this.devices.set(dev, ch); }
+    if (ch.abandoned) return this.shared;
+    this.devicesUsed.add(dev);
+    return ch;
+  }
+
+  /**
+   * Open every device's TCP connection before the stream starts, so a
+   * device's first lines are not dropped while it connects. UDP needs none:
+   * a send made while the socket binds is queued until it has.
+   */
+  async warmUp(timeoutMs = 3000) {
+    if (!this.perDevice || this.cfg.proto !== "tcp") return;
+    for (const d of DEVICES) {
+      if (!this.devices.has(d.name)) this.devices.set(d.name, this._open(deviceAddress(d.name)));
+    }
+    const until = Date.now() + timeoutMs;
+    while (Date.now() < until && this.perDevice &&
+           [...this.devices.values()].some((ch) => !ch.tcpReady && !ch.abandoned)) {
+      await new Promise((r) => setTimeout(r, 50));
+    }
   }
 
   send(line) {
@@ -246,12 +326,13 @@ class Sender {
     this.bytes += buf.length;
     this.sent++;
     if (this.cfg.dryRun) { process.stdout.write(line + "\n"); return; }
+    const ch = this._channelFor(line);
     if (this.cfg.proto === "udp") {
-      this.sock.send(buf, 0, buf.length - 1, this.cfg.port, this.cfg.host, (err) => {
-        if (err) this.errors++;
+      ch.sock.send(buf, 0, buf.length - 1, this.cfg.port, this.target, (err) => {
+        if (err) this._fail(ch, err);
       });
-    } else if (this.tcpReady) {
-      this.sock.write(buf);
+    } else if (ch.tcpReady) {
+      ch.sock.write(buf);
     } else {
       this.errors++;   // dropped while disconnected
     }
@@ -259,32 +340,34 @@ class Sender {
 
   close() {
     this.closed = true;
-    try { this.sock?.close?.(); this.sock?.end?.(); } catch { /* already gone */ }
+    for (const ch of [this.shared, ...this.devices.values()]) {
+      try { ch?.sock?.close?.(); ch?.sock?.end?.(); } catch { /* already gone */ }
+    }
   }
 }
 
 // ── IOC seeding over the API ──────────────────────────────────────────────────
-async function seedIocs(cfg) {
-  const res = { created: 0, existing: 0, failed: 0, ok: false, reason: "" };
-  const loginUrl = `${cfg.api}/api/auth/login`;
-  let cookie = "";
+/** Sign in to the API; the session cookie, or the reason there is none. */
+async function apiLogin(cfg) {
   try {
-    const r = await fetch(loginUrl, {
+    const r = await fetch(`${cfg.api}/api/auth/login`, {
       method: "POST",
       headers: { "content-type": "application/json" },
       body: JSON.stringify({ email: cfg.email, password: cfg.password }),
     });
-    if (!r.ok) {
-      res.reason = `login failed (HTTP ${r.status}) — check --email/--password`;
-      return res;
-    }
+    if (!r.ok) return { cookie: "", reason: `login failed (HTTP ${r.status}) — check --email/--password` };
     const setCookie = r.headers.getSetCookie?.() ?? [r.headers.get("set-cookie")].filter(Boolean);
-    cookie = setCookie.map((c) => String(c).split(";")[0]).join("; ");
-    if (!cookie) { res.reason = "login succeeded but returned no session cookie"; return res; }
+    const cookie = setCookie.map((c) => String(c).split(";")[0]).join("; ");
+    return cookie ? { cookie, reason: "" } : { cookie: "", reason: "login succeeded but returned no session cookie" };
   } catch (e) {
-    res.reason = `cannot reach ${cfg.api} (${e.message})`;
-    return res;
+    return { cookie: "", reason: `cannot reach ${cfg.api} (${e.message})` };
   }
+}
+
+async function seedIocs(cfg) {
+  const res = { created: 0, existing: 0, failed: 0, ok: false, reason: "" };
+  const { cookie, reason } = await apiLogin(cfg);
+  if (!cookie) { res.reason = reason; return res; }
 
   const items = [
     ...IOC_POOL.ip.map((v) => ({ type: "IP", value: v })),
@@ -323,6 +406,65 @@ async function seedIocs(cfg) {
   return res;
 }
 
+// ── Log Sources rows for the devices ─────────────────────────────────────────
+/**
+ * Register each device as a Log Sources row under its name, keyed on the
+ * address it sends from — what an admin does when onboarding real devices.
+ * A device that already has a row for its address keeps it; one ExSIEM
+ * auto-discovered ("Auto-discovered syslog (<address>)") is renamed to the
+ * device. Nothing is created twice, however many times the generator runs.
+ */
+async function registerDevices(cfg) {
+  const res = { created: 0, renamed: 0, kept: 0, failed: 0, ok: false, reason: "" };
+  const { cookie, reason } = await apiLogin(cfg);
+  if (!cookie) { res.reason = reason; return res; }
+  const headers = { "content-type": "application/json", "x-requested-with": "XMLHttpRequest", cookie };
+  let existing = [];
+  try {
+    // Narrowed to the device block: the list is capped, and on a large install
+    // an unnarrowed page could miss a device's row and register it twice.
+    // Both forms carry the address — an auto-discovered row in its name, a
+    // registered one in its description.
+    const r = await fetch(`${cfg.api}/api/siem/log-sources?search=${encodeURIComponent("127.77.0.")}`, { headers });
+    if (!r.ok) { res.reason = `listing Log Sources failed (HTTP ${r.status})`; return res; }
+    existing = await r.json();
+  } catch (e) {
+    res.reason = `cannot list Log Sources (${e.message})`;
+    return res;
+  }
+  const byAddress = new Map((Array.isArray(existing) ? existing : []).filter((x) => x?.sourceIp).map((x) => [x.sourceIp, x]));
+  const sourceType = cfg.proto === "tcp" ? "syslog_tcp" : "syslog_udp";
+  for (const d of DEVICES) {
+    const address = deviceAddress(d.name);
+    const name = deviceSourceName(d.name);
+    const description = `Simulated ${d.kind.toLowerCase()} from generate_seclogs. Its lines arrive from ${address} over the syslog listener, like a real device's.`;
+    const row = byAddress.get(address);
+    try {
+      if (!row) {
+        const r = await fetch(`${cfg.api}/api/siem/log-sources`, {
+          method: "POST", headers,
+          body: JSON.stringify({ name, description, sourceType, sourceIp: address, parserType: "auto", isEnabled: true }),
+        });
+        if (r.ok) res.created++;
+        else { res.failed++; if (!res.reason) res.reason = `HTTP ${r.status} ${(await r.text().catch(() => "")).slice(0, 160)}`; }
+      } else if (/^Auto-discovered syslog \(/.test(String(row.name ?? ""))) {
+        const r = await fetch(`${cfg.api}/api/siem/log-sources/${row.id}`, {
+          method: "PATCH", headers, body: JSON.stringify({ name, description }),
+        });
+        if (r.ok) res.renamed++;
+        else { res.failed++; if (!res.reason) res.reason = `HTTP ${r.status} ${(await r.text().catch(() => "")).slice(0, 160)}`; }
+      } else {
+        res.kept++;
+      }
+    } catch (e) {
+      res.failed++;
+      if (!res.reason) res.reason = e.message;
+    }
+  }
+  res.ok = res.failed === 0;
+  return res;
+}
+
 // ── Main ──────────────────────────────────────────────────────────────────────
 async function main() {
   const cfg = parseArgs(process.argv.slice(2));
@@ -339,6 +481,11 @@ async function main() {
   log(`  campaigns   : ${cfg.burstRate > 0 ? `enabled (p=${cfg.burstRate}/s)` : "disabled"}` +
       `   ioc-salting: ${(cfg.iocRate * 100).toFixed(1)}% of events`);
   if (cfg.seed !== null) log(`  seed        : ${cfg.seed} (deterministic)`);
+  const perDevice = !cfg.dryRun && !cfg.singleSource && isLoopbackTarget(cfg.host);
+  log(`  log sources : ` + (cfg.dryRun ? "n/a (dry run)"
+    : perDevice ? `one per device — ${DEVICES.length} devices, each from its own address in ${DEVICE_ADDRESS_BLOCK}`
+    : cfg.singleSource ? "one (--single-source): every device shares this machine's address"
+    : "one: the target is another machine, so every device arrives from this machine's address"));
 
   // IOC seeding happens before the stream starts, so the very first salted log
   // already has a matching indicator to hit.
@@ -365,7 +512,21 @@ async function main() {
     }
   }
 
+  // Name the devices before their first line, so each is listed under its
+  // name rather than its address. Best effort: without it the stream still
+  // runs and ExSIEM auto-discovers each device by address.
+  const canRegister = perDevice && cfg.registerSources && cfg.email && cfg.password;
+  if (canRegister) {
+    log(`  registering ${DEVICES.length} devices as Log Sources in ${cfg.api} ...`);
+    const r = await registerDevices(cfg);
+    log(`  sources     : ${r.created} created, ${r.renamed} renamed from auto-discovered, ${r.kept} already registered` +
+        (r.failed ? `, ${r.failed} failed (${r.reason})` : ""));
+  } else if (perDevice && cfg.registerSources) {
+    log(`  sources     : not registered (no --email/--password) — ExSIEM auto-discovers each device by its address`);
+  }
+
   const sender = new Sender(cfg);
+  await sender.warmUp();
   const started = Date.now();
   const endAt = isFinite(cfg.durationSec) ? started + cfg.durationSec * 1000 : Infinity;
   const stats = { campaigns: 0, iocSalted: 0, lastSent: 0, lastAt: started };
@@ -408,7 +569,9 @@ async function main() {
         if (salt) stats.iocSalted++;
         line = backgroundEvent(salt);
       }
-      sender.send(line);
+      // Every line names its device in a syslog header — the device whose
+      // address it leaves from, and the time the event happened.
+      sender.send(envelope(line, eventTime()));
     }
   };
 
@@ -426,7 +589,8 @@ async function main() {
         `[soak] ${fmtDuration(elapsed)} elapsed | ${num(sender.sent)} sent | ` +
         `${inst.toFixed(1)} EPS now | ${(sender.sent / Math.max(1, elapsed)).toFixed(1)} EPS avg | ` +
         `campaigns ${stats.campaigns} | ioc-salted ${num(stats.iocSalted)} | ` +
-        `queued ${pending.length} | errors ${sender.errors} | remaining ${fmtDuration(remain)}` +
+        `queued ${pending.length} | devices ${sender.perDevice ? sender.devicesUsed.size : 1} | ` +
+        `errors ${sender.errors} | remaining ${fmtDuration(remain)}` +
         (iocFailed ? `  [!] IOC seeding FAILED at startup — no IOC matches will fire` : "")
       );
     }, cfg.statsInterval * 1000);
@@ -446,6 +610,8 @@ async function main() {
       console.log(`  events sent : ${num(sender.sent)}  (${(sender.sent / Math.max(1, elapsed)).toFixed(1)} EPS avg)`);
       console.log(`  volume      : ${(sender.bytes / 1048576).toFixed(1)} MiB`);
       console.log(`  campaigns   : ${stats.campaigns}`);
+      console.log(`  log sources : ${sender.perDevice ? `${sender.devicesUsed.size} devices, each from its own address`
+        : sender.perDeviceFailed ? `one (per-device addresses refused: ${sender.perDeviceFailed})` : "one"}`);
       console.log(`  ioc-salted  : ${num(stats.iocSalted)}${iocSeeded ? " (indicators seeded — expect IOC matches/offenses)" : ""}`);
     if (iocFailed) {
       console.log(`  NOTE        : IOC seeding failed at startup, so none of those ${num(stats.iocSalted)} salted`);
