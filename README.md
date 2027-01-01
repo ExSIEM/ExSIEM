@@ -2869,7 +2869,7 @@ single worker** with `--max-rate`. Full guide:
 ## The ExSIEM Endpoint Agent is XDR
 
 Yes — technically ExSIEM's endpoint agent is **XDR** (Extended Detection &
-Response), not just EDR. A single zero-dependency Node.js agent (v1.29.9, 28
+Response), not just EDR. A single zero-dependency Node.js agent (v1.29.10, 28
 capability modules) reports across **endpoint, network, cloud, container, and
 identity** into one correlation pipeline — which is precisely what puts the
 "extended" in XDR:
@@ -2914,7 +2914,11 @@ Deploy an agent from the **Agents** page in three steps. The Windows `.exe` /
 Linux and macOS install scripts need root and `curl` or `wget`; they use a
 root-owned Node.js 18+ if the machine has one and otherwise download a private
 copy, which needs a SHA-256 tool (`sha256sum`, `shasum` or `openssl`) to verify
-it. The `.deb` depends on the distribution's `nodejs` (18 or newer). On Linux
+it. They install to `/opt/exsiem-agent` and refuse when that folder is a link,
+or when a folder above it is not owned by root or can be written by other
+accounts. On a reinstall the new files are downloaded in full first; only then
+is the running agent stopped and each file put in place. The `.deb` depends on
+the distribution's `nodejs` (18 or newer). On Linux
 the service is registered with systemd; without systemd the files are installed
 and the script says the agent was not started:
 
@@ -3099,17 +3103,24 @@ Two different jobs, kept apart because conflating them is what leaves a fleet
 full of entries nobody can explain:
 
 - **Uninstall & remove** takes the agent off the machine. It unregisters the
-  service or scheduled task, deletes the install directory, and — crucially —
-  **reports the outcome before it removes itself**, so the console can tell
-  "uninstalled cleanly" from "went offline". The record here disappears once the
-  endpoint confirms.
-  On Linux the cleanup is started first, as a systemd unit of its own (a helper
-  inside the agent's service would be stopped along with it), and the agent
-  reports only once that has started; if it cannot be started the action is
-  reported **failed** and the record stays. An agent installed from the `.deb`
-  is removed through `dpkg --purge`, so the package manager agrees it is gone.
+  service or scheduled task and deletes the install directory. The record here
+  disappears once the endpoint confirms.
+  On **Linux** the confirmation is sent *after* the removal, by the cleanup
+  itself: it runs as a systemd unit of its own (a helper inside the agent's
+  service would be stopped along with it), checks that the service is stopped,
+  the unit file gone and the directory deleted, and only then reports
+  **completed** — so the record is deleted for a removal that happened. If the
+  service will not stop or `dpkg` cannot purge the package, nothing further is
+  removed, the service is started again, the action is reported **failed**
+  with the reason, and the agent returns to normal service in the console. An
+  uninstall is delivered even when active response and remote upgrade are both
+  switched off on the agent. An agent installed from the `.deb` is removed
+  through `dpkg --purge`, so the package manager agrees it is gone.
   `apt remove exsiem-agent` works too: the package stops and disables the
-  service and removes its unit file (`purge` also removes `/opt/exsiem-agent`).
+  service and removes its unit file (`purge` also removes `/opt/exsiem-agent`),
+  and refuses to remove the files while the service is still running.
+  On **Windows and macOS** the agent still reports first and then removes
+  itself, so "completed" there means the removal was started.
 - **Delete record** removes the entry from this console only, for a machine that
   is already gone: reimaged, scrapped, or a duplicate left by a re-enrolment.
   Until the old agent is revoked or removed, a reinstalled host cannot enrol

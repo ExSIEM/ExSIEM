@@ -48,7 +48,7 @@ const { applyProxy, describeProxy } = require("./exsiem-proxy");
 const { watchdogTick } = require("./exsiem-watchdog");
 const { collectFile, quarantineFile, restoreFile, quarantineDir } = require("./exsiem-files");
 const { removePersistence, restartHost } = require("./exsiem-persist-remove");
-const { scheduleLinuxRemoval, claimPrivateRuntime, writeFileAtomic, readJsonForRewrite } = require("./exsiem-hostfiles");
+const { scheduleLinuxRemoval, reportRemovalOutcome, claimPrivateRuntime, writeFileAtomic, readJsonForRewrite } = require("./exsiem-hostfiles");
 const { createSidecarProvisioner } = require("./exsiem-ktelfetch");
 const { createSelfProtect } = require("./exsiem-selfprotect");
 const { createMtls } = require("./exsiem-mtls");
@@ -78,7 +78,7 @@ const dns = require("dns");
 // ── Version ───────────────────────────────────────────────────────────────────
 // MUST match server/agentInstaller.ts AGENT_VERSION — the signed self-upgrade
 // version endpoint advertises the server's and this value is semver-compared.
-const AGENT_VERSION = "1.29.9";
+const AGENT_VERSION = "1.29.10";
 const PLATFORM = process.platform; // "linux" | "win32" | "darwin" | "aix"
 
 // The agent's recent log lines, for the local console (exsiem-console.js).
@@ -5027,7 +5027,14 @@ async function actionsTick() {
   // may be asked to update itself". Requiring the containment switch for an
   // update would mean no fleet could be patched from the console without first
   // arming its most dangerous capability.
-  if (shuttingDown || (!config.enableActiveResponse && !config.enableRemoteUpgrade)) return;
+  //
+  // The queue is polled whichever of them is on — and when NEITHER is. An
+  // uninstall is always permitted (below), but with both switches off the
+  // queue was never read, so it could never arrive: the console moved the
+  // agent to "decommissioning", the server refused its logs from then on, and
+  // the agent stayed installed, running and unheard. Each action is still
+  // checked against its own switch before it runs.
+  if (shuttingDown) return;
   try {
     const res = await sendWithRetry(`${config.url}/api/agents/actions/pending`, "GET", {});
     const parsed = JSON.parse(res.body || "{}");
@@ -5118,7 +5125,19 @@ async function actionsTick() {
         // "completed" makes the server delete this agent's record, and it used
         // to be sent before anything had been started — a cleanup that then
         // could not run left a live agent the console no longer listed.
-        const scheduled = PLATFORM === "linux" ? scheduleLinuxRemoval({ dir: INSTALL_DIR, execFileSync, spawn: require("child_process").spawn }) : null;
+        //
+        // And on Linux "completed" is no longer said HERE at all. The server
+        // deletes this agent's record on that word, and it was sent while the
+        // cleanup was still held — before the service was stopped or a file
+        // removed, and whatever the cleanup then did. The cleanup now checks
+        // its own work and its reporter (this runtime, started by the cleanup
+        // with EXSIEM_FINISH_UNINSTALL) sends the verified outcome for this
+        // action: "completed", or "failed" and what is left.
+        const scheduled = PLATFORM === "linux" ? scheduleLinuxRemoval({
+          dir: INSTALL_DIR, execFileSync, spawn: require("child_process").spawn,
+          actionId: action.id,
+          reporter: IS_SEA ? [process.execPath] : [process.execPath, __filename],
+        }) : null;
         if (scheduled && !scheduled.scheduled) {
           outcome = { status: "failed", result: {
             message: `this agent was NOT removed from ${INSTALL_DIR}: ${scheduled.detail}`,
@@ -5132,6 +5151,8 @@ async function actionsTick() {
             installKind: IS_SEA ? "executable" : "script",
             stdout: "", stderr: "", exitCode: null, commands: [],
           } };
+          // The cleanup reports for itself once it has verified the removal.
+          if (scheduled && scheduled.reports) outcome.reportedByCleanup = true;
           uninstallRequested = true;
         }
       } else {
@@ -5152,7 +5173,7 @@ async function actionsTick() {
       if (claimed) actionLedger.settle(action.id, outcome);
       const failed = outcome.status !== "completed";
       enqueue({
-        message: `Active response ${action.actionType} -> ${outcome.status}` +
+        message: `Active response ${action.actionType} -> ${outcome.reportedByCleanup ? "started (the cleanup reports the result once it has checked the removal)" : outcome.status}` +
           (outcome.result && outcome.result.message ? `: ${outcome.result.message}` : "") +
           (failed ? " — the endpoint is NOT contained" : ""),
         source: "active-response",
@@ -5169,7 +5190,7 @@ async function actionsTick() {
       });
 
       // Report the outcome; a failed report must never crash the loop.
-      try {
+      if (!outcome.reportedByCleanup) try {
         await sendWithRetry(
           `${config.url}/api/agents/actions/${encodeURIComponent(action.id)}/result`,
           "POST",
@@ -5621,15 +5642,9 @@ async function pullRemoteConfig() {
     // Active response: (dis)arm the poll loop live. Enabling re-resolves the
     // SIEM IP/gateway context the guardrails depend on.
     if (changedKeys.some((k) => ["enableActiveResponse", "enableRemoteUpgrade", "actionPollSecs"].includes(k))) {
-      if (config.enableActiveResponse || config.enableRemoteUpgrade) {
-        // The guardrail context is only needed by the containment actions, but
-        // resolving it is cheap and the poll may serve both.
-        if (config.enableActiveResponse) await resolveActiveResponseContext();
-        setManagedInterval("actions", actionsTick, actionPollMs());
-      } else if (managedIntervals.has("actions")) {
-        clearInterval(managedIntervals.get("actions"));
-        managedIntervals.delete("actions");
-      }
+      // The poll stays armed with both off: an uninstall must still arrive.
+      if (config.enableActiveResponse) await resolveActiveResponseContext();
+      setManagedInterval("actions", actionsTick, actionPollMs());
     }
     // Threat scanning: a change to the toggle, the size cap, or the local
     // hash/rule lists recompiles the engine live. Enabling also pulls the
@@ -6256,7 +6271,36 @@ function describeModules() {
 
 // How long startup waits, in all, for the server before collection begins.
 const STARTUP_SERVER_WAIT_MS = 20000;
+/**
+ * The reporter the Linux cleanup starts (exsiem-hostfiles.js): wait for the
+ * cleanup's verified outcome and send it as the uninstall action's result.
+ * Runs instead of the agent — nothing is collected, nothing is started.
+ */
+async function finishUninstall(workDir) {
+  try { initMtls(); } catch { /* reported by the request itself */ }
+  const out = await reportRemovalOutcome({
+    workDir,
+    warm: () => doRequest(`${config.url}/api/agents/actions/pending`, "GET", {}, 5000),
+    send: async (actionId, status, message) => {
+      try {
+        await doRequest(`${config.url}/api/agents/actions/${encodeURIComponent(actionId)}/result`, "POST", {
+          status,
+          result: { message, verified: true, installKind: IS_SEA ? "executable" : "script", stdout: "", stderr: "", exitCode: null, commands: [] },
+        });
+      } catch (e) {
+        // The server answered and will not take it (unknown action, not ours):
+        // asking again changes nothing.
+        if (/^HTTP (400|403|404|409)\b/.test(String(e && e.message))) e.final = true;
+        throw e;
+      }
+    },
+  });
+  console.log(`[uninstall] ${out.status}: ${out.message}${out.delivered ? "" : " — the server could NOT be told"}`);
+  process.exit(out.delivered ? 0 : 1);
+}
+
 async function main() {
+  if (process.env.EXSIEM_FINISH_UNINSTALL) return finishUninstall(process.env.EXSIEM_FINISH_UNINSTALL);
   // The private Node an older install script unpacked belongs to the tarball's
   // uid, not root (exsiem-hostfiles.js): take it back before anything else.
   if (PLATFORM !== "win32") {
@@ -6552,10 +6596,10 @@ async function main() {
   // upgrade — one queue, two capabilities, each checked per action. Resolves
   // the SIEM IP + gateway the containment guardrails need before the first poll;
   // an upgrade-only agent does not need that context and does not pay for it.
-  if (config.enableActiveResponse || config.enableRemoteUpgrade) {
-    if (config.enableActiveResponse) await resolveActiveResponseContext();
-    setManagedInterval("actions", actionsTick, actionPollMs());
-  }
+  // Armed with both switches off too: an uninstall is always permitted and has
+  // to be able to arrive (actionsTick).
+  if (config.enableActiveResponse) await resolveActiveResponseContext();
+  setManagedInterval("actions", actionsTick, actionPollMs());
 
   // Service watchdog — on by default; see exsiem-watchdog.js.
   syncWatchdog();

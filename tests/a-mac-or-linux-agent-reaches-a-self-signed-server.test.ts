@@ -150,6 +150,8 @@ writeFileSync(join(stubs, "launchctl"), `#!/bin/sh\necho "launchctl $*" >> "${wo
 writeFileSync(join(stubs, "systemctl"), [
   "#!/bin/sh",
   `echo "systemctl $*" >> "${work}/service.log"`,
+  // "is it running now?", asked before the files are replaced: a fresh install, so no.
+  'if [ "$1" = "is-active" ] && [ "$2" = "--quiet" ]; then exit 3; fi',
   'if [ "$1" = "is-active" ]; then',
   `  f="${work}/is-active.count"; n=0; [ -f "$f" ] && read -r n < "$f"; n=$((n + 1)); echo "$n" > "$f"`,
   '  if [ $((n % 2)) -eq 1 ]; then echo activating; exit 3; fi',
@@ -182,7 +184,12 @@ function relocate(body: string, dir: string): string {
     .replaceAll("/etc/systemd/system/exsiem-agent.service", join(dir, "exsiem-agent.service"))
     .replaceAll("/usr/local/bin", join(dir, "usr-local-bin"));
   if (!out.includes("\nensure_node\n")) throw new Error("the install script no longer calls ensure_node on a line of its own");
-  return out.replace("\nensure_node\n", "\nnode_is_trusted() { return 0; }\nensure_node\n");
+  // The same for the install path: a folder under the temporary directory is
+  // one anyone may write above, which install_path_is_trusted rightly refuses
+  // (executed in the-unix-installer-publishes-whole-files-to-a-path-only-root-controls.test.ts).
+  const pathCheck = 'install_path_is_trusted "$INSTALL_DIR" || exit 1';
+  if (!out.includes(pathCheck)) throw new Error("the install script no longer checks its install path the way this fixture expects");
+  return out.replace(pathCheck, ": # fixture: a temporary folder").replace("\nensure_node\n", "\nnode_is_trusted() { return 0; }\nensure_node\n");
 }
 const runProc = (cmd: string, args: string[], opts: { env?: Record<string, string>; cwd?: string; killWhen?: () => boolean; maxMs?: number } = {}) =>
   new Promise<{ out: string; code: number | null }>((resolve) => {

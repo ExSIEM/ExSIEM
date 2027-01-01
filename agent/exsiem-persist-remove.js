@@ -206,6 +206,57 @@ function planRemoval(records, surface, id) {
 }
 
 /**
+ * Put the edited text in place of `filePath`, whole, or leave the file alone.
+ *
+ * The rewrite re-read the file, compared it, and then wrote over it in place
+ * with writeFileSync: a `crontab -e` or a package script saving between that
+ * comparison and the write was overwritten, and a crash mid-write left a
+ * truncated crontab. Now the new text is written to a hidden file beside it
+ * (cron ignores dot-files), given the original's owner and mode, and renamed
+ * over it — after one last look: the same inode as at the start, still not a
+ * link, and still the text that was read. What remains is the instant between
+ * that look and the rename; nothing cron's own tools honour can lock it away.
+ *
+ * Returns { ok } or { ok: false, reason }.
+ */
+function publishEdited(fs, path, filePath, before, text, startStat) {
+  const changed = { ok: false, reason: `${filePath} was changed by something else while this ran` };
+  if (!startStat || typeof fs.renameSync !== "function" || typeof fs.openSync !== "function") {
+    // A filesystem stand-in with no rename: the previous compare-then-write.
+    if (fs.readFileSync(filePath, "utf8") !== before) return changed;
+    fs.writeFileSync(filePath, text, { mode: 0o600 });
+    return { ok: true };
+  }
+  const tmp = path.join(path.dirname(filePath), `.${path.basename(filePath)}.exsiem-${process.pid}`);
+  let fd = null;
+  try {
+    fd = fs.openSync(tmp, "wx", startStat.mode & 0o7777);
+    const buf = Buffer.from(text, "utf8");
+    for (let off = 0; off < buf.length;) {
+      const n = fs.writeSync(fd, buf, off, buf.length - off);
+      if (!(n > 0)) throw new Error("the disk accepted no more of the file");
+      off += n;
+    }
+    try { fs.fchownSync(fd, startStat.uid, startStat.gid); } catch (e) { if (process.platform !== "win32") throw e; }
+    fs.fchmodSync(fd, startStat.mode & 0o7777);
+    fs.fsyncSync(fd);
+    fs.closeSync(fd); fd = null;
+    const now = fs.lstatSync(filePath);
+    if (now.isSymbolicLink() || !now.isFile() || now.ino !== startStat.ino || now.dev !== startStat.dev) {
+      fs.unlinkSync(tmp);
+      return { ok: false, reason: `${filePath} was replaced by something else while this ran` };
+    }
+    if (fs.readFileSync(filePath, "utf8") !== before) { fs.unlinkSync(tmp); return changed; }
+    fs.renameSync(tmp, filePath);
+    return { ok: true };
+  } catch (e) {
+    if (fd !== null) { try { fs.closeSync(fd); } catch { /* already closed */ } }
+    try { fs.unlinkSync(tmp); } catch { /* never created */ }
+    return { ok: false, reason: `the edited ${filePath} could not be written (${e && e.message ? e.message : String(e)})` };
+  }
+}
+
+/**
  * Remove one autorun. Returns { status, result } in the same shape the action
  * channel expects, and never throws.
  *
@@ -248,6 +299,11 @@ function removePersistence(params, deps) {
       case "line": {
         // One line inside a file that has other, legitimate lines in it.
         const filePath = rec.path;
+        // Which file this is, before it is read: the rewrite refuses a link
+        // (it would replace the link, or write through it to another file) and
+        // a file that is no longer this one when the new text is published.
+        const startStat = typeof fs.lstatSync === "function" ? fs.lstatSync(filePath) : null;
+        if (startStat && (startStat.isSymbolicLink() || !startStat.isFile())) return fail(`${filePath} is ${startStat.isSymbolicLink() ? "a symbolic link" : "not a regular file"} — refusing to rewrite it; nothing was changed`);
         const before = fs.readFileSync(filePath, "utf8");
         const lines = before.split(/\r?\n/);
         // The id names the entry by a digest of its text (exsiem-persist.js
@@ -283,8 +339,8 @@ function removePersistence(params, deps) {
         lines.splice(idx, 1);
         // Nothing locks a crontab against `crontab -e` or a package script.
         // If it changed while this ran, writing would undo that change: stop.
-        if (fs.readFileSync(filePath, "utf8") !== before) return fail(`${filePath} was changed by something else while this ran — nothing was changed; try again`, { backupPath: backup });
-        fs.writeFileSync(filePath, lines.join("\n"), { mode: 0o600 });
+        const published = publishEdited(fs, path, filePath, before, lines.join("\n"), startStat);
+        if (!published.ok) return fail(`${published.reason} — nothing was changed; try again`, { backupPath: backup });
         return done(`removed the ${rec.surface} entry from ${filePath}`, { backupPath: backup, removedLine: hits[0][0].slice(0, 500), reversible: "the whole file was backed up before the edit" });
       }
 

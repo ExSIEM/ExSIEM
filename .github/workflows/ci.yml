@@ -1626,6 +1626,12 @@ jobs:
         name: The agent reads what was logged while it was stopped (the real agent restarted around lines written meanwhile, a file rotated meanwhile, a path that appears later, and a server that never answers at start)
         run: npx tsx tests/the-agent-reads-what-was-logged-while-it-was-stopped.test.ts
       - if: *j4s3
+        name: An uninstall is reported after it happened (the real Linux agent removed by a stand-in server, the cleanup's failure paths, the package's prerm, a failed removal returns the agent to service, and the crontab rewrite)
+        run: npx tsx tests/an-uninstall-is-reported-after-it-happened.test.ts
+      - if: *j4s3
+        name: The Unix installer publishes whole files to a path only root controls (install path and its parents, staged download, stop-then-rename, whole-file configuration, a Node that cannot print its version)
+        run: npx tsx tests/the-unix-installer-publishes-whole-files-to-a-path-only-root-controls.test.ts
+      - if: *j4s3
         name: The Windows agent's setup window and status icon (the real agent writes status.json, the confirmation the installer waits for; the window itself runs in windows-agent-e2e.yml)
         run: npx tsx tests/the-windows-agent-has-a-window-and-confirms-its-install.test.ts
       - if: *j4s3

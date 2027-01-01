@@ -147,9 +147,10 @@ for (const [label, idx] of writes) {
 console.log("\n=== cross-OS parity: the config file holding the apiKey is protected everywhere ===");
 const linux = generateInstaller("linux", opts, []).body.toString();
 const macos = generateInstaller("macos", opts, []).body.toString();
-ok(/chmod 600 "\$INSTALL_DIR\/agent-config\.json"/.test(linux),
+// Written aside as $CONFIG_NEW, 0600 from its first byte, then renamed into place.
+ok(/\( umask 077; : > "\$CONFIG_NEW" \)[\s\S]*?chmod 600 "\$CONFIG_NEW"[\s\S]*?mv -f "\$CONFIG_NEW" "\$INSTALL_DIR\/agent-config\.json"/.test(linux),
   "linux still chmod 600s agent-config.json (unchanged)");
-ok(/chmod 600 "\$INSTALL_DIR\/agent-config\.json"/.test(macos),
+ok(/\( umask 077; : > "\$CONFIG_NEW" \)[\s\S]*?chmod 600 "\$CONFIG_NEW"[\s\S]*?mv -f "\$CONFIG_NEW" "\$INSTALL_DIR\/agent-config\.json"/.test(macos),
   "macos still chmod 600s agent-config.json (unchanged)");
 ok(ps1.includes(opts.apiKey), "the Windows script does embed the apiKey (so its ACL is what protects it)");
 ok(/Inherits the SYSTEM\+Administrators-only DACL/.test(ps1),

@@ -102,7 +102,10 @@ async function main() {
       const relocated = script
         .split('INSTALL_DIR="/opt/exsiem-agent"').join(`INSTALL_DIR="${dir}"`)
         .split("/etc/systemd/system/exsiem-agent.service").join(unit)
-        .split("/Library/LaunchDaemons/com.exsiem.agent.plist").join(join(dir, "com.exsiem.agent.plist"));
+        .split("/Library/LaunchDaemons/com.exsiem.agent.plist").join(join(dir, "com.exsiem.agent.plist"))
+        // The launcher too: it was written to the REAL /usr/local/bin/exsiem-console
+        // of whoever ran this as root.
+        .split("/usr/local/bin").join(join(work, id, "usr-local-bin"));
       if (relocated === script) throw new Error("the install directory could not be relocated — the script no longer sets INSTALL_DIR the way this harness expects");
       const file = join(work, id, "install.sh"); writeFileSync(file, relocated);
       const logs = { curl: join(work, id, "curl.log"), systemctl: join(work, id, "systemctl.log"), launchctl: join(work, id, "launchctl.log") };

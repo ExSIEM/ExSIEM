@@ -278,7 +278,12 @@ try {
       .replaceAll("/Library/LaunchDaemons/com.exsiem.agent.plist", join(dir, "com.exsiem.agent.plist"))
       .replaceAll("/usr/local/bin", join(dir, "usr-local-bin"));
     if (!relocatedText.includes("\nensure_node\n")) throw new Error("the install script no longer calls ensure_node on a line of its own");
-    const relocated = Buffer.from(relocatedText.replace("\nensure_node\n", "\nnode_is_trusted() { return 0; }\nensure_node\n"), "utf8");
+    // The install-path check is answered the same way, for the same reason (a
+    // folder under the temporary directory): it is executed in
+    // the-unix-installer-publishes-whole-files-to-a-path-only-root-controls.test.ts.
+    const pathCheck = 'install_path_is_trusted "$INSTALL_DIR" || exit 1';
+    if (!relocatedText.includes(pathCheck)) throw new Error("the install script no longer checks its install path the way this fixture expects");
+    const relocated = Buffer.from(relocatedText.replace(pathCheck, ": # fixture: a temporary folder").replace("\nensure_node\n", "\nnode_is_trusted() { return 0; }\nensure_node\n"), "utf8");
     const scriptsDir = join(work, "scripts"); mkdirSync(scriptsDir);
     for (const s of readCpio(gunzipSync(readXar(buildMacPkg(relocated, AGENT_VERSION)).entries.find((e) => e.path === "ExSIEMAgent.pkg/Scripts")!.data!))) {
       if (s.name === ".") continue;

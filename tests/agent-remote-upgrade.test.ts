@@ -438,17 +438,19 @@ console.log("\n5. an agent with the capability turned off says so, rather than g
   const mock = await startMock(state);
   const dir = installedAgentDir();
   try {
-    // Both capabilities off: the poll loop is not even armed, so the command
-    // simply expires — which is correct, and which the console shows as an
-    // expired action rather than as a success.
+    // Both capabilities off. The queue is still read — an uninstall is always
+    // permitted and has to be able to arrive (it used not to be read at all,
+    // so a decommissioned agent could never be removed) — and the update it
+    // finds there is REFUSED and reported as such, not left to expire unsaid.
     const both = await runAgent(
       { ENABLE_ACTIVE_RESPONSE: "false", ENABLE_REMOTE_UPGRADE: "false" },
       mock.port, dir, 25_000,
     );
-    ok(state.actionsPolled === 0,
-      `with both capabilities off the agent does not poll for commands at all (${state.actionsPolled})`);
+    ok(state.actionsPolled > 0,
+      `with both capabilities off the agent still reads its command queue (${state.actionsPolled})`);
     ok(!existsSync(join(dir, "upgrade-probe.txt")), "and nothing is swapped into the install directory");
-    ok(state.reported === null, "and no outcome is reported for a command it never accepted");
+    ok(state.reported?.status === "failed" && /remote upgrade is disabled/.test(state.reported?.message ?? ""),
+      `and the update is reported refused, with the reason (${state.reported?.status ?? "<nothing reported>"}: ${state.reported?.message ?? ""})`);
     ok(/RemoteUpg:\s*disabled/.test(both.out), "the banner says the capability is off");
   } finally {
     await mock.close();

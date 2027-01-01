@@ -197,6 +197,7 @@ import { selectOffenseSummary } from './offenseSummarySelection';
 import { stripRetryMarker } from "./soarRetry";
 import { registerSoarRetryRoute } from "./routes/soarRetryRoute";
 import { registerLogSourceOnboardingRoutes } from "./routes/logSourceOnboardingRoutes";
+import { settleUninstallResult } from "./routes/agentUninstallResult";
 import { executePlaybook, playbookCooldownActive, encryptActionConfigSecrets, decryptActionConfigSecrets, redactActionConfigSecrets, mergeActionConfigSecrets, maskedActionConfigField, playbookStepsBudgetProblem, playbookStepsHash, expireApprovalIfStale } from "./soarEngine";
 import { snapshotPlaybookVersion, listPlaybookVersions, revertPlaybookToVersion } from './soarPlaybookVersions';
 // Redact each step's action_config secrets for a GET response so a webhook/API
@@ -4803,30 +4804,7 @@ function maskForwarderIds<T extends Record<string, any> | null | undefined>(tena
         }
       }
 
-      // The endpoint says it removed itself. Finish the job here rather than
-      // leaving a row an operator has to notice and clean up: "Uninstall &
-      // remove" is one instruction, and a half-done one is how a fleet view
-      // fills with entries nobody can explain. The agent's SECURITY LOGS are
-      // untouched — they hold agentId as a plain column with no foreign key, so
-      // deleting the agent never erases what it reported.
-      if (action.actionType === "uninstall_agent" && status === "completed") {
-        try {
-          await deleteAgentRecord(agent.id);
-          auditLog(SecurityEvents.AGENT_REVOKED, {
-            action: "agent_uninstalled_and_deleted",
-            agentId: agent.id,
-            tenantId: (agent as any).tenantId,
-            resourceType: "agent",
-            resourceId: agent.id,
-            description: `Agent ${(agent as any).name ?? agent.id} confirmed removal from its endpoint; record deleted`,
-          }, req as any);
-          routeLog.info(`Agent ${agent.id} uninstalled itself and its record was deleted`);
-        } catch (e: any) {
-          // The endpoint IS clean; only the bookkeeping failed. Say so rather
-          // than reporting the uninstall as failed and having someone re-run it.
-          routeLog.error(`Agent ${agent.id} uninstalled but its record could not be deleted: ${e?.message ?? String(e)}`);
-        }
-      }
+      await settleUninstallResult({ action, status, agent, result, req, deleteAgentRecord, auditLog, SecurityEvents, storage, routeLog });
 
       res.json({ message: "recorded", status: updated.status });
     } catch (error: any) {

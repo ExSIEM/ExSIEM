@@ -25,6 +25,13 @@
  *   3. A FIFO METADATA / package.json / lockfile is passed over at once (run in
  *      a child with a hard kill, so a regression fails instead of hanging).
  */
+// This file hands the scanner its own stand-in for the advisory service and
+// expects its answers to be used. A shell that has EXSIEM_OFFLINE=true set (an
+// air-gapped install's environment, or a suite-wide fixture) makes the scanner
+// keep findings instead of asking — correct behaviour, and it turned the
+// "a complete walk resolves the finding" control red for a reason that has
+// nothing to do with the walk. The setting is this test's to choose.
+delete process.env.EXSIEM_OFFLINE;
 import { readFileSync, mkdtempSync, mkdirSync, writeFileSync, rmSync } from "fs";
 import { tmpdir } from "os";
 import { join, dirname } from "path";

@@ -55,7 +55,8 @@ if (process.platform === "win32") { console.log("⚠️  POSIX shell scripts —
 function standIns(dir: string, log: string, extra: Record<string, string> = {}) {
   const bin = join(dir, "bin"); mkdirSync(bin, { recursive: true });
   const scripts: Record<string, string> = {
-    systemctl: `echo "systemctl $*" >> ${JSON.stringify(log)}`,
+    // is-active answers "not running" (3), as systemd does for a stopped unit.
+    systemctl: `echo "systemctl $*" >> ${JSON.stringify(log)}; case "$1" in is-active) exit 3 ;; esac`,
     "dpkg-query": `echo "dpkg-query $*" >> ${JSON.stringify(log)}; exit 1`,
     dpkg: `echo "dpkg $*" >> ${JSON.stringify(log)}`,
     sleep: `exec /bin/sleep 0.05`,
@@ -76,7 +77,8 @@ for (const packaged of [false, true]) {
   writeFileSync(consolePath, packaged ? "#!/bin/sh\nexec /some/other/tool\n" : `#!/bin/sh\nexec node ${dir}/exsiem-console.js "$@"\n`);
   const log = join(tmp, "calls.log"), goFile = join(dir, ".uninstall-go");
   const PATH = standIns(tmp, log, packaged ? { "dpkg-query": `echo "dpkg-query $*" >> ${JSON.stringify(log)}; exit 0` } : {});
-  const script = hostfiles.linuxRemovalScript({ dir, goFile, unitPath, consolePath, waitSeconds: 200 });
+  // systemdMarker: the directory whose presence says systemd runs this host.
+  const script = hostfiles.linuxRemovalScript({ dir, goFile, unitPath, consolePath, waitSeconds: 200, systemdMarker: tmp });
   ok(spawnSync("sh", ["-n", "-c", script]).status === 0, `[${packaged ? "package" : "script"} install] the cleanup is valid sh`);
   const child = spawn("/bin/sh", ["-c", script], { env: { ...process.env, PATH }, stdio: "ignore" });
   const done = new Promise<number | null>((r) => child.on("exit", (c) => r(c)));
@@ -186,12 +188,12 @@ console.log("\n4. the install script");
   ok(/refusing to write it into the agent's configuration/.test(mac), "…and so does the macOS installer");
 
   // 4b. the configuration file. The lines that write it, run for real.
-  const from = baked.indexOf('rm -f "$INSTALL_DIR/agent-config.json"'), to = baked.indexOf("\nEOF\n", from);
-  ok(from > 0 && to > from, "the script creates the configuration empty and root-only before writing it");
+  const from = baked.indexOf('CONFIG_NEW="$INSTALL_DIR/.agent-config.json.new"'), to = baked.indexOf('\nnote "wrote $INSTALL_DIR/agent-config.json', from);
+  ok(from > 0 && to > from && /\( umask 077; : > "\$CONFIG_NEW" \)\ncat > "\$CONFIG_NEW" <<EOF/.test(baked.slice(from, to)), "the script creates the configuration empty and root-only, aside, before writing it");
   const idir = join(tmp, "install"); mkdirSync(idir);
   const victim = join(tmp, "victim"); writeFileSync(victim, "untouched");
   symlinkSync(victim, join(idir, "agent-config.json"));
-  const w = spawnSync("bash", ["-c", `umask 022; INSTALL_DIR=${JSON.stringify(idir)}; EXSIEM_URL=https://siem.example.test; EXSIEM_CREDENTIAL=ak_test_x; TLS_VERIFY=true; TRUST_JSON=\n${baked.slice(from, to)}\nEOF\n`], { encoding: "utf8" });
+  const w = spawnSync("bash", ["-c", `umask 022; INSTALL_DIR=${JSON.stringify(idir)}; EXSIEM_URL=https://siem.example.test; EXSIEM_CREDENTIAL=ak_test_x; TLS_VERIFY=true; TRUST_JSON=\n${baked.slice(from, to)}\n`], { encoding: "utf8" });
   let cfg: any = null; try { cfg = JSON.parse(readFileSync(join(idir, "agent-config.json"), "utf8")); } catch { /* reported below */ }
   ok(w.status === 0 && cfg?.url === "https://siem.example.test" && (statSync(join(idir, "agent-config.json")).mode & 0o077) === 0, `under umask 022 the configuration is written 0600 and is valid JSON (${w.stderr.trim()})`);
   ok(readFileSync(victim, "utf8") === "untouched", "a link left at that name is replaced, not written through");
@@ -211,7 +213,8 @@ console.log("\n4. the install script");
   for (const [name, text] of [["Linux", baked], ["macOS", mac]] as const) {
     ok(/tar -xzf "\$tmp\/\$tarball" -C "\$INSTALL_DIR\/node" --strip-components=1 --no-same-owner\n\s*chown -R 0:0 "\$INSTALL_DIR\/node"\n\s*chmod -R go-w "\$INSTALL_DIR\/node"/.test(text),
       `[${name}] the unpacked runtime is root's, whatever uid the tarball's files carry`);
-    ok(/if \[ -L "\$INSTALL_DIR" \]; then[\s\S]{0,260}exit 1\nfi\nmkdir -p "\$INSTALL_DIR\/sca-policies"\nchown 0:0 "\$INSTALL_DIR"/.test(text), `[${name}] an install directory that is a link is refused, and the directory is root's`);
+    ok(/install_path_is_trusted "\$INSTALL_DIR" \|\| exit 1\nmkdir -p "\$INSTALL_DIR\/sca-policies"\nchown 0:0 "\$INSTALL_DIR"/.test(text) && /install_path_is_trusted\(\) \{\n  local dir="\$1" up phys\n  if \[ -L "\$dir" \]; then/.test(text),
+      `[${name}] an install directory that is a link is refused, and the directory is root's`);
   }
   rmSync(tmp, { recursive: true, force: true });
 }

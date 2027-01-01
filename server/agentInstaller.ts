@@ -26,7 +26,7 @@ import { buildMacPkg, PKG_CONTENT_TYPE, PKG_DOWNLOAD_FILENAME } from "./agentPkg
 // The canonical agent runtime version. MUST match AGENT_VERSION in
 // agent/exsiem-agent.js — the signed self-upgrade version endpoint
 // (GET /api/agents/version) advertises this and agents semver-compare it.
-export const AGENT_VERSION = "1.29.9";
+export const AGENT_VERSION = "1.29.10";
 // Every local module the agent entry point can reach, transitively.
 //
 // THIS LIST IS NOT DOCUMENTATION — it is the shipping manifest. Every generated
@@ -431,6 +431,64 @@ finish_trust() {
 `;
 }
 
+/** root_only and dir_chain_root_only: who may change a path. Emitted where the
+ *  install path is checked and again with the Node helpers (the same text), so
+ *  each of those sections still stands on its own. */
+const SH_ROOT_ONLY = `# Owned by root and neither group- nor world-writable (no -L: a link's own
+# entry is judged by its directory, the file it names by itself).
+root_only() {
+  local f="$1" owner perm
+  owner=$(stat -c %U "$f" 2>/dev/null || stat -f %Su "$f" 2>/dev/null) || return 1
+  perm=$(stat -c %a "$f" 2>/dev/null || stat -f %Lp "$f" 2>/dev/null) || return 1
+  [ "$owner" = "root" ] || return 1
+  [ $(( 8#$perm & 8#022 )) -eq 0 ] || return 1
+}
+# A directory and every directory above it, up to /, are root's alone.
+dir_chain_root_only() {
+  local d="$1"
+  while :; do
+    root_only "$d" || return 1
+    [ "$d" = "/" ] && return 0
+    d=$(dirname "$d")
+  done
+}
+`;
+
+/** Whether the agent may be installed at a path (see the comment in the script). */
+function shInstallPathCheck(): string {
+  return `${SH_ROOT_ONLY}# May the agent be installed at this path? The service runs as root from it,
+# so the path must be one only root can redirect. It was checked for being a
+# link itself and nothing else: a folder above it that another account may
+# write to (that account renames the agent's folder away and puts its own
+# there), or a link left where the installer creates sca-policies (the chown
+# that follows went through it to whatever it named), were not looked at.
+install_path_is_trusted() {
+  local dir="$1" up phys
+  if [ -L "$dir" ]; then
+    echo "$dir is a symbolic link. The agent runs as root from that folder, so it is not installed through a link — remove it and re-run." >&2
+    return 1
+  fi
+  if [ -e "$dir" ] && [ ! -d "$dir" ]; then
+    echo "$dir exists and is not a folder — remove it and re-run." >&2
+    return 1
+  fi
+  up=$(dirname "$dir")
+  while [ ! -e "$up" ]; do up=$(dirname "$up"); done
+  # The real folder: a link above (an /opt that points at another volume) is
+  # judged by where it leads.
+  phys=$(cd "$up" 2>/dev/null && pwd -P) || { echo "Cannot enter $up, the folder $dir is created in." >&2; return 1; }
+  if ! dir_chain_root_only "$phys"; then
+    echo "$phys, or a folder above it, is not owned by root or can be written by other accounts. The agent runs as root from $dir, so whoever can write there could replace it. Make those folders root's alone (chown root, chmod go-w) and re-run." >&2
+    return 1
+  fi
+  if [ -L "$dir/sca-policies" ] || { [ -e "$dir/sca-policies" ] && [ ! -d "$dir/sca-policies" ]; }; then
+    echo "$dir/sca-policies is a link or a file, not a folder — remove it and re-run." >&2
+    return 1
+  fi
+  return 0
+}`;
+}
+
 /**
  * Shell helpers for the privileged Unix installers: decide whether a Node
  * binary may be RUN as root, without running it first (2.1402.0 audit
@@ -459,25 +517,7 @@ resolve_chain() {
   done
   [ -f "$f" ]
 }
-# Owned by root and neither group- nor world-writable (no -L: a link's own
-# entry is judged by its directory, the file it names by itself).
-root_only() {
-  local f="$1" owner perm
-  owner=$(stat -c %U "$f" 2>/dev/null || stat -f %Su "$f" 2>/dev/null) || return 1
-  perm=$(stat -c %a "$f" 2>/dev/null || stat -f %Lp "$f" 2>/dev/null) || return 1
-  [ "$owner" = "root" ] || return 1
-  [ $(( 8#$perm & 8#022 )) -eq 0 ] || return 1
-}
-# A directory and every directory above it, up to /, are root's alone.
-dir_chain_root_only() {
-  local d="$1"
-  while :; do
-    root_only "$d" || return 1
-    [ "$d" = "/" ] && return 0
-    d=$(dirname "$d")
-  done
-}
-# May this binary be run as root? Decided WITHOUT running it.
+${SH_ROOT_ONLY}# May this binary be run as root? Decided WITHOUT running it.
 node_is_trusted() {
   local hops
   hops=$(resolve_chain "$1") || return 1
@@ -500,15 +540,27 @@ have_sha256() { command -v sha256sum >/dev/null 2>&1 || command -v shasum >/dev/
  * Download the agent's runtime from the server, explaining a refused
  * certificate instead of leaving curl's own message as the last line.
  */
-function shDownloadRuntime(): string {
+function shDownloadRuntime(quiesce: string): string {
   // Each file is named as it is fetched: this is the stretch that used to be
   // silent, and the one an operator most wants to see moving.
-  return `RUNTIME_N=${INSTALLED_JS.length}; RUNTIME_I=0
+  //
+  // Every file is fetched into a staging folder first. They used to be written
+  // one by one straight over the files of the agent that was RUNNING: a
+  // download that failed at file 30 left 29 new files under 20 old ones, with
+  // the old service still up and restarting into that mixture. Now nothing in
+  // the install folder changes until all of them are here; then the running
+  // agent is stopped, and each file is renamed into place (a rename replaces a
+  // link left at that name, it does not write through it) as root's own.
+  return `STAGE="$INSTALL_DIR/.incoming"
+rm -rf "$STAGE"
+( umask 077; mkdir -p "$STAGE/sca-policies" )
+RUNTIME_N=${INSTALLED_JS.length}; RUNTIME_I=0
 for f in ${INSTALLED_JS.join(" ")}; do
   RUNTIME_I=$((RUNTIME_I + 1))
   note "[$RUNTIME_I/$RUNTIME_N] $f"
-  rc=0; DL "$EXSIEM_URL/downloads/agent/$f" "$INSTALL_DIR/$f" || rc=$?
+  rc=0; DL "$EXSIEM_URL/downloads/agent/$f" "$STAGE/$f" || rc=$?
   if [ "$rc" -ne 0 ]; then
+    rm -rf "$STAGE"
     case "$rc" in
       35|51|53|54|58|59|60|66|77|80|82|83|90|91) explain_tls "$rc" ;;
       6|7|28|200) echo "Could not download $f from $EXSIEM_URL." >&2; explain_unreachable "$rc" ;;
@@ -518,8 +570,20 @@ for f in ${INSTALLED_JS.join(" ")}; do
   fi
 done
 note "[policy] ${RUNTIME_POLICY}"
-DL "$EXSIEM_URL/downloads/agent/${RUNTIME_POLICY}" "$INSTALL_DIR/${RUNTIME_POLICY}" \\
-  || note "  (not on this server — configuration assessment runs without a baseline policy)"
+HAVE_POLICY=1
+DL "$EXSIEM_URL/downloads/agent/${RUNTIME_POLICY}" "$STAGE/${RUNTIME_POLICY}" \\
+  || { HAVE_POLICY=0; rm -f "$STAGE/${RUNTIME_POLICY}"; note "  (not on this server — configuration assessment runs without a baseline policy)"; }
+${quiesce}
+publish_file() {
+  # A folder at a file's name is not ours; a link there is replaced by the rename.
+  if [ -d "$INSTALL_DIR/$1" ] && [ ! -L "$INSTALL_DIR/$1" ]; then rm -rf "$INSTALL_DIR/$1"; fi
+  chown 0:0 "$STAGE/$1" && chmod 644 "$STAGE/$1" && mv -f "$STAGE/$1" "$INSTALL_DIR/$1"
+}
+for f in ${INSTALLED_JS.join(" ")}; do
+  publish_file "$f" || { say "Could not put $f in place in $INSTALL_DIR — the agent is NOT installed completely. Fix the cause (disk space? a read-only folder?) and re-run."; exit 1; }
+done
+if [ "$HAVE_POLICY" = 1 ]; then publish_file "${RUNTIME_POLICY}" || note "  (the baseline policy could not be put in place — configuration assessment runs without it)"; fi
+rm -rf "$STAGE"
 note "all ${INSTALLED_JS.length} files in $INSTALL_DIR"`;
 }
 
@@ -816,11 +880,9 @@ if [ "$(id -u)" -ne 0 ]; then
 fi
 ${shTrustBlock(opts.serverTrust, "linux")}
 
+${shInstallPathCheck()}
 # The install directory first, so install.log can hold everything said below.
-if [ -L "$INSTALL_DIR" ]; then
-  echo "$INSTALL_DIR is a symbolic link. The agent runs as root from that folder, so it is not installed through a link — remove it and re-run." >&2
-  exit 1
-fi
+install_path_is_trusted "$INSTALL_DIR" || exit 1
 mkdir -p "$INSTALL_DIR/sca-policies"
 chown 0:0 "$INSTALL_DIR" "$INSTALL_DIR/sca-policies" && chmod go-w "$INSTALL_DIR" "$INSTALL_DIR/sca-policies"
 INSTALL_LOG="$INSTALL_DIR/install.log"
@@ -866,7 +928,9 @@ ensure_node() {
     # node and become root. It is decided BEFORE the binary is run: the version
     # check used to execute the PATH node as root first (AGT-13).
     if node_is_trusted "$cand"; then
-      major=$("$cand" -v 2>/dev/null | sed 's/v//' | cut -d. -f1)
+      # "|| true": under set -e and pipefail a node that cannot even print its
+      # version ended the whole install here, before the private copy was tried.
+      major=$("$cand" -v 2>/dev/null | sed 's/v//' | cut -d. -f1) || true
       if [ "\${major:-0}" -ge 18 ]; then NODE_BIN="$cand"; note "found $NODE_BIN $("$cand" -v), root-owned — using it"; return; fi
       note "found Node $("$cand" -v) at $cand but the agent needs 18+ — installing a private copy"
     else
@@ -878,7 +942,9 @@ ensure_node() {
   if [ -e "$INSTALL_DIR/node" ] || [ -L "$INSTALL_DIR/node" ]; then
     cand="$INSTALL_DIR/node/bin/node"
     if [ -x "$cand" ] && node_is_trusted "$cand"; then
-      major=$("$cand" -v 2>/dev/null | sed 's/v//' | cut -d. -f1)
+      # "|| true": under set -e and pipefail a node that cannot even print its
+      # version ended the whole install here, before the private copy was tried.
+      major=$("$cand" -v 2>/dev/null | sed 's/v//' | cut -d. -f1) || true
       if [ "\${major:-0}" -ge 18 ] 2>/dev/null; then NODE_BIN="$cand"; note "using the private copy already at $NODE_BIN ($("$NODE_BIN" -v)), root-owned"; return; fi
       note "the private copy at $cand is not a working Node 18+ — replacing it"
     else
@@ -957,22 +1023,33 @@ ensure_node
 
 step "Downloading the agent (${INSTALLED_JS.length} files from $EXSIEM_URL)"
 finish_trust
-${shDownloadRuntime()}
+${shDownloadRuntime(`# The running agent is stopped before its files are replaced; it is started
+# again on the new ones below.
+if [ "$HAS_SYSTEMD" = 1 ] && systemctl is-active --quiet exsiem-agent 2>/dev/null; then
+  note "stopping the running agent while its files are replaced"
+  systemctl stop exsiem-agent || say "systemctl could not stop the running agent — its files are replaced underneath it and it is restarted below"
+fi`)}
 
 step "Configuring and registering the service"
-# Created empty and root-only FIRST: it was written with the default mode and
-# only then chmod'ed, so the credential was world-readable in between. The rm
-# means a link someone left at that name is replaced, not written through.
-rm -f "$INSTALL_DIR/agent-config.json"
-( umask 077; : > "$INSTALL_DIR/agent-config.json" )
-cat > "$INSTALL_DIR/agent-config.json" <<EOF
+# Written ASIDE, root-only from its first byte, then renamed into place. It was
+# first written with the default mode and chmod'ed afterwards (world-readable
+# in between); then emptied in place and filled — so a reinstall that stopped
+# between those two left an agent with no address and no key. The rename puts
+# the whole file there or leaves the old one, and replaces a link left at that
+# name instead of writing through it.
+CONFIG_NEW="$INSTALL_DIR/.agent-config.json.new"
+rm -f "$CONFIG_NEW"
+( umask 077; : > "$CONFIG_NEW" )
+cat > "$CONFIG_NEW" <<EOF
 {
   "url": "$EXSIEM_URL",
   "${opts.bootstrap ? "$CRED_KIND" : cred.kind}": "$EXSIEM_CREDENTIAL",
   "tlsVerify": $TLS_VERIFY$TRUST_JSON${signingKeyJsonLine()}
 }
 EOF
-chmod 600 "$INSTALL_DIR/agent-config.json"
+chmod 600 "$CONFIG_NEW"
+if [ -d "$INSTALL_DIR/agent-config.json" ] && [ ! -L "$INSTALL_DIR/agent-config.json" ]; then rm -rf "$INSTALL_DIR/agent-config.json"; fi
+mv -f "$CONFIG_NEW" "$INSTALL_DIR/agent-config.json"
 note "wrote $INSTALL_DIR/agent-config.json (${opts.bootstrap ? "$CRED_KIND" : cred.kind}; TLS verification $TLS_VERIFY) — readable by root only"
 [ "$EXSIEM_TRUST" = anchor ] && note "wrote $INSTALL_DIR/server-ca.pem — the agent verifies the server against it"
 ${shConsoleCommand()}
@@ -1056,11 +1133,9 @@ if [ "$(id -u)" -ne 0 ]; then
 fi
 ${shTrustBlock(opts.serverTrust, "macos")}
 
+${shInstallPathCheck()}
 # The install directory first, so install.log can hold everything said below.
-if [ -L "$INSTALL_DIR" ]; then
-  echo "$INSTALL_DIR is a symbolic link. The agent runs as root from that folder, so it is not installed through a link — remove it and re-run." >&2
-  exit 1
-fi
+install_path_is_trusted "$INSTALL_DIR" || exit 1
 mkdir -p "$INSTALL_DIR/sca-policies"
 chown 0:0 "$INSTALL_DIR" "$INSTALL_DIR/sca-policies" && chmod go-w "$INSTALL_DIR" "$INSTALL_DIR/sca-policies"
 INSTALL_LOG="$INSTALL_DIR/install.log"
@@ -1102,7 +1177,9 @@ ensure_node() {
     # node and become root. It is decided BEFORE the binary is run: the version
     # check used to execute the PATH node as root first (AGT-13).
     if node_is_trusted "$cand"; then
-      major=$("$cand" -v 2>/dev/null | sed 's/v//' | cut -d. -f1)
+      # "|| true": under set -e and pipefail a node that cannot even print its
+      # version ended the whole install here, before the private copy was tried.
+      major=$("$cand" -v 2>/dev/null | sed 's/v//' | cut -d. -f1) || true
       if [ "\${major:-0}" -ge 18 ]; then NODE_BIN="$cand"; note "found $NODE_BIN $("$cand" -v), root-owned — using it"; return; fi
       note "found Node $("$cand" -v) at $cand but the agent needs 18+ — installing a private copy"
     else
@@ -1114,7 +1191,9 @@ ensure_node() {
   if [ -e "$INSTALL_DIR/node" ] || [ -L "$INSTALL_DIR/node" ]; then
     cand="$INSTALL_DIR/node/bin/node"
     if [ -x "$cand" ] && node_is_trusted "$cand"; then
-      major=$("$cand" -v 2>/dev/null | sed 's/v//' | cut -d. -f1)
+      # "|| true": under set -e and pipefail a node that cannot even print its
+      # version ended the whole install here, before the private copy was tried.
+      major=$("$cand" -v 2>/dev/null | sed 's/v//' | cut -d. -f1) || true
       if [ "\${major:-0}" -ge 18 ] 2>/dev/null; then NODE_BIN="$cand"; note "using the private copy already at $NODE_BIN ($("$NODE_BIN" -v)), root-owned"; return; fi
       note "the private copy at $cand is not a working Node 18+ — replacing it"
     else
@@ -1183,22 +1262,32 @@ ensure_node
 
 step "Downloading the agent (${INSTALLED_JS.length} files from $EXSIEM_URL)"
 finish_trust
-${shDownloadRuntime()}
+${shDownloadRuntime(`# The running agent is stopped before its files are replaced; it is loaded
+# again on the new ones below.
+if [ -f /Library/LaunchDaemons/com.exsiem.agent.plist ]; then
+  launchctl unload /Library/LaunchDaemons/com.exsiem.agent.plist 2>/dev/null && note "stopped the running agent while its files are replaced" || true
+fi`)}
 
 step "Configuring and registering the launchd daemon"
-# Created empty and root-only FIRST: it was written with the default mode and
-# only then chmod'ed, so the credential was world-readable in between. The rm
-# means a link someone left at that name is replaced, not written through.
-rm -f "$INSTALL_DIR/agent-config.json"
-( umask 077; : > "$INSTALL_DIR/agent-config.json" )
-cat > "$INSTALL_DIR/agent-config.json" <<EOF
+# Written ASIDE, root-only from its first byte, then renamed into place. It was
+# first written with the default mode and chmod'ed afterwards (world-readable
+# in between); then emptied in place and filled — so a reinstall that stopped
+# between those two left an agent with no address and no key. The rename puts
+# the whole file there or leaves the old one, and replaces a link left at that
+# name instead of writing through it.
+CONFIG_NEW="$INSTALL_DIR/.agent-config.json.new"
+rm -f "$CONFIG_NEW"
+( umask 077; : > "$CONFIG_NEW" )
+cat > "$CONFIG_NEW" <<EOF
 {
   "url": "$EXSIEM_URL",
   "${cred.kind}": "$EXSIEM_CREDENTIAL",
   "tlsVerify": $TLS_VERIFY$TRUST_JSON${signingKeyJsonLine()}
 }
 EOF
-chmod 600 "$INSTALL_DIR/agent-config.json"
+chmod 600 "$CONFIG_NEW"
+if [ -d "$INSTALL_DIR/agent-config.json" ] && [ ! -L "$INSTALL_DIR/agent-config.json" ]; then rm -rf "$INSTALL_DIR/agent-config.json"; fi
+mv -f "$CONFIG_NEW" "$INSTALL_DIR/agent-config.json"
 note "wrote $INSTALL_DIR/agent-config.json (${cred.kind}; TLS verification $TLS_VERIFY) — readable by root only"
 [ "$EXSIEM_TRUST" = anchor ] && note "wrote $INSTALL_DIR/server-ca.pem — the agent verifies the server against it"
 ${shConsoleCommand()}
@@ -1918,6 +2007,13 @@ SD_MARKER="\${EXSIEM_SYSTEMD_MARKER_DIR:-/run/systemd/system}"
 if command -v systemctl >/dev/null 2>&1 && [ -d "$SD_MARKER" ]; then
   echo "ExSIEM agent: stopping and disabling the service..."
   systemctl disable --now exsiem-agent || echo "ExSIEM agent: systemctl could not stop/disable exsiem-agent — check: systemctl status exsiem-agent" >&2
+  # The files must not be taken from under a running service: this only warned
+  # and went on, so dpkg deleted the runtime of an agent that was still up.
+  # A failing prerm makes dpkg stop the removal and leave the package installed.
+  if systemctl is-active --quiet exsiem-agent; then
+    echo "ExSIEM agent: the service is still running, so the package is NOT being removed. Stop it (systemctl stop exsiem-agent) and run the removal again." >&2
+    exit 1
+  fi
 fi
 exit 0
 `;

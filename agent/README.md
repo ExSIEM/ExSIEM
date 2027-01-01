@@ -1,6 +1,6 @@
 # ExSIEM Endpoint Agent
 
-Lightweight Node.js agent (v1.29.9) for shipping logs, system metrics, and security events to ExSIEM. Runs on Windows, Linux, macOS, and AIX with Node.js 18+.
+Lightweight Node.js agent (v1.29.10) for shipping logs, system metrics, and security events to ExSIEM. Runs on Windows, Linux, macOS, and AIX with Node.js 18+.
 
 ## Features
 
@@ -703,15 +703,24 @@ install directory, and stops.
 
 Two details are load-bearing:
 
-- **It reports the outcome first, then removes itself.** The other order is
-  impossible to report from — no service, no config, and on Windows no file —
-  and would leave the console unable to distinguish a clean uninstall from an
-  endpoint that simply went quiet.
-- **The deletion is detached.** A running Windows image cannot delete itself, and
-  under systemd the `stop` kills this process mid-`rm`. So the service is torn
-  down here and a short detached helper does the file deletion once this process
-  is gone. On Windows the agent exits `0` — never the `75` an upgrade uses to
+- **On Linux the outcome is reported after the removal, by the cleanup.** The
+  agent starts the cleanup as a systemd unit of its own (inside the agent's
+  service it would be stopped with it) and says nothing itself. The cleanup
+  stops the service, starts a small reporter from the agent's own runtime,
+  removes the package or the files, checks each step, and the reporter sends
+  the result: `completed` only when the service is stopped and the unit file
+  and directory are gone, otherwise `failed` with what is left. When the
+  service will not stop or `dpkg --purge` fails, nothing further is removed and
+  the service is started again. The server deletes the record on `completed`
+  and returns the agent to service on `failed`.
+- **On Windows and macOS it reports first, then removes itself.** A running
+  Windows image cannot delete itself, so a short detached helper deletes the
+  files once the process is gone; the report therefore says the removal was
+  started. On Windows the agent exits `0` — never the `75` an upgrade uses to
   *ask* for a restart, which is the one thing that would undo the request.
+- **It always arrives.** The action queue is read even with
+  `enableActiveResponse` and `enableRemoteUpgrade` both off; every other action
+  is still checked against its own switch.
 
 The agent never refuses an uninstall: an agent that could decline to be removed
 is the harder problem. It is rate-capped on the server instead, alongside the

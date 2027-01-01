@@ -22,6 +22,7 @@ import (
 	_ "embed"
 	"encoding/binary"
 	"encoding/json"
+	"errors"
 	"flag"
 	"fmt"
 	"net"
@@ -356,7 +357,7 @@ func run() error {
 	}
 	coll, err := ebpf.NewCollection(spec)
 	if err != nil {
-		return fmt.Errorf("load bpf into kernel: %w (kernel must support BPF ring buffer >=5.8 and grant CAP_BPF)", err)
+		return fmt.Errorf("load bpf into kernel: %w (%s)", err, loadFailureHint(err))
 	}
 	defer coll.Close()
 
@@ -478,6 +479,27 @@ func main() {
 	if err := run(); err != nil {
 		fmt.Fprintf(os.Stderr, "[exsiem-ktel] FATAL: %v\n", err)
 		os.Exit(1)
+	}
+}
+
+// loadFailureHint says what a refused load most likely means. Every failure
+// used to carry one fixed hint — "kernel must support BPF ring buffer >=5.8 and
+// grant CAP_BPF" — including for a load refused with EINVAL by a root process
+// on a 6.x kernel, where neither half of that sentence is the reason.
+func loadFailureHint(err error) string {
+	var ve *ebpf.VerifierError
+	if errors.As(err, &ve) {
+		return "the kernel's verifier rejected the program; its last lines are above"
+	}
+	switch {
+	case errors.Is(err, syscall.EPERM), errors.Is(err, syscall.EACCES):
+		return "permission was refused: run as root, or grant CAP_BPF and CAP_PERFMON; a locked-down kernel (lockdown=confidentiality) or a container without those capabilities also answers this way"
+	case errors.Is(err, syscall.EINVAL):
+		return "the kernel refused the program as such, which is not a permissions answer: this kernel may be built without BPF tracepoint programs (CONFIG_BPF_EVENTS, CONFIG_FTRACE_SYSCALLS) or without the ring buffer map (needs >= 5.8), or be a sandbox kernel that implements only part of BPF"
+	case errors.Is(err, syscall.ENOSYS), errors.Is(err, syscall.ENOTSUP):
+		return "this kernel has no BPF system call, or it is disabled (CONFIG_BPF_SYSCALL)"
+	default:
+		return "the kernel must support the BPF ring buffer (>= 5.8) and the process needs CAP_BPF"
 	}
 }
 

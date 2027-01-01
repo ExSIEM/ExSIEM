@@ -3,7 +3,9 @@ package main
 import (
 	"encoding/binary"
 	"encoding/json"
+	"fmt"
 	"strings"
+	"syscall"
 	"testing"
 )
 
@@ -251,6 +253,27 @@ func TestProbeAnswersAfterAttachment(t *testing.T) {
 	for _, want := range []string{"1 probe(s) attached", "sched:sched_process_exec", "not available on this host", "sys_enter_ptrace"} {
 		if !strings.Contains(got, want) {
 			t.Fatalf("probe summary lacks %q: %s", want, got)
+		}
+	}
+}
+
+// A load refused with EINVAL by a root process was explained as "needs kernel
+// >= 5.8 and CAP_BPF". The hint now follows the error.
+func TestLoadFailureHintFollowsTheError(t *testing.T) {
+	cases := []struct {
+		err  error
+		want string
+		not  string
+	}{
+		{fmt.Errorf("program ktel_ptrace: load program: %w", syscall.EINVAL), "not a permissions answer", "grant CAP_BPF"},
+		{fmt.Errorf("map events: %w", syscall.EPERM), "CAP_BPF and CAP_PERFMON", "not a permissions answer"},
+		{fmt.Errorf("bpf: %w", syscall.ENOSYS), "CONFIG_BPF_SYSCALL", ""},
+		{fmt.Errorf("something else"), ">= 5.8", ""},
+	}
+	for _, c := range cases {
+		got := loadFailureHint(c.err)
+		if !strings.Contains(got, c.want) || (c.not != "" && strings.Contains(got, c.not)) {
+			t.Errorf("loadFailureHint(%v) = %q; want it to contain %q and not %q", c.err, got, c.want, c.not)
 		}
 	}
 }
