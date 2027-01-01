@@ -152,8 +152,11 @@ for (const [what, line, want] of ZONED) {
   ok(_zonelessWallClockUtc("2026-08-00T14:22:31") === null, `3: day 0 declines`);
   ok(_zonelessWallClockUtc("2026-08-10T24:00:00") === null, `3: hour 24 declines`);
   const rolled = extractTimestamp("2026-13-45T25:99:99 x");
-  ok(!rolled.startsWith("2027-"),
-    `3: …and the whole extractor does not roll it into 2027 (got ${rolled})`);
+  // Date.UTC would roll month 13 day 45 25:99:99 to 2027-02-15T02:40:39. The
+  // extractor's fallback is the time of reading, so "not 2027" failed once the
+  // calendar reached 2027; the rolled value itself is what must not appear.
+  ok(!rolled.startsWith("2027-02-15T02:40:39"),
+    `3: …and the whole extractor does not roll it into 2027-02-15 (got ${rolled})`);
   for (const junk of ["", "no date here", "2026-08-10", 42 as any, null as any]) {
     ok(_zonelessWallClockUtc(junk) === null,
       `3: ${JSON.stringify(junk)} declines (got ${String(_zonelessWallClockUtc(junk))})`);

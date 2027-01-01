@@ -25,7 +25,14 @@ const THIS_FILE = fileURLToPath(import.meta.url);
 let passed = 0, failed = 0;
 const ok = (c: any, m: string) => { if (c) { passed++; console.log("  ✅ " + m); } else { failed++; console.log("  ❌ " + m); } };
 
-const YEAR = new Date().getUTCFullYear();
+// A yearless stamp means its most recent occurrence: read before that day has
+// come round this year, "Jul 21" is LAST July (the parser's rule, _yearlessUtcMs).
+// These checks assumed the current year and failed from 1 January to 20 July.
+const yearOfLatest = (mon: number, day: number) => {
+  const y = new Date().getUTCFullYear();
+  return Date.UTC(y, mon, day) - Date.now() > 24 * 3600 * 1000 ? y - 1 : y;
+};
+const YEAR = yearOfLatest(6, 21);
 
 // ── Child modes ──────────────────────────────────────────────────────────────
 if (process.env.TZ_TEST_CHILD === "utc-default") {
@@ -66,7 +73,7 @@ function main() {
   console.log("\n── 2. Single-digit day + all months resolve ──");
   {
     const d = _parseRfc3164Utc("Mar  5 03:04:05");
-    ok(d?.toISOString() === `${YEAR}-03-05T03:04:05.000Z`, "double-space single-digit day parses");
+    ok(d?.toISOString() === `${yearOfLatest(2, 5)}-03-05T03:04:05.000Z`, "double-space single-digit day parses");
   }
 
   console.log("\n── 3. Server timezone independence (subprocess TZ=America/New_York) ──");

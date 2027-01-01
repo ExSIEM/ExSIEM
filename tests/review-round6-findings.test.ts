@@ -121,8 +121,10 @@ async function main() {
     const { isCatastrophicRegex } = await import("../agent/exsiem-predetect.js");
     ok(isCatastrophicRegex(".*a.*a.*a.*Z") === true && isCatastrophicRegex(".*.*x") === true && isCatastrophicRegex("python[^\\n]{0,128}-c[^\\n]{0,128}import") === false, "…exercised: .*a.*a.*Z rejected, bounded gaps accepted");
     ok(/if \(typeof raw === "string"\) \{/.test(cg) && /pattern: src, sub: "T1003"/.test(cg), "server-pushed credSignatures (strings) are compiled");
-    ok(/const registered = await register\(\);/.test(ag) && /if \(registered && configPulled !== false\) \{/.test(ag) && /function hasPendingUpgrade\(\)/.test(read("agent/exsiem-selfupdate.js")), "an upgrade is confirmed only when the control plane answered");
-    ok(/\{ encoding: "utf8", mode: 0o600 \}/.test(ag) && /fs\.chmodSync\(RUNTIME_CONFIG_PATH, 0o600\)/.test(ag) && /mode: 0o600/.test(read("agent/exsiem-selfprotect.js")), "runtime config, FIM and self-protect baselines are 0600");
+    ok(/const registered = await withinStartup\("registration", register\(\), false\);/.test(ag) && /if \(registered && configPulled !== false\) \{/.test(ag) && /function hasPendingUpgrade\(\)/.test(read("agent/exsiem-selfupdate.js")), "an upgrade is confirmed only when the control plane answered");
+    // These are now written through writeFileAtomic, whose default mode is 0600
+    // (the-agent-replaces-its-state-files-whole runs it against a real disk).
+    ok(/function writeFileAtomic\(file, data, \{ mode = 0o600,/.test(read("agent/exsiem-hostfiles.js")) && /writeFileAtomic\(RUNTIME_CONFIG_PATH, /.test(ag) && /writeFileAtomic\(FIM_BASELINE_PATH, /.test(ag) && /writeFileAtomic\(p, c\)/.test(read("agent/exsiem-selfprotect.js")), "runtime config, FIM and self-protect baselines are 0600");
     ok(/\{ mode: 0o644, flag: "wx" \}/.test(read("agent/exsiem-decoy.js")), "canary files are created exclusively (a dangling symlink cannot redirect the write)");
     ok(/let upgradeInProgress = false;/.test(ag) && /fs\.createWriteStream\(destPath, \{ mode: 0o600 \}\)/.test(ag), "upgrade checks do not overlap and downloads stream to disk");
     ok(/capabilities\.filter\(\(c: any\) => typeof c === "string"\)\.map\(\(c: string\) => c\.slice\(0, 64\)\)\.slice\(0, 50\)/.test(rt), "reported capabilities are bounded");

@@ -48,7 +48,10 @@ async function main() {
 
   console.log("\n── 2. Per-source RFC3164 timezone override ──");
   {
-    const year = new Date().getUTCFullYear();
+    // The most recent 21 July: before that day comes round, the parser reads
+    // a yearless "Jul 21" as last year's (this check failed 1 Jan – 20 Jul).
+    const thisYear = new Date().getUTCFullYear();
+    const year = Date.UTC(thisYear, 6, 21) - Date.now() > 24 * 3600 * 1000 ? thisYear - 1 : thisYear;
     const utc = _parseRfc3164Utc("Jul 21 14:30:00");
     const pacific = _parseRfc3164Utc("Jul 21 14:30:00", -420);
     ok(utc?.toISOString() === `${year}-07-21T14:30:00.000Z`, "no override → UTC default");
