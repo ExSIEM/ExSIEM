@@ -56,7 +56,13 @@ function run(body: string, args: string[], env: Record<string, string> = {}, pat
   mkdirSync(join(dir, "node", "bin"), { recursive: true });
   symlinkSync(process.execPath, join(dir, "node", "bin", "node"));
   const script = join(work, `installer-${n}.sh`);
-  writeFileSync(script, body.replaceAll("/opt/exsiem-agent", dir).replaceAll("/etc/systemd/system/exsiem-agent.service", join(dir, "exsiem-agent.service")));
+  // The install-path check is answered "yes": a folder under the temporary
+  // directory is one anyone may write above, which it rightly refuses — before
+  // the server is ever probed (executed in
+  // the-unix-installer-publishes-whole-files-to-a-path-only-root-controls.test.ts).
+  const pathCheck = 'install_path_is_trusted "$INSTALL_DIR" || exit 1';
+  if (!body.includes(pathCheck)) throw new Error("the install script no longer checks its install path the way this fixture expects");
+  writeFileSync(script, body.replace(pathCheck, ": # fixture: a temporary folder").replaceAll("/opt/exsiem-agent", dir).replaceAll("/etc/systemd/system/exsiem-agent.service", join(dir, "exsiem-agent.service")));
   const t0 = Date.now();
   const r = spawnSync(bash, [script, ...args], { env: { ...process.env, ...NO_PROXY_ENV, PATH: pathDir, ...env }, encoding: "utf8", timeout: 120_000 });
   return { code: r.status, out: `${r.stdout ?? ""}${r.stderr ?? ""}`, ms: Date.now() - t0 };

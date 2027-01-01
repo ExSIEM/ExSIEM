@@ -361,7 +361,9 @@ try {
       // installer started verifying downloads and reading systemd's state back;
       // without them this case exited 127 on any host where systemd is present.
       for (const t2 of ["bash", "sh", "cat", "rm", "mkdir", "mktemp", "chmod", "sed", "cut", "awk", "stat", "tar", "uname", "wget", "env", "head", "tr", "grep",
-        "sleep", "date", "sha256sum", "shasum", "openssl"]) {
+        "sleep", "date", "sha256sum", "shasum", "openssl",
+        // mv and dirname: the files are staged and renamed into place.
+        "mv", "dirname"]) {
         try { symlinkSync(execFileSync("sh", ["-c", `command -v ${t2}`], { encoding: "utf8" }).trim(), join(nocurl, t2)); } catch { /* not needed everywhere */ }
       }
       for (const t2 of ["systemctl", "id", "chown"]) symlinkSync(join(stubs, t2), join(nocurl, t2));

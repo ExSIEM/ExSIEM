@@ -90,6 +90,8 @@ async function main() {
       "exit 0",
       "",
     ].join("\n"));
+    // Not root here (CI): giving the published files to root is answered "done".
+    stub("chown", "#!/bin/sh\nexit 0\n");
     stub("stat", '#!/bin/sh\ncase "$*" in *%U*|*%Su*) echo root ;; *%a*|*%Lp*) echo 755 ;; *) exit 1 ;; esac\n');
     stub("node", '#!/bin/sh\ncase "$1" in -v) echo v22.12.0 ;; -e) echo "-----BEGIN CERTIFICATE-----" ;; esac\nexit 0\n');
     const sdDir = join(work, "run-systemd-system"); mkdirSync(sdDir);

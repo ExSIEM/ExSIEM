@@ -82,6 +82,12 @@ jobs:
           NODE_ENV=production EXSIEM_MCP_SIDE_EFFECTS=on COOKIE_SECURE=false EXSIEM_OFFLINE=true CLUSTER_WORKERS=1 WEB_CONCURRENCY=1 PORT=5217 PUBLIC_BASE_URL=http://127.0.0.1:5217 nohup node dist/index.js > linux-lane-server.log 2>&1 &
           for i in $(seq 1 90); do curl -sf -o /dev/null http://127.0.0.1:5217/api/health && break; sleep 2; done
           node tests/first-run-journey.mjs http://127.0.0.1:5217 linux-lane-server.log || true
+      - name: Make /opt root's alone, as on a real server
+        # GitHub's runner image leaves /opt writable by every account. The agent's
+        # install script refuses that: it installs a root service under /opt, and
+        # whoever can write /opt could swap the folder. A real server's /opt is
+        # root's; this makes the runner one.
+        run: sudo chown root:root /opt && sudo chmod go-w /opt && ls -ld /opt
       - name: Every Linux feature, installed by the server's installer, fired on this host
         run: sudo env "PATH=$PATH" "DATABASE_URL=$DATABASE_URL" npx tsx tests/linux-agent-features-end-to-end.test.ts http://127.0.0.1:5217 firstuser@local.test 'FirstUser1234!'
       - name: Query packs, SOAR kill, the AI investigator over MCP, host isolation
