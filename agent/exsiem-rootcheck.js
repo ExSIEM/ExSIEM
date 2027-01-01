@@ -407,7 +407,7 @@ function createRootcheck(options = {}) {
     // default is the hardened bounded reader above.
     readFileCapped: options.readFileCapped
       || (options.readFile ? ((p, n) => String(options.readFile(p)).slice(0, n)) : boundedReadSync),
-    writeFile: options.writeFile || ((p, data) => fs.writeFileSync(p, data, "utf8")),
+    writeFile: options.writeFile || ((p, data) => require("./exsiem-hostfiles").writeFileAtomic(p, data)),
     readdir: options.readdir || ((p) => fs.readdirSync(p)),
     readlink: options.readlink || ((p) => fs.readlinkSync(p)),
     statSync: options.statSync || ((p) => fs.statSync(p)),

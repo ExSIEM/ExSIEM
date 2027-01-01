@@ -1,13 +1,13 @@
 # ExSIEM Endpoint Agent
 
-Lightweight Node.js agent (v1.29.8) for shipping logs, system metrics, and security events to ExSIEM. Runs on Windows, Linux, macOS, and AIX with Node.js 18+.
+Lightweight Node.js agent (v1.29.9) for shipping logs, system metrics, and security events to ExSIEM. Runs on Windows, Linux, macOS, and AIX with Node.js 18+.
 
 ## Features
 
 - **System Metrics** — CPU, RAM, disk, process count every 30 seconds
 - **Auth Log Monitoring** — Tails `/var/log/auth.log` (Linux), `/var/log/system.log` (macOS), the configured syslog/auth paths (AIX), Windows Security Event Log (4624/4625)
 - **Syslog Forwarding** — Optional UDP :514 listener, forwards to ExSIEM
-- **Custom Log Files** — Tail any files you specify; rotation-aware
+- **Custom Log Files** — Tail any files you specify; rotation-aware. The agent remembers where it read each file up to (`agent-tail-state.json`, beside the agent), so lines written while it was stopped — a restart, an upgrade, a reboot — are collected when it starts again (up to 32 MB per file; a longer gap is reported). A file it has never seen is read from its end, not its history. A listed path that does not exist yet is watched for and read from its first line once it appears. Collection starts within about 20 seconds of the agent starting even when the server is not answering; what is collected meanwhile goes to the disk spool
 - **Process Monitor** — Detects suspicious new processes (encoded PowerShell, reverse shells, etc.)
 - **Process-Exec Telemetry + Lineage** — a process *execution* event stream (not just a periodic list sample): every new process exec with its **parent chain** (who spawned what), command line, and user. Source per OS, best-first: **Linux + auditd** (an `execve` audit rule — the only source that reliably catches *short-lived* processes) → else a **`/proc` poller** (honest limit: misses sub-interval processes); **Windows** Security **4688** (parent = Creator Process; command line only when the "Include command line in process creation events" audit policy is on) plus **Sysmon EventID 1** (richer: full cmdline, parent image, hashes, user) when the Sysmon channel exists; **macOS** a best-effort **`ps` diff**. Each exec also flows through the pre-detection engine, so **lineage rules** like `parentName == 'winword.exe' AND cmd contains 'powershell'` fire. Rate-limited (a fork-bomb / build server can't flood the SIEM). **Off by default.** See the dedicated section below
 - **Credential-Theft / Memory-Access Detection (MITRE T1003)** — focused, high-signal detection of OS credential dumping per platform: **Windows LSASS access** (Sysmon **EventID 10** ProcessAccess where the target is `lsass.exe` and `GrantedAccess` grants `PROCESS_VM_READ` / a known mimikatz-procdump mask → **T1003.001**; Security **4656/4663** handle-to-lsass as a fallback when Sysmon is absent), **SAM / registry hive dump** cmdlines (`reg save HKLM\SAM|SYSTEM`, `esentutl …\SAM`, `vssadmin create shadow`, procdump/comsvcs MiniDump lsass, and tool names — mimikatz, gsecdump, pwdump, lsassy, nanodump → **T1003.001/.002**) from 4688/Sysmon-1; **Linux** `ptrace` / `process_vm_readv` cross-process memory reads and **`/etc/shadow`** reads via an **auditd** rule set (key `exsiem_cred`, coexisting with FIM/exec rules → **T1003.007/.008**), plus `/proc/<pid>/mem`, gcore, gdb-attach, mimipenguin, LaZagne, unshadow cmdline heuristics; **macOS** best-effort `dscl` / `security dump-keychain` heuristics. Each finding is a `source: "credential-guard"`, `level: "error"`, `category: "credential-access"` event mapped to a T1003 sub-technique, and is fed through the pre-detection engine. Benign LSASS accessors (Defender, wininit, csrss, taskmgr, …) are whitelisted to cut noise. **Off by default.** See the dedicated section below
@@ -34,6 +34,7 @@ Lightweight Node.js agent (v1.29.8) for shipping logs, system metrics, and secur
 - **Self-Registration** — POSTs agent metadata to `/api/agents/register` on startup
 - **Retry & Backoff** — Exponential backoff up to 3 retries
 - **Durable Disk Spool** — undeliverable log batches are journaled to disk (bounded, oldest-first eviction) and replayed once the server is reachable again, so an outage or crash doesn't drop queued events. A write the disk cuts short is rolled back to the last whole event, and while live events keep arriving one spooled batch is still replayed after every ten live ones
+- **State Files Written Whole** — `agent-config.json` (the server's address and this agent's API key), the upgrade marker, the pushed configuration and the integrity baselines are replaced by rename, never rewritten in place, so a full disk or a power cut mid-write leaves the previous file intact. A configuration that will not parse is kept as `agent-config.json.unreadable-<time>` before it is rewritten
 - **Graceful Shutdown** — Flushes queue on SIGTERM/SIGINT; anything still undelivered is persisted to the disk spool for the next start — including a batch the server has received but not yet answered (the request is ended and the batch spooled; the server may then see those events twice, never zero times)
 
 ---
@@ -68,7 +69,7 @@ Configuration is read from **environment variables** first, then from `agent-con
 | `EXSIEM_TENANT_ID` | No | — | Tenant ID (multi-tenant setups) |
 | `AGENT_INTERVAL` | No | `30` | Seconds between metric collections |
 | `AGENT_HOSTNAME` | No | `os.hostname()` | Override reported hostname |
-| `LOG_SOURCES` | No | `[]` | JSON array of extra log paths to watch |
+| `LOG_SOURCES` | No | `[]` | JSON array of extra log paths to watch, e.g. `["/var/log/nginx/access.log"]` (a comma-separated list is not accepted). A path that does not exist yet is watched for |
 | `ENABLE_SYSLOG` | No | `false` | Set `true` to enable UDP syslog listener |
 | `SYSLOG_PORT` | No | `514` | UDP syslog port |
 | `ENABLE_OTLP` | No | `false` | Set `true` to embed an OpenTelemetry (OTLP/HTTP) receiver — apps/SDKs on this host POST native OTLP (JSON or protobuf) to `/v1/{logs,metrics,traces}` and it rides the agent's spool→server path. The server reads each relayed record's semantic-convention attributes through the same normalizer as its own OTLP receiver, so ports, protocol, process/URL/host fields and the normalized document are stored the same either way |

@@ -395,7 +395,7 @@ repository's releases are never downloaded from.
 
 ```bash
 bash tools/fetch-agent-msi.sh                        # from the public release repository
-bash tools/fetch-agent-msi.sh --from ./ExSIEMAgent-1.29.8.msi   # air-gapped: a file you carried in
+bash tools/fetch-agent-msi.sh --from ./ExSIEMAgent-1.29.9.msi   # air-gapped: a file you carried in
 sudo apt install msitools                            # only if the updater could not
 systemctl restart exsiem
 ```

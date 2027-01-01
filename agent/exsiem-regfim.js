@@ -180,7 +180,7 @@ function createRegistryFim(options = {}) {
       }
     }),
     readFile: options.readFile || ((p) => fs.readFileSync(p, "utf8")),
-    writeFile: options.writeFile || ((p, data) => fs.writeFileSync(p, data, "utf8")),
+    writeFile: options.writeFile || ((p, data) => require("./exsiem-hostfiles").writeFileAtomic(p, data)),
   };
 
   const warned = new Set();

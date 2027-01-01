@@ -369,7 +369,9 @@ function createSelfUpdate(opts = {}) {
   }
   function writeMarker(m) {
     ensureParent(markerPath);
-    fs.writeFileSync(markerPath, JSON.stringify(m), "utf8");
+    // Whole or not at all. This is the record the bootstrap rolls back from;
+    // written in place, a write cut short left a marker nothing could read.
+    require("./exsiem-hostfiles").writeFileAtomic(markerPath, JSON.stringify(m), { fs, mode: 0o600 });
   }
   function readMarker() {
     try {

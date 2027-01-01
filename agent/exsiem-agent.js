@@ -48,7 +48,7 @@ const { applyProxy, describeProxy } = require("./exsiem-proxy");
 const { watchdogTick } = require("./exsiem-watchdog");
 const { collectFile, quarantineFile, restoreFile, quarantineDir } = require("./exsiem-files");
 const { removePersistence, restartHost } = require("./exsiem-persist-remove");
-const { scheduleLinuxRemoval, claimPrivateRuntime } = require("./exsiem-hostfiles");
+const { scheduleLinuxRemoval, claimPrivateRuntime, writeFileAtomic, readJsonForRewrite } = require("./exsiem-hostfiles");
 const { createSidecarProvisioner } = require("./exsiem-ktelfetch");
 const { createSelfProtect } = require("./exsiem-selfprotect");
 const { createMtls } = require("./exsiem-mtls");
@@ -78,7 +78,7 @@ const dns = require("dns");
 // ── Version ───────────────────────────────────────────────────────────────────
 // MUST match server/agentInstaller.ts AGENT_VERSION — the signed self-upgrade
 // version endpoint advertises the server's and this value is semver-compared.
-const AGENT_VERSION = "1.29.8";
+const AGENT_VERSION = "1.29.9";
 const PLATFORM = process.platform; // "linux" | "win32" | "darwin" | "aix"
 
 // The agent's recent log lines, for the local console (exsiem-console.js).
@@ -870,12 +870,7 @@ function persistRuntimeConfig(configUpdatedAt) {
     // 0600: the pushed state names the honeytoken files, decoy ports, FIM
     // paths and detection regexes — a local user who could read it could
     // evade all of them. Mode applies on create only, so chmod after.
-    fs.writeFileSync(
-      RUNTIME_CONFIG_PATH,
-      JSON.stringify({ config: subset, configUpdatedAt }),
-      { encoding: "utf8", mode: 0o600 },
-    );
-    try { fs.chmodSync(RUNTIME_CONFIG_PATH, 0o600); } catch { /* windows / unsupported */ }
+    writeFileAtomic(RUNTIME_CONFIG_PATH, JSON.stringify({ config: subset, configUpdatedAt }));
   } catch (e) {
     console.warn("[config] Failed to persist runtime config:", e.message);
   }
@@ -950,13 +945,11 @@ function pinnedSigningKeyId() {
 // in it — the same read-modify-write, BOM-tolerant, 0600 as persistEnrolledKey.
 function persistLocalConfigValue(key, value) {
   const configPath = path.join(process.cwd(), "agent-config.json");
-  let existing = {};
-  if (fs.existsSync(configPath)) {
-    try { existing = JSON.parse(fs.readFileSync(configPath, "utf8").replace(/^\uFEFF/, "")); } catch { existing = {}; }
-  }
+  const existing = readJsonForRewrite(configPath, { log: (m) => console.warn(`[config] ${m}`) });
   existing[key] = value;
-  fs.writeFileSync(configPath, JSON.stringify(existing, null, 2), { encoding: "utf8", mode: 0o600 });
-  try { fs.chmodSync(configPath, 0o600); } catch { /* windows / unsupported */ }
+  // Whole or not at all (exsiem-hostfiles.js): this file holds the address and
+  // the key, and a write cut short left an agent that could not start again.
+  writeFileAtomic(configPath, JSON.stringify(existing, null, 2));
 }
 
 /**
@@ -1932,11 +1925,9 @@ function watchAuthLogs() {
     return;
   }
 
-  for (const logPath of authLogPaths) {
-    if (fs.existsSync(logPath)) {
-      startFileTail(logPath, "auth", "security");
-    }
-  }
+  // A path that is not there yet is watched for (a minimal image, or a syslog
+  // daemon installed later): it used to be skipped for the life of the process.
+  for (const logPath of authLogPaths) tailWhenPresent(logPath, "auth", "security");
 }
 
 let winEventInterval = null;
@@ -2087,7 +2078,38 @@ function processWindowsEvent(eventText) {
 // Multi-line event joining (opt-in: config.multilineJoin) — see exsiem-multiline.js.
 const { createMultilineJoiner } = require("./exsiem-multiline.js");
 
-function startFileTail(filePath, source, category) {
+// Where each tailed file was read up to, kept across restarts — and the paths
+// that were not there yet (exsiem-tailstate.js says what was lost without it).
+const { resumeAt, createTailState } = require("./exsiem-tailstate.js");
+const tailState = createTailState({
+  file: path.join(process.cwd(), "agent-tail-state.json"),
+  write: writeFileAtomic,
+  log: (m) => console.warn(`[tail] ${m}`),
+});
+const TAIL_STATE_SAVE_MS = 5000;
+let tailStateTimer = null;
+const awaitedTails = new Map(); // path -> { source, category }
+const AWAITED_TAIL_CHECK_MS = 15000;
+let awaitedTailTimer = null;
+/** Tail `filePath` now if it exists; otherwise as soon as it does. */
+function tailWhenPresent(filePath, source, category) {
+  if (fs.existsSync(filePath)) { startFileTail(filePath, source, category); return true; }
+  awaitedTails.set(filePath, { source, category });
+  if (!awaitedTailTimer) {
+    awaitedTailTimer = setInterval(() => {
+      for (const [p, t] of awaitedTails) {
+        if (!fs.existsSync(p)) continue;
+        awaitedTails.delete(p);
+        console.log(`[tail] ${p} now exists — watching it from its first line`);
+        startFileTail(p, t.source, t.category, { fromStart: true });
+      }
+    }, AWAITED_TAIL_CHECK_MS);
+    if (typeof awaitedTailTimer.unref === "function") awaitedTailTimer.unref();
+  }
+  return false;
+}
+
+function startFileTail(filePath, source, category, opts = {}) {
   if (fileWatchers.has(filePath)) return;
 
   let position = 0;
@@ -2128,13 +2150,34 @@ function startFileTail(filePath, source, category) {
   try {
     fd = fs.openSync(filePath, "r");
     const st = fs.fstatSync(fd);
-    position = st.size; // start from end — skip pre-existing history
     inode = st.ino;
+    // From where the last run stopped. A file never seen before starts at its
+    // end (history is not shipped on first sight).
+    const resume = resumeAt(tailState.get(filePath), st, { fromStart: opts.fromStart === true });
+    position = resume.position;
+    if (resume.reason === "resumed" && position < st.size) console.log(`[tail] ${filePath}: reading the ${st.size - position} byte(s) written while the agent was stopped`);
+    if (resume.reason === "replaced-while-stopped") console.log(`[tail] ${filePath} was rotated or truncated while the agent was stopped — reading the current file from its first line`);
+    if (resume.skipped > 0) {
+      console.warn(`[tail] ${filePath}: ${resume.skipped} byte(s) written while the agent was stopped are older than the catch-up limit and were NOT read`);
+      enqueue({
+        message: `Log file ${filePath}: ${resume.skipped} bytes written while the agent was stopped were not collected (more than the catch-up limit behind)`,
+        source: "exsiem-agent", level: "warn", category: "agent-health",
+        metadata: { file: filePath, skippedBytes: resume.skipped, reason: "tail-catch-up-limit" },
+      });
+    }
   } catch {
     return;
   }
 
   console.log(`[tail] Watching: ${filePath}`);
+  // The offset of the last WHOLE line: a partial line still held in `pending`
+  // is read again from its start after a restart.
+  const remember = () => tailState.set(filePath, inode, Math.max(0, position - Buffer.byteLength(pending, "utf8")));
+  remember();
+  if (!tailStateTimer) {
+    tailStateTimer = setInterval(() => tailState.save(), TAIL_STATE_SAVE_MS);
+    if (typeof tailStateTimer.unref === "function") tailStateTimer.unref();
+  }
 
   // Read [position, endSize) from the currently-held fd, emitting complete lines
   // and holding a trailing partial line in `pending` until its newline arrives, so
@@ -2212,6 +2255,7 @@ function startFileTail(filePath, source, category) {
         } catch { fd = null; return; }
         try { drainTo(fs.fstatSync(fd).size); } catch {}
       }
+      if (fd !== null) remember();
     } catch {
       // Transient (file briefly absent mid-rotation) — retry next cycle.
     }
@@ -2347,10 +2391,8 @@ function startCustomLogWatchers() {
   for (const logPath of safeStringList(config.logSources)) {
     if (typeof logPath !== "string") continue;
     const resolved = path.isAbsolute(logPath) ? logPath : path.join(process.cwd(), logPath);
-    if (fs.existsSync(resolved)) {
-      startFileTail(resolved, path.basename(resolved), "custom");
-    } else {
-      console.warn(`[watch] Custom log path not found: ${resolved}`);
+    if (!tailWhenPresent(resolved, path.basename(resolved), "custom")) {
+      console.warn(`[watch] Custom log path not found: ${resolved} — it will be watched as soon as it exists`);
     }
   }
 }
@@ -3375,8 +3417,7 @@ function loadFimBaseline() {
 
 function saveFimBaseline() {
   try {
-    fs.writeFileSync(FIM_BASELINE_PATH, JSON.stringify(fimBaseline), { encoding: "utf8", mode: 0o600 });
-    try { fs.chmodSync(FIM_BASELINE_PATH, 0o600); } catch { /* windows / unsupported */ }
+    writeFileAtomic(FIM_BASELINE_PATH, JSON.stringify(fimBaseline));
   } catch (e) {
     console.warn("[fim] Failed to persist baseline:", e.message);
   }
@@ -4086,6 +4127,7 @@ const SELFPROTECT_RUNTIME_FILES = [
   "exsiem-files.js",
   "exsiem-persist-remove.js",
   "exsiem-hostfiles.js",
+  "exsiem-tailstate.js",
   "exsiem-decoy.js",
   "exsiem-statusfile.js",
   "exsiem-console.js",
@@ -5755,6 +5797,11 @@ async function shutdown(signal) {
     clearInterval(watcher.interval);
     if (watcher.close) watcher.close();
   }
+  // Where each file was read up to: the next start resumes there, so what is
+  // written from now until then is collected, not skipped.
+  if (awaitedTailTimer) clearInterval(awaitedTailTimer);
+  if (tailStateTimer) clearInterval(tailStateTimer);
+  tailState.save();
 
   // Stop Windows event watcher
   if (winEventInterval) clearInterval(winEventInterval);
@@ -6029,12 +6076,7 @@ async function ensureEnrolled() {
 function persistEnrolledKey(apiKey, agentId, agentName) {
   const configPath = path.join(process.cwd(), "agent-config.json");
   try {
-    let existing = {};
-    if (fs.existsSync(configPath)) {
-      try {
-        existing = JSON.parse(fs.readFileSync(configPath, "utf8").replace(/^\uFEFF/, ""));
-      } catch { existing = {}; }
-    }
+    const existing = readJsonForRewrite(configPath, { log: (m) => console.warn(`[config] ${m}`) });
     existing.apiKey = apiKey;
     existing.agentId = agentId;
     existing.agentName = agentName;
@@ -6044,8 +6086,9 @@ function persistEnrolledKey(apiKey, agentId, agentName) {
     // tenant for the rest of its validity window. The per-agent key that
     // replaces it is scoped to this one agent.
     delete existing.enrollToken;
-    fs.writeFileSync(configPath, JSON.stringify(existing, null, 2), { encoding: "utf8", mode: 0o600 });
-    try { fs.chmodSync(configPath, 0o600); } catch {}
+    // Whole or not at all: the enrollment token is spent by now, so a config
+    // cut short here left an agent with neither the token nor the key.
+    writeFileAtomic(configPath, JSON.stringify(existing, null, 2));
   } catch (e) {
     // Not fatal for THIS run — the key is in memory and the agent works. It is
     // fatal for the next boot, which would re-enrol and create a duplicate row,
@@ -6211,6 +6254,8 @@ function describeModules() {
   return rows;
 }
 
+// How long startup waits, in all, for the server before collection begins.
+const STARTUP_SERVER_WAIT_MS = 20000;
 async function main() {
   // The private Node an older install script unpacked belongs to the tarball's
   // uid, not root (exsiem-hostfiles.js): take it back before anything else.
@@ -6311,11 +6356,31 @@ async function main() {
 
   // Register with ExSIEM, then pull any centrally-pushed config immediately
   // (don't wait for the first heartbeat cycle to apply it)
-  const registered = await register();
+  //
+  // COLLECTION DOES NOT WAIT ON THE SERVER. Every step from here to "Start
+  // long-running watchers" asks the server something, each with its own
+  // retries; with the server down or not answering at boot they ran one after
+  // another for minutes, and until they had all given up the agent tailed no
+  // log, watched no auth file and forwarded no syslog — the events the disk
+  // spool exists to hold were never read. All of them now share one budget
+  // (STARTUP_SERVER_WAIT_MS). A step that has not answered when it runs out is
+  // left to finish in the background, and the periodic cycle asks again.
+  const startupBudgetEnds = Date.now() + STARTUP_SERVER_WAIT_MS;
+  const withinStartup = async (what, promise, fallback) => {
+    const NOT_YET = {};
+    let timer;
+    const late = new Promise((resolve) => { timer = setTimeout(() => resolve(NOT_YET), Math.max(0, startupBudgetEnds - Date.now())); });
+    const answer = await Promise.race([Promise.resolve(promise).catch(() => fallback), late]);
+    clearTimeout(timer);
+    if (answer !== NOT_YET) return answer;
+    console.warn(`[agent] ${what}: the server has not answered — starting collection without it; it is retried in the background`);
+    return fallback;
+  };
+  const registered = await withinStartup("registration", register(), false);
   // Pin our client-cert fingerprint with the SIEM (TOFU). After this, the server
   // requires the matching cert on every request — which we now present.
-  await selfEnrollCert();
-  const configPulled = await pullRemoteConfig();
+  await withinStartup("client-certificate enrollment", selfEnrollCert(), undefined);
+  const configPulled = await withinStartup("the central configuration", pullRemoteConfig(), false);
 
   // Commit a pending self-upgrade ONLY when the new runtime actually reached
   // the server (registered + config pull answered): confirming unconditionally
@@ -6368,16 +6433,16 @@ async function main() {
   // Compile any locally-configured threat rules, then pull + merge the
   // tenant's server-managed hash/YARA rules (no-op when threat scanning is off).
   reloadThreatScan();
-  await pullThreatRules();
+  await withinStartup("threat rules", pullThreatRules(), undefined);
 
   // Merge the tenant's server-managed detection rules into the local engine
   // (built-in defaults + inline are already compiled; no-op when off).
-  await pullDetectionRules();
+  await withinStartup("detection rules", pullDetectionRules(), undefined);
 
   // Compile any locally-configured pipeline rules, then pull + merge the
   // tenant's server-managed rules (no-op when the pipeline is off = passthrough).
   reloadLogPipeline();
-  await pullLogPipelineRules();
+  await withinStartup("log pipeline rules", pullLogPipelineRules(), undefined);
 
   // Start long-running watchers
   watchAuthLogs();

@@ -114,4 +114,72 @@ function claimPrivateRuntime(installDir, { fs = nodeFs, getuid = process.getuid 
   return out;
 }
 
-module.exports = { linuxRemovalScript, scheduleLinuxRemoval, claimPrivateRuntime, UNIT_PATH, CONSOLE_PATH };
+/**
+ * Replace `file` with `data`, whole or not at all: written to a temporary file
+ * beside it, flushed, then renamed over it.
+ *
+ * The agent's state — its configuration and API key, the upgrade marker, the
+ * integrity baselines — was written with fs.writeFileSync straight onto the
+ * live file, which empties it first. A full disk, a crash or a power cut in
+ * that moment left an empty or half-written file: an agent with no address
+ * and no key that could not start again, or a baseline that read as "none".
+ * A failure here leaves the old file exactly as it was and throws.
+ *
+ * Where the rename itself is refused (Windows, while another process holds
+ * the file open) the file is written in place, as before.
+ */
+function writeFileAtomic(file, data, { mode = 0o600, fs = nodeFs } = {}) {
+  const tmp = `${file}.tmp-${process.pid}`;
+  const buf = Buffer.isBuffer(data) ? data : Buffer.from(String(data), "utf8");
+  let fd;
+  try {
+    fd = fs.openSync(tmp, "w", mode);
+    let off = 0;
+    while (off < buf.length) {
+      const n = fs.writeSync(fd, buf, off, buf.length - off);
+      if (!(n > 0)) throw new Error(`short write to ${tmp} (${off} of ${buf.length} bytes)`);
+      off += n;
+    }
+    try { fs.fsyncSync(fd); } catch { /* not every filesystem can */ }
+    fs.closeSync(fd); fd = undefined;
+    try { fs.chmodSync(tmp, mode); } catch { /* windows / unsupported */ }
+  } catch (e) {
+    if (fd !== undefined) { try { fs.closeSync(fd); } catch { /* already closed */ } }
+    try { fs.rmSync(tmp, { force: true }); } catch { /* best effort */ }
+    throw e;
+  }
+  try {
+    fs.renameSync(tmp, file);
+  } catch (e) {
+    try { fs.rmSync(tmp, { force: true }); } catch { /* best effort */ }
+    if (!["EPERM", "EACCES", "EBUSY"].includes(e && e.code)) throw e;
+    fs.writeFileSync(file, buf, { mode });
+  }
+}
+
+/**
+ * Read a JSON object from `file` before rewriting it. Missing → {}. Present
+ * but unreadable → a copy is kept beside it (<file>.unreadable-<time>) and {}
+ * is returned: the rewrite that follows used to replace whatever was there —
+ * an operator's settings behind one stray comma — with the one value being
+ * saved, and nothing said so.
+ */
+function readJsonForRewrite(file, { fs = nodeFs, log = () => {}, now = Date.now } = {}) {
+  let text;
+  try { text = fs.readFileSync(file, "utf8"); } catch (e) {
+    if (e && e.code === "ENOENT") return {};
+    throw e; // a file that is there and cannot be read is not rewritten blind
+  }
+  try {
+    const v = JSON.parse(text.replace(/^\uFEFF/, ""));
+    if (v && typeof v === "object" && !Array.isArray(v)) return v;
+  } catch { /* kept below */ }
+  if (text.trim()) {
+    const kept = `${file}.unreadable-${now()}`;
+    try { writeFileAtomic(kept, text, { fs }); log(`${file} is not valid JSON — its contents are kept in ${kept} before it is rewritten`); }
+    catch (e) { log(`${file} is not valid JSON and a copy could not be kept (${e && e.message})`); }
+  }
+  return {};
+}
+
+module.exports = { writeFileAtomic, readJsonForRewrite, linuxRemovalScript, scheduleLinuxRemoval, claimPrivateRuntime, UNIT_PATH, CONSOLE_PATH };

@@ -2869,7 +2869,7 @@ single worker** with `--max-rate`. Full guide:
 ## The ExSIEM Endpoint Agent is XDR
 
 Yes — technically ExSIEM's endpoint agent is **XDR** (Extended Detection &
-Response), not just EDR. A single zero-dependency Node.js agent (v1.29.8, 28
+Response), not just EDR. A single zero-dependency Node.js agent (v1.29.9, 28
 capability modules) reports across **endpoint, network, cloud, container, and
 identity** into one correlation pipeline — which is precisely what puts the
 "extended" in XDR:
