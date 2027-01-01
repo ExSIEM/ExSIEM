@@ -180,7 +180,7 @@ services:
   # PostgreSQL database
   postgres:
     labels: *exsiem-owner
-    image: postgres:16-alpine@sha256:38fc304aa5b136f221507ef048367b45c83eb46f171b72bb944de128966a79d6
+    image: postgres:16-alpine@sha256:e7642ac3e515e24afb33f63eb6a21f3326e4c0ae6110129f5ef206ee48502c93
     container_name: exsiem-db
     restart: unless-stopped
     environment:
@@ -273,7 +273,7 @@ services:
   # Nginx reverse proxy
   nginx:
     labels: *exsiem-owner
-    image: nginx:alpine@sha256:15306c4d74667b1bc983f3683fd35331b2eceb1325c860df6905b568b3a0ebbb
+    image: nginx:alpine@sha256:25a0ee122bb000ec1286aa01f6dd34c8e01fb1a2c730e723398c513093cdc2c8
     container_name: exsiem-nginx
     restart: unless-stopped
     ports:
